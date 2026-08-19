@@ -1,9 +1,10 @@
 use crate::config::Config;
-use crate::store::Store;
-use axum::extract::State;
+use crate::store::{ListFilter, Memory, NewMemory, Store};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
+use serde::Deserialize;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
@@ -11,6 +12,18 @@ pub struct AppState {
     pub store: Arc<Mutex<Store>>,
     pub config: Config,
     pub shutdown: tokio::sync::mpsc::Sender<()>,
+}
+
+type ApiError = (StatusCode, Json<serde_json::Value>);
+type ApiResult<T> = Result<T, ApiError>;
+
+fn err(code: StatusCode, msg: impl std::fmt::Display) -> ApiError {
+    (code, Json(serde_json::json!({ "error": msg.to_string() })))
+}
+
+fn db(e: rusqlite::Error) -> ApiError {
+    tracing::error!("db error: {e}");
+    err(StatusCode::INTERNAL_SERVER_ERROR, e)
 }
 
 pub fn run(config: Config) -> anyhow::Result<()> {
@@ -32,6 +45,12 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/health", get(health))
         .route("/api/status", get(status))
         .route("/api/shutdown", post(shutdown))
+        .route("/api/search", get(search))
+        .route("/api/memories", get(list).post(create))
+        .route("/api/memories/{id}", get(show))
+        .route("/api/memories/{id}", put(edit))
+        .route("/api/memories/{id}", delete(forget))
+        .route("/api/memories/{id}/supersede", post(supersede))
         .layer(axum::middleware::from_fn(check_host))
         .with_state(state);
 
@@ -72,13 +91,122 @@ async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({"ok": true, "version": env!("CARGO_PKG_VERSION")}))
 }
 
-async fn status(State(state): State<AppState>) -> Result<Json<serde_json::Value>, StatusCode> {
+async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.lock().unwrap();
-    let counts = store.counts().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(counts))
+    Ok(Json(store.counts().map_err(db)?))
 }
 
 async fn shutdown(State(state): State<AppState>) -> Json<serde_json::Value> {
     state.shutdown.send(()).await.ok();
     Json(serde_json::json!({"ok": true}))
+}
+
+async fn list(
+    State(state): State<AppState>,
+    Query(filter): Query<ListFilter>,
+) -> ApiResult<Json<Vec<Memory>>> {
+    let store = state.store.lock().unwrap();
+    Ok(Json(store.list(&filter).map_err(db)?))
+}
+
+async fn create(
+    State(state): State<AppState>,
+    Json(new): Json<NewMemory>,
+) -> ApiResult<(StatusCode, Json<Memory>)> {
+    new.validate().map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    let mut store = state.store.lock().unwrap();
+    let m = store.insert(new).map_err(db)?;
+    Ok((StatusCode::CREATED, Json(m)))
+}
+
+async fn show(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let store = state.store.lock().unwrap();
+    let memory = store
+        .get(&id)
+        .map_err(db)?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such memory"))?;
+    let chain = store.chain(&id).map_err(db)?;
+    Ok(Json(serde_json::json!({ "memory": memory, "chain": chain })))
+}
+
+#[derive(Deserialize)]
+struct EditBody {
+    content: Option<String>,
+    subject: Option<String>,
+}
+
+async fn edit(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<EditBody>,
+) -> ApiResult<Json<Memory>> {
+    if body.content.as_ref().is_some_and(|c| c.trim().is_empty()) {
+        return Err(err(StatusCode::BAD_REQUEST, "content must not be empty"));
+    }
+    let mut store = state.store.lock().unwrap();
+    store
+        .edit(&id, body.content, body.subject)
+        .map_err(db)?
+        .map(Json)
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such memory"))
+}
+
+#[derive(Deserialize)]
+struct ForgetQuery {
+    #[serde(default)]
+    hard: bool,
+}
+
+async fn forget(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<ForgetQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let mut store = state.store.lock().unwrap();
+    if store.forget(&id, q.hard).map_err(db)? {
+        Ok(Json(serde_json::json!({"ok": true, "hard": q.hard})))
+    } else {
+        Err(err(StatusCode::NOT_FOUND, "no such memory"))
+    }
+}
+
+async fn supersede(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(new): Json<NewMemory>,
+) -> ApiResult<(StatusCode, Json<Memory>)> {
+    new.validate().map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    let mut store = state.store.lock().unwrap();
+    store
+        .supersede(&id, new)
+        .map_err(db)?
+        .map(|m| (StatusCode::CREATED, Json(m)))
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such memory"))
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+    project: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn search(
+    State(state): State<AppState>,
+    Query(sq): Query<SearchQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let filter = ListFilter {
+        project: sq.project,
+        kind: sq.kind,
+        limit: sq.limit,
+        ..Default::default()
+    };
+    let store = state.store.lock().unwrap();
+    let hits = store.search(&sq.q, &filter).map_err(db)?;
+    Ok(Json(serde_json::json!({ "memories": hits })))
 }

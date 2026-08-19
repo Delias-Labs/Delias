@@ -1,5 +1,8 @@
-use rusqlite::Connection;
+use rusqlite::types::Value;
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
+use uuid::Uuid;
 
 /// Numbered migrations applied via PRAGMA user_version.
 /// Timestamps are unix seconds (INTEGER) — trivial arithmetic for recency
@@ -57,6 +60,146 @@ const MIGRATIONS: &[&str] = &[
     ",
 ];
 
+pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
+pub const SOURCES: [&str; 4] = ["extraction", "mcp", "import", "manual"];
+
+const COLS: &str = "id, type, content, subject, project, agent, session_id, source, source_ref, \
+                    confidence, status, superseded_by, version, event_at, created_at, updated_at, embedded";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Memory {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub content: String,
+    pub subject: Option<String>,
+    pub project: Option<String>,
+    pub agent: String,
+    pub session_id: Option<String>,
+    pub source: String,
+    pub source_ref: Option<String>,
+    pub confidence: f64,
+    pub status: String,
+    pub superseded_by: Option<String>,
+    pub version: i64,
+    pub event_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub embedded: i64,
+}
+
+impl Memory {
+    fn from_row(r: &Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: r.get(0)?,
+            kind: r.get(1)?,
+            content: r.get(2)?,
+            subject: r.get(3)?,
+            project: r.get(4)?,
+            agent: r.get(5)?,
+            session_id: r.get(6)?,
+            source: r.get(7)?,
+            source_ref: r.get(8)?,
+            confidence: r.get(9)?,
+            status: r.get(10)?,
+            superseded_by: r.get(11)?,
+            version: r.get(12)?,
+            event_at: r.get(13)?,
+            created_at: r.get(14)?,
+            updated_at: r.get(15)?,
+            embedded: r.get(16)?,
+        })
+    }
+}
+
+fn default_kind() -> String {
+    "semantic".into()
+}
+fn default_agent() -> String {
+    "claude-code".into()
+}
+fn default_source() -> String {
+    "manual".into()
+}
+fn default_confidence() -> f64 {
+    0.7
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NewMemory {
+    pub content: String,
+    #[serde(rename = "type", default = "default_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default = "default_agent")]
+    pub agent: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default = "default_source")]
+    pub source: String,
+    #[serde(default)]
+    pub source_ref: Option<String>,
+    #[serde(default = "default_confidence")]
+    pub confidence: f64,
+    #[serde(default)]
+    pub event_at: Option<i64>,
+}
+
+impl NewMemory {
+    pub fn new(content: impl Into<String>) -> Self {
+        Self {
+            content: content.into(),
+            kind: default_kind(),
+            subject: None,
+            project: None,
+            agent: default_agent(),
+            session_id: None,
+            source: default_source(),
+            source_ref: None,
+            confidence: default_confidence(),
+            event_at: None,
+        }
+    }
+
+    /// Trust boundary: HTTP/MCP callers reach this with arbitrary JSON.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.content.trim().is_empty() {
+            return Err("content must not be empty".into());
+        }
+        if !KINDS.contains(&self.kind.as_str()) {
+            return Err(format!("type must be one of {KINDS:?}"));
+        }
+        if !SOURCES.contains(&self.source.as_str()) {
+            return Err(format!("source must be one of {SOURCES:?}"));
+        }
+        if !(0.0..=1.0).contains(&self.confidence) {
+            return Err("confidence must be within 0.0..=1.0".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ListFilter {
+    pub project: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    /// None = active only; "all" = any status; otherwise an exact status.
+    pub status: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Hit {
+    #[serde(flatten)]
+    pub memory: Memory,
+    pub score: f64,
+}
+
 pub struct Store {
     pub conn: Connection,
 }
@@ -86,28 +229,374 @@ impl Store {
         Ok(())
     }
 
+    // ---- mutations -------------------------------------------------------
+    // The FTS5 index mirrors exactly the *active* rows. Every mutation below
+    // is the single choke point that keeps that invariant (no triggers).
+
+    pub fn insert(&mut self, new: NewMemory) -> rusqlite::Result<Memory> {
+        let tx = self.conn.transaction()?;
+        let m = insert_tx(&tx, new)?;
+        tx.commit()?;
+        Ok(m)
+    }
+
+    /// Replace `old_id` with a new memory: the old row keeps its content
+    /// forever (that is the version history) but leaves the search index.
+    pub fn supersede(&mut self, old_id: &str, new: NewMemory) -> rusqlite::Result<Option<Memory>> {
+        let tx = self.conn.transaction()?;
+        let Some(old) = indexed_row(&tx, old_id)? else {
+            return Ok(None);
+        };
+        let m = insert_tx(&tx, new)?;
+        tx.execute(
+            "UPDATE memories SET status='superseded', superseded_by=?1, updated_at=?2 WHERE id=?3",
+            params![m.id, now(), old_id],
+        )?;
+        old.unindex(&tx)?;
+        tx.commit()?;
+        Ok(Some(m))
+    }
+
+    /// Soft forget hides the memory; hard forget deletes it and its whole
+    /// supersede chain (all versions of the same fact).
+    pub fn forget(&mut self, id: &str, hard: bool) -> rusqlite::Result<bool> {
+        let tx = self.conn.transaction()?;
+        let Some(row) = indexed_row(&tx, id)? else {
+            return Ok(false);
+        };
+        if hard {
+            let chain = chain_rows(&tx, id)?;
+            let ids: Vec<Value> = chain.iter().map(|r| Value::Text(r.id.clone())).collect();
+            let holes = vec!["?"; ids.len()].join(",");
+            for r in &chain {
+                r.unindex(&tx)?;
+            }
+            // Break the chain links first so the deletes cannot trip the FK.
+            tx.execute(
+                &format!("UPDATE memories SET superseded_by=NULL WHERE id IN ({holes})"),
+                params_from_iter(ids.iter()),
+            )?;
+            tx.execute(
+                &format!("DELETE FROM memories WHERE id IN ({holes})"),
+                params_from_iter(ids.iter()),
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE memories SET status='forgotten', updated_at=?1 WHERE id=?2",
+                params![now(), id],
+            )?;
+            row.unindex(&tx)?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Human correction: mutate in place and bump the version. A person fixing
+    /// a typo should not spawn a new provenance record.
+    pub fn edit(
+        &mut self,
+        id: &str,
+        content: Option<String>,
+        subject: Option<String>,
+    ) -> rusqlite::Result<Option<Memory>> {
+        let tx = self.conn.transaction()?;
+        let Some(old) = indexed_row(&tx, id)? else {
+            return Ok(None);
+        };
+        let content = content.unwrap_or_else(|| old.content.clone());
+        let subject = subject.or_else(|| old.subject.clone()).filter(|s| !s.is_empty());
+        tx.execute(
+            "UPDATE memories SET content=?1, subject=?2, version=version+1, updated_at=?3, embedded=0 \
+             WHERE id=?4",
+            params![content, subject, now(), id],
+        )?;
+        old.unindex(&tx)?;
+        if old.active {
+            fts_add(&tx, old.rowid, &content, subject.as_deref())?;
+        }
+        let m = get_tx(&tx, id)?;
+        tx.commit()?;
+        Ok(m)
+    }
+
+    // ---- reads -----------------------------------------------------------
+
+    pub fn get(&self, id: &str) -> rusqlite::Result<Option<Memory>> {
+        get_tx(&self.conn, id)
+    }
+
+    /// Full supersede chain, oldest version first.
+    pub fn chain(&self, id: &str) -> rusqlite::Result<Vec<Memory>> {
+        let ids = chain_rows(&self.conn, id)?;
+        let mut out = Vec::with_capacity(ids.len());
+        for r in ids {
+            if let Some(m) = get_tx(&self.conn, &r.id)? {
+                out.push(m);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn list(&self, f: &ListFilter) -> rusqlite::Result<Vec<Memory>> {
+        let mut sql = format!("SELECT {COLS} FROM memories WHERE 1=1");
+        let mut args: Vec<Value> = Vec::new();
+        match f.status.as_deref() {
+            Some("all") => {}
+            Some(s) => {
+                sql.push_str(" AND status = ?");
+                args.push(Value::Text(s.into()));
+            }
+            None => sql.push_str(" AND status = 'active'"),
+        }
+        if let Some(p) = &f.project {
+            sql.push_str(" AND project = ?");
+            args.push(Value::Text(p.clone()));
+        }
+        if let Some(k) = &f.kind {
+            sql.push_str(" AND type = ?");
+            args.push(Value::Text(k.clone()));
+        }
+        sql.push_str(" ORDER BY updated_at DESC LIMIT ? OFFSET ?");
+        args.push(Value::Integer(f.limit.unwrap_or(50).clamp(1, 1000)));
+        args.push(Value::Integer(f.offset.unwrap_or(0).max(0)));
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), |r| Memory::from_row(r))?;
+        rows.collect()
+    }
+
+    /// Full-text search over active memories, ranked by bm25.
+    /// Hybrid vector search arrives in M6; the signature already returns scores.
+    pub fn search(&self, query: &str, f: &ListFilter) -> rusqlite::Result<Vec<Hit>> {
+        let Some(match_expr) = fts_query(query) else {
+            return Ok(Vec::new());
+        };
+        let cols = COLS
+            .split(", ")
+            .map(|c| format!("m.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut sql = format!(
+            "SELECT {cols}, -bm25(memories_fts) AS score \
+             FROM memories_fts JOIN memories m ON m.rowid = memories_fts.rowid \
+             WHERE memories_fts MATCH ?"
+        );
+        let mut args: Vec<Value> = vec![Value::Text(match_expr)];
+        if let Some(p) = &f.project {
+            sql.push_str(" AND m.project = ?");
+            args.push(Value::Text(p.clone()));
+        }
+        if let Some(k) = &f.kind {
+            sql.push_str(" AND m.type = ?");
+            args.push(Value::Text(k.clone()));
+        }
+        sql.push_str(" ORDER BY bm25(memories_fts) LIMIT ?");
+        args.push(Value::Integer(f.limit.unwrap_or(20).clamp(1, 200)));
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
+            Ok(Hit { memory: Memory::from_row(r)?, score: r.get(17)? })
+        })?;
+        rows.collect()
+    }
+
     pub fn counts(&self) -> rusqlite::Result<serde_json::Value> {
         let mut by_type = serde_json::Map::new();
-        let mut stmt = self.conn.prepare(
-            "SELECT type, COUNT(*) FROM memories WHERE status='active' GROUP BY type",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT type, COUNT(*) FROM memories WHERE status='active' GROUP BY type")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         for row in rows {
             let (t, n) = row?;
             by_type.insert(t, n.into());
         }
-        let total: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM memories WHERE status='active'", [], |r| r.get(0))?;
-        let queued: i64 =
-            self.conn.query_row("SELECT COUNT(*) FROM jobs WHERE status='queued'", [], |r| r.get(0))?;
-        let errors: i64 =
-            self.conn.query_row("SELECT COUNT(*) FROM jobs WHERE status='error'", [], |r| r.get(0))?;
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM memories WHERE status='active'",
+            [],
+            |r| r.get(0),
+        )?;
+        let queued: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM jobs WHERE status='queued'",
+            [],
+            |r| r.get(0),
+        )?;
+        let errors: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM jobs WHERE status='error'",
+            [],
+            |r| r.get(0),
+        )?;
         Ok(serde_json::json!({
             "memories": { "total": total, "by_type": by_type },
             "jobs": { "queued": queued, "error": errors },
         }))
     }
+}
+
+// ---- internals -----------------------------------------------------------
+
+/// A row's identity in the FTS index: what must be handed back to FTS5 to
+/// delete it (external-content tables cannot look the old values up).
+struct IndexedRow {
+    id: String,
+    rowid: i64,
+    content: String,
+    subject: Option<String>,
+    active: bool,
+}
+
+impl IndexedRow {
+    fn unindex(&self, tx: &Connection) -> rusqlite::Result<()> {
+        if self.active {
+            fts_remove(tx, self.rowid, &self.content, self.subject.as_deref())?;
+        }
+        Ok(())
+    }
+}
+
+fn indexed_row(tx: &Connection, id: &str) -> rusqlite::Result<Option<IndexedRow>> {
+    tx.query_row(
+        "SELECT rowid, content, subject, status FROM memories WHERE id=?1",
+        [id],
+        |r| {
+            Ok(IndexedRow {
+                id: id.to_string(),
+                rowid: r.get(0)?,
+                content: r.get(1)?,
+                subject: r.get(2)?,
+                active: r.get::<_, String>(3)? == "active",
+            })
+        },
+    )
+    .optional()
+}
+
+fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
+    let ts = now();
+    let m = Memory {
+        id: Uuid::now_v7().to_string(),
+        kind: new.kind,
+        content: new.content,
+        subject: new.subject.filter(|s| !s.is_empty()),
+        project: new.project,
+        agent: new.agent,
+        session_id: new.session_id,
+        source: new.source,
+        source_ref: new.source_ref,
+        confidence: new.confidence,
+        status: "active".into(),
+        superseded_by: None,
+        version: 1,
+        event_at: new.event_at,
+        created_at: ts,
+        updated_at: ts,
+        embedded: 0,
+    };
+    tx.execute(
+        &format!(
+            "INSERT INTO memories ({COLS}) VALUES \
+             (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)"
+        ),
+        params![
+            m.id,
+            m.kind,
+            m.content,
+            m.subject,
+            m.project,
+            m.agent,
+            m.session_id,
+            m.source,
+            m.source_ref,
+            m.confidence,
+            m.status,
+            m.superseded_by,
+            m.version,
+            m.event_at,
+            m.created_at,
+            m.updated_at,
+            m.embedded
+        ],
+    )?;
+    fts_add(tx, tx.last_insert_rowid(), &m.content, m.subject.as_deref())?;
+    Ok(m)
+}
+
+fn get_tx(conn: &Connection, id: &str) -> rusqlite::Result<Option<Memory>> {
+    conn.query_row(
+        &format!("SELECT {COLS} FROM memories WHERE id=?1"),
+        [id],
+        |r| Memory::from_row(r),
+    )
+    .optional()
+}
+
+/// Every version of one fact, oldest first: walk back to the root, then forward.
+fn chain_rows(conn: &Connection, id: &str) -> rusqlite::Result<Vec<IndexedRow>> {
+    let mut root = id.to_string();
+    let mut seen = std::collections::HashSet::new();
+    while seen.insert(root.clone()) {
+        let prev: Option<String> = conn
+            .query_row(
+                "SELECT id FROM memories WHERE superseded_by=?1",
+                [&root],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match prev {
+            Some(p) => root = p,
+            None => break,
+        }
+    }
+    let mut out = Vec::new();
+    let mut cursor = Some(root);
+    let mut walked = std::collections::HashSet::new();
+    while let Some(cur) = cursor {
+        if !walked.insert(cur.clone()) {
+            break;
+        }
+        let Some(row) = indexed_row(conn, &cur)? else { break };
+        cursor = conn
+            .query_row("SELECT superseded_by FROM memories WHERE id=?1", [&cur], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .optional()?
+            .flatten();
+        out.push(row);
+    }
+    Ok(out)
+}
+
+fn fts_add(tx: &Connection, rowid: i64, content: &str, subject: Option<&str>) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO memories_fts(rowid, content, subject) VALUES (?1, ?2, ?3)",
+        params![rowid, content, subject],
+    )?;
+    Ok(())
+}
+
+fn fts_remove(
+    tx: &Connection,
+    rowid: i64,
+    content: &str,
+    subject: Option<&str>,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO memories_fts(memories_fts, rowid, content, subject) VALUES ('delete', ?1, ?2, ?3)",
+        params![rowid, content, subject],
+    )?;
+    Ok(())
+}
+
+/// User text → a safe FTS5 MATCH expression. Every term is quoted so that
+/// FTS5 operators in user input are data, not syntax. OR-joined: bm25 already
+/// ranks documents matching more terms higher, and AND returns empty too often
+/// for natural-language queries.
+fn fts_query(raw: &str) -> Option<String> {
+    let terms: Vec<String> = raw
+        .split_whitespace()
+        .filter(|t| t.chars().any(|c| c.is_alphanumeric()))
+        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" OR "))
 }
 
 pub fn now() -> i64 {
@@ -139,17 +628,171 @@ pub fn iso(secs: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static N: AtomicU32 = AtomicU32::new(0);
+
+    fn store() -> Store {
+        let dir = std::env::temp_dir().join(format!(
+            "noesis-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Store::open(&dir.join("t.db")).unwrap()
+    }
+
+    fn hits(s: &Store, q: &str) -> Vec<String> {
+        s.search(q, &ListFilter::default())
+            .unwrap()
+            .into_iter()
+            .map(|h| h.memory.content)
+            .collect()
+    }
 
     #[test]
-    fn migrate_and_counts() {
-        let dir = std::env::temp_dir().join(format!("noesis-test-{}", std::process::id()));
+    fn insert_is_searchable() {
+        let mut s = store();
+        s.insert(NewMemory::new("budget is $50K")).unwrap();
+        assert_eq!(hits(&s, "budget"), vec!["budget is $50K"]);
+        assert!(hits(&s, "unrelated").is_empty());
+    }
+
+    #[test]
+    fn supersede_replaces_not_appends() {
+        let mut s = store();
+        let old = s.insert(NewMemory::new("budget is $50K")).unwrap();
+        let new = s.supersede(&old.id, NewMemory::new("budget is $70K")).unwrap().unwrap();
+
+        // Only the new fact is findable; the old one survives as history.
+        assert_eq!(hits(&s, "budget"), vec!["budget is $70K"]);
+        let old = s.get(&old.id).unwrap().unwrap();
+        assert_eq!(old.status, "superseded");
+        assert_eq!(old.superseded_by.as_deref(), Some(new.id.as_str()));
+
+        // The chain reads oldest → newest from either end.
+        let chain: Vec<String> = s.chain(&new.id).unwrap().into_iter().map(|m| m.content).collect();
+        assert_eq!(chain, vec!["budget is $50K", "budget is $70K"]);
+        assert_eq!(s.chain(&old.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn supersede_missing_id_is_none() {
+        let mut s = store();
+        assert!(s.supersede("nope", NewMemory::new("x")).unwrap().is_none());
+    }
+
+    #[test]
+    fn forget_soft_hides_but_keeps() {
+        let mut s = store();
+        let m = s.insert(NewMemory::new("uses pnpm")).unwrap();
+        assert!(s.forget(&m.id, false).unwrap());
+        assert!(hits(&s, "pnpm").is_empty());
+        assert_eq!(s.get(&m.id).unwrap().unwrap().status, "forgotten");
+        assert!(!s.forget("nope", false).unwrap());
+    }
+
+    #[test]
+    fn forget_hard_removes_whole_chain() {
+        let mut s = store();
+        let a = s.insert(NewMemory::new("budget is $50K")).unwrap();
+        let b = s.supersede(&a.id, NewMemory::new("budget is $70K")).unwrap().unwrap();
+        let c = s.supersede(&b.id, NewMemory::new("budget is $90K")).unwrap().unwrap();
+
+        assert!(s.forget(&c.id, true).unwrap());
+        for id in [&a.id, &b.id, &c.id] {
+            assert!(s.get(id).unwrap().is_none(), "row {id} should be gone");
+        }
+        assert!(hits(&s, "budget").is_empty());
+    }
+
+    #[test]
+    fn edit_reindexes_in_place() {
+        let mut s = store();
+        let m = s.insert(NewMemory::new("prefers npm")).unwrap();
+        let edited = s
+            .edit(&m.id, Some("prefers pnpm".into()), Some("package manager".into()))
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(edited.version, 2);
+        assert_eq!(edited.embedded, 0);
+        assert_eq!(edited.id, m.id, "edit must not spawn a new record");
+        assert_eq!(hits(&s, "pnpm"), vec!["prefers pnpm"]);
+        assert!(hits(&s, "npm").is_empty(), "stale text must leave the index");
+        assert_eq!(hits(&s, "package manager"), vec!["prefers pnpm"]);
+    }
+
+    #[test]
+    fn edit_of_forgotten_row_stays_out_of_index() {
+        let mut s = store();
+        let m = s.insert(NewMemory::new("secret note")).unwrap();
+        s.forget(&m.id, false).unwrap();
+        s.edit(&m.id, Some("secret redacted".into()), None).unwrap();
+        assert!(hits(&s, "secret").is_empty());
+    }
+
+    #[test]
+    fn list_filters_and_defaults_to_active() {
+        let mut s = store();
+        let mut a = NewMemory::new("project fact");
+        a.project = Some("/tmp/p1".into());
+        a.kind = "procedural".into();
+        s.insert(a).unwrap();
+        let b = s.insert(NewMemory::new("other fact")).unwrap();
+        s.forget(&b.id, false).unwrap();
+
+        assert_eq!(s.list(&ListFilter::default()).unwrap().len(), 1);
+        assert_eq!(
+            s.list(&ListFilter { status: Some("all".into()), ..Default::default() }).unwrap().len(),
+            2
+        );
+        assert_eq!(
+            s.list(&ListFilter { project: Some("/tmp/p1".into()), ..Default::default() })
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            s.list(&ListFilter { kind: Some("semantic".into()), ..Default::default() })
+                .unwrap()
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn search_query_is_not_fts_syntax() {
+        let mut s = store();
+        s.insert(NewMemory::new("deploy uses NEAR protocol")).unwrap();
+        // Operators and punctuation in user input must not blow up or inject.
+        for q in ["NEAR AND missing", "\"quoted", "deploy OR (", "*", "  "] {
+            assert!(s.search(q, &ListFilter::default()).is_ok(), "query {q:?} errored");
+        }
+        assert!(!hits(&s, "NEAR AND missing").is_empty(), "terms are OR-joined");
+    }
+
+    #[test]
+    fn validation_rejects_junk() {
+        assert!(NewMemory::new("ok").validate().is_ok());
+        assert!(NewMemory::new("  ").validate().is_err());
+        let mut m = NewMemory::new("x");
+        m.kind = "vibes".into();
+        assert!(m.validate().is_err());
+        let mut m = NewMemory::new("x");
+        m.confidence = 1.5;
+        assert!(m.validate().is_err());
+    }
+
+    #[test]
+    fn migrate_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!("noesis-mig-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let store = Store::open(&dir.join("t.db")).unwrap();
-        let c = store.counts().unwrap();
-        assert_eq!(c["memories"]["total"], 0);
-        // idempotent re-open
-        drop(store);
-        Store::open(&dir.join("t.db")).unwrap();
+        let path = dir.join("t.db");
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.counts().unwrap()["memories"]["total"], 0);
+        drop(s);
+        Store::open(&path).unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }
 

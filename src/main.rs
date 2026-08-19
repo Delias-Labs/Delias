@@ -1,4 +1,5 @@
 mod api_client;
+mod cli;
 mod config;
 mod daemon;
 mod store;
@@ -22,6 +23,65 @@ enum Command {
     },
     /// Show daemon status and memory counts
     Status,
+    /// Store a memory by hand
+    Remember {
+        /// The memory text
+        content: String,
+        /// episodic | semantic | procedural
+        #[arg(short, long, default_value = "semantic")]
+        r#type: String,
+        /// Short topic key, e.g. "package manager"
+        #[arg(short, long)]
+        subject: Option<String>,
+        /// Project this belongs to (defaults to global)
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Replace an existing memory instead of adding one
+        #[arg(long, value_name = "ID")]
+        supersedes: Option<String>,
+    },
+    /// List stored memories
+    List {
+        #[arg(short, long)]
+        project: Option<String>,
+        #[arg(short, long)]
+        r#type: Option<String>,
+        /// Include superseded and forgotten memories
+        #[arg(short, long)]
+        all: bool,
+        #[arg(short, long, default_value_t = 50)]
+        limit: i64,
+    },
+    /// Full-text search over memories
+    Search {
+        #[arg(required = true)]
+        terms: Vec<String>,
+        #[arg(short, long)]
+        project: Option<String>,
+        #[arg(short, long)]
+        r#type: Option<String>,
+        #[arg(short, long, default_value_t = 20)]
+        limit: i64,
+        /// Raw JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one memory with its provenance and supersede chain
+    Show { id: String },
+    /// Edit a memory in place (opens $EDITOR when no flags are given)
+    Edit {
+        id: String,
+        #[arg(short, long)]
+        content: Option<String>,
+        #[arg(short, long)]
+        subject: Option<String>,
+    },
+    /// Hide a memory; --hard deletes it and its whole version history
+    Forget {
+        id: String,
+        #[arg(long)]
+        hard: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -51,7 +111,7 @@ fn main() -> anyhow::Result<()> {
                     println!("daemon already running on {}", config.base_url());
                     return Ok(());
                 }
-                client.ensure_daemon(&config)?;
+                client.ensure_daemon()?;
                 println!("daemon started on {}", config.base_url());
                 Ok(())
             }
@@ -69,16 +129,18 @@ fn main() -> anyhow::Result<()> {
                 Ok(())
             }
         },
-        Command::Status => {
-            let client = api_client::ApiClient::new(&config);
-            match client.get("/api/status") {
-                Ok(s) => {
-                    println!("daemon: running on {}", config.base_url());
-                    println!("{}", serde_json::to_string_pretty(&s)?);
-                }
-                Err(_) => println!("daemon: not running (try `noesis daemon start`)"),
-            }
-            Ok(())
+        Command::Status => cli::status(&config),
+        Command::Remember { content, r#type, subject, project, supersedes } => {
+            cli::remember(&config, content, r#type, subject, project, supersedes)
         }
+        Command::List { project, r#type, all, limit } => {
+            cli::list(&config, project, r#type, all, limit)
+        }
+        Command::Search { terms, project, r#type, limit, json } => {
+            cli::search(&config, terms, project, r#type, limit, json)
+        }
+        Command::Show { id } => cli::show(&config, id),
+        Command::Edit { id, content, subject } => cli::edit(&config, id, content, subject),
+        Command::Forget { id, hard } => cli::forget(&config, id, hard),
     }
 }
