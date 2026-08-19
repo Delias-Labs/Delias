@@ -120,6 +120,14 @@ impl Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
+        // Ask whoever holds this port to stop before killing our own child:
+        // commands like `setup` restart the daemon, so the process listening
+        // at the end of a test is often not the one we spawned. Without this
+        // the suite leaks a daemon per test.
+        self.agent
+            .post(self.url("/api/shutdown"))
+            .send_json(serde_json::json!({}))
+            .ok();
         self.child.kill().ok();
         self.child.wait().ok();
         std::fs::remove_dir_all(&self.home).ok();
@@ -367,6 +375,105 @@ fn hooks_stay_silent_and_succeed_when_the_daemon_is_gone() {
     assert!(ok);
 }
 
+impl Daemon {
+    /// Run a CLI subcommand against this daemon's home, with no ambient keys.
+    fn cli(&self, args: &[&str]) -> (String, bool) {
+        let out = Command::new(env!("CARGO_BIN_EXE_noesis"))
+            .args(args)
+            .env("NOESIS_HOME", &self.home)
+            .env("NOESIS_PORT", self.port.to_string())
+            .env("HOME", &self.home)
+            .env_remove("ANTHROPIC_API_KEY")
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("GEMINI_API_KEY")
+            .env_remove("GOOGLE_API_KEY")
+            .output()
+            .unwrap();
+        (
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            out.status.success(),
+        )
+    }
+}
+
+/// The onboarding moment for the largest segment: a Claude Code subscriber
+/// with no API key anywhere. It must offer a route that costs nothing.
+#[test]
+fn setup_offers_a_free_route_when_no_compute_is_found() {
+    let d = Daemon::start();
+    let (out, ok) = d.cli(&["setup"]);
+    assert!(ok);
+
+    assert!(
+        out.contains("already capturing"),
+        "must lead by saying nothing is lost"
+    );
+    assert!(
+        out.contains("no card required"),
+        "the free route must be named"
+    );
+    assert!(out.contains("aistudio.google.com"), "and reachable");
+    assert!(
+        out.contains("Ollama"),
+        "a local model is a first-class answer"
+    );
+    assert!(
+        out.contains("nothing is lost"),
+        "deciding later must be safe"
+    );
+}
+
+/// A pasted key is matched to its provider and remembered, so the daemon picks
+/// it up on the next start rather than needing the right environment.
+#[test]
+fn setup_saves_a_key_and_infers_its_provider() {
+    let d = Daemon::start();
+    let (out, ok) = d.cli(&["setup", "--key", "sk-ant-api03-testonly"]);
+    assert!(ok, "got: {out}");
+    assert!(
+        out.contains("anthropic"),
+        "provider inferred from key shape: {out}"
+    );
+
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(d.home.join("config.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["extraction"]["provider"], "anthropic");
+    assert_eq!(saved["extraction"]["key"], "sk-ant-api03-testonly");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(d.home.join("config.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "the file holds an API key");
+    }
+}
+
+/// A Google key is routed through the OpenAI-compatible client, not the
+/// Anthropic one — the whole point of having two.
+#[test]
+fn a_google_key_is_routed_to_the_openai_compatible_client() {
+    let d = Daemon::start();
+    let (out, ok) = d.cli(&["setup", "--key", "AIzaSyTestOnlyNotReal"]);
+    assert!(ok, "got: {out}");
+    assert!(out.contains("gemini"), "got: {out}");
+
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(d.home.join("config.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["extraction"]["provider"], "open_ai_compatible");
+    assert!(
+        saved["extraction"]["base_url"]
+            .as_str()
+            .unwrap()
+            .contains("generativelanguage.googleapis.com"),
+        "got: {saved}"
+    );
+}
+
 /// Most of this product's audience runs Claude Code on a subscription with no
 /// API key exported. That must degrade, not break: capture keeps running, the
 /// queue keeps filling, and the reason is stated plainly.
@@ -380,8 +487,12 @@ fn without_a_key_capture_continues_and_says_why() {
     assert_eq!(status["extraction"]["ready"], false);
     let reason = status["extraction"]["reason"].as_str().unwrap();
     assert!(
-        reason.contains("ANTHROPIC_API_KEY"),
-        "the reason must name what to fix, got: {reason}"
+        reason.contains("noesis setup"),
+        "the reason must name the command that fixes it, got: {reason}"
+    );
+    assert!(
+        !reason.contains("ANTHROPIC"),
+        "no single provider is required any more, got: {reason}"
     );
 
     // The work is not lost — it waits.

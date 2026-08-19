@@ -83,11 +83,26 @@ Nothing known about a project means nothing is injected — silence beats noise 
 with your own `CLAUDE.md`. Still missing before this is a finished product: semantic
 search (M6), a dashboard to inspect and correct what was stored (M7), and export (M8).
 
-**Extraction needs an API key.** Set `ANTHROPIC_API_KEY` in the environment the daemon
-runs in and it distils automatically (Haiku-class, roughly cents per month). Without one,
-capture and search still work and the queue simply waits — `noesis status` says so
-plainly. If you use Claude Code on a Pro/Max subscription with no API key, this is the
-part you do not get yet; a hosted option is on the roadmap.
+**Distillation needs a model — any model.** Noesis finds one by itself: a key already in
+your environment (Anthropic, Gemini, OpenAI, OpenRouter, Groq) or a model already running
+on your machine (Ollama, LM Studio). If it finds nothing, `noesis setup` shows the
+choices, and the cheapest is free:
+
+```sh
+noesis setup                        # shows what's available, finds local models
+noesis setup --key <KEY>            # provider inferred from the key's shape
+```
+
+Costs are small — the filter throws away ~99% of a transcript before anything reaches a
+model, so a heavy user runs about **$1–4 a month** depending on which one you pick. On a
+Claude Pro/Max subscription with no API key, a [free Google key](https://aistudio.google.com/apikey)
+takes two minutes and needs no card.
+
+**Nothing is lost while you decide.** Capture runs from the first second with zero
+configuration; the queue simply waits and drains once a model is connected.
+
+**Fully local is a first-class option.** Point Noesis at Ollama and no conversation
+content ever leaves your machine.
 
 ## Try it
 

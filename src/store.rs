@@ -674,20 +674,9 @@ impl Store {
                 .query_row("SELECT COUNT(*) FROM jobs WHERE status='error'", [], |r| {
                     r.get(0)
                 })?;
-        let extraction = match crate::llm::Credentials::detect() {
-            crate::llm::Credentials::Anthropic { model, .. } => {
-                serde_json::json!({ "ready": true, "provider": format!("anthropic ({model})") })
-            }
-            crate::llm::Credentials::Missing => serde_json::json!({
-                "ready": false,
-                "reason": "no ANTHROPIC_API_KEY in the daemon's environment — \
-                           capture continues and the queue drains once one appears",
-            }),
-        };
         Ok(serde_json::json!({
             "memories": { "total": total, "by_type": by_type },
             "jobs": { "queued": queued, "error": errors },
-            "extraction": extraction,
         }))
     }
 }

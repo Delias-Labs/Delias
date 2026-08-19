@@ -22,6 +22,15 @@ enum Command {
     },
     /// Register Noesis with Claude Code and start the daemon
     Install,
+    /// Connect a model for extraction (a key, or one running locally)
+    Setup {
+        /// API key — the provider is inferred from its shape
+        #[arg(short, long)]
+        key: Option<String>,
+        /// Override the model to use
+        #[arg(short, long)]
+        model: Option<String>,
+    },
     /// Run the MCP server over stdio (used by agents, not by humans)
     #[command(hide = true)]
     Mcp,
@@ -145,6 +154,7 @@ fn main() -> anyhow::Result<()> {
             }
         },
         Command::Install => cli::install(&config),
+        Command::Setup { key, model } => cli::setup(&config, key, model),
         Command::Mcp => mcp::serve_stdio(&config),
         // Always succeeds: a failing hook would break the user's agent.
         Command::Hook { event } => {

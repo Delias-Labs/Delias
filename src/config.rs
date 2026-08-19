@@ -24,6 +24,42 @@ impl Config {
         self.home.join("noesis.db")
     }
 
+    pub fn config_path(&self) -> PathBuf {
+        self.home.join("config.json")
+    }
+
+    /// Extraction compute chosen by the user, if any.
+    ///
+    /// A file rather than an environment variable: the daemon runs detached, so
+    /// a key exported in a shell after it started would never reach it — and
+    /// "paste your key, then restart the daemon with the right environment" is
+    /// not an onboarding step anyone should have to follow.
+    pub fn saved_compute(&self) -> Option<crate::llm::Compute> {
+        let raw = std::fs::read_to_string(self.config_path()).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        serde_json::from_value(v.get("extraction")?.clone()).ok()
+    }
+
+    pub fn save_compute(&self, compute: &crate::llm::Compute) -> std::io::Result<()> {
+        self.ensure_home()?;
+        let path = self.config_path();
+        let mut root: serde_json::Value = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        root["extraction"] = serde_json::to_value(compute).unwrap_or_default();
+
+        // Holds an API key, so it is written owner-only and atomically.
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(&root)?)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&tmp, &path)
+    }
+
     pub fn pid_path(&self) -> PathBuf {
         self.home.join("noesisd.pid")
     }

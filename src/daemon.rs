@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 pub struct AppState {
     pub store: Arc<Mutex<Store>>,
     pub shutdown: tokio::sync::mpsc::Sender<()>,
+    /// Where extraction compute comes from, resolved once at startup.
+    pub compute: crate::llm::Compute,
 }
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
@@ -36,9 +38,13 @@ pub fn run(config: Config) -> anyhow::Result<()> {
 
 async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::mpsc::channel::<()>(1);
+    // Resolved once at startup: saved settings first, then whatever key or
+    // local model the environment already offers.
+    let compute = crate::llm::Compute::detect(config.saved_compute());
     let state = AppState {
         store: Arc::new(Mutex::new(store)),
         shutdown: shutdown_tx,
+        compute: compute.clone(),
     };
 
     let app: Router = Router::new()
@@ -61,7 +67,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     // Passive capture starts with the daemon and catches up on anything written
     // while it was down; extraction drains the queue behind it.
     crate::watcher::spawn(state.store.clone());
-    crate::extract::spawn(state.store.clone());
+    crate::extract::spawn(state.store.clone(), compute);
 
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -104,8 +110,19 @@ async fn health() -> Json<serde_json::Value> {
 }
 
 async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
-    let store = state.store.lock().unwrap();
-    Ok(Json(store.counts().map_err(db)?))
+    let mut counts = {
+        let store = state.store.lock().unwrap();
+        store.counts().map_err(db)?
+    };
+    counts["extraction"] = match &state.compute {
+        crate::llm::Compute::None => serde_json::json!({
+            "ready": false,
+            "reason": "no compute connected — run `noesis setup` to add a key or \
+                       point at a local model. Capture keeps running meanwhile.",
+        }),
+        c => serde_json::json!({ "ready": true, "provider": c.label() }),
+    };
+    Ok(Json(counts))
 }
 
 async fn shutdown(State(state): State<AppState>) -> Json<serde_json::Value> {

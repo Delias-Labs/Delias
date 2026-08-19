@@ -263,7 +263,17 @@ pub fn install(config: &Config) -> Result<()> {
     ApiClient::new(config).ensure_daemon()?;
     println!("· daemon running on {}", config.base_url());
     println!("\nRestart Claude Code — the agent can then call remember / recall / forget / list,");
-    println!("and your sessions are captured automatically from now on.");
+    println!("and your sessions are captured automatically from now on.\n");
+
+    // The last thing installation says, because it is the step that decides
+    // whether the user ends up with memory or with an empty database.
+    match crate::llm::Compute::detect(config.saved_compute()) {
+        crate::llm::Compute::None => {
+            println!("One thing left — extraction needs a model:\n");
+            print_choices();
+        }
+        found => println!("· extraction ready via {}", found.label()),
+    }
     Ok(())
 }
 
@@ -368,6 +378,101 @@ fn register_via_json(path: &std::path::Path, exe: &str) -> Result<()> {
         "args": ["mcp"],
     });
     write_atomic(path, &root)
+}
+
+/// Connect extraction compute, or explain the choices when there is none.
+///
+/// Capture already works with nothing configured, so this never blocks the
+/// product — but it is the one step that decides whether a user ends up with
+/// memory or with an empty database they blame us for.
+pub fn setup(config: &Config, key: Option<String>, model: Option<String>) -> Result<()> {
+    use crate::llm::{Compute, PROVIDERS};
+
+    if let Some(key) = key {
+        // Providers issue distinctively-shaped keys, so the right one can
+        // usually be inferred rather than asked for.
+        let spec = PROVIDERS
+            .iter()
+            .find(|p| guess_provider(&key) == Some(p.label))
+            .unwrap_or(&PROVIDERS[0]);
+        let model = model.unwrap_or_else(|| spec.default_model.to_string());
+        let compute = if spec.base_url.is_empty() {
+            Compute::Anthropic { key, model }
+        } else {
+            Compute::OpenAiCompatible {
+                label: spec.label.into(),
+                base_url: spec.base_url.into(),
+                key,
+                model,
+            }
+        };
+        config.save_compute(&compute)?;
+        println!("· extraction will use {}", compute.label());
+        println!("· saved to {}", config.config_path().display());
+        restart_daemon(config);
+        return Ok(());
+    }
+
+    match Compute::detect(config.saved_compute()) {
+        Compute::None => {
+            print_choices();
+            Ok(())
+        }
+        found => {
+            println!("Extraction is already connected: {}", found.label());
+            println!("\nTo change it: noesis setup --key <KEY> [--model <MODEL>]");
+            Ok(())
+        }
+    }
+}
+
+/// Keys are recognisable by prefix; this saves asking "which provider?".
+pub(crate) fn guess_provider(key: &str) -> Option<&'static str> {
+    let k = key.trim();
+    if k.starts_with("sk-ant-") {
+        Some("anthropic")
+    } else if k.starts_with("sk-or-") {
+        Some("openrouter")
+    } else if k.starts_with("gsk_") {
+        Some("groq")
+    } else if k.starts_with("sk-") {
+        Some("openai")
+    } else if k.starts_with("AIza") {
+        Some("gemini")
+    } else {
+        None
+    }
+}
+
+/// The onboarding moment. Ordered by how little the user has to give up:
+/// free first, paid last.
+fn print_choices() {
+    println!("Noesis is already capturing your sessions — nothing is being lost.");
+    println!("To turn them into memory it needs a model. Pick whichever fits:\n");
+    println!("  1. Free Google key — 2 minutes, no card required");
+    println!("     https://aistudio.google.com/apikey");
+    println!("     then: noesis setup --key <KEY>\n");
+    println!("  2. A model already on this machine (Ollama, LM Studio)");
+    println!("     start it and run: noesis setup      (it will be found automatically)\n");
+    println!("  3. A key you already have — Anthropic, OpenAI, OpenRouter, Groq");
+    println!("     noesis setup --key <KEY>            (the provider is inferred)\n");
+    println!("  4. Let us run it for you — Noesis Pro, nothing to configure");
+    println!("     https://noesis.dev/pro\n");
+    println!("Until then capture keeps running and the queue waits, so nothing is lost");
+    println!("by deciding later.");
+}
+
+/// Settings are read at startup, so they only take effect after a bounce.
+fn restart_daemon(config: &Config) {
+    let client = ApiClient::new(config);
+    if client.healthy() {
+        client.post("/api/shutdown", &json!({})).ok();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+    match client.ensure_daemon() {
+        Ok(()) => println!("· daemon restarted; the queued backlog will start draining"),
+        Err(e) => println!("· could not restart the daemon: {e}"),
+    }
 }
 
 pub fn status(config: &Config) -> Result<()> {

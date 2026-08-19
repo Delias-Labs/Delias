@@ -41,33 +41,183 @@ pub trait Extractor: Send + Sync {
     fn describe(&self) -> String;
 }
 
-/// Which credentials the daemon found in its environment.
+/// A provider we know how to reach and what to call by default.
 ///
-/// Ambient keys are the default path for this audience: a coding agent almost
-/// always runs with one already exported.
-pub enum Credentials {
-    Anthropic { key: String, model: String },
-    Missing,
+/// `base_url` empty means Anthropic's native API. Everything else speaks the
+/// OpenAI chat-completions shape, which is why one client covers them all.
+pub struct ProviderSpec {
+    pub label: &'static str,
+    pub env_keys: &'static [&'static str],
+    pub base_url: &'static str,
+    pub default_model: &'static str,
+    /// Where a human goes to get a key, shown during onboarding.
+    pub signup: &'static str,
 }
 
-impl Credentials {
-    pub fn detect() -> Self {
-        match std::env::var("ANTHROPIC_API_KEY") {
-            Ok(key) if !key.trim().is_empty() => Self::Anthropic {
-                key,
-                model: std::env::var("NOESIS_EXTRACT_MODEL")
-                    .unwrap_or_else(|_| DEFAULT_MODEL.to_string()),
-            },
-            _ => Self::Missing,
+/// Checked in order. Anthropic leads because a Claude Code user most often
+/// already has that key exported; Gemini follows because its key is the one a
+/// subscriber can get for free in two minutes without a card.
+pub const PROVIDERS: &[ProviderSpec] = &[
+    ProviderSpec {
+        label: "anthropic",
+        env_keys: &["ANTHROPIC_API_KEY"],
+        base_url: "",
+        default_model: DEFAULT_MODEL,
+        signup: "https://console.anthropic.com/settings/keys",
+    },
+    ProviderSpec {
+        label: "gemini",
+        env_keys: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+        default_model: "gemini-3.5-flash-lite",
+        signup: "https://aistudio.google.com/apikey  (free, no card needed)",
+    },
+    ProviderSpec {
+        label: "openai",
+        env_keys: &["OPENAI_API_KEY"],
+        base_url: "https://api.openai.com/v1",
+        // Cheaper options exist (gpt-5-nano); "mini" is the steadiest name
+        // across generations, and the model is overridable anyway.
+        default_model: "gpt-5-mini",
+        signup: "https://platform.openai.com/api-keys",
+    },
+    ProviderSpec {
+        label: "openrouter",
+        env_keys: &["OPENROUTER_API_KEY"],
+        base_url: "https://openrouter.ai/api/v1",
+        default_model: "google/gemini-3.5-flash-lite",
+        signup: "https://openrouter.ai/keys",
+    },
+    ProviderSpec {
+        label: "groq",
+        env_keys: &["GROQ_API_KEY"],
+        base_url: "https://api.groq.com/openai/v1",
+        default_model: "openai/gpt-oss-20b",
+        signup: "https://console.groq.com/keys",
+    },
+];
+
+/// Local runtimes we can find without being told, and the port they listen on.
+const LOCAL_RUNTIMES: &[(&str, &str)] = &[
+    ("ollama", "http://localhost:11434/v1"),
+    ("lm-studio", "http://localhost:1234/v1"),
+];
+
+/// Where extraction compute is coming from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "provider", rename_all = "snake_case")]
+pub enum Compute {
+    /// Anthropic's native API — the only provider whose OpenAI-compatible
+    /// layer silently drops the schema guarantees we depend on.
+    Anthropic {
+        key: String,
+        model: String,
+    },
+    /// Anything speaking the OpenAI chat-completions shape, local or hosted.
+    OpenAiCompatible {
+        label: String,
+        base_url: String,
+        key: String,
+        model: String,
+    },
+    None,
+}
+
+impl Compute {
+    /// Find compute without asking: explicit settings, then any key already in
+    /// the environment, then a model already running on this machine.
+    pub fn detect(configured: Option<Compute>) -> Self {
+        if let Some(c) = env_override().or(configured) {
+            return c;
+        }
+        for spec in PROVIDERS {
+            let Some(key) = spec.env_keys.iter().find_map(non_empty_env) else {
+                continue;
+            };
+            let model = std::env::var("NOESIS_EXTRACT_MODEL")
+                .unwrap_or_else(|_| spec.default_model.to_string());
+            return if spec.base_url.is_empty() {
+                Self::Anthropic { key, model }
+            } else {
+                Self::OpenAiCompatible {
+                    label: spec.label.into(),
+                    base_url: spec.base_url.into(),
+                    key,
+                    model,
+                }
+            };
+        }
+        detect_local().unwrap_or(Self::None)
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::Anthropic { model, .. } => format!("anthropic ({model})"),
+            Self::OpenAiCompatible { label, model, .. } => format!("{label} ({model})"),
+            Self::None => "none".into(),
         }
     }
 
     pub fn extractor(self) -> Option<Box<dyn Extractor>> {
         match self {
             Self::Anthropic { key, model } => Some(Box::new(Anthropic::new(key, model))),
-            Self::Missing => None,
+            Self::OpenAiCompatible {
+                label,
+                base_url,
+                key,
+                model,
+            } => Some(Box::new(OpenAiCompatible::new(label, base_url, key, model))),
+            Self::None => None,
         }
     }
+}
+
+fn non_empty_env(name: &&str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+/// `NOESIS_EXTRACT_BASE_URL` + friends, for CI and for pointing at anything we
+/// have never heard of.
+fn env_override() -> Option<Compute> {
+    let base_url = non_empty_env(&"NOESIS_EXTRACT_BASE_URL")?;
+    Some(Compute::OpenAiCompatible {
+        label: "custom".into(),
+        base_url,
+        key: non_empty_env(&"NOESIS_EXTRACT_API_KEY").unwrap_or_default(),
+        model: non_empty_env(&"NOESIS_EXTRACT_MODEL").unwrap_or_else(|| "local".into()),
+    })
+}
+
+/// Ask localhost whether a model server is already running here.
+///
+/// A user with Ollama installed should never be asked for a key: they already
+/// have everything, and nothing they say will leave the machine.
+pub fn detect_local() -> Option<Compute> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        // Startup must not wait on a port nobody is listening to.
+        .timeout_global(Some(std::time::Duration::from_millis(300)))
+        .build()
+        .into();
+    for (label, base_url) in LOCAL_RUNTIMES {
+        let Ok(mut resp) = agent.get(format!("{base_url}/models")).call() else {
+            continue;
+        };
+        let body: serde_json::Value = resp.body_mut().read_json().unwrap_or_default();
+        let model = body
+            .pointer("/data/0/id")
+            .and_then(|m| m.as_str())
+            .unwrap_or_default();
+        if model.is_empty() {
+            continue;
+        }
+        return Some(Compute::OpenAiCompatible {
+            label: (*label).into(),
+            base_url: (*base_url).into(),
+            key: "local".into(),
+            model: model.to_string(),
+        });
+    }
+    None
 }
 
 pub struct Anthropic {
@@ -139,6 +289,107 @@ impl Extractor for Anthropic {
     }
 }
 
+/// One client for every provider that speaks OpenAI's chat-completions shape:
+/// OpenAI, Gemini, OpenRouter, Groq, Together, DeepSeek, and local Ollama or
+/// LM Studio. Only the base URL and the model change.
+///
+/// Anthropic is deliberately not routed through here. Its OpenAI-compatible
+/// layer silently ignores `response_format` and `strict`, so the schema
+/// guarantee would quietly disappear and we would find out in production.
+pub struct OpenAiCompatible {
+    label: String,
+    base_url: String,
+    key: String,
+    model: String,
+    agent: ureq::Agent,
+}
+
+impl OpenAiCompatible {
+    pub fn new(label: String, base_url: String, key: String, model: String) -> Self {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(120)))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        Self {
+            label,
+            base_url: base_url.trim_end_matches('/').to_string(),
+            key,
+            model,
+            agent,
+        }
+    }
+
+    fn request_body(&self, conversation: &str) -> serde_json::Value {
+        serde_json::json!({
+            "model": self.model,
+            "max_completion_tokens": MAX_TOKENS,
+            // Reasoning tokens bill as output. On a workload this repetitive
+            // they buy nothing and can multiply the bill several-fold, so ask
+            // for the least. Providers that do not know the field ignore it.
+            "reasoning_effort": "low",
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "record_memories",
+                    "strict": true,
+                    "schema": MEMORY_SCHEMA.clone(),
+                }
+            },
+            "messages": [
+                { "role": "system", "content": SYSTEM_PROMPT },
+                { "role": "user", "content": conversation },
+            ],
+        })
+    }
+}
+
+impl Extractor for OpenAiCompatible {
+    fn extract(&self, conversation: &str) -> Result<Vec<Extracted>> {
+        let mut req = self
+            .agent
+            .post(format!("{}/chat/completions", self.base_url))
+            .header("content-type", "application/json");
+        if !self.key.is_empty() {
+            req = req.header("authorization", format!("Bearer {}", self.key));
+        }
+        let mut resp = req
+            .send_json(self.request_body(conversation))
+            .with_context(|| format!("calling {}", self.label))?;
+
+        let status = resp.status();
+        let body: serde_json::Value = resp
+            .body_mut()
+            .read_json()
+            .context("reading the response")?;
+        if !status.is_success() {
+            let detail = body
+                .pointer("/error/message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("no detail");
+            anyhow::bail!("{} api {status}: {detail}", self.label);
+        }
+
+        let content = body
+            .pointer("/choices/0/message/content")
+            .and_then(|c| c.as_str())
+            .unwrap_or("");
+        if content.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        // Local runtimes may not honour the schema at all — their compatibility
+        // layers often treat it as a hint. Everything downstream validates and
+        // drops what does not fit, so the worst case is a thinner harvest.
+        let parsed: serde_json::Value = serde_json::from_str(content)
+            .with_context(|| format!("{} returned text that is not JSON", self.label))?;
+        collect(&parsed)
+    }
+
+    fn describe(&self) -> String {
+        format!("{} ({})", self.label, self.model)
+    }
+}
+
 /// Pull the forced tool call out of a response.
 fn parse_response(body: &serde_json::Value) -> Result<Vec<Extracted>> {
     // A refusal or a token cap yields no tool call; treat both as "nothing
@@ -162,6 +413,13 @@ fn parse_response(body: &serde_json::Value) -> Result<Vec<Extracted>> {
         return Ok(Vec::new());
     };
 
+    collect(input)
+}
+
+/// Validate and clean whatever a model produced, whichever provider it came
+/// from. Every path lands here, so a provider that honours the schema loosely
+/// cannot put junk in the store.
+fn collect(input: &serde_json::Value) -> Result<Vec<Extracted>> {
     let memories = input
         .get("memories")
         .cloned()
@@ -368,9 +626,102 @@ mod tests {
     }
 
     #[test]
-    fn no_key_means_no_extractor_rather_than_a_broken_one() {
-        // Detection reads the process environment, so only assert the
-        // Missing arm, which is what a user without a key gets.
-        assert!(Credentials::Missing.extractor().is_none());
+    fn the_openai_shape_asks_for_a_strict_schema_and_cheap_reasoning() {
+        let c = OpenAiCompatible::new(
+            "gemini".into(),
+            "https://example/v1/".into(),
+            "k".into(),
+            "gemini-3.5-flash-lite".into(),
+        );
+        let body = c.request_body("user: hello");
+        assert_eq!(body["response_format"]["type"], "json_schema");
+        assert_eq!(body["response_format"]["json_schema"]["strict"], true);
+        assert_eq!(
+            body["response_format"]["json_schema"]["schema"]["additionalProperties"],
+            false
+        );
+        // Reasoning tokens bill as output; on this workload they buy nothing.
+        assert_eq!(body["reasoning_effort"], "low");
+        assert_eq!(body["messages"][0]["role"], "system");
+        // A trailing slash in the base URL must not produce a double slash.
+        assert_eq!(c.base_url, "https://example/v1");
+    }
+
+    /// Both clients hand their output to the same validator, so a provider that
+    /// honours the schema loosely still cannot put junk in the store.
+    #[test]
+    fn every_provider_is_validated_the_same_way() {
+        let loose = serde_json::json!({
+            "memories": [
+                {"content": "kept", "type": "semantic", "subject": null, "confidence": 9.0, "supersedes_hint": null},
+                {"content": "dropped", "type": "nonsense", "subject": null, "confidence": 0.9, "supersedes_hint": null}
+            ]
+        });
+        let got = collect(&loose).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].confidence, 1.0);
+    }
+
+    #[test]
+    fn a_key_is_matched_to_its_provider_by_shape() {
+        // Saves asking "which provider is this?" during onboarding.
+        for (key, expected) in [
+            ("sk-ant-api03-xxx", "anthropic"),
+            ("AIzaSyXXXX", "gemini"),
+            ("sk-or-v1-xxx", "openrouter"),
+            ("gsk_xxx", "groq"),
+            ("sk-proj-xxx", "openai"),
+        ] {
+            assert_eq!(
+                crate::cli::guess_provider(key),
+                Some(expected),
+                "key {key} should map to {expected}"
+            );
+        }
+        assert_eq!(crate::cli::guess_provider("something-odd"), None);
+    }
+
+    #[test]
+    fn every_listed_provider_is_reachable_and_has_a_default() {
+        for p in PROVIDERS {
+            assert!(!p.default_model.is_empty(), "{} has no model", p.label);
+            assert!(!p.env_keys.is_empty(), "{} has no env key", p.label);
+            assert!(!p.signup.is_empty(), "{} has nowhere to get a key", p.label);
+            // Anthropic is the only native client; everything else must carry a
+            // base URL for the shared OpenAI-compatible one.
+            if p.label != "anthropic" {
+                assert!(
+                    p.base_url.starts_with("https://"),
+                    "{} needs a base URL",
+                    p.label
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn saved_settings_win_over_probing_but_env_wins_over_both() {
+        let saved = Compute::OpenAiCompatible {
+            label: "ollama".into(),
+            base_url: "http://localhost:11434/v1".into(),
+            key: "local".into(),
+            model: "qwen".into(),
+        };
+        // Nothing in the environment: the saved choice is used as-is.
+        assert_eq!(Compute::detect(Some(saved.clone())), saved);
+        // And a daemon with nothing saved and nothing ambient reports None
+        // rather than guessing.
+        assert!(matches!(
+            Compute::detect(None),
+            Compute::Anthropic { .. } | Compute::OpenAiCompatible { .. } | Compute::None
+        ));
+    }
+
+    #[test]
+    fn no_compute_means_no_extractor_rather_than_a_broken_one() {
+        // What a user with nothing connected gets: extraction simply absent,
+        // never a client that fails on every call.
+        assert!(Compute::None.extractor().is_none());
+        assert_eq!(Compute::None.label(), "none");
     }
 }

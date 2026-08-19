@@ -192,14 +192,15 @@ fn run_job(
 }
 
 /// Drain the extraction queue for as long as the daemon lives.
-pub fn spawn(store: Arc<Mutex<Store>>) {
+pub fn spawn(store: Arc<Mutex<Store>>, compute: crate::llm::Compute) {
     std::thread::spawn(move || {
-        let extractor = crate::llm::Credentials::detect().extractor();
+        let extractor: Option<Box<dyn Extractor>> = compute.extractor();
         match &extractor {
             Some(e) => tracing::info!("extraction ready via {}", e.describe()),
             None => tracing::warn!(
-                "extraction paused: no ANTHROPIC_API_KEY. Capture continues; \
-                 the queue drains once a key appears."
+                "extraction paused: no compute connected. Capture continues and \
+                 the queue drains as soon as a key or a local model appears — \
+                 run `noesis setup` to connect one."
             ),
         }
         loop {
