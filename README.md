@@ -65,8 +65,8 @@ extract anything automatically, or talk to your agent. That starts at M2.
 Requires Rust 1.92+. No binary releases yet.
 
 ```sh
-git clone https://github.com/lexaisnotdead/Neosis.git
-cd Neosis
+git clone https://github.com/lexaisnotdead/Noesis.git
+cd Noesis
 cargo build --release
 ./target/release/noesis daemon start
 ```
