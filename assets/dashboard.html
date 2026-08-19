@@ -97,8 +97,9 @@
   }
   .badge.ok { color: var(--ok); border-color: color-mix(in oklab, var(--ok) 40%, var(--line)); }
   /* Paused is not a warning, it is an unfinished setup — so it wears the
-     accent, which is also the colour of the action that clears it. */
-  .badge.attention { color: var(--ikb); border-color: var(--ikb); }
+     accent, which is also the colour of the action that clears it. Same
+     inversion as .note, because it is the same message said shorter. */
+  .badge.attention { background: var(--ikb); border-color: var(--ikb); color: var(--on-ikb); }
   .badge.danger { color: var(--danger); border-color: color-mix(in oklab, var(--danger) 45%, var(--line)); }
 
   nav { display: flex; gap: 2px; margin: 14px 0 0; }
