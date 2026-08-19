@@ -48,8 +48,8 @@ Built in milestones. What is actually true today:
 |---|---|---|
 | M0 | Daemon, SQLite schema, CLI skeleton | ✅ done |
 | M1 | Memory CRUD, supersede semantics, FTS5 search | ✅ done |
-| M2 | MCP server (`remember` / `recall` / `forget` / `list`) | ⬜ next |
-| M3 | Passive capture: transcript watcher + hooks | ⬜ |
+| M2 | MCP server (`remember` / `recall` / `forget` / `list`) | ✅ done |
+| M3 | Passive capture: transcript watcher + hooks | ⬜ next |
 | M4 | LLM extraction pipeline (salience → typing → dedup) | ⬜ |
 | M5 | Context injection on session start | ⬜ |
 | M6 | Embeddings + hybrid search | ⬜ |
@@ -57,8 +57,10 @@ Built in milestones. What is actually true today:
 | M8 | JSON-LD export/import, perf gates, cross-builds | ⬜ |
 | M9 | Public release: install script, binaries | ⬜ |
 
-**Today Noesis is a memory store you drive by hand.** It does not yet watch your sessions,
-extract anything automatically, or talk to your agent. That starts at M2.
+**Today your agent can use Noesis, but only when it asks.** The MCP tools work, so an
+agent can deliberately store and retrieve memories. What does not exist yet is the part
+that needs no cooperation: nothing watches your sessions or extracts memories on its own.
+That starts at M3.
 
 ## Try it
 
@@ -68,8 +70,18 @@ Requires Rust 1.92+. No binary releases yet.
 git clone https://github.com/lexaisnotdead/Noesis.git
 cd Noesis
 cargo build --release
-./target/release/noesis daemon start
+./target/release/noesis install     # registers the MCP server, starts the daemon
 ```
+
+Restart Claude Code and your agent gains four tools: `recall`, `remember`, `forget`,
+`list`. Ask it to remember something, start a fresh session, and ask it to recall.
+
+The daemon also serves MCP over Streamable HTTP at `http://127.0.0.1:5757/mcp` for any
+other MCP-capable client.
+
+To undo: `claude mcp remove noesis` and delete `~/.noesis`.
+
+### By hand
 
 ```sh
 # store a fact
@@ -97,7 +109,7 @@ your machine next to your editor:
 
 | | Budget | Now |
 |---|---|---|
-| Binary size | < 20 MB | 4.3 MB |
+| Binary size | < 20 MB | 6.3 MB |
 | Idle RAM | < 30 MB | — |
 | Cold start | < 100 ms | — |
 | Local recall (p95) | < 30 ms | — |

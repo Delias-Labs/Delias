@@ -40,6 +40,11 @@ impl Config {
         dirs::home_dir().expect("no home directory").join(".claude/settings.json")
     }
 
+    /// Claude Code's user-scope config, where MCP servers are registered.
+    pub fn claude_json_path() -> PathBuf {
+        dirs::home_dir().expect("no home directory").join(".claude.json")
+    }
+
     /// Ensure ~/.noesis exists with owner-only permissions.
     pub fn ensure_home(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.home)?;

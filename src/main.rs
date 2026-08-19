@@ -1,6 +1,7 @@
 mod api_client;
 mod cli;
 mod config;
+mod mcp;
 mod daemon;
 mod store;
 
@@ -21,6 +22,11 @@ enum Command {
         #[command(subcommand)]
         action: DaemonAction,
     },
+    /// Register Noesis with Claude Code and start the daemon
+    Install,
+    /// Run the MCP server over stdio (used by agents, not by humans)
+    #[command(hide = true)]
+    Mcp,
     /// Show daemon status and memory counts
     Status,
     /// Store a memory by hand
@@ -98,6 +104,9 @@ fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
         .with_target(false)
+        // stderr, always: stdout is the MCP stdio transport and a stray log
+        // line there corrupts the protocol.
+        .with_writer(std::io::stderr)
         .init();
     let cli = Cli::parse();
     let config = Config::load();
@@ -129,6 +138,8 @@ fn main() -> anyhow::Result<()> {
                 Ok(())
             }
         },
+        Command::Install => cli::install(&config),
+        Command::Mcp => mcp::serve_stdio(&config),
         Command::Status => cli::status(&config),
         Command::Remember { content, r#type, subject, project, supersedes } => {
             cli::remember(&config, content, r#type, subject, project, supersedes)

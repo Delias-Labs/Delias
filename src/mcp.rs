@@ -1,0 +1,358 @@
+//! MCP server: `remember` / `recall` / `forget` / `list`.
+//!
+//! The same tool logic serves two transports. Inside the daemon the store is
+//! right there, so tools touch it directly; the stdio shim is a separate
+//! process and has to go over the daemon's HTTP API — SQLite has one writer
+//! and the daemon owns it.
+
+use crate::api_client::ApiClient;
+use crate::config::Config;
+use crate::store::{ListFilter, Memory, NewMemory, Store};
+use anyhow::Result;
+use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
+use rmcp::model::{
+    CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerInfo,
+};
+use rmcp::transport::stdio;
+use rmcp::transport::streamable_http_server::{
+    session::local::LocalSessionManager, StreamableHttpService,
+};
+use rmcp::{tool, tool_handler, tool_router, ErrorData, ServerHandler, ServiceExt};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone)]
+pub enum Backend {
+    Direct(Arc<Mutex<Store>>),
+    Remote(Arc<ApiClient>),
+}
+
+impl Backend {
+    pub fn remember(&self, new: NewMemory) -> Result<serde_json::Value> {
+        new.validate().map_err(anyhow::Error::msg)?;
+        match self {
+            Self::Direct(store) => {
+                let m = store.lock().unwrap().insert(new)?;
+                Ok(json!({ "id": m.id, "status": "created" }))
+            }
+            Self::Remote(api) => {
+                let m = api.post("/api/memories", &serde_json::to_value(&new)?)?;
+                Ok(json!({ "id": m["id"], "status": "created" }))
+            }
+        }
+    }
+
+    pub fn recall(&self, query: &str, filter: ListFilter) -> Result<serde_json::Value> {
+        match self {
+            Self::Direct(store) => {
+                let hits = store.lock().unwrap().search(query, &filter)?;
+                Ok(json!({ "memories": hits }))
+            }
+            Self::Remote(api) => api.get(&format!(
+                "/api/search?q={}{}",
+                encode(query),
+                filter_query(&filter)
+            )),
+        }
+    }
+
+    pub fn forget(&self, id: &str) -> Result<serde_json::Value> {
+        match self {
+            Self::Direct(store) => {
+                let found = store.lock().unwrap().forget(id, false)?;
+                if !found {
+                    anyhow::bail!("no such memory: {id}");
+                }
+                Ok(json!({ "ok": true }))
+            }
+            Self::Remote(api) => api.delete(&format!("/api/memories/{id}")),
+        }
+    }
+
+    pub fn list(&self, filter: ListFilter) -> Result<serde_json::Value> {
+        match self {
+            Self::Direct(store) => {
+                let memories = store.lock().unwrap().list(&filter)?;
+                Ok(json!({ "memories": memories }))
+            }
+            Self::Remote(api) => {
+                let q = filter_query(&filter);
+                let q = q.strip_prefix('&').map(|q| format!("?{q}")).unwrap_or_default();
+                // /api/memories answers with a bare array; both backends must
+                // hand back the same {"memories": [...]} shape.
+                Ok(json!({ "memories": api.get(&format!("/api/memories{q}"))? }))
+            }
+        }
+    }
+}
+
+// ---- MCP tools -----------------------------------------------------------
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RecallParams {
+    /// What to look for — keywords or a natural-language question.
+    pub query: String,
+    /// Maximum memories to return. Defaults to 8.
+    #[serde(default)]
+    pub limit: Option<i64>,
+    /// Restrict to one project path. Global memories are always included too.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Restrict to one type: episodic, semantic or procedural.
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RememberParams {
+    /// The fact, decision, preference or rule — one self-contained sentence.
+    pub content: String,
+    /// episodic (what happened, when) | semantic (facts, preferences) |
+    /// procedural (how the user works). Defaults to semantic.
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    /// Short topic key such as "package manager", so a later fact on the same
+    /// topic can replace this one instead of contradicting it.
+    #[serde(default)]
+    pub subject: Option<String>,
+    /// Project path this belongs to. Omit for something true everywhere.
+    #[serde(default)]
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ForgetParams {
+    /// The memory id, as returned by recall or list.
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListParams {
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Restrict to one type: episodic, semantic or procedural.
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    /// Maximum memories to return. Defaults to 20.
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+#[derive(Clone)]
+pub struct NoesisMcp {
+    backend: Backend,
+    /// The project a stdio shim serves (its working directory). The HTTP
+    /// endpoint has no single project, so callers there pass one explicitly.
+    default_project: Option<String>,
+    tool_router: ToolRouter<Self>,
+}
+
+impl NoesisMcp {
+    pub fn new(backend: Backend, default_project: Option<String>) -> Self {
+        Self { backend, default_project, tool_router: Self::tool_router() }
+    }
+
+    fn project(&self, given: Option<String>) -> Option<String> {
+        given.or_else(|| self.default_project.clone())
+    }
+}
+
+fn text(body: impl Into<String>) -> CallToolResult {
+    CallToolResult::success(vec![ContentBlock::text(body.into())])
+}
+
+/// Backend failures are reported as tool errors, not protocol errors: the
+/// model can see them and retry (a rejected memory type is model-fixable).
+fn failed(e: impl std::fmt::Display) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(e.to_string())])
+}
+
+fn joined(e: tokio::task::JoinError) -> ErrorData {
+    ErrorData::internal_error(e.to_string(), None)
+}
+
+fn render(value: &serde_json::Value, empty: &str) -> String {
+    let memories: Vec<Memory> =
+        serde_json::from_value(value["memories"].clone()).unwrap_or_default();
+    if memories.is_empty() {
+        return empty.to_string();
+    }
+    let mut out = format!("{} memories:\n", memories.len());
+    for m in &memories {
+        out.push_str(&format!("\n{}\n  type={} conf={:.2}", m.content, m.kind, m.confidence));
+        if let Some(s) = &m.subject {
+            out.push_str(&format!(" subject={s}"));
+        }
+        if let Some(p) = &m.project {
+            out.push_str(&format!(" project={p}"));
+        }
+        out.push_str(&format!(" id={}\n", m.id));
+    }
+    out
+}
+
+#[tool_router(router = tool_router)]
+impl NoesisMcp {
+    #[tool(
+        description = "Search the user's persistent memory for facts, decisions, preferences \
+                       and earlier context. Call this before assuming you lack context about \
+                       the user or this project — this memory survives session restarts and \
+                       context compaction, so it usually knows things this conversation does not."
+    )]
+    async fn recall(
+        &self,
+        Parameters(p): Parameters<RecallParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let backend = self.backend.clone();
+        let filter = ListFilter {
+            project: self.project(p.project),
+            kind: p.kind,
+            limit: Some(p.limit.unwrap_or(8)),
+            ..Default::default()
+        };
+        let query = p.query;
+        let done = tokio::task::spawn_blocking(move || backend.recall(&query, filter))
+            .await
+            .map_err(joined)?;
+        Ok(match done {
+            Ok(v) => text(render(&v, "No memories matched.")),
+            Err(e) => failed(e),
+        })
+    }
+
+    #[tool(
+        description = "Store something worth knowing in future sessions: a decision, a stated \
+                       preference, a constraint, or a rule about how the user works. Prefer a \
+                       few high-value memories over many — do not store transient chatter about \
+                       the current task. When a fact replaces an older one, reuse its subject."
+    )]
+    async fn remember(
+        &self,
+        Parameters(p): Parameters<RememberParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let backend = self.backend.clone();
+        let mut new = NewMemory::new(p.content);
+        new.kind = p.kind.unwrap_or_else(|| "semantic".into());
+        new.subject = p.subject;
+        new.project = self.project(p.project);
+        new.source = "mcp".into();
+        // Curated by the agent, so it outranks passively extracted memories.
+        new.confidence = 0.95;
+        let done = tokio::task::spawn_blocking(move || backend.remember(new))
+            .await
+            .map_err(joined)?;
+        Ok(match done {
+            Ok(v) => text(format!("Remembered. id={}", v["id"].as_str().unwrap_or("?"))),
+            Err(e) => failed(e),
+        })
+    }
+
+    #[tool(description = "Delete a memory that is wrong or obsolete, by its id.")]
+    async fn forget(
+        &self,
+        Parameters(p): Parameters<ForgetParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let backend = self.backend.clone();
+        let id = p.id;
+        let done = tokio::task::spawn_blocking(move || backend.forget(&id))
+            .await
+            .map_err(joined)?;
+        Ok(match done {
+            Ok(_) => text("Forgotten."),
+            Err(e) => failed(e),
+        })
+    }
+
+    #[tool(description = "Browse stored memories without a search query.")]
+    async fn list(
+        &self,
+        Parameters(p): Parameters<ListParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let backend = self.backend.clone();
+        let filter = ListFilter {
+            project: self.project(p.project),
+            kind: p.kind,
+            limit: Some(p.limit.unwrap_or(20)),
+            ..Default::default()
+        };
+        let done = tokio::task::spawn_blocking(move || backend.list(filter))
+            .await
+            .map_err(joined)?;
+        Ok(match done {
+            Ok(v) => text(render(&v, "Nothing stored yet.")),
+            Err(e) => failed(e),
+        })
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for NoesisMcp {
+    fn get_info(&self) -> ServerInfo {
+        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("noesis", env!("CARGO_PKG_VERSION")))
+            .with_instructions(
+            "Noesis is the user's persistent memory, independent of any single agent or session. \
+             Call recall when you need context you do not have; call remember when the user \
+             tells you something that will still matter next week.",
+        )
+    }
+}
+
+/// stdio transport, spawned per agent by Claude Code (`noesis mcp`).
+pub fn serve_stdio(config: &Config) -> Result<()> {
+    let api = ApiClient::new(config);
+    api.ensure_daemon()?;
+    // Claude Code launches the shim inside the project directory, so the cwd
+    // is the project these memories belong to.
+    let project = std::env::current_dir().ok().map(|p| p.to_string_lossy().into_owned());
+    let handler = NoesisMcp::new(Backend::Remote(Arc::new(api)), project);
+
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    rt.block_on(async move {
+        handler.serve(stdio()).await?.waiting().await?;
+        Ok(())
+    })
+}
+
+/// Streamable HTTP transport, mounted by the daemon at /mcp — the adapter for
+/// any MCP client that speaks HTTP.
+pub fn http_service(
+    store: Arc<Mutex<Store>>,
+) -> StreamableHttpService<NoesisMcp, LocalSessionManager> {
+    StreamableHttpService::new(
+        move || Ok(NoesisMcp::new(Backend::Direct(store.clone()), None)),
+        Arc::new(LocalSessionManager::default()),
+        Default::default(),
+    )
+}
+
+/// Percent-encode a query-string value.
+fn encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Filter fields as `&k=v` pairs (leading `&`, empty when nothing is set).
+fn filter_query(f: &ListFilter) -> String {
+    let mut q = String::new();
+    if let Some(p) = &f.project {
+        q.push_str(&format!("&project={}", encode(p)));
+    }
+    if let Some(k) = &f.kind {
+        q.push_str(&format!("&type={}", encode(k)));
+    }
+    if let Some(l) = f.limit {
+        q.push_str(&format!("&limit={l}"));
+    }
+    q
+}

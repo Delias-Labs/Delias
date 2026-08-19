@@ -125,7 +125,7 @@ fn default_confidence() -> f64 {
     0.7
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewMemory {
     pub content: String,
     #[serde(rename = "type", default = "default_kind")]
@@ -383,7 +383,9 @@ impl Store {
         );
         let mut args: Vec<Value> = vec![Value::Text(match_expr)];
         if let Some(p) = &f.project {
-            sql.push_str(" AND m.project = ?");
+            // Unlike `list`, recall also returns global memories: "prefers pnpm"
+            // has no project but still applies while working inside one.
+            sql.push_str(" AND (m.project = ? OR m.project IS NULL)");
             args.push(Value::Text(p.clone()));
         }
         if let Some(k) = &f.kind {

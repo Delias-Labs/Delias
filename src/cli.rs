@@ -1,7 +1,7 @@
 use crate::api_client::ApiClient;
 use crate::config::Config;
 use crate::store::{iso, Memory};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::json;
 
 fn client(config: &Config) -> Result<ApiClient> {
@@ -219,6 +219,83 @@ pub fn forget(config: &Config, id: String, hard: bool) -> Result<()> {
     let q = if hard { "?hard=true" } else { "" };
     client(config)?.delete(&format!("/api/memories/{id}{q}"))?;
     println!("{} {id}", if hard { "deleted" } else { "forgotten" });
+    Ok(())
+}
+
+/// Register the MCP server with Claude Code. Prefers the `claude` CLI (it owns
+/// its config format); falls back to editing ~/.claude.json in place.
+pub fn install(config: &Config) -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let exe = exe.canonicalize().unwrap_or(exe);
+    let exe = exe.to_string_lossy().to_string();
+    let path = Config::claude_json_path();
+
+    if registered_with(&path, &exe)? {
+        println!("· MCP server already registered");
+    } else if register_via_cli(&exe) {
+        println!("· registered MCP server via `claude mcp add`");
+    } else {
+        register_via_json(&path, &exe)?;
+        println!("· registered MCP server in {}", path.display());
+    }
+
+    ApiClient::new(config).ensure_daemon()?;
+    println!("· daemon running on {}", config.base_url());
+    println!("\nRestart Claude Code — the agent can then call remember / recall / forget / list.");
+    println!("Passive capture from transcripts is not wired up yet (M3).");
+    Ok(())
+}
+
+fn read_json(path: &std::path::Path) -> Result<serde_json::Value> {
+    match std::fs::read_to_string(path) {
+        Ok(s) if s.trim().is_empty() => Ok(json!({})),
+        Ok(s) => serde_json::from_str(&s)
+            .with_context(|| format!("{} is not valid JSON", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn registered_with(path: &std::path::Path, exe: &str) -> Result<bool> {
+    Ok(read_json(path)?
+        .pointer("/mcpServers/noesis/command")
+        .and_then(|c| c.as_str())
+        .is_some_and(|c| c == exe))
+}
+
+fn register_via_cli(exe: &str) -> bool {
+    let run = |args: &[&str]| {
+        std::process::Command::new("claude")
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    // Drop any stale entry first so re-running install after moving the binary
+    // replaces the path instead of failing on a duplicate name.
+    run(&["mcp", "remove", "--scope", "user", "noesis"]);
+    run(&["mcp", "add", "--scope", "user", "noesis", "--", exe, "mcp"])
+}
+
+fn register_via_json(path: &std::path::Path, exe: &str) -> Result<()> {
+    let mut root = read_json(path)?;
+    if !root.is_object() {
+        anyhow::bail!("{} is not a JSON object", path.display());
+    }
+    root["mcpServers"]["noesis"] = json!({
+        "type": "stdio",
+        "command": exe,
+        "args": ["mcp"],
+    });
+    // Write beside the target and rename: a crash mid-write must not eat a
+    // config file that holds the user's credentials.
+    let tmp = path.with_extension("noesis-tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&root)?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::fs::rename(&tmp, path)?;
     Ok(())
 }
 

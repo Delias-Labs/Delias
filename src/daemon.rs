@@ -41,7 +41,8 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         shutdown: shutdown_tx,
     };
 
-    let app = Router::new()
+    let app: Router = Router::new()
+        .nest_service("/mcp", crate::mcp::http_service(state.store.clone()))
         .route("/api/health", get(health))
         .route("/api/status", get(status))
         .route("/api/shutdown", post(shutdown))
