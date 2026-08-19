@@ -5,104 +5,155 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Noesis</title>
 <style>
-  /* Light is the base; only the tokens change in dark. */
+  /* Light is the base; only the tokens change in dark. Every pair here is
+     measured, not eyeballed — see DESIGN.md §1. */
   :root {
-    --bg: #fbfaf8;
-    --panel: #ffffff;
-    --line: #e6e2dc;
-    --ink: #1c1a17;
-    --muted: #6b6560;
-    --faint: #97918a;
-    --accent: #7a5a3a;
-    --accent-soft: #f2ece4;
-    --warn: #8a5a2b;
-    --warn-soft: #fbf1e4;
-    --danger: #9b3d2f;
-    --ok: #3f6b46;
-    --radius: 10px;
+    color-scheme: light dark;
+
+    --paper:   #FBFAF8;
+    --surface: #FFFFFF;
+    --line:    #E4E0DA;
+    --ink:     #17161A;
+    --muted:   #6A645E;
+    --faint:   #97918A;
+
+    --ikb:      #002FA7;   /* Klein blue: wordmark, active tab, primary action */
+    --ikb-wash: #EEF1FC;
+    --on-ikb:   #FFFFFF;   /* 10.7:1 on the true blue */
+
+    --ok:        #3F6B46;
+    --warn:      #8A5A2B;
+    --warn-wash: #FBF1E4;
+    --danger:    #9B3D2F;
+
+    --specular: color-mix(in oklab, white 40%, transparent);
+
+    --r-ctl:  10px;
+    --r-card: 14px;
+    --ease: cubic-bezier(0.32, 0.72, 0, 1);
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #16151a;
-      --panel: #1d1c22;
-      --line: #302e37;
-      --ink: #ece9e4;
-      --muted: #a29c95;
-      --faint: #746e68;
-      --accent: #c9a37a;
-      --accent-soft: #2a2520;
-      --warn: #d0a066;
-      --warn-soft: #2c2419;
-      --danger: #d98676;
-      --ok: #86b58e;
+      --paper:   #121114;
+      --surface: #1A181D;
+      --line:    #2E2B33;
+      --ink:     #ECE9E4;
+      --muted:   #A09A93;
+      --faint:   #6F6A64;
+
+      /* The true Klein blue is 1.8:1 on dark paper — invisible. The dark
+         theme is a translation: same hue, raised luminance, 5.7:1. And on
+         that lighter blue white text falls to 3.3:1, so filled buttons take
+         dark ink instead. */
+      --ikb:      #6A88EE;
+      --ikb-wash: #1E2233;
+      --on-ikb:   #121114;
+
+      --ok:        #86B58E;
+      --warn:      #D0A066;
+      --warn-wash: #2C2419;
+      --danger:    #D98676;
+
+      --specular: color-mix(in oklab, white 10%, transparent);
     }
   }
 
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    background: var(--bg);
+    background: var(--paper);
     color: var(--ink);
-    font: 15px/1.55 ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font: 15px/1.55 ui-sans-serif, -apple-system, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
   }
-  .wrap { max-width: 900px; margin: 0 auto; padding: 28px 20px 80px; }
+
+  /* Glass goes on chrome, never under content: the memory list is the one
+     thing that must be effortless to read. */
+  .chrome {
+    position: sticky; top: 0; z-index: 10;
+    background: color-mix(in oklab, var(--surface) 72%, transparent);
+    backdrop-filter: blur(24px) saturate(180%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    border-bottom: 1px solid color-mix(in oklab, var(--ink) 8%, transparent);
+    box-shadow:
+      inset 0 1px 0 var(--specular),
+      0 6px 20px color-mix(in oklab, var(--ink) 5%, transparent);
+  }
+  @supports not (backdrop-filter: blur(1px)) {
+    .chrome { background: var(--surface); }
+  }
+  .chrome-in { max-width: 900px; margin: 0 auto; padding: 14px 20px 0; }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 20px 20px 80px; }
 
   header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
-  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
-  h1 span { color: var(--faint); font-weight: 400; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; color: var(--ikb); }
+  h1 span { color: var(--faint); font-weight: 400; font-size: 13px; }
   .grow { flex: 1; }
 
   .badge {
-    font-size: 12px; padding: 3px 9px; border-radius: 999px;
+    font-size: 12px; padding: 3px 9px; border-radius: var(--r-ctl);
     border: 1px solid var(--line); color: var(--muted); white-space: nowrap;
   }
   .badge.ok { color: var(--ok); border-color: color-mix(in oklab, var(--ok) 40%, var(--line)); }
-  .badge.warn { color: var(--warn); background: var(--warn-soft); border-color: color-mix(in oklab, var(--warn) 35%, var(--line)); }
+  .badge.warn { color: var(--warn); background: var(--warn-wash); border-color: color-mix(in oklab, var(--warn) 35%, var(--line)); }
 
-  nav { display: flex; gap: 4px; margin: 22px 0 16px; border-bottom: 1px solid var(--line); }
+  nav { display: flex; gap: 2px; margin: 14px 0 0; }
   nav button {
     background: none; border: 0; border-bottom: 2px solid transparent;
-    padding: 8px 12px; margin-bottom: -1px; cursor: pointer;
+    padding: 8px 12px; cursor: pointer;
     color: var(--muted); font: inherit; font-size: 14px;
+    transition: color 150ms var(--ease), border-color 150ms var(--ease);
   }
-  nav button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+  nav button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--ikb); }
   nav button:hover { color: var(--ink); }
 
-  .controls { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+  .controls {
+    display: flex; gap: 8px; flex-wrap: wrap;
+    padding: 12px 0; border-top: 1px solid var(--line);
+  }
   input[type=search], select, textarea {
-    font: inherit; color: var(--ink); background: var(--panel);
-    border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px;
+    font: inherit; color: var(--ink); background: var(--surface);
+    border: 1px solid var(--line); border-radius: var(--r-ctl); padding: 7px 10px;
   }
   input[type=search] { flex: 1; min-width: 200px; }
-  input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  :focus-visible { outline: 2px solid var(--ikb); outline-offset: 2px; }
 
+  /* Content is solid. Always. */
   .card {
-    background: var(--panel); border: 1px solid var(--line);
-    border-radius: var(--radius); padding: 14px 16px; margin-bottom: 10px;
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--r-card); padding: 14px 16px; margin-bottom: 10px;
+    transition: border-color 150ms var(--ease);
   }
+  .card:hover { border-color: color-mix(in oklab, var(--ink) 16%, var(--line)); }
   .card.superseded, .card.forgotten { opacity: 0.62; }
   .content { white-space: pre-wrap; overflow-wrap: anywhere; }
   .facets {
     margin-top: 8px; font-size: 12.5px; color: var(--muted);
     display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
   }
+  /* A type chip is a fact about the row, not a brand moment — blue here
+     would turn the signature into wallpaper. */
   .facets .tag {
-    background: var(--accent-soft); color: var(--accent);
-    padding: 1px 7px; border-radius: 5px; font-size: 11.5px;
+    border: 1px solid var(--line); color: var(--muted);
+    padding: 1px 7px; border-radius: var(--r-ctl); font-size: 11.5px;
   }
   .facets .state { color: var(--warn); text-transform: uppercase; letter-spacing: .04em; font-size: 11px; }
   .facets .sep { color: var(--faint); }
-  .path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+  .path { font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
 
   .actions { margin-top: 10px; display: flex; gap: 6px; flex-wrap: wrap; }
   button.act {
     font: inherit; font-size: 12.5px; cursor: pointer;
     background: none; color: var(--muted);
-    border: 1px solid var(--line); border-radius: 7px; padding: 4px 10px;
+    border: 1px solid var(--line); border-radius: var(--r-ctl); padding: 4px 10px;
+    transition: color 150ms var(--ease), border-color 150ms var(--ease), background 150ms var(--ease);
   }
   button.act:hover { color: var(--ink); border-color: var(--faint); }
   button.act.danger:hover { color: var(--danger); border-color: var(--danger); }
-  button.act.primary { color: var(--accent); border-color: var(--accent); }
+  button.act.primary {
+    background: var(--ikb); border-color: var(--ikb); color: var(--on-ikb);
+  }
+  button.act.primary:hover { color: var(--on-ikb); border-color: var(--ikb); filter: brightness(1.1); }
+  button.act:disabled { opacity: .5; cursor: default; }
 
   .detail {
     margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line);
@@ -120,13 +171,14 @@
   .empty { color: var(--muted); padding: 36px 4px; text-align: center; }
   .empty strong { display: block; color: var(--ink); margin-bottom: 6px; font-weight: 600; }
   .empty code {
-    font-family: ui-monospace, Menlo, monospace; font-size: 13px;
-    background: var(--accent-soft); color: var(--accent); padding: 2px 6px; border-radius: 5px;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px;
+    background: var(--surface); border: 1px solid var(--line);
+    padding: 1px 6px; border-radius: var(--r-ctl);
   }
 
   .note {
-    background: var(--warn-soft); border: 1px solid color-mix(in oklab, var(--warn) 30%, var(--line));
-    border-radius: var(--radius); padding: 12px 14px; margin-bottom: 16px; font-size: 13.5px;
+    background: var(--warn-wash); border: 1px solid color-mix(in oklab, var(--warn) 30%, var(--line));
+    border-radius: var(--r-card); padding: 12px 14px; margin-bottom: 16px; font-size: 13.5px;
   }
   .note b { color: var(--warn); }
 
@@ -138,23 +190,27 @@
        color: var(--faint); margin: 24px 0 10px; font-weight: 600; }
   .err { color: var(--danger); font-size: 12.5px; overflow-wrap: anywhere; }
   .hide { display: none; }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
+  }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <h1>Noesis <span id="version"></span></h1>
-    <div class="grow"></div>
-    <span class="badge" id="extraction">…</span>
-  </header>
+<div class="chrome">
+  <div class="chrome-in">
+    <header>
+      <h1>Noesis <span id="version"></span></h1>
+      <div class="grow"></div>
+      <span class="badge" id="extraction">…</span>
+    </header>
 
-  <nav role="tablist">
-    <button role="tab" aria-selected="true" data-tab="memories">Memories</button>
-    <button role="tab" aria-selected="false" data-tab="activity">Activity</button>
-  </nav>
+    <nav role="tablist">
+      <button role="tab" aria-selected="true" data-tab="memories">Memories</button>
+      <button role="tab" aria-selected="false" data-tab="activity">Activity</button>
+    </nav>
 
-  <section id="tab-memories">
-    <div class="controls">
+    <div class="controls" id="controls">
       <input type="search" id="q" placeholder="Search memories…" autocomplete="off">
       <select id="project"><option value="">All projects</option></select>
       <select id="type">
@@ -168,6 +224,11 @@
         <option value="all">Include history</option>
       </select>
     </div>
+  </div>
+</div>
+
+<div class="wrap">
+  <section id="tab-memories">
     <div id="memories"></div>
   </section>
 
@@ -486,6 +547,8 @@ function showTab(name) {
     b.setAttribute("aria-selected", String(b.dataset.tab === state.tab));
   $("#tab-memories").classList.toggle("hide", state.tab !== "memories");
   $("#tab-activity").classList.toggle("hide", state.tab !== "activity");
+  // The toolbar lives in the sticky chrome, so it has to follow the tab.
+  $("#controls").classList.toggle("hide", state.tab !== "memories");
   if (state.tab === "activity") loadActivity(); else loadMemories();
 }
 

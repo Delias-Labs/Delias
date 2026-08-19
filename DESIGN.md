@@ -49,6 +49,15 @@ dark paper and the dark card respectively:
 Anything below 4.5:1 fails an accent's only job at body-text size, however
 faithful the hue.
 
+Second-order consequence, found while applying this to the dashboard: on
+`--ikb-lift` **white text falls to 3.3:1**. So a filled primary button cannot
+keep white ink in the dark theme — it takes `--paper` ink instead (5.7:1). Hence
+a third token, `--on-ikb`, rather than a hardcoded white:
+
+```
+--on-ikb   #FFFFFF (light, 10.7:1 on #002FA7)   #121114 (dark, 5.7:1 on #6A88EE)
+```
+
 Consequence to accept up front: **the true Klein blue only exists in the light
 theme.** The dark theme is a translation, not the same painting. Do not try to
 force `#002FA7` into dark surfaces to be faithful — it fails the one job an
