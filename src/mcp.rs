@@ -179,8 +179,15 @@ fn joined(e: tokio::task::JoinError) -> ErrorData {
 }
 
 fn render(value: &serde_json::Value, empty: &str) -> String {
-    let memories: Vec<Memory> =
-        serde_json::from_value(value["memories"].clone()).unwrap_or_default();
+    // Accept both shapes our own code produces: the {"memories": [...]} envelope
+    // and the bare array /api/memories answers with. Tolerating both here makes
+    // a whole class of "silently renders nothing" bugs impossible.
+    let list = if value.is_array() {
+        value
+    } else {
+        &value["memories"]
+    };
+    let memories: Vec<Memory> = serde_json::from_value(list.clone()).unwrap_or_default();
     if memories.is_empty() {
         return empty.to_string();
     }
@@ -370,4 +377,112 @@ fn filter_query(f: &ListFilter) -> String {
         q.push_str(&format!("&limit={l}"));
     }
     q
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{NewMemory, Store};
+
+    fn store() -> Arc<Mutex<Store>> {
+        let dir = std::env::temp_dir().join(format!("noesis-mcp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join(format!("{}.db", uuid::Uuid::now_v7()));
+        Arc::new(Mutex::new(Store::open(&db).unwrap()))
+    }
+
+    /// The two backends once disagreed on shape — Direct wrapped the list in
+    /// {"memories": …} while /api/memories answers with a bare array — and
+    /// `list` silently rendered "nothing stored" against a full database.
+    /// Both shapes must now render identically.
+    #[test]
+    fn render_takes_either_shape_the_backends_produce() {
+        let backend = Backend::Direct(store());
+        backend
+            .remember(NewMemory::new("user prefers pnpm"))
+            .unwrap();
+
+        let wrapped = backend.list(ListFilter::default()).unwrap();
+        let bare = wrapped["memories"].clone();
+        assert!(render(&wrapped, "EMPTY").contains("pnpm"));
+        assert_eq!(render(&bare, "EMPTY"), render(&wrapped, "EMPTY"));
+    }
+
+    #[test]
+    fn render_shows_what_the_model_needs_to_act() {
+        let backend = Backend::Direct(store());
+        let mut new = NewMemory::new("deploys run on GitHub Actions");
+        new.subject = Some("CI provider".into());
+        new.project = Some("/tmp/p".into());
+        backend.remember(new).unwrap();
+
+        let out = render(&backend.list(ListFilter::default()).unwrap(), "EMPTY");
+        assert!(out.contains("deploys run on GitHub Actions"));
+        assert!(out.contains("subject=CI provider"));
+        assert!(out.contains("project=/tmp/p"));
+        assert!(
+            out.contains("id="),
+            "the model needs an id to forget or supersede"
+        );
+        assert!(out.starts_with("1 memories"));
+    }
+
+    #[test]
+    fn render_empty_uses_the_caller_message() {
+        assert_eq!(
+            render(&json!({"memories": []}), "No memories matched."),
+            "No memories matched."
+        );
+        assert_eq!(
+            render(&json!({}), "Nothing stored yet."),
+            "Nothing stored yet."
+        );
+    }
+
+    /// recall returns Hits (memory + score); list returns plain memories.
+    /// Both must deserialize back into Memory for rendering.
+    #[test]
+    fn render_accepts_scored_hits_too() {
+        let backend = Backend::Direct(store());
+        backend
+            .remember(NewMemory::new("the budget is fifty thousand"))
+            .unwrap();
+        let hits = backend.recall("budget", ListFilter::default()).unwrap();
+        assert!(
+            hits["memories"][0]["score"].is_number(),
+            "recall carries a score"
+        );
+        assert!(render(&hits, "EMPTY").contains("budget"));
+    }
+
+    #[test]
+    fn remember_rejects_junk_before_it_reaches_the_store() {
+        let backend = Backend::Direct(store());
+        let mut bad = NewMemory::new("x");
+        bad.kind = "vibes".into();
+        assert!(backend.remember(bad).is_err());
+        assert!(backend.remember(NewMemory::new("   ")).is_err());
+    }
+
+    #[test]
+    fn forget_reports_a_missing_id() {
+        let backend = Backend::Direct(store());
+        let err = backend.forget("nope").unwrap_err().to_string();
+        assert!(err.contains("no such memory"), "got: {err}");
+    }
+
+    #[test]
+    fn filter_query_encodes_and_stays_empty_when_unset() {
+        assert_eq!(filter_query(&ListFilter::default()), "");
+        let f = ListFilter {
+            project: Some("/tmp/my project".into()),
+            kind: Some("semantic".into()),
+            limit: Some(8),
+            ..Default::default()
+        };
+        assert_eq!(
+            filter_query(&f),
+            "&project=%2Ftmp%2Fmy%20project&type=semantic&limit=8"
+        );
+    }
 }

@@ -325,3 +325,112 @@ pub fn status(config: &Config) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static N: AtomicU32 = AtomicU32::new(0);
+
+    fn tmp_config(body: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "noesis-cli-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".claude.json");
+        if !body.is_empty() {
+            std::fs::write(&path, body).unwrap();
+        }
+        path
+    }
+
+    #[test]
+    fn register_preserves_everything_else() {
+        // The real file holds the user's credentials and other MCP servers.
+        let path = tmp_config(
+            r#"{"userID":"keep-me","mcpServers":{"figma":{"type":"http","url":"https://x"}}}"#,
+        );
+        register_via_json(&path, "/usr/local/bin/noesis").unwrap();
+
+        let root = read_json(&path).unwrap();
+        assert_eq!(root["userID"], "keep-me");
+        assert_eq!(root["mcpServers"]["figma"]["url"], "https://x");
+        assert_eq!(
+            root["mcpServers"]["noesis"]["command"],
+            "/usr/local/bin/noesis"
+        );
+        assert_eq!(root["mcpServers"]["noesis"]["args"][0], "mcp");
+    }
+
+    #[test]
+    fn register_is_idempotent_and_repoints_a_moved_binary() {
+        let path = tmp_config("{}");
+        register_via_json(&path, "/old/noesis").unwrap();
+        assert!(registered_with(&path, "/old/noesis").unwrap());
+        assert!(!registered_with(&path, "/new/noesis").unwrap());
+
+        register_via_json(&path, "/new/noesis").unwrap();
+        assert!(registered_with(&path, "/new/noesis").unwrap());
+        // Still exactly one entry, not a duplicate.
+        assert_eq!(
+            read_json(&path).unwrap()["mcpServers"]
+                .as_object()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn register_creates_a_missing_config() {
+        let path = tmp_config("");
+        assert!(!registered_with(&path, "/bin/noesis").unwrap());
+        register_via_json(&path, "/bin/noesis").unwrap();
+        assert!(registered_with(&path, "/bin/noesis").unwrap());
+    }
+
+    #[test]
+    fn register_leaves_no_temp_file_behind() {
+        let path = tmp_config("{}");
+        register_via_json(&path, "/bin/noesis").unwrap();
+        assert!(!path.with_extension("noesis-tmp").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn written_config_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = tmp_config("{}");
+        register_via_json(&path, "/bin/noesis").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "config holds credentials");
+    }
+
+    #[test]
+    fn read_json_tolerates_empty_and_missing_but_not_garbage() {
+        assert_eq!(read_json(&tmp_config("")).unwrap(), json!({}));
+        assert_eq!(read_json(&tmp_config("   ")).unwrap(), json!({}));
+        assert!(read_json(&tmp_config("{not json")).is_err());
+    }
+
+    #[test]
+    fn refuse_to_write_over_a_non_object_config() {
+        let path = tmp_config("[1,2,3]");
+        assert!(register_via_json(&path, "/bin/noesis").is_err());
+    }
+
+    #[test]
+    fn query_encoding_survives_paths_and_spaces() {
+        assert_eq!(encode("/tmp/my project"), "%2Ftmp%2Fmy%20project");
+        assert_eq!(encode("a&b=c"), "a%26b%3Dc");
+        assert_eq!(encode("safe-._~"), "safe-._~");
+        assert_eq!(query(&[("a", None)]), "");
+        assert_eq!(
+            query(&[("q", Some("two words".into())), ("limit", Some("5".into()))]),
+            "?q=two%20words&limit=5"
+        );
+    }
+}
