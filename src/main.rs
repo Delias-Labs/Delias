@@ -1,15 +1,19 @@
 mod api_client;
 mod cli;
 mod config;
-mod mcp;
 mod daemon;
+mod mcp;
 mod store;
 
 use clap::{Parser, Subcommand};
 use config::Config;
 
 #[derive(Parser)]
-#[command(name = "noesis", version, about = "Noesis — local memory layer for AI agents")]
+#[command(
+    name = "noesis",
+    version,
+    about = "Noesis — local memory layer for AI agents"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -130,7 +134,9 @@ fn main() -> anyhow::Result<()> {
                     println!("daemon stopped");
                 } else if let Ok(pid) = std::fs::read_to_string(config.pid_path()) {
                     // pidfile fallback for a wedged daemon
-                    std::process::Command::new("kill").arg(pid.trim()).status()?;
+                    std::process::Command::new("kill")
+                        .arg(pid.trim())
+                        .status()?;
                     println!("daemon killed (pid {})", pid.trim());
                 } else {
                     println!("daemon not running");
@@ -141,17 +147,32 @@ fn main() -> anyhow::Result<()> {
         Command::Install => cli::install(&config),
         Command::Mcp => mcp::serve_stdio(&config),
         Command::Status => cli::status(&config),
-        Command::Remember { content, r#type, subject, project, supersedes } => {
-            cli::remember(&config, content, r#type, subject, project, supersedes)
-        }
-        Command::List { project, r#type, all, limit } => {
-            cli::list(&config, project, r#type, all, limit)
-        }
-        Command::Search { terms, project, r#type, limit, json } => {
-            cli::search(&config, terms, project, r#type, limit, json)
-        }
+        Command::Remember {
+            content,
+            r#type,
+            subject,
+            project,
+            supersedes,
+        } => cli::remember(&config, content, r#type, subject, project, supersedes),
+        Command::List {
+            project,
+            r#type,
+            all,
+            limit,
+        } => cli::list(&config, project, r#type, all, limit),
+        Command::Search {
+            terms,
+            project,
+            r#type,
+            limit,
+            json,
+        } => cli::search(&config, terms, project, r#type, limit, json),
         Command::Show { id } => cli::show(&config, id),
-        Command::Edit { id, content, subject } => cli::edit(&config, id, content, subject),
+        Command::Edit {
+            id,
+            content,
+            subject,
+        } => cli::edit(&config, id, content, subject),
         Command::Forget { id, hard } => cli::forget(&config, id, hard),
     }
 }

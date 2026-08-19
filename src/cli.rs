@@ -1,6 +1,6 @@
 use crate::api_client::ApiClient;
 use crate::config::Config;
-use crate::store::{iso, Memory};
+use crate::store::{Memory, iso};
 use anyhow::{Context, Result};
 use serde_json::json;
 
@@ -29,7 +29,11 @@ fn query(parts: &[(&str, Option<String>)]) -> String {
         .iter()
         .filter_map(|(k, v)| v.as_ref().map(|v| format!("{k}={}", encode(v))))
         .collect();
-    if pairs.is_empty() { String::new() } else { format!("?{}", pairs.join("&")) }
+    if pairs.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", pairs.join("&"))
+    }
 }
 
 fn parse_list(v: &serde_json::Value) -> Result<Vec<Memory>> {
@@ -165,13 +169,23 @@ pub fn show(config: &Config, id: String) -> Result<()> {
         println!("\nsupersede chain (oldest first):");
         for (i, c) in chain.iter().enumerate() {
             let marker = if c.id == m.id { "→" } else { " " };
-            println!("  {marker} v{}  {}  {}", i + 1, iso(c.updated_at)[..10].to_string(), c.content);
+            println!(
+                "  {marker} v{}  {}  {}",
+                i + 1,
+                &iso(c.updated_at)[..10],
+                c.content
+            );
         }
     }
     Ok(())
 }
 
-pub fn edit(config: &Config, id: String, content: Option<String>, subject: Option<String>) -> Result<()> {
+pub fn edit(
+    config: &Config,
+    id: String,
+    content: Option<String>,
+    subject: Option<String>,
+) -> Result<()> {
     let client = client(config)?;
     let content = match content {
         Some(c) => Some(c),
@@ -188,9 +202,10 @@ pub fn edit(config: &Config, id: String, content: Option<String>, subject: Optio
             Some(edited)
         }
     };
-    let updated: Memory = serde_json::from_value(
-        client.put(&format!("/api/memories/{id}"), &json!({"content": content, "subject": subject}))?,
-    )?;
+    let updated: Memory = serde_json::from_value(client.put(
+        &format!("/api/memories/{id}"),
+        &json!({"content": content, "subject": subject}),
+    )?)?;
     println!("updated");
     print_memory(&updated);
     Ok(())

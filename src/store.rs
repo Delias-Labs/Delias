@@ -1,5 +1,5 @@
 use rusqlite::types::Value;
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
+use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use uuid::Uuid;
@@ -216,7 +216,9 @@ impl Store {
     }
 
     fn migrate(&mut self) -> rusqlite::Result<()> {
-        let version: i64 = self.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let version: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
         for (i, sql) in MIGRATIONS.iter().enumerate() {
             let target = (i + 1) as i64;
             if version < target {
@@ -304,7 +306,9 @@ impl Store {
             return Ok(None);
         };
         let content = content.unwrap_or_else(|| old.content.clone());
-        let subject = subject.or_else(|| old.subject.clone()).filter(|s| !s.is_empty());
+        let subject = subject
+            .or_else(|| old.subject.clone())
+            .filter(|s| !s.is_empty());
         tx.execute(
             "UPDATE memories SET content=?1, subject=?2, version=version+1, updated_at=?3, embedded=0 \
              WHERE id=?4",
@@ -361,7 +365,7 @@ impl Store {
         args.push(Value::Integer(f.offset.unwrap_or(0).max(0)));
 
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(args.iter()), |r| Memory::from_row(r))?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), Memory::from_row)?;
         rows.collect()
     }
 
@@ -397,7 +401,10 @@ impl Store {
 
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
-            Ok(Hit { memory: Memory::from_row(r)?, score: r.get(17)? })
+            Ok(Hit {
+                memory: Memory::from_row(r)?,
+                score: r.get(17)?,
+            })
         })?;
         rows.collect()
     }
@@ -417,16 +424,16 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
-        let queued: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM jobs WHERE status='queued'",
-            [],
-            |r| r.get(0),
-        )?;
-        let errors: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM jobs WHERE status='error'",
-            [],
-            |r| r.get(0),
-        )?;
+        let queued: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM jobs WHERE status='queued'", [], |r| {
+                    r.get(0)
+                })?;
+        let errors: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM jobs WHERE status='error'", [], |r| {
+                    r.get(0)
+                })?;
         Ok(serde_json::json!({
             "memories": { "total": total, "by_type": by_type },
             "jobs": { "queued": queued, "error": errors },
@@ -526,7 +533,7 @@ fn get_tx(conn: &Connection, id: &str) -> rusqlite::Result<Option<Memory>> {
     conn.query_row(
         &format!("SELECT {COLS} FROM memories WHERE id=?1"),
         [id],
-        |r| Memory::from_row(r),
+        Memory::from_row,
     )
     .optional()
 }
@@ -555,11 +562,15 @@ fn chain_rows(conn: &Connection, id: &str) -> rusqlite::Result<Vec<IndexedRow>> 
         if !walked.insert(cur.clone()) {
             break;
         }
-        let Some(row) = indexed_row(conn, &cur)? else { break };
+        let Some(row) = indexed_row(conn, &cur)? else {
+            break;
+        };
         cursor = conn
-            .query_row("SELECT superseded_by FROM memories WHERE id=?1", [&cur], |r| {
-                r.get::<_, Option<String>>(0)
-            })
+            .query_row(
+                "SELECT superseded_by FROM memories WHERE id=?1",
+                [&cur],
+                |r| r.get::<_, Option<String>>(0),
+            )
             .optional()?
             .flatten();
         out.push(row);
@@ -567,7 +578,12 @@ fn chain_rows(conn: &Connection, id: &str) -> rusqlite::Result<Vec<IndexedRow>> 
     Ok(out)
 }
 
-fn fts_add(tx: &Connection, rowid: i64, content: &str, subject: Option<&str>) -> rusqlite::Result<()> {
+fn fts_add(
+    tx: &Connection,
+    rowid: i64,
+    content: &str,
+    subject: Option<&str>,
+) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO memories_fts(rowid, content, subject) VALUES (?1, ?2, ?3)",
         params![rowid, content, subject],
@@ -664,7 +680,10 @@ mod tests {
     fn supersede_replaces_not_appends() {
         let mut s = store();
         let old = s.insert(NewMemory::new("budget is $50K")).unwrap();
-        let new = s.supersede(&old.id, NewMemory::new("budget is $70K")).unwrap().unwrap();
+        let new = s
+            .supersede(&old.id, NewMemory::new("budget is $70K"))
+            .unwrap()
+            .unwrap();
 
         // Only the new fact is findable; the old one survives as history.
         assert_eq!(hits(&s, "budget"), vec!["budget is $70K"]);
@@ -673,7 +692,12 @@ mod tests {
         assert_eq!(old.superseded_by.as_deref(), Some(new.id.as_str()));
 
         // The chain reads oldest → newest from either end.
-        let chain: Vec<String> = s.chain(&new.id).unwrap().into_iter().map(|m| m.content).collect();
+        let chain: Vec<String> = s
+            .chain(&new.id)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.content)
+            .collect();
         assert_eq!(chain, vec!["budget is $50K", "budget is $70K"]);
         assert_eq!(s.chain(&old.id).unwrap().len(), 2);
     }
@@ -698,8 +722,14 @@ mod tests {
     fn forget_hard_removes_whole_chain() {
         let mut s = store();
         let a = s.insert(NewMemory::new("budget is $50K")).unwrap();
-        let b = s.supersede(&a.id, NewMemory::new("budget is $70K")).unwrap().unwrap();
-        let c = s.supersede(&b.id, NewMemory::new("budget is $90K")).unwrap().unwrap();
+        let b = s
+            .supersede(&a.id, NewMemory::new("budget is $70K"))
+            .unwrap()
+            .unwrap();
+        let c = s
+            .supersede(&b.id, NewMemory::new("budget is $90K"))
+            .unwrap()
+            .unwrap();
 
         assert!(s.forget(&c.id, true).unwrap());
         for id in [&a.id, &b.id, &c.id] {
@@ -713,7 +743,11 @@ mod tests {
         let mut s = store();
         let m = s.insert(NewMemory::new("prefers npm")).unwrap();
         let edited = s
-            .edit(&m.id, Some("prefers pnpm".into()), Some("package manager".into()))
+            .edit(
+                &m.id,
+                Some("prefers pnpm".into()),
+                Some("package manager".into()),
+            )
             .unwrap()
             .unwrap();
 
@@ -721,7 +755,10 @@ mod tests {
         assert_eq!(edited.embedded, 0);
         assert_eq!(edited.id, m.id, "edit must not spawn a new record");
         assert_eq!(hits(&s, "pnpm"), vec!["prefers pnpm"]);
-        assert!(hits(&s, "npm").is_empty(), "stale text must leave the index");
+        assert!(
+            hits(&s, "npm").is_empty(),
+            "stale text must leave the index"
+        );
         assert_eq!(hits(&s, "package manager"), vec!["prefers pnpm"]);
     }
 
@@ -746,19 +783,30 @@ mod tests {
 
         assert_eq!(s.list(&ListFilter::default()).unwrap().len(), 1);
         assert_eq!(
-            s.list(&ListFilter { status: Some("all".into()), ..Default::default() }).unwrap().len(),
+            s.list(&ListFilter {
+                status: Some("all".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .len(),
             2
         );
         assert_eq!(
-            s.list(&ListFilter { project: Some("/tmp/p1".into()), ..Default::default() })
-                .unwrap()
-                .len(),
+            s.list(&ListFilter {
+                project: Some("/tmp/p1".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .len(),
             1
         );
         assert_eq!(
-            s.list(&ListFilter { kind: Some("semantic".into()), ..Default::default() })
-                .unwrap()
-                .len(),
+            s.list(&ListFilter {
+                kind: Some("semantic".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .len(),
             0
         );
     }
@@ -766,12 +814,19 @@ mod tests {
     #[test]
     fn search_query_is_not_fts_syntax() {
         let mut s = store();
-        s.insert(NewMemory::new("deploy uses NEAR protocol")).unwrap();
+        s.insert(NewMemory::new("deploy uses NEAR protocol"))
+            .unwrap();
         // Operators and punctuation in user input must not blow up or inject.
         for q in ["NEAR AND missing", "\"quoted", "deploy OR (", "*", "  "] {
-            assert!(s.search(q, &ListFilter::default()).is_ok(), "query {q:?} errored");
+            assert!(
+                s.search(q, &ListFilter::default()).is_ok(),
+                "query {q:?} errored"
+            );
         }
-        assert!(!hits(&s, "NEAR AND missing").is_empty(), "terms are OR-joined");
+        assert!(
+            !hits(&s, "NEAR AND missing").is_empty(),
+            "terms are OR-joined"
+        );
     }
 
     #[test]

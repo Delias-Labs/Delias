@@ -10,14 +10,12 @@ use crate::config::Config;
 use crate::store::{ListFilter, Memory, NewMemory, Store};
 use anyhow::Result;
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
-use rmcp::model::{
-    CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerInfo,
-};
+use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerInfo};
 use rmcp::transport::stdio;
 use rmcp::transport::streamable_http_server::{
-    session::local::LocalSessionManager, StreamableHttpService,
+    StreamableHttpService, session::local::LocalSessionManager,
 };
-use rmcp::{tool, tool_handler, tool_router, ErrorData, ServerHandler, ServiceExt};
+use rmcp::{ErrorData, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
@@ -79,7 +77,10 @@ impl Backend {
             }
             Self::Remote(api) => {
                 let q = filter_query(&filter);
-                let q = q.strip_prefix('&').map(|q| format!("?{q}")).unwrap_or_default();
+                let q = q
+                    .strip_prefix('&')
+                    .map(|q| format!("?{q}"))
+                    .unwrap_or_default();
                 // /api/memories answers with a bare array; both backends must
                 // hand back the same {"memories": [...]} shape.
                 Ok(json!({ "memories": api.get(&format!("/api/memories{q}"))? }))
@@ -151,7 +152,11 @@ pub struct NoesisMcp {
 
 impl NoesisMcp {
     pub fn new(backend: Backend, default_project: Option<String>) -> Self {
-        Self { backend, default_project, tool_router: Self::tool_router() }
+        Self {
+            backend,
+            default_project,
+            tool_router: Self::tool_router(),
+        }
     }
 
     fn project(&self, given: Option<String>) -> Option<String> {
@@ -181,7 +186,10 @@ fn render(value: &serde_json::Value, empty: &str) -> String {
     }
     let mut out = format!("{} memories:\n", memories.len());
     for m in &memories {
-        out.push_str(&format!("\n{}\n  type={} conf={:.2}", m.content, m.kind, m.confidence));
+        out.push_str(&format!(
+            "\n{}\n  type={} conf={:.2}",
+            m.content, m.kind, m.confidence
+        ));
         if let Some(s) = &m.subject {
             out.push_str(&format!(" subject={s}"));
         }
@@ -244,7 +252,10 @@ impl NoesisMcp {
             .await
             .map_err(joined)?;
         Ok(match done {
-            Ok(v) => text(format!("Remembered. id={}", v["id"].as_str().unwrap_or("?"))),
+            Ok(v) => text(format!(
+                "Remembered. id={}",
+                v["id"].as_str().unwrap_or("?")
+            )),
             Err(e) => failed(e),
         })
     }
@@ -306,10 +317,14 @@ pub fn serve_stdio(config: &Config) -> Result<()> {
     api.ensure_daemon()?;
     // Claude Code launches the shim inside the project directory, so the cwd
     // is the project these memories belong to.
-    let project = std::env::current_dir().ok().map(|p| p.to_string_lossy().into_owned());
+    let project = std::env::current_dir()
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned());
     let handler = NoesisMcp::new(Backend::Remote(Arc::new(api)), project);
 
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
     rt.block_on(async move {
         handler.serve(stdio()).await?.waiting().await?;
         Ok(())

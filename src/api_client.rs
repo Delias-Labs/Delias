@@ -15,19 +15,22 @@ impl ApiClient {
             .http_status_as_error(false)
             .build()
             .into();
-        Self { base: config.base_url(), agent }
+        Self {
+            base: config.base_url(),
+            agent,
+        }
     }
 
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.base, path)
     }
 
-    fn finish(
-        mut resp: ureq::http::Response<ureq::Body>,
-        what: &str,
-    ) -> Result<serde_json::Value> {
+    fn finish(mut resp: ureq::http::Response<ureq::Body>, what: &str) -> Result<serde_json::Value> {
         let status = resp.status();
-        let body: serde_json::Value = resp.body_mut().read_json().unwrap_or(serde_json::Value::Null);
+        let body: serde_json::Value = resp
+            .body_mut()
+            .read_json()
+            .unwrap_or(serde_json::Value::Null);
         if status.is_success() {
             return Ok(body);
         }
@@ -38,7 +41,11 @@ impl ApiClient {
     }
 
     pub fn get(&self, path: &str) -> Result<serde_json::Value> {
-        let resp = self.agent.get(self.url(path)).call().with_context(|| format!("GET {path}"))?;
+        let resp = self
+            .agent
+            .get(self.url(path))
+            .call()
+            .with_context(|| format!("GET {path}"))?;
         Self::finish(resp, path)
     }
 
@@ -61,8 +68,11 @@ impl ApiClient {
     }
 
     pub fn delete(&self, path: &str) -> Result<serde_json::Value> {
-        let resp =
-            self.agent.delete(self.url(path)).call().with_context(|| format!("DELETE {path}"))?;
+        let resp = self
+            .agent
+            .delete(self.url(path))
+            .call()
+            .with_context(|| format!("DELETE {path}"))?;
         Self::finish(resp, path)
     }
 

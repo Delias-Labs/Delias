@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone)]
 pub struct AppState {
     pub store: Arc<Mutex<Store>>,
-    pub config: Config,
     pub shutdown: tokio::sync::mpsc::Sender<()>,
 }
 
@@ -29,7 +28,9 @@ fn db(e: rusqlite::Error) -> ApiError {
 pub fn run(config: Config) -> anyhow::Result<()> {
     config.ensure_home()?;
     let store = Store::open(&config.db_path())?;
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
     rt.block_on(serve(config, store))
 }
 
@@ -37,7 +38,6 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::mpsc::channel::<()>(1);
     let state = AppState {
         store: Arc::new(Mutex::new(store)),
-        config: config.clone(),
         shutdown: shutdown_tx,
     };
 
@@ -79,7 +79,10 @@ async fn check_host(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Result<axum::response::Response, StatusCode> {
-    let host = headers.get("host").and_then(|h| h.to_str().ok()).unwrap_or("");
+    let host = headers
+        .get("host")
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
     let host = host.split(':').next().unwrap_or("");
     if host == "127.0.0.1" || host == "localhost" || host == "[::1]" {
         Ok(next.run(req).await)
@@ -114,7 +117,8 @@ async fn create(
     State(state): State<AppState>,
     Json(new): Json<NewMemory>,
 ) -> ApiResult<(StatusCode, Json<Memory>)> {
-    new.validate().map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    new.validate()
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     let mut store = state.store.lock().unwrap();
     let m = store.insert(new).map_err(db)?;
     Ok((StatusCode::CREATED, Json(m)))
@@ -130,7 +134,9 @@ async fn show(
         .map_err(db)?
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such memory"))?;
     let chain = store.chain(&id).map_err(db)?;
-    Ok(Json(serde_json::json!({ "memory": memory, "chain": chain })))
+    Ok(Json(
+        serde_json::json!({ "memory": memory, "chain": chain }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -179,7 +185,8 @@ async fn supersede(
     Path(id): Path<String>,
     Json(new): Json<NewMemory>,
 ) -> ApiResult<(StatusCode, Json<Memory>)> {
-    new.validate().map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    new.validate()
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     let mut store = state.store.lock().unwrap();
     store
         .supersede(&id, new)
