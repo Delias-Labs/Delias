@@ -58,8 +58,9 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .with_state(state.clone());
 
     // Passive capture starts with the daemon and catches up on anything written
-    // while it was down.
+    // while it was down; extraction drains the queue behind it.
     crate::watcher::spawn(state.store.clone());
+    crate::extract::spawn(state.store.clone());
 
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.port));
     let listener = tokio::net::TcpListener::bind(addr).await?;

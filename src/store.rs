@@ -491,6 +491,89 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Take the next due job of a kind and mark it running.
+    ///
+    /// Claiming and counting the attempt in one statement means a crash mid-job
+    /// cannot produce an infinite retry: the attempt is already recorded.
+    pub fn claim_job(&self, kind: &str) -> rusqlite::Result<Option<Job>> {
+        self.conn
+            .query_row(
+                "UPDATE jobs SET status='running', attempts=attempts+1, updated_at=?1 \
+                 WHERE id = (SELECT id FROM jobs WHERE kind=?2 AND status='queued' \
+                             AND (run_after IS NULL OR run_after <= ?1) ORDER BY id LIMIT 1) \
+                 RETURNING id, kind, payload, status, attempts, last_error, created_at",
+                params![now(), kind],
+                |r| {
+                    Ok(Job {
+                        id: r.get(0)?,
+                        kind: r.get(1)?,
+                        payload: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
+                        status: r.get(3)?,
+                        attempts: r.get(4)?,
+                        last_error: r.get(5)?,
+                        created_at: r.get(6)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    pub fn finish_job(&self, id: i64, error: Option<&str>) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE jobs SET status='done', last_error=?2, updated_at=?3 WHERE id=?1",
+            params![id, error, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Push a failed job back onto the queue with exponential backoff, or park
+    /// it as an error once it has had enough tries.
+    pub fn fail_job(&self, id: i64, error: &str, give_up: bool) -> rusqlite::Result<()> {
+        let attempts: i64 =
+            self.conn
+                .query_row("SELECT attempts FROM jobs WHERE id=?1", [id], |r| r.get(0))?;
+        let backoff = 60 * 2i64.saturating_pow(attempts.clamp(0, 8) as u32);
+        self.conn.execute(
+            "UPDATE jobs SET status=?2, last_error=?3, run_after=?4, updated_at=?5 WHERE id=?1",
+            params![
+                id,
+                if give_up { "error" } else { "queued" },
+                error,
+                now() + backoff,
+                now()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The active memory on this topic, if there is one. Subject plus type plus
+    /// project is what identifies "the same fact, restated".
+    pub fn find_by_subject(
+        &self,
+        subject: &str,
+        kind: &str,
+        project: Option<&str>,
+    ) -> rusqlite::Result<Option<Memory>> {
+        let sql = format!(
+            "SELECT {COLS} FROM memories WHERE status='active' AND subject=?1 AND type=?2 \
+             AND project IS ?3 ORDER BY updated_at DESC LIMIT 1"
+        );
+        self.conn
+            .query_row(&sql, params![subject, kind, project], |r| {
+                Memory::from_row(r)
+            })
+            .optional()
+    }
+
+    /// Seeing the same fact again is weak evidence it is true.
+    pub fn raise_confidence(&self, id: &str, confidence: f64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE memories SET confidence=MAX(confidence, ?2), updated_at=?3 WHERE id=?1",
+            params![id, confidence, now()],
+        )?;
+        Ok(())
+    }
+
     pub fn jobs(&self, status: Option<&str>, limit: i64) -> rusqlite::Result<Vec<Job>> {
         let mut sql = String::from(
             "SELECT id, kind, payload, status, attempts, last_error, created_at FROM jobs",
@@ -542,9 +625,20 @@ impl Store {
                 .query_row("SELECT COUNT(*) FROM jobs WHERE status='error'", [], |r| {
                     r.get(0)
                 })?;
+        let extraction = match crate::llm::Credentials::detect() {
+            crate::llm::Credentials::Anthropic { model, .. } => {
+                serde_json::json!({ "ready": true, "provider": format!("anthropic ({model})") })
+            }
+            crate::llm::Credentials::Missing => serde_json::json!({
+                "ready": false,
+                "reason": "no ANTHROPIC_API_KEY in the daemon's environment — \
+                           capture continues and the queue drains once one appears",
+            }),
+        };
         Ok(serde_json::json!({
             "memories": { "total": total, "by_type": by_type },
             "jobs": { "queued": queued, "error": errors },
+            "extraction": extraction,
         }))
     }
 }

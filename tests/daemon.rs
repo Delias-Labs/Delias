@@ -29,6 +29,10 @@ impl Daemon {
             // Point capture at an empty tree so the test never reads the
             // developer's own transcripts.
             .env("HOME", &home)
+            // Deterministic regardless of whose machine runs the suite: tests
+            // must never spend a real key, and the keyless path is the one
+            // most users are on anyway.
+            .env_remove("ANTHROPIC_API_KEY")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -253,6 +257,35 @@ fn a_transcript_becomes_a_queued_job() {
         1,
         "no duplicate job"
     );
+}
+
+/// Most of this product's audience runs Claude Code on a subscription with no
+/// API key exported. That must degrade, not break: capture keeps running, the
+/// queue keeps filling, and the reason is stated plainly.
+#[test]
+fn without_a_key_capture_continues_and_says_why() {
+    let d = Daemon::start();
+    let path = d.write_transcript("sess-nokey", &["the staging database resets every night"]);
+    d.post("/api/ingest", serde_json::json!({"path": path}));
+
+    let status = d.get("/api/status");
+    assert_eq!(status["extraction"]["ready"], false);
+    let reason = status["extraction"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("ANTHROPIC_API_KEY"),
+        "the reason must name what to fix, got: {reason}"
+    );
+
+    // The work is not lost — it waits.
+    assert_eq!(status["jobs"]["queued"], 1);
+    assert_eq!(status["jobs"]["error"], 0, "a missing key is not a failure");
+
+    // And the daemon is still fully usable for everything else.
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "manual memories still work"}),
+    );
+    assert_eq!(d.get("/api/status")["memories"]["total"], 1);
 }
 
 /// The ingest endpoint takes a path from a hook's stdin, so it must refuse to

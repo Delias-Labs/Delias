@@ -50,19 +50,24 @@ Built in milestones. What is actually true today:
 | M1 | Memory CRUD, supersede semantics, FTS5 search | ✅ done |
 | M2 | MCP server (`remember` / `recall` / `forget` / `list`) | ✅ done |
 | M3 | Passive capture: transcript watcher + hooks | ✅ done |
-| M4 | LLM extraction pipeline (salience → typing → dedup) | ⬜ next |
-| M5 | Context injection on session start | ⬜ |
+| M4 | LLM extraction pipeline (salience → typing → dedup) | ✅ done |
+| M5 | Context injection on session start | ⬜ next |
 | M6 | Embeddings + hybrid search | ⬜ |
 | M7 | Web dashboard | ⬜ |
 | M8 | JSON-LD export/import, perf gates, cross-builds | ⬜ |
 | M9 | Public release: install script, binaries | ⬜ |
 
-**Today Noesis watches and queues, but does not yet distil.** Your agent can store and
-retrieve memories through the MCP tools, and the daemon follows your Claude Code
-transcripts on its own — reading only what is worth reading, surviving restarts, and
-never missing a byte written while it was down. What is missing is the last step: turning
-those queued sessions into typed memories. That is M4, and it is the first part that
-needs an LLM.
+**Today Noesis captures and distils on its own; it does not yet hand the result back
+unprompted.** The daemon follows your Claude Code transcripts, keeps the ~1% that carries
+meaning, and turns it into typed memories where a changed fact replaces the old one
+instead of contradicting it. Your agent can reach all of it through the MCP tools — but
+only when it thinks to ask. Making the agent start each session already knowing is M5.
+
+**Extraction needs an API key.** Set `ANTHROPIC_API_KEY` in the environment the daemon
+runs in and it distils automatically (Haiku-class, roughly cents per month). Without one,
+capture and search still work and the queue simply waits — `noesis status` says so
+plainly. If you use Claude Code on a Pro/Max subscription with no API key, this is the
+part you do not get yet; a hosted option is on the roadmap.
 
 ## Try it
 

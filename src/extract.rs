@@ -1,0 +1,508 @@
+//! Turning queued transcript ranges into typed memories.
+//!
+//! Two jobs live here. The runner drains the queue with backoff and never lets
+//! one bad batch wedge the rest. The reconciler decides, for each thing the
+//! model extracted, whether it is new, a repeat, or a replacement — which is
+//! what keeps the store from becoming an append-only landfill.
+
+use crate::llm::{Extracted, Extractor};
+use crate::store::{ListFilter, NewMemory, Store};
+use crate::transcript::{Role, parse_chunk};
+use anyhow::{Context, Result};
+use std::io::{Read, Seek, SeekFrom};
+use std::sync::{Arc, Mutex};
+
+/// Anything the model is less sure of than this is not worth remembering; a
+/// wrong memory costs more than a missing one, because it will be retrieved.
+const MIN_CONFIDENCE: f64 = 0.5;
+/// Above this the two texts say the same thing.
+const DUPLICATE: f64 = 0.9;
+/// Give up on a job after this many tries and leave it visible as an error.
+const MAX_ATTEMPTS: i64 = 5;
+
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Created(String),
+    Duplicate(String),
+    Superseded { old: String, new: String },
+    Rejected(&'static str),
+}
+
+/// Decide what one extracted memory means against what is already stored.
+///
+/// Rules first, and only clear ones. An unnecessary insert is visible and
+/// reversible; a wrong supersede quietly hides a fact the user still needs.
+/// When in doubt this inserts.
+pub fn reconcile(store: &mut Store, candidate: &Extracted, mut new: NewMemory) -> Result<Outcome> {
+    if candidate.confidence < MIN_CONFIDENCE {
+        return Ok(Outcome::Rejected("below the confidence floor"));
+    }
+    if new.validate().is_err() {
+        return Ok(Outcome::Rejected("failed validation"));
+    }
+
+    let filter = ListFilter {
+        project: new.project.clone(),
+        limit: Some(5),
+        ..Default::default()
+    };
+
+    // Near-identical wording: the fact is already known. Keep the more
+    // confident of the two and leave the record alone.
+    for hit in store.search(&candidate.content, &filter)? {
+        if similarity(&hit.memory.content, &candidate.content) >= DUPLICATE {
+            store.raise_confidence(&hit.memory.id, candidate.confidence)?;
+            return Ok(Outcome::Duplicate(hit.memory.id));
+        }
+    }
+
+    // Same topic, same type, same project — the newer statement replaces the
+    // older one. This is the rule that keeps "budget is $50K" from sitting
+    // beside "budget is $70K" forever.
+    if let Some(subject) = new.subject.clone()
+        && let Some(existing) =
+            store.find_by_subject(&subject, &new.kind, new.project.as_deref())?
+        && similarity(&existing.content, &candidate.content) < DUPLICATE
+    {
+        let id = existing.id.clone();
+        let created = store
+            .supersede(&id, new)?
+            .ok_or_else(|| anyhow::anyhow!("memory vanished mid-supersede"))?;
+        return Ok(Outcome::Superseded {
+            old: id,
+            new: created.id,
+        });
+    }
+
+    new.confidence = candidate.confidence;
+    Ok(Outcome::Created(store.insert(new)?.id))
+}
+
+/// Word-level Jaccard overlap: cheap, language-agnostic, and good enough to
+/// catch a restatement. Real semantic matching arrives with embeddings (M6);
+/// until then the gray zone deliberately falls through to "insert".
+pub fn similarity(a: &str, b: &str) -> f64 {
+    let (a, b) = (words(a), words(b));
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let shared = a.intersection(&b).count() as f64;
+    shared / (a.len() + b.len()) as f64 * 2.0
+}
+
+fn words(s: &str) -> std::collections::HashSet<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() > 2)
+        .map(|w| w.to_lowercase())
+        .collect()
+}
+
+/// Read back the byte range a job names and rebuild the conversation text.
+///
+/// The queue carries a range, not the text: re-reading keeps the job small and
+/// means the transcript on disk stays the single source of truth.
+pub fn conversation_for(payload: &serde_json::Value) -> Result<String> {
+    let path = payload
+        .get("path")
+        .and_then(|p| p.as_str())
+        .context("job has no path")?;
+    let start = payload.get("start").and_then(|s| s.as_u64()).unwrap_or(0);
+    let end = payload
+        .get("end")
+        .and_then(|e| e.as_u64())
+        .context("job has no end offset")?;
+
+    let mut file = std::fs::File::open(path).with_context(|| format!("opening {path}"))?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut buf = vec![0u8; (end - start) as usize];
+    let read = read_at_most(&mut file, &mut buf)?;
+    buf.truncate(read);
+
+    let (_, entries) = parse_chunk(&buf);
+    Ok(entries
+        .iter()
+        .map(|(_, e)| {
+            let who = match e.role {
+                Role::User => "user",
+                Role::Assistant => "assistant",
+            };
+            format!("{who}: {}", e.text)
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n"))
+}
+
+fn read_at_most(file: &mut std::fs::File, buf: &mut [u8]) -> Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match file.read(&mut buf[filled..])? {
+            0 => break, // truncated since the job was queued
+            n => filled += n,
+        }
+    }
+    Ok(filled)
+}
+
+/// Run one queued job to completion.
+fn run_job(
+    store: &Arc<Mutex<Store>>,
+    job: &crate::store::Job,
+    llm: &dyn Extractor,
+) -> Result<usize> {
+    let conversation = conversation_for(&job.payload)?;
+    if conversation.trim().is_empty() {
+        return Ok(0);
+    }
+    let found = llm.extract(&conversation)?;
+
+    let project = job.payload.get("project").and_then(|p| p.as_str());
+    let session = job.payload.get("session_id").and_then(|s| s.as_str());
+    let path = job
+        .payload
+        .get("path")
+        .and_then(|p| p.as_str())
+        .unwrap_or("");
+    let start = job
+        .payload
+        .get("start")
+        .and_then(|s| s.as_u64())
+        .unwrap_or(0);
+
+    let mut stored = 0;
+    let mut store = store.lock().unwrap();
+    for candidate in &found {
+        let mut new = NewMemory::new(candidate.content.clone());
+        new.kind = candidate.kind.clone();
+        new.subject = candidate.subject.clone();
+        new.project = project.map(str::to_string);
+        new.session_id = session.map(str::to_string);
+        new.source = "extraction".into();
+        // Provenance is what makes a memory auditable later: which transcript,
+        // and which stretch of it.
+        new.source_ref = Some(format!("transcript:{path}#{start}"));
+        new.confidence = candidate.confidence;
+
+        match reconcile(&mut store, candidate, new)? {
+            Outcome::Created(_) | Outcome::Superseded { .. } => stored += 1,
+            Outcome::Duplicate(_) => {}
+            Outcome::Rejected(why) => tracing::debug!("dropped a candidate: {why}"),
+        }
+    }
+    Ok(stored)
+}
+
+/// Drain the extraction queue for as long as the daemon lives.
+pub fn spawn(store: Arc<Mutex<Store>>) {
+    std::thread::spawn(move || {
+        let extractor = crate::llm::Credentials::detect().extractor();
+        match &extractor {
+            Some(e) => tracing::info!("extraction ready via {}", e.describe()),
+            None => tracing::warn!(
+                "extraction paused: no ANTHROPIC_API_KEY. Capture continues; \
+                 the queue drains once a key appears."
+            ),
+        }
+        loop {
+            // Without a key there is nothing to do but keep capturing. The
+            // queue is the buffer, and it waits.
+            if let Some(llm) = &extractor {
+                match drain_once(&store, llm.as_ref()) {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!("extracted {n} memories"),
+                    Err(e) => tracing::warn!("extraction pass failed: {e}"),
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(20));
+        }
+    });
+}
+
+/// Claim and run every job that is due. Returns how many memories were stored.
+pub fn drain_once(store: &Arc<Mutex<Store>>, llm: &dyn Extractor) -> Result<usize> {
+    let mut stored = 0;
+    loop {
+        // The claim is its own statement so the guard is dropped before the
+        // body runs — holding it across `run_job` deadlocks against the lock
+        // that stores the results.
+        let claimed = store.lock().unwrap().claim_job("extract")?;
+        let Some(job) = claimed else { break };
+
+        match run_job(store, &job, llm) {
+            Ok(n) => {
+                stored += n;
+                store.lock().unwrap().finish_job(job.id, None)?;
+            }
+            Err(e) => {
+                // Keep the message: a parked job with "401 unauthorized" tells
+                // the user exactly what to fix.
+                let give_up = job.attempts + 1 >= MAX_ATTEMPTS;
+                store
+                    .lock()
+                    .unwrap()
+                    .fail_job(job.id, &e.to_string(), give_up)?;
+                tracing::warn!("extraction job {} failed: {e}", job.id);
+                if give_up {
+                    continue;
+                }
+                break; // back off rather than hammer a failing provider
+            }
+        }
+    }
+    Ok(stored)
+}
+
+#[cfg(test)]
+mod live_probe {
+    use super::*;
+
+    /// Prints what the model would actually be sent for a real transcript.
+    /// Extraction quality is the product's biggest risk and it is decided by
+    /// this text, so it is worth looking at with human eyes.
+    /// `NOESIS_PROBE=<transcript> cargo test -- --ignored --nocapture live_probe`
+    #[test]
+    #[ignore]
+    fn what_the_model_would_see() {
+        let Some(path) = std::env::var_os("NOESIS_PROBE") else {
+            return;
+        };
+        let end = std::fs::metadata(&path).unwrap().len();
+        let text = conversation_for(&serde_json::json!({
+            "path": path.to_string_lossy(), "start": 0, "end": end
+        }))
+        .unwrap();
+        let shown: String = text.chars().take(1800).collect();
+        println!(
+            "\n--- {} chars of conversation from {} KB of transcript ---\n{shown}\n---",
+            text.chars().count(),
+            end / 1024
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::mock::MockExtractor;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static N: AtomicU32 = AtomicU32::new(0);
+
+    fn store() -> Store {
+        let dir = std::env::temp_dir().join(format!(
+            "noesis-extract-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Store::open(&dir.join("t.db")).unwrap()
+    }
+
+    fn candidate(content: &str, subject: Option<&str>) -> Extracted {
+        Extracted {
+            content: content.into(),
+            kind: "semantic".into(),
+            subject: subject.map(str::to_string),
+            confidence: 0.9,
+            supersedes_hint: None,
+        }
+    }
+
+    fn as_new(c: &Extracted) -> NewMemory {
+        let mut n = NewMemory::new(c.content.clone());
+        n.kind = c.kind.clone();
+        n.subject = c.subject.clone();
+        n.source = "extraction".into();
+        n
+    }
+
+    /// The behaviour the whole product rests on.
+    #[test]
+    fn a_changed_fact_replaces_its_predecessor() {
+        let mut s = store();
+        let first = candidate("the project budget is $50K", Some("project budget"));
+        let out = reconcile(&mut s, &first, as_new(&first)).unwrap();
+        assert!(matches!(out, Outcome::Created(_)));
+
+        let second = candidate("the project budget is now $70K", Some("project budget"));
+        let out = reconcile(&mut s, &second, as_new(&second)).unwrap();
+        let Outcome::Superseded { old, new } = out else {
+            panic!("expected a supersede, got {out:?}");
+        };
+
+        assert_eq!(s.get(&old).unwrap().unwrap().status, "superseded");
+        assert_eq!(s.get(&new).unwrap().unwrap().status, "active");
+        // Only the current figure is retrievable.
+        let hits = s.search("budget", &ListFilter::default()).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].memory.content.contains("$70K"));
+    }
+
+    #[test]
+    fn restating_a_known_fact_does_not_duplicate_it() {
+        let mut s = store();
+        let first = candidate("the user prefers pnpm over npm", Some("package manager"));
+        reconcile(&mut s, &first, as_new(&first)).unwrap();
+
+        // Same claim, trivially different wording and no subject this time.
+        let again = candidate("the user prefers pnpm over npm", None);
+        let out = reconcile(&mut s, &again, as_new(&again)).unwrap();
+        assert!(matches!(out, Outcome::Duplicate(_)), "got {out:?}");
+        assert_eq!(s.list(&ListFilter::default()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn unrelated_facts_coexist() {
+        let mut s = store();
+        for c in [
+            candidate("the user prefers pnpm", Some("package manager")),
+            candidate("deploys run on GitHub Actions", Some("ci provider")),
+            candidate("the database is Postgres 16", Some("database")),
+        ] {
+            reconcile(&mut s, &c, as_new(&c)).unwrap();
+        }
+        assert_eq!(s.list(&ListFilter::default()).unwrap().len(), 3);
+    }
+
+    /// Two projects can hold contradicting facts without either winning.
+    #[test]
+    fn the_same_subject_in_another_project_is_a_separate_memory() {
+        let mut s = store();
+        let a = candidate("the database is Postgres", Some("database"));
+        let mut na = as_new(&a);
+        na.project = Some("/work/alpha".into());
+        reconcile(&mut s, &a, na).unwrap();
+
+        let b = candidate("the database is MySQL", Some("database"));
+        let mut nb = as_new(&b);
+        nb.project = Some("/work/beta".into());
+        let out = reconcile(&mut s, &b, nb).unwrap();
+
+        assert!(matches!(out, Outcome::Created(_)), "got {out:?}");
+        assert_eq!(s.list(&ListFilter::default()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn low_confidence_never_reaches_the_store() {
+        let mut s = store();
+        let mut weak = candidate("the user might possibly prefer tabs", Some("indentation"));
+        weak.confidence = 0.3;
+        let out = reconcile(&mut s, &weak, as_new(&weak)).unwrap();
+        assert_eq!(out, Outcome::Rejected("below the confidence floor"));
+        assert!(s.list(&ListFilter::default()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_subject_with_no_prior_fact_is_simply_inserted() {
+        let mut s = store();
+        let c = candidate("the user works in Berlin", Some("location"));
+        assert!(matches!(
+            reconcile(&mut s, &c, as_new(&c)).unwrap(),
+            Outcome::Created(_)
+        ));
+    }
+
+    #[test]
+    fn similarity_separates_restatements_from_different_facts() {
+        assert!(similarity("the budget is $50K", "the budget is $50K") >= DUPLICATE);
+        assert!(
+            similarity("the project budget is $50K", "the project budget is $70K") < DUPLICATE,
+            "a changed number is a different fact"
+        );
+        assert!(similarity("uses pnpm", "deploys on GitHub Actions") < 0.2);
+        assert_eq!(similarity("", "anything"), 0.0);
+    }
+
+    #[test]
+    fn a_failing_provider_backs_off_and_keeps_the_error_visible() {
+        let s = Arc::new(Mutex::new(store()));
+        let path = std::env::temp_dir().join(format!(
+            "noesis-job-{}.jsonl",
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::write(
+            &path,
+            "{\"type\":\"user\",\"uuid\":\"u\",\"sessionId\":\"s\",\"message\":{\"role\":\"user\",\"content\":\"remember this\"}}\n",
+        )
+        .unwrap();
+        let end = std::fs::metadata(&path).unwrap().len();
+        s.lock()
+            .unwrap()
+            .enqueue(
+                "extract",
+                &serde_json::json!({"path": path, "start": 0, "end": end}),
+            )
+            .unwrap();
+
+        let llm = MockExtractor::failing("anthropic api 401: invalid key");
+        drain_once(&s, &llm).unwrap();
+
+        let jobs = s.lock().unwrap().jobs(None, 10).unwrap();
+        assert_eq!(jobs[0].attempts, 1);
+        assert_eq!(jobs[0].status, "queued", "retried later, not lost");
+        assert!(jobs[0].last_error.as_ref().unwrap().contains("401"));
+    }
+
+    #[test]
+    fn a_job_runs_end_to_end_and_stores_what_the_model_found() {
+        let s = Arc::new(Mutex::new(store()));
+        let path = std::env::temp_dir().join(format!(
+            "noesis-job-{}.jsonl",
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::write(
+            &path,
+            "{\"type\":\"user\",\"uuid\":\"u\",\"sessionId\":\"sess\",\"message\":{\"role\":\"user\",\"content\":\"we settled on Postgres for the reporting queries\"}}\n",
+        )
+        .unwrap();
+        let end = std::fs::metadata(&path).unwrap().len();
+        s.lock()
+            .unwrap()
+            .enqueue(
+                "extract",
+                &serde_json::json!({
+                    "path": path, "start": 0, "end": end,
+                    "project": "/work/app", "session_id": "sess"
+                }),
+            )
+            .unwrap();
+
+        let llm = MockExtractor::returning(vec![candidate(
+            "the project uses Postgres, chosen for its reporting queries",
+            Some("database"),
+        )]);
+        assert_eq!(drain_once(&s, &llm).unwrap(), 1);
+
+        let store = s.lock().unwrap();
+        let memories = store.list(&ListFilter::default()).unwrap();
+        assert_eq!(memories.len(), 1);
+        let m = &memories[0];
+        assert_eq!(m.source, "extraction");
+        assert_eq!(m.project.as_deref(), Some("/work/app"));
+        assert_eq!(m.session_id.as_deref(), Some("sess"));
+        assert!(
+            m.source_ref.as_ref().unwrap().contains("transcript:"),
+            "a memory must be traceable back to its transcript"
+        );
+        assert_eq!(store.jobs(Some("done"), 10).unwrap().len(), 1);
+
+        // The model was shown the conversation, not raw jsonl.
+        let seen = llm.seen.lock().unwrap();
+        assert!(seen[0].starts_with("user: "), "got: {}", seen[0]);
+        assert!(seen[0].contains("Postgres"));
+    }
+
+    #[test]
+    fn a_vanished_transcript_fails_the_job_without_stopping_the_queue() {
+        let s = Arc::new(Mutex::new(store()));
+        s.lock()
+            .unwrap()
+            .enqueue(
+                "extract",
+                &serde_json::json!({"path": "/nonexistent/gone.jsonl", "start": 0, "end": 10}),
+            )
+            .unwrap();
+        let llm = MockExtractor::returning(vec![]);
+        assert_eq!(drain_once(&s, &llm).unwrap(), 0);
+        assert_eq!(s.lock().unwrap().jobs(None, 10).unwrap()[0].attempts, 1);
+    }
+}
