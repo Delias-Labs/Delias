@@ -54,7 +54,30 @@ theme.** The dark theme is a translation, not the same painting. Do not try to
 force `#002FA7` into dark surfaces to be faithful — it fails the one job an
 accent has.
 
-### Neutrals
+### The website is a blue field, not a white page
+
+This is the single most important correction to make against the reference:
+the site does not put blue accents on paper. **Blue is the ground.** White type
+sits on full-strength ultramarine, and content panels invert to white with blue
+type. Nothing is tinted, nothing is 40% opacity — one ink, two directions.
+
+That works because both directions are legible at full strength. Measured:
+
+| | white on blue | blue on white |
+|---|---|---|
+| `#002FA7` true IKB | **10.7:1** | **10.7:1** |
+| `#1F1FE0` reference-like | 9.0:1 | 9.0:1 |
+
+**Recommendation: keep the true `#002FA7`.** The reference's blue is brighter
+and more electric; ours being deeper is a difference worth having, and it is the
+actual Klein pigment rather than a web approximation of it. It also buys the
+most contrast of any candidate, in both directions.
+
+The dashboard is the opposite: paper ground, blue used sparingly. The two
+surfaces are deliberately inverted — a marketing page should announce itself,
+an instrument should not.
+
+### Neutrals — dashboard only
 
 Warm, paper-like, never the blue-grey default of every SaaS dashboard. The
 warmth is what makes the blue read as pigment rather than as a hyperlink.
@@ -92,27 +115,46 @@ fails at 5.6:1 for someone else is not a palette, it is a preference.
 
 ## 2. Type
 
-### Website — the fashion-brand register
+### Website — three registers, all free
 
-The pairing that reads as a house rather than a template: a high-contrast
-display face for headlines, a neutral grotesque for everything else. The
-contrast between them *is* the design.
+The reference does not use two faces, it uses **three registers**, and the
+tension between them is the whole design: a couturier's serif shouting, a
+technician's monospace muttering, and almost no neutral sans at all.
 
-| Role | Face | Notes |
+Everything below is OFL-licensed and free. Buy a face later if the brand earns
+it; nothing here looks cheap.
+
+| Register | Face | Where |
 |---|---|---|
-| Display | **Bodoni Moda** (free, OFL) or **GT Sectra / Canela** (licensed) | Didone: hairline serifs, extreme thick–thin. Set large, tight, and rarely |
-| Text | **Inter** (free, OFL) or **Söhne / ABC Diatype** (licensed) | Neutral, invisible, excellent at small sizes |
-| Detail | Display face in **small caps, letterspaced ~0.12em** | Section labels, captions, plate numbers |
+| **Display** | **Instrument Serif** (OFL) | Headlines, prices, page titles. All-caps, huge, tight |
+| **Technical** | **IBM Plex Mono** (OFL) | Nav, labels, feature lists, buttons, code. Uppercase, letterspaced |
+| **Text** | **Inter** (OFL) | Only running prose. Should be almost invisible on the page |
 
-If the budget allows exactly one licensed face, buy the display one. Headlines
-are where a brand is recognised; body text is where it is read.
+**Why Instrument Serif.** The reference's display face has sharp wedge serifs,
+extreme thick–thin, and a slightly condensed all-caps fit. That is not a Didone
+(Bodoni's serifs are flat hairlines, and it goes spindly at display size) — it
+is the sharper "fashion serif" family. Instrument Serif is the closest free
+face to it, and it was drawn for exactly this: large, tight, display-only.
+Alternatives if it feels wrong: **Fraunces** (variable, with a `WONK` axis for
+more character) or **Bodoni Moda** for a colder, more classical read.
 
-**Setting rules that carry the register:**
-- Headlines at 56–96px, `letter-spacing: -0.02em`, `line-height: 1.05`.
-  Didones need to be big; small didone is just spindly.
-- Measure 62–72 characters. Never full-bleed paragraphs.
-- Numerals: oldstyle in prose, lining tabular in tables.
-- Never bold a didone to add emphasis — go larger or go small-caps.
+**Why monospace matters more than expected.** In the reference the mono carries
+nav, tier names, feature lists, and buttons — it is doing most of the work. It
+is what makes the page read as an *instrument catalogue* rather than a startup
+landing page, and it is the bridge to the product, which is a CLI. IBM Plex
+Mono has the institutional character this wants; Space Mono is the quirkier
+option if it feels too sober.
+
+**Setting rules:**
+- Display: 56–120px, `letter-spacing: -0.01em`, `line-height: 0.95`, uppercase.
+  Set it tight enough that lines almost touch — that density is the look.
+- Mono labels: 11–13px, **uppercase, `letter-spacing: 0.1em`**. The tracking is
+  not optional; without it the register collapses into "code font".
+- Prose: Inter, 16–18px, measure 62–72 characters, and use it as little as
+  possible. Every paragraph that could be a mono label should be one.
+- Numerals in pricing: display face, huge, with the mono unit beneath
+  (`$20` / `PER MONTH`).
+- Never bold the display serif. Go larger, or go mono.
 
 ### Dashboard — the system register
 
@@ -190,6 +232,10 @@ an integrated GPU.
 
 ### Restraint
 
+Section 3 is entirely about the dashboard. **No glass, no blur and no rounded
+corners appear on the website** — it is flat print, and the two surfaces are
+meant to look like different objects.
+
 - Radii: 10px controls, 14px cards, 20px sheets. One family, no 4px/24px mix.
 - Shadows: one soft ambient shadow. No stacked coloured glows.
 - Motion: 150–200ms, `cubic-bezier(0.32, 0.72, 0, 1)`. Everything respects
@@ -214,23 +260,36 @@ Subjects that carry meaning rather than mood:
 - **Botanical taxonomies** — classification, typing, supersede
 - **Cabinets of curiosities, card catalogues, indexes** — retrieval
 
-### Treatment
+### Treatment — 1-bit, dithered, not duotone
 
-Klein's monochrome move, applied to found imagery. Duotone every plate into
-ultramarine — never leave it sepia, never use more than one ink.
+This is the detail that makes or breaks the look, and it is easy to get wrong
+by being too gentle. The plates are **reduced to one bit**: pure blue and pure
+white, no midtones at all. Every intermediate grey becomes a *dither pattern* —
+a field of dots that reads as tone from a distance and as pixels up close.
 
-```css
-.plate {
-  filter: grayscale(1) contrast(1.15);
-  mix-blend-mode: multiply;          /* light theme */
-  /* dark theme: screen, and invert the plate first */
-}
+A smooth duotone plate looks like a stock photo with a colour filter. A
+dithered plate looks like something printed, and it agrees with the monospace
+and the hairline rules instead of fighting them.
+
+Bake it once, offline, and ship the result — do not try to do this in CSS:
+
+```sh
+# atkinson dithering to a 2-colour palette, then colourise
+magick plate.jpg -colorspace gray -normalize \
+  -ordered-dither o8x8 \
+  -fill '#002FA7' -opaque black -fill white -opaque white \
+  plate.png
 ```
 
-Or bake a proper duotone: map black → `#002FA7`, white → `--paper`.
+Try both `-ordered-dither o8x8` (regular halftone grid, more mechanical) and
+`-dither FloydSteinberg -colors 2` (organic grain, more like intaglio). Pick per
+plate; the grid usually wins on portraits, the grain on landscapes.
 
+- Ship **PNG, not SVG** — dithered bitmaps are what this is. Keep them under
+  ~200 KB each; 1-bit PNGs compress extremely well.
 - Plates sit large, cropped hard, often bleeding off one edge. Never a small
   centred illustration with a caption — that reads as clip art.
+- On a blue section the plate inverts: blue becomes the page, white the ink.
 - One plate per section at most. The engraving is the punctuation, not the text.
 - Sources are public domain: Rijksmuseum, Biodiversity Heritage Library, NYPL
   Digital Collections, Internet Archive. **Record provenance for each plate in
@@ -242,8 +301,41 @@ Or bake a proper duotone: map black → `#002FA7`, white → `--paper`.
 
 **Website.** Single column, generously spaced, vertical rhythm on an 8px scale
 with section breaks at 120–200px. Content max-width 720px for prose, plates
-allowed to bleed full width. Hairline rules (1px, `--line`) as section
-separators — engraved, not boxed. No cards, no shadow-stacked feature grids.
+allowed to bleed full width. Hairline rules (1px) as section separators —
+engraved, not boxed. No cards, no shadow-stacked feature grids.
+
+**Sharp corners. `border-radius: 0` everywhere on the site.** Not 4px, not 2px.
+The rounded corners specified for the dashboard belong to the dashboard; a
+rounded corner on the website would make it look like a web app, which is the
+one thing it must not look like.
+
+### The technical furniture
+
+The reference's personality lives in five small devices, all cheap to build and
+all of which do real work. Use them; do not invent decorative substitutes.
+
+| Device | What it is | What it does |
+|---|---|---|
+| **Bracket numbering** | `[1] MEMORY  [2] PRICING  [3] DOCS` in mono | Nav that reads as an index, not a menu |
+| **Dotted leaders** | `LOCAL EXTRACTION · · · · · · · · INCLUDED` | Feature lists as a ledger; the eye tracks the row |
+| **Inverted label boxes** | White box, blue mono caps, tight padding | Section markers on a blue field |
+| **Registration marks** | `⌐` brackets in the four page corners | Frames the page as a printed plate |
+| **Hairline rules** | 1px, full bleed, between every section | Structure without boxes |
+
+Dotted leaders are one line of CSS and worth more than any illustration:
+
+```css
+.row { display: flex; align-items: baseline; gap: .5rem; }
+.row::after {                     /* the leader itself */
+  content: ""; flex: 1;
+  border-bottom: 1px dotted currentColor; opacity: .5;
+  transform: translateY(-.25em);
+}
+```
+
+**Alternating fields.** Sections alternate blue-ground and white-ground down the
+page. Full bleed, hard edge, no gradient between them — the switch itself is the
+section break, and it does the work a decorative divider would do badly.
 
 **Dashboard.** Content max-width 900px, single column. Density is the goal: a
 person is scanning facts, not admiring layout. Filters and search in a sticky
@@ -271,8 +363,13 @@ The copy is part of the design and is held to the same restraint.
 
 ## 7. Open questions
 
-- Display typeface not chosen: free (Bodoni Moda) versus licensed (GT Sectra,
-  Canela). A licence is a few hundred dollars and is the single highest-leverage
-  purchase in the brand.
+- **Everything ships free for now** (Instrument Serif + IBM Plex Mono + Inter,
+  all OFL). A licensed display face — GT Sectra, Canela, Ogg — is the single
+  highest-leverage purchase in the brand, but it is a purchase to make when the
+  brand is earning, not before. Self-host the free faces rather than linking
+  Google Fonts: one fewer third party on a privacy product's landing page, and
+  it removes a GDPR question we would otherwise have to answer.
 - Whether the dashboard gets the inlined wordmark subset, or stays entirely
   system-font.
+- Which dither — ordered grid or Floyd–Steinberg — becomes the house texture.
+  Decide by making both on one real plate, not in the abstract.
