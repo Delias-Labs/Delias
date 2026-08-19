@@ -1,0 +1,118 @@
+# Noesis
+
+**Your agent's memory belongs to you — not to the agent, and not to its vendor.**
+
+Noesis is a local-first memory layer for AI agents. A small daemon captures what your
+agents learn, distills it into typed memories, and hands it back to any agent that asks
+— through MCP, on your machine, in a SQLite file you own.
+
+> ⚠️ **Early days.** The storage core works; passive capture and the MCP server do not
+> exist yet. See [Status](#status) before you try to use this for real work.
+
+## The problem
+
+Your coding agent forgets. Context fills up → compaction → detail is gone. Session ends →
+the agent wakes up a different person. People already patch this by hand: `CLAUDE.md`
+files, Obsidian vaults, markdown journals. Those are prosthetics for a missing organ.
+
+Meanwhile ChatGPT and Claude *do* build memory about you — on their servers, in their
+format, unexportable, invisible to every other agent, and gone when you cancel.
+
+Noesis runs **parallel to the vendors**. It needs no access to anyone's servers: memory is
+captured on your side, from the transcripts and hooks your agent already writes locally.
+
+## How it works
+
+```
+transcripts / hooks  →  salience filter  →  LLM extraction  →  typed memory  →  MCP recall
+   (deterministic)       (local, cheap)      (async, batched)    (SQLite)       (agents)
+```
+
+Three properties the design refuses to compromise on:
+
+- **Provenance** — every memory knows which agent, session and moment produced it.
+- **Supersede, not append** — "budget is $50K" → "budget is $70K" *replaces* the fact.
+  A memory store that only grows is a landfill in six months.
+- **Local and fast** — one static binary, one SQLite file, no runtime, no cloud required.
+  Hot path never waits on a network call; extraction happens off to the side.
+
+Memories are typed the way human memory is: **episodic** (what happened, when),
+**semantic** (facts and preferences), **procedural** (how you work, rules learned from
+failures).
+
+## Status
+
+Built in milestones. What is actually true today:
+
+| | Milestone | State |
+|---|---|---|
+| M0 | Daemon, SQLite schema, CLI skeleton | ✅ done |
+| M1 | Memory CRUD, supersede semantics, FTS5 search | ✅ done |
+| M2 | MCP server (`remember` / `recall` / `forget` / `list`) | ⬜ next |
+| M3 | Passive capture: transcript watcher + hooks | ⬜ |
+| M4 | LLM extraction pipeline (salience → typing → dedup) | ⬜ |
+| M5 | Context injection on session start | ⬜ |
+| M6 | Embeddings + hybrid search | ⬜ |
+| M7 | Web dashboard | ⬜ |
+| M8 | JSON-LD export/import, perf gates, cross-builds | ⬜ |
+| M9 | Public release: install script, binaries | ⬜ |
+
+**Today Noesis is a memory store you drive by hand.** It does not yet watch your sessions,
+extract anything automatically, or talk to your agent. That starts at M2.
+
+## Try it
+
+Requires Rust 1.92+. No binary releases yet.
+
+```sh
+git clone https://github.com/lexaisnotdead/Neosis.git
+cd Neosis
+cargo build --release
+./target/release/noesis daemon start
+```
+
+```sh
+# store a fact
+noesis remember "project budget is \$50K, deadline in March" \
+  --subject "project budget" --project /path/to/project
+
+# the fact changed — replace it instead of contradicting it
+noesis remember "project budget is \$70K, deadline in May" --supersedes <id>
+
+noesis search budget     # only the current fact comes back
+noesis show <id>         # provenance + the full version chain
+noesis list --all        # history included, superseded entries marked
+noesis forget <id>       # hide it;  --hard drops the whole version chain
+noesis status            # daemon state and counts
+```
+
+Data lives in `~/.noesis/noesis.db` (override with `NOESIS_HOME`). The daemon binds
+`127.0.0.1:5757` only (`NOESIS_PORT`), rejects non-localhost `Host` headers, and starts
+itself on first use.
+
+## Design budgets
+
+Lightness is treated as a product requirement, not an optimization — this thing lives on
+your machine next to your editor:
+
+| | Budget | Now |
+|---|---|---|
+| Binary size | < 20 MB | 4.3 MB |
+| Idle RAM | < 30 MB | — |
+| Cold start | < 100 ms | — |
+| Local recall (p95) | < 30 ms | — |
+| MCP tool call (p95) | < 50 ms | — |
+
+Enforced in CI from M8. Rust, SQLite with FTS5 (and sqlite-vec from M6), no Neo4j, no
+Pinecone, no Kafka, no Kubernetes. Every external dependency has to earn its place by
+measurement.
+
+## Contributing
+
+Too early for feature PRs — the architecture is still moving. Issues describing how your
+agent loses context, or what a memory layer would have to do for you to trust it, are
+genuinely useful right now.
+
+## License
+
+[Apache-2.0](LICENSE).
