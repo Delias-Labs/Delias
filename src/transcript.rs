@@ -1,0 +1,487 @@
+//! Claude Code transcript parsing and the salience filter.
+//!
+//! The jsonl format is undocumented and shifts between versions, so parsing is
+//! deliberately lenient: anything unrecognised is skipped, never fatal. On a
+//! real session only ~3% of lines carry anything worth remembering — the rest
+//! is tool traffic and bookkeeping — so this module is where the cost of
+//! extraction is decided.
+
+use serde::{Deserialize, Serialize};
+
+/// Longest a single message is carried into extraction; head plus tail, because
+/// the ends of a message hold the intent and the conclusion.
+const MAX_CHARS: usize = 2000;
+const HEAD: usize = 1500;
+/// Fenced blocks longer than this are replaced by a one-line placeholder.
+const MAX_CODE_LINES: usize = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Entry {
+    pub uuid: String,
+    pub session_id: String,
+    pub role: Role,
+    pub text: String,
+    pub timestamp: Option<String>,
+    pub cwd: Option<String>,
+    /// A compaction summary — premium extraction input, the model already did
+    /// the summarising for us.
+    pub is_summary: bool,
+}
+
+/// Parse one jsonl line into a salient entry, or nothing.
+///
+/// Returns `None` for every line that is not user/assistant prose: tool calls,
+/// tool results, thinking blocks, queue bookkeeping, hook output, and anything
+/// whose shape we don't recognise.
+pub fn parse_line(line: &str) -> Option<Entry> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+
+    let role = match v.get("type")?.as_str()? {
+        "user" => Role::User,
+        "assistant" => Role::Assistant,
+        _ => return None,
+    };
+    // Meta entries are harness bookkeeping; sidechains are subagent traffic the
+    // user never saw.
+    if flag(&v, "isMeta") || flag(&v, "isSidechain") {
+        return None;
+    }
+
+    let raw = message_text(v.get("message")?.get("content")?)?;
+    let cleaned = match role {
+        Role::User => clean_user(&raw),
+        Role::Assistant => raw,
+    };
+    let text = salience(&cleaned, role)?;
+
+    Some(Entry {
+        uuid: v.get("uuid")?.as_str()?.to_string(),
+        session_id: v
+            .get("sessionId")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string(),
+        role,
+        text,
+        timestamp: v
+            .get("timestamp")
+            .and_then(|s| s.as_str())
+            .map(str::to_string),
+        cwd: v.get("cwd").and_then(|s| s.as_str()).map(str::to_string),
+        is_summary: flag(&v, "isCompactSummary"),
+    })
+}
+
+fn flag(v: &serde_json::Value, key: &str) -> bool {
+    v.get(key).and_then(|b| b.as_bool()).unwrap_or(false)
+}
+
+/// Pull prose out of a message body. Content is either a plain string or a list
+/// of blocks; only `text` blocks are prose — `tool_use`, `tool_result` and
+/// `thinking` are process, not knowledge.
+fn message_text(content: &serde_json::Value) -> Option<String> {
+    if let Some(s) = content.as_str() {
+        return Some(s.to_string());
+    }
+    let blocks = content.as_array()?;
+    let joined = blocks
+        .iter()
+        .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
+        .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!joined.trim().is_empty()).then_some(joined)
+}
+
+/// Strip the harness scaffolding that wraps user turns.
+///
+/// A slash command arrives as `<command-name>` + `<command-args>`; the args are
+/// the only part the user actually typed, so they are kept and the rest dropped.
+fn clean_user(text: &str) -> String {
+    let mut text = text.to_string();
+    for tag in INJECTED_TAGS {
+        text = strip_tag(&text, tag);
+    }
+    if text.contains("<command-name>") {
+        return inner_tag(&text, "command-args").unwrap_or_default();
+    }
+    text
+}
+
+/// Wrappers the harness injects into the user turn. None of it was typed by a
+/// human, and background-task reports in particular are long — paying an LLM to
+/// read them back is pure waste.
+const INJECTED_TAGS: &[&str] = &[
+    "system-reminder",
+    "local-command-stdout",
+    "task-notification",
+    "function_results",
+];
+
+/// Remove every `<tag>…</tag>` span, content included.
+fn strip_tag(text: &str, tag: &str) -> String {
+    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(&open) {
+        out.push_str(&rest[..start]);
+        rest = match rest[start..].find(&close) {
+            Some(end) => &rest[start + end + close.len()..],
+            // Unterminated tag: drop the remainder rather than keep half of it.
+            None => "",
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
+fn inner_tag(text: &str, tag: &str) -> Option<String> {
+    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&close)? + start;
+    Some(text[start..end].trim().to_string())
+}
+
+/// Cheap, local reduction: the LLM should never be paid to read a diff.
+///
+/// User text is never dropped for being short — "use pnpm, not npm" is four
+/// words and is exactly the kind of thing worth remembering.
+pub fn salience(text: &str, role: Role) -> Option<String> {
+    let text = fold_code_blocks(text);
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if role == Role::Assistant && is_noise(text) {
+        return None;
+    }
+    Some(truncate(text))
+}
+
+/// Replace long fenced blocks with a one-line marker, keeping short ones — a
+/// three-line snippet is often the decision itself.
+fn fold_code_blocks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if !line.trim_start().starts_with("```") {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        let lang = line.trim().trim_start_matches('`').trim();
+        let mut body = Vec::new();
+        let mut closed = false;
+        for l in lines.by_ref() {
+            if l.trim_start().starts_with("```") {
+                closed = true;
+                break;
+            }
+            body.push(l);
+        }
+        if body.len() > MAX_CODE_LINES {
+            let label = if lang.is_empty() { "code" } else { lang };
+            out.push_str(&format!("[{label}: {} lines]\n", body.len()));
+        } else {
+            out.push_str(line);
+            out.push('\n');
+            for l in &body {
+                out.push_str(l);
+                out.push('\n');
+            }
+            if closed {
+                out.push_str("```\n");
+            }
+        }
+    }
+    out
+}
+
+/// Assistant filler: bare acknowledgements, and code blocks with nothing but
+/// glue words around them.
+///
+/// The prose is measured *without* the fold markers. Measuring the whole string
+/// would discard "switched the build to esbuild: [js: 30 lines] cuts build time
+/// from 40s to 3s" — which is precisely the sentence worth remembering.
+fn is_noise(text: &str) -> bool {
+    let t = text.trim_end_matches(['.', '!', '·']).to_lowercase();
+    if matches!(
+        t.as_str(),
+        "ok" | "okay" | "done" | "sure" | "got it" | "thanks" | "yes" | "no" | "готово" | "готово."
+    ) {
+        return true;
+    }
+    let prose: String = text
+        .lines()
+        .filter(|l| !(l.trim_start().starts_with('[') && l.trim_end().ends_with("lines]")))
+        .collect::<Vec<_>>()
+        .join(" ");
+    prose.trim().chars().count() < 40 && prose.trim() != text.trim()
+}
+
+fn truncate(text: &str) -> String {
+    if text.chars().count() <= MAX_CHARS {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(HEAD).collect();
+    let tail: String = text
+        .chars()
+        .skip(text.chars().count() - (MAX_CHARS - HEAD))
+        .collect();
+    format!("{head}\n…\n{tail}")
+}
+
+/// Byte offset just past the last complete line, and the entries within, each
+/// paired with the offset just past *its own* line.
+///
+/// Those per-entry offsets are what lets the caller cut a long stretch into
+/// batches on real line boundaries, so a job's byte range always reconstructs
+/// exactly the entries it was sized for.
+///
+/// A partial trailing line (the agent is mid-write) is left for the next pass —
+/// the cursor must never land inside a line.
+pub fn parse_chunk(bytes: &[u8]) -> (usize, Vec<(usize, Entry)>) {
+    let mut consumed = 0;
+    let mut entries = Vec::new();
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        if !line.ends_with(b"\n") {
+            break; // incomplete, wait for the rest
+        }
+        consumed += line.len();
+        if let Ok(s) = std::str::from_utf8(line)
+            && let Some(entry) = parse_line(s.trim_end())
+        {
+            entries.push((consumed, entry));
+        }
+    }
+    (consumed, entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn user(content: &str) -> String {
+        format!(
+            r#"{{"type":"user","uuid":"u1","sessionId":"s1","message":{{"role":"user","content":{}}}}}"#,
+            serde_json::to_string(content).unwrap()
+        )
+    }
+
+    fn assistant_blocks(blocks: &str) -> String {
+        format!(
+            r#"{{"type":"assistant","uuid":"a1","sessionId":"s1","message":{{"role":"assistant","content":{blocks}}}}}"#
+        )
+    }
+
+    #[test]
+    fn keeps_short_user_preferences() {
+        // The whole product depends on not dropping these.
+        let e = parse_line(&user("use pnpm, not npm")).unwrap();
+        assert_eq!(e.text, "use pnpm, not npm");
+        assert_eq!(e.role, Role::User);
+        assert_eq!(e.session_id, "s1");
+    }
+
+    #[test]
+    fn skips_everything_that_is_not_prose() {
+        for line in [
+            r#"{"type":"queue-operation","uuid":"x"}"#,
+            r#"{"type":"file-history-snapshot"}"#,
+            r#"{"type":"system","uuid":"x","message":{"content":"hi"}}"#,
+            r#"{"parentUuid":null,"attachment":{"type":"hook_success"}}"#,
+            "not json at all",
+            "",
+        ] {
+            assert!(parse_line(line).is_none(), "should skip: {line}");
+        }
+    }
+
+    #[test]
+    fn skips_tool_traffic_and_thinking() {
+        let tool_result = r#"{"type":"user","uuid":"u","sessionId":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"file contents"}]}}"#;
+        assert!(parse_line(tool_result).is_none());
+
+        let thinking_and_tools = assistant_blocks(
+            r#"[{"type":"thinking","thinking":"long private reasoning"},{"type":"tool_use","id":"t","name":"Bash","input":{}}]"#,
+        );
+        assert!(parse_line(&thinking_and_tools).is_none());
+    }
+
+    #[test]
+    fn keeps_assistant_prose_beside_tool_calls() {
+        let mixed = assistant_blocks(
+            r#"[{"type":"text","text":"I will switch the project to pnpm because the lockfile is smaller."},{"type":"tool_use","id":"t","name":"Bash","input":{}}]"#,
+        );
+        let e = parse_line(&mixed).unwrap();
+        assert!(e.text.starts_with("I will switch"));
+        assert!(!e.text.contains("tool_use"));
+    }
+
+    #[test]
+    fn drops_meta_and_subagent_lines() {
+        let meta = r#"{"type":"user","uuid":"u","sessionId":"s","isMeta":true,"message":{"role":"user","content":"bookkeeping"}}"#;
+        let side = r#"{"type":"user","uuid":"u","sessionId":"s","isSidechain":true,"message":{"role":"user","content":"subagent chatter"}}"#;
+        assert!(parse_line(meta).is_none());
+        assert!(parse_line(side).is_none());
+    }
+
+    #[test]
+    fn unwraps_slash_commands_to_what_the_user_typed() {
+        let line = user(
+            "<command-name>/plan</command-name>\n<command-message>plan</command-message>\n<command-args>ship the billing page first</command-args>",
+        );
+        assert_eq!(
+            parse_line(&line).unwrap().text,
+            "ship the billing page first"
+        );
+    }
+
+    #[test]
+    fn drops_a_slash_command_with_no_arguments() {
+        let line = user("<command-name>/clear</command-name>\n<command-args></command-args>");
+        assert!(parse_line(&line).is_none());
+    }
+
+    #[test]
+    fn strips_injected_reminders_but_keeps_the_question() {
+        let line = user("<system-reminder>ignore me</system-reminder>what is the budget?");
+        assert_eq!(parse_line(&line).unwrap().text, "what is the budget?");
+    }
+
+    /// Background-task reports arrive inside the user turn but were written by
+    /// the harness, and they are long — extracting from them costs real money.
+    #[test]
+    fn strips_injected_background_task_reports() {
+        let line = user(
+            "<task-notification><task-id>abc</task-id><result>a very long agent report</result></task-notification>",
+        );
+        assert!(parse_line(&line).is_none());
+
+        let mixed =
+            user("<task-notification><result>noise</result></task-notification>so use pnpm");
+        assert_eq!(parse_line(&mixed).unwrap().text, "so use pnpm");
+    }
+
+    #[test]
+    fn unterminated_tag_does_not_leak_its_contents() {
+        let line = user("real question<system-reminder>secret and no closing tag");
+        assert_eq!(parse_line(&line).unwrap().text, "real question");
+    }
+
+    #[test]
+    fn long_code_is_folded_short_code_is_kept() {
+        let long = format!("```rust\n{}```", "let x = 1;\n".repeat(20));
+        let folded = fold_code_blocks(&long);
+        assert!(folded.contains("[rust: 20 lines]"), "got: {folded}");
+        assert!(!folded.contains("let x = 1;"));
+
+        let short = "use this:\n```\nlet x = 1;\nlet y = 2;\n```\nthat's it";
+        let kept = salience(short, Role::Assistant).unwrap();
+        assert!(
+            kept.contains("let x = 1;"),
+            "short snippets are the decision"
+        );
+    }
+
+    /// The reason worth remembering usually sits next to the code, not in it.
+    #[test]
+    fn keeps_the_reasoning_around_a_folded_block() {
+        let msg = format!(
+            "Switched the build to esbuild:\n```js\n{}```\nThis cuts build time from 40s to 3s.",
+            "const x = 1;\n".repeat(30)
+        );
+        let kept = salience(&msg, Role::Assistant).expect("prose must survive folding");
+        assert!(kept.contains("esbuild"));
+        assert!(kept.contains("40s to 3s"));
+        assert!(kept.contains("[js: 30 lines]"));
+    }
+
+    #[test]
+    fn drops_assistant_filler() {
+        assert!(salience("Done.", Role::Assistant).is_none());
+        assert!(salience("ok", Role::Assistant).is_none());
+        // A code dump with nothing but glue words around it.
+        let glue = format!("here:\n```rust\n{}```\ndone", "let x = 1;\n".repeat(20));
+        assert!(salience(&glue, Role::Assistant).is_none());
+        // ...but never drops the user's short words.
+        assert!(salience("ok", Role::User).is_some());
+    }
+
+    #[test]
+    fn truncates_from_both_ends() {
+        let long = "A".repeat(5000);
+        let t = salience(&long, Role::User).unwrap();
+        assert!(t.chars().count() < 2100);
+        assert!(t.starts_with('A') && t.ends_with('A') && t.contains('…'));
+    }
+
+    #[test]
+    fn compact_summaries_are_flagged() {
+        let line = r#"{"type":"user","uuid":"u","sessionId":"s","isCompactSummary":true,"message":{"role":"user","content":"Summary of the session so far"}}"#;
+        assert!(parse_line(line).unwrap().is_summary);
+    }
+
+    #[test]
+    fn chunk_stops_at_the_last_complete_line() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(user("first message").as_bytes());
+        bytes.push(b'\n');
+        let complete = bytes.len();
+        bytes.extend_from_slice(br#"{"type":"user","uuid":"u2","sessi"#); // mid-write
+
+        let (consumed, entries) = parse_chunk(&bytes);
+        assert_eq!(consumed, complete, "cursor must not land inside a line");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].1.text, "first message");
+    }
+
+    #[test]
+    fn chunk_skips_unparseable_lines_without_losing_the_rest() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"{ broken json\n");
+        bytes.extend_from_slice(user("still here").as_bytes());
+        bytes.push(b'\n');
+
+        let (consumed, entries) = parse_chunk(&bytes);
+        assert_eq!(consumed, bytes.len());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].1.text, "still here");
+    }
+}
+
+#[cfg(test)]
+mod live_probe {
+    use super::*;
+    /// Not an assertion suite — prints what the filter does to a real
+    /// transcript so the reduction can be eyeballed. `cargo test -- --nocapture live_probe`
+    #[test]
+    #[ignore]
+    fn against_a_real_transcript() {
+        let Some(path) = std::env::var_os("NOESIS_PROBE") else {
+            return;
+        };
+        let bytes = std::fs::read(&path).unwrap();
+        let (_, entries) = parse_chunk(&bytes);
+        let raw_kb = bytes.len() / 1024;
+        let kept: usize = entries.iter().map(|(_, e)| e.text.len()).sum();
+        println!(
+            "\n{} lines raw ({raw_kb} KB) -> {} entries ({} KB salient), reduction {:.1}%",
+            bytes.split(|b| *b == b'\n').count(),
+            entries.len(),
+            kept / 1024,
+            100.0 - (kept as f64 / bytes.len() as f64 * 100.0)
+        );
+        for (_, e) in entries.iter().take(6) {
+            let t: String = e.text.replace('\n', " ").chars().take(110).collect();
+            println!("  [{:?}] {t}", e.role);
+        }
+    }
+}

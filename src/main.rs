@@ -2,8 +2,11 @@ mod api_client;
 mod cli;
 mod config;
 mod daemon;
+mod hook;
 mod mcp;
 mod store;
+mod transcript;
+mod watcher;
 
 use clap::{Parser, Subcommand};
 use config::Config;
@@ -31,6 +34,12 @@ enum Command {
     /// Run the MCP server over stdio (used by agents, not by humans)
     #[command(hide = true)]
     Mcp,
+    /// Claude Code hook entrypoint (not for humans)
+    #[command(hide = true)]
+    Hook {
+        /// pre-compact | session-end
+        event: String,
+    },
     /// Show daemon status and memory counts
     Status,
     /// Store a memory by hand
@@ -146,6 +155,11 @@ fn main() -> anyhow::Result<()> {
         },
         Command::Install => cli::install(&config),
         Command::Mcp => mcp::serve_stdio(&config),
+        // Always succeeds: a failing hook would break the user's agent.
+        Command::Hook { event } => {
+            hook::run(&event, &config);
+            Ok(())
+        }
         Command::Status => cli::status(&config),
         Command::Remember {
             content,

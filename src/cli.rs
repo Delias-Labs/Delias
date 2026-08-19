@@ -254,10 +254,76 @@ pub fn install(config: &Config) -> Result<()> {
         println!("· registered MCP server in {}", path.display());
     }
 
+    let hooks = Config::claude_settings_path();
+    match install_hooks(&hooks, &exe)? {
+        0 => println!("· hooks already registered"),
+        n => println!("· registered {n} hooks in {}", hooks.display()),
+    }
+
     ApiClient::new(config).ensure_daemon()?;
     println!("· daemon running on {}", config.base_url());
-    println!("\nRestart Claude Code — the agent can then call remember / recall / forget / list.");
-    println!("Passive capture from transcripts is not wired up yet (M3).");
+    println!("\nRestart Claude Code — the agent can then call remember / recall / forget / list,");
+    println!("and your sessions are captured automatically from now on.");
+    Ok(())
+}
+
+/// Add our hook commands to `~/.claude/settings.json`, leaving every other hook
+/// exactly as it was. Returns how many were added.
+fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> {
+    let mut root = read_json(path)?;
+    if !root.is_object() {
+        anyhow::bail!("{} is not a JSON object", path.display());
+    }
+    let mut added = 0;
+
+    for (event, subcommand) in crate::hook::EVENTS {
+        let command = format!("{exe} hook {subcommand}");
+        let groups = root["hooks"][event].as_array().cloned().unwrap_or_default();
+        // Ours is identified by the subcommand, so a moved binary is updated
+        // rather than duplicated.
+        let mine = |g: &serde_json::Value| {
+            g["hooks"]
+                .as_array()
+                .is_some_and(|hs| hs.iter().any(|h| is_ours(h, subcommand)))
+        };
+        if groups
+            .iter()
+            .any(|g| mine(g) && g["hooks"][0]["command"].as_str() == Some(command.as_str()))
+        {
+            continue;
+        }
+        let mut kept: Vec<serde_json::Value> = groups.into_iter().filter(|g| !mine(g)).collect();
+        kept.push(json!({ "hooks": [{ "type": "command", "command": command }] }));
+        root["hooks"][event] = json!(kept);
+        added += 1;
+    }
+
+    if added > 0 {
+        write_atomic(path, &root)?;
+    }
+    Ok(added)
+}
+
+fn is_ours(hook: &serde_json::Value, subcommand: &str) -> bool {
+    hook["command"]
+        .as_str()
+        .is_some_and(|c| c.contains("noesis") && c.contains(&format!("hook {subcommand}")))
+}
+
+/// Write beside the target and rename: a crash mid-write must not eat a config
+/// file the user depends on.
+fn write_atomic(path: &std::path::Path, value: &serde_json::Value) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("noesis-tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(value)?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::fs::rename(&tmp, path)?;
     Ok(())
 }
 
@@ -301,17 +367,7 @@ fn register_via_json(path: &std::path::Path, exe: &str) -> Result<()> {
         "command": exe,
         "args": ["mcp"],
     });
-    // Write beside the target and rename: a crash mid-write must not eat a
-    // config file that holds the user's credentials.
-    let tmp = path.with_extension("noesis-tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(&root)?)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    }
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    write_atomic(path, &root)
 }
 
 pub fn status(config: &Config) -> Result<()> {
@@ -420,6 +476,66 @@ mod tests {
     fn refuse_to_write_over_a_non_object_config() {
         let path = tmp_config("[1,2,3]");
         assert!(register_via_json(&path, "/bin/noesis").is_err());
+    }
+
+    #[test]
+    fn hooks_install_without_disturbing_foreign_ones() {
+        // A real settings.json is full of other people's hooks.
+        let path = tmp_config(
+            r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"workmux done"}]}],
+                "PreCompact":[{"hooks":[{"type":"command","command":"someone-elses-tool"}]}]}}"#,
+        );
+        assert_eq!(install_hooks(&path, "/bin/noesis").unwrap(), 2);
+
+        let root = read_json(&path).unwrap();
+        assert_eq!(root["model"], "opus", "unrelated settings survive");
+        assert_eq!(
+            root["hooks"]["Stop"][0]["hooks"][0]["command"],
+            "workmux done"
+        );
+        // Ours is appended beside the foreign PreCompact hook, not over it.
+        let pre = root["hooks"]["PreCompact"].as_array().unwrap();
+        assert_eq!(pre.len(), 2);
+        assert_eq!(pre[0]["hooks"][0]["command"], "someone-elses-tool");
+        assert_eq!(
+            pre[1]["hooks"][0]["command"],
+            "/bin/noesis hook pre-compact"
+        );
+        assert_eq!(
+            root["hooks"]["SessionEnd"][0]["hooks"][0]["command"],
+            "/bin/noesis hook session-end"
+        );
+    }
+
+    #[test]
+    fn installing_hooks_twice_changes_nothing() {
+        let path = tmp_config("{}");
+        assert_eq!(install_hooks(&path, "/bin/noesis").unwrap(), 2);
+        assert_eq!(install_hooks(&path, "/bin/noesis").unwrap(), 0);
+        assert_eq!(
+            read_json(&path).unwrap()["hooks"]["PreCompact"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_moved_binary_is_repointed_not_duplicated() {
+        let path = tmp_config("{}");
+        install_hooks(&path, "/old/noesis").unwrap();
+        assert_eq!(install_hooks(&path, "/new/noesis").unwrap(), 2);
+
+        let pre = read_json(&path).unwrap()["hooks"]["PreCompact"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(pre.len(), 1, "the stale entry is replaced");
+        assert_eq!(
+            pre[0]["hooks"][0]["command"],
+            "/new/noesis hook pre-compact"
+        );
     }
 
     #[test]

@@ -32,6 +32,13 @@ impl Config {
         format!("http://127.0.0.1:{}", self.port)
     }
 
+    /// Claude Code's settings, where hooks are registered.
+    pub fn claude_settings_path() -> PathBuf {
+        dirs::home_dir()
+            .expect("no home directory")
+            .join(".claude/settings.json")
+    }
+
     /// Claude Code's user-scope config, where MCP servers are registered.
     pub fn claude_json_path() -> PathBuf {
         dirs::home_dir()

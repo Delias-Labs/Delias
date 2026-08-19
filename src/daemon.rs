@@ -46,6 +46,8 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/health", get(health))
         .route("/api/status", get(status))
         .route("/api/shutdown", post(shutdown))
+        .route("/api/ingest", post(ingest))
+        .route("/api/jobs", get(jobs))
         .route("/api/search", get(search))
         .route("/api/memories", get(list).post(create))
         .route("/api/memories/{id}", get(show))
@@ -53,7 +55,11 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/memories/{id}", delete(forget))
         .route("/api/memories/{id}/supersede", post(supersede))
         .layer(axum::middleware::from_fn(check_host))
-        .with_state(state);
+        .with_state(state.clone());
+
+    // Passive capture starts with the daemon and catches up on anything written
+    // while it was down.
+    crate::watcher::spawn(state.store.clone());
 
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -103,6 +109,62 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
 async fn shutdown(State(state): State<AppState>) -> Json<serde_json::Value> {
     state.shutdown.send(()).await.ok();
     Json(serde_json::json!({"ok": true}))
+}
+
+#[derive(Deserialize)]
+struct IngestBody {
+    path: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// Read a transcript now rather than waiting for the debounce — this is what
+/// the PreCompact and SessionEnd hooks call.
+async fn ingest(
+    State(state): State<AppState>,
+    Json(body): Json<IngestBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let path = std::path::PathBuf::from(&body.path);
+    // The path arrives from a hook's stdin. Confine it to the transcript tree
+    // so this endpoint can never be talked into reading somewhere else.
+    let root = crate::watcher::projects_dir();
+    let resolved = path.canonicalize().unwrap_or(path);
+    if !resolved.starts_with(&root) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "path is outside the transcript directory",
+        ));
+    }
+
+    let store = state.store.clone();
+    let entries =
+        tokio::task::spawn_blocking(move || crate::watcher::ingest_file(&store, &resolved, true))
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    tracing::info!(
+        "ingest ({}) queued {entries} entries",
+        body.reason.unwrap_or_default()
+    );
+    Ok(Json(serde_json::json!({ "ok": true, "entries": entries })))
+}
+
+#[derive(Deserialize)]
+struct JobQuery {
+    status: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn jobs(
+    State(state): State<AppState>,
+    Query(q): Query<JobQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let store = state.store.lock().unwrap();
+    let jobs = store
+        .jobs(q.status.as_deref(), q.limit.unwrap_or(50))
+        .map_err(db)?;
+    Ok(Json(serde_json::json!({ "jobs": jobs })))
 }
 
 async fn list(

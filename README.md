@@ -49,18 +49,20 @@ Built in milestones. What is actually true today:
 | M0 | Daemon, SQLite schema, CLI skeleton | ✅ done |
 | M1 | Memory CRUD, supersede semantics, FTS5 search | ✅ done |
 | M2 | MCP server (`remember` / `recall` / `forget` / `list`) | ✅ done |
-| M3 | Passive capture: transcript watcher + hooks | ⬜ next |
-| M4 | LLM extraction pipeline (salience → typing → dedup) | ⬜ |
+| M3 | Passive capture: transcript watcher + hooks | ✅ done |
+| M4 | LLM extraction pipeline (salience → typing → dedup) | ⬜ next |
 | M5 | Context injection on session start | ⬜ |
 | M6 | Embeddings + hybrid search | ⬜ |
 | M7 | Web dashboard | ⬜ |
 | M8 | JSON-LD export/import, perf gates, cross-builds | ⬜ |
 | M9 | Public release: install script, binaries | ⬜ |
 
-**Today your agent can use Noesis, but only when it asks.** The MCP tools work, so an
-agent can deliberately store and retrieve memories. What does not exist yet is the part
-that needs no cooperation: nothing watches your sessions or extracts memories on its own.
-That starts at M3.
+**Today Noesis watches and queues, but does not yet distil.** Your agent can store and
+retrieve memories through the MCP tools, and the daemon follows your Claude Code
+transcripts on its own — reading only what is worth reading, surviving restarts, and
+never missing a byte written while it was down. What is missing is the last step: turning
+those queued sessions into typed memories. That is M4, and it is the first part that
+needs an LLM.
 
 ## Try it
 

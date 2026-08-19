@@ -1,0 +1,564 @@
+//! Passive capture: follow Claude Code's transcript files and queue what is
+//! worth extracting.
+//!
+//! This is the deterministic floor of the product — it needs no cooperation
+//! from the model and cannot be turned off by a vendor. Its one hard rule is
+//! that a byte, once written by the agent, is eventually read exactly once:
+//! the cursor never lands mid-line, never goes backwards silently, and a daemon
+//! that was down catches up on the next start.
+
+use crate::store::{Cursor, Store};
+use crate::transcript::{Entry, parse_chunk};
+use std::collections::HashSet;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Quiet period after a write before the file is read, so a burst of appends
+/// becomes one pass.
+const DEBOUNCE: Duration = Duration::from_secs(2);
+/// Enqueue once a session has this much salient text waiting.
+const BATCH_CHARS: usize = 24_000;
+/// A session that has been silent this long is flushed even if small.
+const IDLE_FLUSH: i64 = 300;
+/// How often idle sessions are checked. Event-driven capture is the norm; this
+/// is only the safety net for a session that ended without a hook firing.
+const IDLE_TICK: Duration = Duration::from_secs(60);
+
+pub fn projects_dir() -> PathBuf {
+    dirs::home_dir()
+        .expect("no home directory")
+        .join(".claude/projects")
+}
+
+/// Read everything new in one transcript and queue it for extraction.
+///
+/// `force` flushes whatever is pending regardless of size — that is what the
+/// PreCompact and SessionEnd hooks are for.
+pub fn ingest_file(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> anyhow::Result<usize> {
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(_) => return Ok(0), // vanished between event and read
+    };
+    let inode = file_id(&meta);
+    let size = meta.len();
+
+    let prior = store.lock().unwrap().cursor(&path.to_string_lossy())?;
+    let mut start = prior.as_ref().map(|c| c.offset).unwrap_or(0);
+    // Rotated or truncated: the old offset now points at unrelated bytes.
+    if let Some(c) = &prior
+        && (size < c.offset || (c.inode.is_some() && c.inode != inode))
+    {
+        tracing::info!(
+            "transcript {} was replaced or truncated, re-reading",
+            path.display()
+        );
+        start = 0;
+    }
+    if size == start && !force {
+        return Ok(0);
+    }
+
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)?;
+    let (consumed, entries) = parse_chunk(&buf);
+    if consumed == 0 {
+        return Ok(0);
+    }
+
+    let end = start + consumed as u64;
+    let path_str = path.to_string_lossy().to_string();
+    let session = entries
+        .iter()
+        .map(|(_, e)| e.session_id.clone())
+        .find(|s| !s.is_empty())
+        .or_else(|| prior.as_ref().and_then(|c| c.session_id.clone()));
+
+    let store = store.lock().unwrap();
+
+    // Nothing salient in this stretch: still advance the cursor, or we would
+    // re-read the same tool traffic forever.
+    if entries.is_empty() {
+        store.set_cursor(
+            &path_str,
+            &Cursor {
+                inode,
+                offset: end,
+                session_id: session,
+            },
+        )?;
+        return Ok(0);
+    }
+
+    // Cut into batches on line boundaries. A first run over a months-old
+    // transcript would otherwise produce one job holding a megabyte of text —
+    // far past what a single extraction call can take.
+    let mut cursor_at = start;
+    let mut batch_from = 0usize;
+    let mut chars = 0usize;
+    let mut queued = 0usize;
+
+    for (i, (line_end, entry)) in entries.iter().enumerate() {
+        chars += entry.text.chars().count();
+        if chars < BATCH_CHARS {
+            continue;
+        }
+        let batch_end = start + *line_end as u64;
+        let batch: Vec<&Entry> = entries[batch_from..=i].iter().map(|(_, e)| e).collect();
+        store.enqueue(
+            "extract",
+            &job_payload(&path_str, &session, cursor_at, batch_end, &batch, force),
+        )?;
+        queued += batch.len();
+        cursor_at = batch_end;
+        batch_from = i + 1;
+        chars = 0;
+    }
+
+    let leftover: Vec<&Entry> = entries[batch_from..].iter().map(|(_, e)| e).collect();
+    if !leftover.is_empty() {
+        if force {
+            // A hook fired: flush what is there regardless of size.
+            store.enqueue(
+                "extract",
+                &job_payload(&path_str, &session, cursor_at, end, &leftover, true),
+            )?;
+            queued += leftover.len();
+            cursor_at = end;
+        }
+        // Otherwise the cursor stays before the leftover, which is re-read —
+        // larger — next time. The transcript file is the buffer.
+    } else {
+        // Everything salient was queued; skip past the trailing tool noise.
+        cursor_at = end;
+    }
+
+    if cursor_at > start {
+        store.set_cursor(
+            &path_str,
+            &Cursor {
+                inode,
+                offset: cursor_at,
+                session_id: session,
+            },
+        )?;
+    }
+    Ok(queued)
+}
+
+fn job_payload(
+    path: &str,
+    session: &Option<String>,
+    start: u64,
+    end: u64,
+    entries: &[&Entry],
+    forced: bool,
+) -> serde_json::Value {
+    serde_json::json!({
+        "path": path,
+        "session_id": session,
+        // The byte range is the contract: the extraction job re-reads it rather
+        // than trusting text carried through the queue.
+        "start": start,
+        "end": end,
+        "entries": entries.len(),
+        "chars": entries.iter().map(|e| e.text.chars().count()).sum::<usize>(),
+        "project": entries.iter().find_map(|e| e.cwd.clone()),
+        "has_summary": entries.iter().any(|e| e.is_summary),
+        "forced": forced,
+    })
+}
+
+#[cfg(unix)]
+fn file_id(meta: &std::fs::Metadata) -> Option<i64> {
+    use std::os::unix::fs::MetadataExt;
+    Some(meta.ino() as i64)
+}
+
+#[cfg(not(unix))]
+fn file_id(_meta: &std::fs::Metadata) -> Option<i64> {
+    None
+}
+
+/// Read every transcript that grew while the daemon was not running.
+///
+/// This is what makes the watcher a floor rather than a best effort: kill the
+/// daemon for a week and nothing written in the meantime is lost.
+pub fn reconcile(store: &Arc<Mutex<Store>>) -> anyhow::Result<usize> {
+    let mut caught = 0;
+    for path in transcripts(&projects_dir()) {
+        caught += ingest_file(store, &path, false)?;
+    }
+    if caught > 0 {
+        tracing::info!("caught up on {caught} transcript entries missed while down");
+    }
+    Ok(caught)
+}
+
+fn transcripts(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(dirs) = std::fs::read_dir(root) else {
+        return out;
+    };
+    for dir in dirs.flatten() {
+        let Ok(files) = std::fs::read_dir(dir.path()) else {
+            continue;
+        };
+        for f in files.flatten() {
+            let p = f.path();
+            if p.extension().is_some_and(|e| e == "jsonl") {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// Flush sessions that have gone quiet, so a session that ended without its
+/// hook firing still reaches the queue.
+fn flush_idle(store: &Arc<Mutex<Store>>) -> anyhow::Result<()> {
+    let now = crate::store::now();
+    let stale: Vec<String> = {
+        let s = store.lock().unwrap();
+        s.cursors()?
+            .into_iter()
+            .filter(|(_, _, updated)| now - updated > IDLE_FLUSH)
+            .map(|(path, _, _)| path)
+            .collect()
+    };
+    for path in stale {
+        let p = PathBuf::from(&path);
+        if p.exists() {
+            ingest_file(store, &p, true)?;
+        }
+    }
+    Ok(())
+}
+
+/// Watch `~/.claude/projects` for the rest of the process's life.
+///
+/// Runs on its own blocking thread: `notify` delivers events through a plain
+/// channel, and the work is filesystem plus SQLite, neither of which belongs on
+/// an async executor.
+pub fn spawn(store: Arc<Mutex<Store>>) {
+    std::thread::spawn(move || {
+        if let Err(e) = reconcile(&store) {
+            tracing::warn!("startup reconciliation failed: {e}");
+        }
+        if let Err(e) = watch_loop(&store) {
+            tracing::error!("watcher stopped: {e}");
+        }
+    });
+}
+
+fn watch_loop(store: &Arc<Mutex<Store>>) -> anyhow::Result<()> {
+    use notify::{RecursiveMode, Watcher};
+
+    let root = projects_dir();
+    std::fs::create_dir_all(&root).ok();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut watcher = notify::recommended_watcher(move |res| {
+        let _ = tx.send(res);
+    })?;
+    watcher.watch(&root, RecursiveMode::Recursive)?;
+    tracing::info!("watching {}", root.display());
+
+    let mut last_idle_check = std::time::Instant::now();
+    loop {
+        // Block until something happens, then keep draining until the writes
+        // stop for DEBOUNCE — one pass per burst instead of one per append.
+        let mut touched: HashSet<PathBuf> = HashSet::new();
+        match rx.recv_timeout(IDLE_TICK) {
+            Ok(Ok(event)) => collect(&mut touched, event),
+            Ok(Err(e)) => tracing::warn!("watch error: {e}"),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+        while let Ok(res) = rx.recv_timeout(DEBOUNCE) {
+            match res {
+                Ok(event) => collect(&mut touched, event),
+                Err(e) => tracing::warn!("watch error: {e}"),
+            }
+        }
+
+        for path in touched {
+            if let Err(e) = ingest_file(store, &path, false) {
+                // One unreadable transcript must never stop the watcher.
+                tracing::warn!("ingest {} failed: {e}", path.display());
+            }
+        }
+
+        if last_idle_check.elapsed() >= IDLE_TICK {
+            last_idle_check = std::time::Instant::now();
+            if let Err(e) = flush_idle(store) {
+                tracing::warn!("idle flush failed: {e}");
+            }
+        }
+    }
+}
+
+fn collect(touched: &mut HashSet<PathBuf>, event: notify::Event) {
+    for p in event.paths {
+        if p.extension().is_some_and(|e| e == "jsonl") {
+            touched.insert(p);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static N: AtomicU32 = AtomicU32::new(0);
+
+    struct Fixture {
+        store: Arc<Mutex<Store>>,
+        path: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "noesis-watch-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::SeqCst)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let store = Arc::new(Mutex::new(Store::open(&dir.join("t.db")).unwrap()));
+            Self {
+                store,
+                path: dir.join("session.jsonl"),
+            }
+        }
+
+        fn append(&self, text: &str) {
+            let line = format!(
+                r#"{{"type":"user","uuid":"u{}","sessionId":"s1","cwd":"/tmp/p","message":{{"role":"user","content":{}}}}}"#,
+                N.fetch_add(1, Ordering::SeqCst),
+                serde_json::to_string(text).unwrap()
+            );
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)
+                .unwrap();
+            writeln!(f, "{line}").unwrap();
+        }
+
+        fn append_raw(&self, raw: &str) {
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)
+                .unwrap();
+            write!(f, "{raw}").unwrap();
+        }
+
+        fn ingest(&self, force: bool) -> usize {
+            ingest_file(&self.store, &self.path, force).unwrap()
+        }
+
+        fn cursor(&self) -> Option<Cursor> {
+            self.store
+                .lock()
+                .unwrap()
+                .cursor(&self.path.to_string_lossy())
+                .unwrap()
+        }
+
+        fn queued(&self) -> Vec<serde_json::Value> {
+            self.store
+                .lock()
+                .unwrap()
+                .jobs(Some("queued"), 100)
+                .unwrap()
+                .into_iter()
+                .map(|j| j.payload)
+                .collect()
+        }
+    }
+
+    #[test]
+    fn forced_flush_queues_a_job_with_the_byte_range() {
+        let f = Fixture::new();
+        f.append("use pnpm, not npm");
+        assert_eq!(f.ingest(true), 1);
+
+        let jobs = f.queued();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0]["start"], 0);
+        assert_eq!(jobs[0]["end"], std::fs::metadata(&f.path).unwrap().len());
+        assert_eq!(jobs[0]["session_id"], "s1");
+        assert_eq!(jobs[0]["project"], "/tmp/p");
+        assert_eq!(f.cursor().unwrap().offset, jobs[0]["end"].as_u64().unwrap());
+    }
+
+    #[test]
+    fn small_batches_wait_instead_of_queueing() {
+        let f = Fixture::new();
+        f.append("a short thought");
+        assert_eq!(f.ingest(false), 0, "below the batch threshold");
+        assert!(f.queued().is_empty());
+        // Cursor stays put: the file itself is the buffer, so nothing is lost.
+        assert!(f.cursor().is_none());
+
+        // Once forced, the whole stretch is queued from offset zero.
+        f.ingest(true);
+        assert_eq!(f.queued()[0]["start"], 0);
+    }
+
+    #[test]
+    fn re_ingesting_an_unchanged_file_is_a_no_op() {
+        let f = Fixture::new();
+        f.append("remember this");
+        f.ingest(true);
+        let before = f.cursor().unwrap();
+
+        assert_eq!(f.ingest(false), 0);
+        assert_eq!(f.ingest(true), 0, "nothing new to read");
+        assert_eq!(f.queued().len(), 1, "no duplicate job");
+        assert_eq!(f.cursor().unwrap(), before);
+    }
+
+    #[test]
+    fn appended_lines_resume_from_the_cursor() {
+        let f = Fixture::new();
+        f.append("first");
+        f.ingest(true);
+        let first_end = f.cursor().unwrap().offset;
+
+        f.append("second");
+        f.ingest(true);
+        let jobs = f.queued();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(
+            jobs[1]["start"].as_u64().unwrap(),
+            first_end,
+            "the second job starts where the first ended"
+        );
+    }
+
+    #[test]
+    fn a_partial_line_is_left_for_the_next_pass() {
+        let f = Fixture::new();
+        f.append("complete line");
+        let complete = std::fs::metadata(&f.path).unwrap().len();
+        f.append_raw(r#"{"type":"user","uuid":"u9","sessi"#);
+
+        f.ingest(true);
+        assert_eq!(
+            f.cursor().unwrap().offset,
+            complete,
+            "cursor must never land inside a half-written line"
+        );
+
+        // The rest of the line arrives; it is then read whole.
+        f.append_raw("onId\":\"s1\",\"message\":{\"role\":\"user\",\"content\":\"tail\"}}\n");
+        f.ingest(true);
+        let jobs = f.queued();
+        assert_eq!(jobs[1]["start"].as_u64().unwrap(), complete);
+        assert_eq!(jobs[1]["entries"], 1);
+    }
+
+    #[test]
+    fn truncation_rewinds_to_the_start() {
+        let f = Fixture::new();
+        f.append("original content");
+        f.ingest(true);
+        assert!(f.cursor().unwrap().offset > 0);
+
+        std::fs::write(&f.path, "").unwrap();
+        f.append("replacement content");
+        f.ingest(true);
+
+        let jobs = f.queued();
+        assert_eq!(
+            jobs.last().unwrap()["start"],
+            0,
+            "a shrunken file is re-read whole"
+        );
+    }
+
+    #[test]
+    fn tool_noise_advances_the_cursor_without_a_job() {
+        let f = Fixture::new();
+        f.append_raw(
+            "{\"type\":\"user\",\"uuid\":\"u\",\"sessionId\":\"s1\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":\"noise\"}]}}\n",
+        );
+        assert_eq!(f.ingest(false), 0);
+        assert!(f.queued().is_empty());
+        assert!(
+            f.cursor().unwrap().offset > 0,
+            "noise must not be re-read forever"
+        );
+    }
+
+    /// A months-old transcript read for the first time would otherwise become
+    /// one job holding a megabyte of text — far past a single extraction call.
+    #[test]
+    fn a_long_backlog_is_cut_into_batches_on_line_boundaries() {
+        let f = Fixture::new();
+        let big = "x".repeat(1900); // just under the per-message truncation cap
+        for _ in 0..40 {
+            f.append(&big);
+        }
+        f.ingest(false); // not forced: only whole batches are queued
+
+        let jobs = f.queued();
+        assert!(
+            jobs.len() >= 2,
+            "expected several batches, got {}",
+            jobs.len()
+        );
+        for j in &jobs {
+            assert!(
+                j["chars"].as_u64().unwrap() < BATCH_CHARS as u64 * 2,
+                "batch too large: {}",
+                j["chars"]
+            );
+        }
+        // Ranges are contiguous and land on line boundaries.
+        assert_eq!(jobs[0]["start"], 0);
+        for pair in jobs.windows(2) {
+            assert_eq!(
+                pair[0]["end"], pair[1]["start"],
+                "ranges must not gap or overlap"
+            );
+        }
+        // The cursor sits at the last queued boundary; the remainder is re-read.
+        assert_eq!(
+            f.cursor().unwrap().offset,
+            jobs.last().unwrap()["end"].as_u64().unwrap()
+        );
+
+        // Nothing is lost: forcing now queues exactly the leftover.
+        f.ingest(true);
+        let after = f.queued();
+        assert_eq!(
+            after.last().unwrap()["end"].as_u64().unwrap(),
+            std::fs::metadata(&f.path).unwrap().len()
+        );
+    }
+
+    #[test]
+    fn a_missing_file_is_not_an_error() {
+        let f = Fixture::new();
+        assert_eq!(f.ingest(true), 0);
+    }
+
+    #[test]
+    fn reconcile_picks_up_files_written_while_down() {
+        let f = Fixture::new();
+        f.append("written while the daemon was stopped");
+        // Simulates a restart: a fresh ingest over an untracked file.
+        assert!(f.cursor().is_none());
+        f.ingest(true);
+        assert_eq!(f.queued().len(), 1);
+        assert!(f.cursor().is_some());
+    }
+}

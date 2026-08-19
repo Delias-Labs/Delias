@@ -193,6 +193,27 @@ pub struct ListFilter {
     pub offset: Option<i64>,
 }
 
+/// How far a transcript file has been read. `inode` catches the file being
+/// replaced or truncated underneath us, which would otherwise make the offset
+/// point into the middle of unrelated bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cursor {
+    pub inode: Option<i64>,
+    pub offset: u64,
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Job {
+    pub id: i64,
+    pub kind: String,
+    pub payload: serde_json::Value,
+    pub status: String,
+    pub attempts: i64,
+    pub last_error: Option<String>,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Hit {
     #[serde(flatten)]
@@ -404,6 +425,93 @@ impl Store {
             Ok(Hit {
                 memory: Memory::from_row(r)?,
                 score: r.get(17)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    // ---- ingest cursors --------------------------------------------------
+    // One row per transcript file: how far we have read, and which file it was.
+
+    pub fn cursor(&self, path: &str) -> rusqlite::Result<Option<Cursor>> {
+        self.conn
+            .query_row(
+                "SELECT inode, offset, session_id FROM ingest_cursors WHERE path=?1",
+                [path],
+                |r| {
+                    Ok(Cursor {
+                        inode: r.get(0)?,
+                        offset: r.get::<_, i64>(1)? as u64,
+                        session_id: r.get(2)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    pub fn set_cursor(&self, path: &str, c: &Cursor) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO ingest_cursors (path, inode, offset, session_id, updated_at) \
+             VALUES (?1,?2,?3,?4,?5) \
+             ON CONFLICT(path) DO UPDATE SET inode=?2, offset=?3, session_id=?4, updated_at=?5",
+            params![path, c.inode, c.offset as i64, c.session_id, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Files we are following, oldest touch first.
+    pub fn cursors(&self) -> rusqlite::Result<Vec<(String, Cursor, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path, inode, offset, session_id, updated_at FROM ingest_cursors \
+             ORDER BY updated_at",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                Cursor {
+                    inode: r.get(1)?,
+                    offset: r.get::<_, i64>(2)? as u64,
+                    session_id: r.get(3)?,
+                },
+                r.get::<_, i64>(4)?,
+            ))
+        })?;
+        rows.collect()
+    }
+
+    // ---- job queue -------------------------------------------------------
+
+    pub fn enqueue(&self, kind: &str, payload: &serde_json::Value) -> rusqlite::Result<i64> {
+        let ts = now();
+        self.conn.execute(
+            "INSERT INTO jobs (kind, payload, status, created_at, updated_at) \
+             VALUES (?1, ?2, 'queued', ?3, ?3)",
+            params![kind, payload.to_string(), ts],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn jobs(&self, status: Option<&str>, limit: i64) -> rusqlite::Result<Vec<Job>> {
+        let mut sql = String::from(
+            "SELECT id, kind, payload, status, attempts, last_error, created_at FROM jobs",
+        );
+        let mut args: Vec<Value> = Vec::new();
+        if let Some(s) = status {
+            sql.push_str(" WHERE status = ?");
+            args.push(Value::Text(s.into()));
+        }
+        sql.push_str(" ORDER BY id LIMIT ?");
+        args.push(Value::Integer(limit.clamp(1, 1000)));
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
+            Ok(Job {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                payload: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
+                status: r.get(3)?,
+                attempts: r.get(4)?,
+                last_error: r.get(5)?,
+                created_at: r.get(6)?,
             })
         })?;
         rows.collect()
