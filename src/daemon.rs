@@ -48,6 +48,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/shutdown", post(shutdown))
         .route("/api/ingest", post(ingest))
         .route("/api/jobs", get(jobs))
+        .route("/api/context", get(context))
         .route("/api/search", get(search))
         .route("/api/memories", get(list).post(create))
         .route("/api/memories/{id}", get(show))
@@ -171,6 +172,31 @@ async fn jobs(
         .jobs(q.status.as_deref(), q.limit.unwrap_or(50))
         .map_err(db)?;
     Ok(Json(serde_json::json!({ "jobs": jobs })))
+}
+
+#[derive(Deserialize)]
+struct ContextQuery {
+    project: String,
+    /// Character budget, roughly four times the token budget.
+    budget: Option<usize>,
+}
+
+/// What an agent should know before its first prompt.
+///
+/// Assembled from the store alone — no model, no network. This runs while the
+/// user waits, and a memory layer that makes sessions slower to start would be
+/// uninstalled within a week.
+async fn context(
+    State(state): State<AppState>,
+    Query(q): Query<ContextQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let budget = q.budget.unwrap_or(4800).clamp(200, 40_000);
+    let store = state.store.lock().unwrap();
+    let memories = store.context_for(&q.project, budget).map_err(db)?;
+    Ok(Json(serde_json::json!({
+        "markdown": crate::hook::render_context(&memories),
+        "memories": memories,
+    })))
 }
 
 async fn list(

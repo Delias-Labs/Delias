@@ -51,17 +51,37 @@ Built in milestones. What is actually true today:
 | M2 | MCP server (`remember` / `recall` / `forget` / `list`) | ✅ done |
 | M3 | Passive capture: transcript watcher + hooks | ✅ done |
 | M4 | LLM extraction pipeline (salience → typing → dedup) | ✅ done |
-| M5 | Context injection on session start | ⬜ next |
-| M6 | Embeddings + hybrid search | ⬜ |
+| M5 | Context injection on session start | ✅ done |
+| M6 | Embeddings + hybrid search | ⬜ next |
 | M7 | Web dashboard | ⬜ |
 | M8 | JSON-LD export/import, perf gates, cross-builds | ⬜ |
 | M9 | Public release: install script, binaries | ⬜ |
 
-**Today Noesis captures and distils on its own; it does not yet hand the result back
-unprompted.** The daemon follows your Claude Code transcripts, keeps the ~1% that carries
-meaning, and turns it into typed memories where a changed fact replaces the old one
-instead of contradicting it. Your agent can reach all of it through the MCP tools — but
-only when it thinks to ask. Making the agent start each session already knowing is M5.
+**The core loop works end to end.** The daemon follows your Claude Code transcripts, keeps
+the ~1% that carries meaning, turns it into typed memories where a changed fact replaces
+the old one instead of contradicting it — and hands the relevant ones back at the start of
+every new session, before you type anything. Your agent can also reach the store directly
+through the MCP tools.
+
+What a fresh session sees:
+
+```
+## Noesis memory
+
+What you already know about this user and project, carried over from earlier sessions:
+
+- the user prefers pnpm over npm
+- always run the linter before pushing; CI rejects unformatted code
+- the deploy pipeline runs on GitHub Actions, never CircleCI
+
+Recently:
+
+- on Tuesday we debugged a flaky cache test for three hours
+```
+
+Nothing known about a project means nothing is injected — silence beats noise competing
+with your own `CLAUDE.md`. Still missing before this is a finished product: semantic
+search (M6), a dashboard to inspect and correct what was stored (M7), and export (M8).
 
 **Extraction needs an API key.** Set `ANTHROPIC_API_KEY` in the environment the daemon
 runs in and it distils automatically (Haiku-class, roughly cents per month). Without one,

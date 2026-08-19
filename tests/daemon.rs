@@ -259,6 +259,114 @@ fn a_transcript_becomes_a_queued_job() {
     );
 }
 
+impl Daemon {
+    /// Run a hook exactly as Claude Code would: a separate process, JSON on
+    /// stdin, and whatever it prints becomes the agent's context.
+    fn hook(&self, event: &str, input: serde_json::Value) -> (String, bool) {
+        use std::io::Write;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_noesis"))
+            .args(["hook", event])
+            .env("NOESIS_HOME", &self.home)
+            .env("NOESIS_PORT", self.port.to_string())
+            .env("HOME", &self.home)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            out.status.success(),
+        )
+    }
+}
+
+/// The scenario the product exists for: a new session begins already knowing
+/// what earlier sessions established.
+#[test]
+fn a_new_session_starts_knowing_what_earlier_ones_established() {
+    let d = Daemon::start();
+    for (content, kind, project) in [
+        (
+            "the deploy pipeline runs on GitHub Actions",
+            "semantic",
+            Some("/work/demo"),
+        ),
+        (
+            "always run the linter before pushing",
+            "procedural",
+            Some("/work/demo"),
+        ),
+        ("the user prefers pnpm over npm", "semantic", None),
+        (
+            "this belongs to an unrelated project",
+            "semantic",
+            Some("/work/other"),
+        ),
+    ] {
+        d.post(
+            "/api/memories",
+            serde_json::json!({"content": content, "type": kind, "project": project}),
+        );
+    }
+
+    let (context, ok) = d.hook("session-start", serde_json::json!({"cwd": "/work/demo"}));
+    assert!(ok, "a hook must never fail the session");
+    assert!(context.contains("## Noesis memory"));
+    assert!(context.contains("GitHub Actions"));
+    assert!(context.contains("linter"));
+    assert!(
+        context.contains("pnpm"),
+        "global facts apply in every project"
+    );
+    assert!(
+        !context.contains("unrelated"),
+        "another project's memories must not leak into this session"
+    );
+}
+
+/// Silence is the correct output when there is nothing to say — an empty
+/// header would just compete with the user's own CLAUDE.md.
+#[test]
+fn a_session_with_nothing_to_recall_injects_nothing() {
+    let d = Daemon::start();
+    let (context, ok) = d.hook("session-start", serde_json::json!({"cwd": "/work/fresh"}));
+    assert!(ok);
+    assert!(context.trim().is_empty(), "got: {context:?}");
+}
+
+/// A memory layer that breaks the agent when it is down is worse than none.
+#[test]
+fn hooks_stay_silent_and_succeed_when_the_daemon_is_gone() {
+    let d = Daemon::start();
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "something worth knowing"}),
+    );
+    d.post("/api/shutdown", serde_json::json!({}));
+    std::thread::sleep(Duration::from_millis(300));
+
+    let (context, ok) = d.hook("session-start", serde_json::json!({"cwd": "/work/demo"}));
+    assert!(ok, "exit code must stay 0 so the session is not broken");
+    assert!(
+        context.trim().is_empty(),
+        "no half-written context on stdout"
+    );
+
+    let (_, ok) = d.hook(
+        "session-end",
+        serde_json::json!({"transcript_path": "/whatever.jsonl"}),
+    );
+    assert!(ok);
+}
+
 /// Most of this product's audience runs Claude Code on a subscription with no
 /// API key exported. That must degrade, not break: capture keeps running, the
 /// queue keeps filling, and the reason is stated plainly.

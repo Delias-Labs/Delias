@@ -485,7 +485,10 @@ mod tests {
             r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"workmux done"}]}],
                 "PreCompact":[{"hooks":[{"type":"command","command":"someone-elses-tool"}]}]}}"#,
         );
-        assert_eq!(install_hooks(&path, "/bin/noesis").unwrap(), 2);
+        assert_eq!(
+            install_hooks(&path, "/bin/noesis").unwrap(),
+            crate::hook::EVENTS.len()
+        );
 
         let root = read_json(&path).unwrap();
         assert_eq!(root["model"], "opus", "unrelated settings survive");
@@ -505,12 +508,21 @@ mod tests {
             root["hooks"]["SessionEnd"][0]["hooks"][0]["command"],
             "/bin/noesis hook session-end"
         );
+        // SessionStart is what injects context; without it the killer scenario
+        // silently does nothing.
+        assert_eq!(
+            root["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+            "/bin/noesis hook session-start"
+        );
     }
 
     #[test]
     fn installing_hooks_twice_changes_nothing() {
         let path = tmp_config("{}");
-        assert_eq!(install_hooks(&path, "/bin/noesis").unwrap(), 2);
+        assert_eq!(
+            install_hooks(&path, "/bin/noesis").unwrap(),
+            crate::hook::EVENTS.len()
+        );
         assert_eq!(install_hooks(&path, "/bin/noesis").unwrap(), 0);
         assert_eq!(
             read_json(&path).unwrap()["hooks"]["PreCompact"]
@@ -525,7 +537,10 @@ mod tests {
     fn a_moved_binary_is_repointed_not_duplicated() {
         let path = tmp_config("{}");
         install_hooks(&path, "/old/noesis").unwrap();
-        assert_eq!(install_hooks(&path, "/new/noesis").unwrap(), 2);
+        assert_eq!(
+            install_hooks(&path, "/new/noesis").unwrap(),
+            crate::hook::EVENTS.len()
+        );
 
         let pre = read_json(&path).unwrap()["hooks"]["PreCompact"]
             .as_array()

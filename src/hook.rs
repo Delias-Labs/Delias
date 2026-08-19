@@ -12,15 +12,96 @@ use crate::api_client::ApiClient;
 use crate::config::Config;
 use std::io::Read;
 
-/// Hook events Noesis registers for. SessionStart joins them in M5, when there
-/// is context worth injecting.
-pub const EVENTS: &[(&str, &str)] = &[("PreCompact", "pre-compact"), ("SessionEnd", "session-end")];
+/// Hook events Noesis registers for.
+pub const EVENTS: &[(&str, &str)] = &[
+    ("SessionStart", "session-start"),
+    ("PreCompact", "pre-compact"),
+    ("SessionEnd", "session-end"),
+];
 
 pub fn run(event: &str, config: &Config) {
-    if let Err(e) = nudge(event, config) {
+    let result = match event {
+        // The only hook that writes to stdout: whatever it prints becomes part
+        // of the agent's opening context.
+        "session-start" => inject(config),
+        _ => nudge(event, config),
+    };
+    if let Err(e) = result {
         // stderr only: stdout belongs to the harness.
         eprintln!("noesis: {event} hook skipped: {e}");
     }
+}
+
+/// Put what we know about this project in front of the agent before it is
+/// asked anything.
+///
+/// This is the whole product in one function: the difference between a user
+/// re-explaining their project every morning and an agent that already knows.
+fn inject(config: &Config) -> anyhow::Result<()> {
+    let mut raw = String::new();
+    std::io::stdin().read_to_string(&mut raw)?;
+    let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let project = payload
+        .get("cwd")
+        .and_then(|c| c.as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .map(|p| p.display().to_string())
+        })
+        .ok_or_else(|| anyhow::anyhow!("no cwd in hook input"))?;
+
+    let client = ApiClient::new(config);
+    if !client.healthy() {
+        anyhow::bail!("daemon not running");
+    }
+    let body = client.get(&format!("/api/context?project={}", encode(&project)))?;
+
+    if let Some(md) = body.get("markdown").and_then(|m| m.as_str())
+        && !md.trim().is_empty()
+    {
+        // Silence for a project we know nothing about: an empty header would
+        // just be noise competing with the user's own CLAUDE.md.
+        println!("{md}");
+    }
+    Ok(())
+}
+
+/// Render memories as the block the agent sees.
+pub fn render_context(memories: &[crate::store::Memory]) -> String {
+    if memories.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "## Noesis memory\n\nWhat you already know about this user and project, \
+         carried over from earlier sessions:\n",
+    );
+    let (lasting, episodes): (Vec<_>, Vec<_>) = memories.iter().partition(|m| m.kind != "episodic");
+    for m in &lasting {
+        out.push_str(&format!("\n- {}", m.content));
+    }
+    if !episodes.is_empty() {
+        out.push_str("\n\nRecently:\n");
+        for m in &episodes {
+            out.push_str(&format!("\n- {}", m.content));
+        }
+    }
+    out.push('\n');
+    out
+}
+
+fn encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 fn nudge(event: &str, config: &Config) -> anyhow::Result<()> {

@@ -565,6 +565,55 @@ impl Store {
             .optional()
     }
 
+    /// The memories worth putting in front of an agent at the start of a
+    /// session, best first.
+    ///
+    /// Ranking is deterministic and cheap on purpose: this runs while the user
+    /// waits for their prompt, so it must never call a model or the network.
+    /// Semantic and procedural memories lead because they stay true; episodic
+    /// ones follow, newest first, and only a few — what happened in March is
+    /// rarely what you need today.
+    pub fn context_for(&self, project: &str, budget_chars: usize) -> rusqlite::Result<Vec<Memory>> {
+        let sql = format!(
+            "SELECT {COLS} FROM memories \
+             WHERE status='active' AND (project = ?1 OR project IS NULL) \
+             ORDER BY updated_at DESC LIMIT 300"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![project], Memory::from_row)?;
+        let mut candidates: Vec<Memory> = rows.collect::<rusqlite::Result<_>>()?;
+
+        // Scored in Rust rather than SQL: EXP() needs a SQLite built with math
+        // functions, and this way the ranking is directly testable.
+        let now = now();
+        candidates.sort_by(|a, b| {
+            context_score(b, now)
+                .partial_cmp(&context_score(a, now))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let mut out = Vec::new();
+        let mut used = 0;
+        let mut episodic = 0;
+        for m in candidates {
+            // A handful of recent episodes is orientation; a wall of them is
+            // noise competing with the facts that stay true.
+            if m.kind == "episodic" {
+                episodic += 1;
+                if episodic > 3 {
+                    continue;
+                }
+            }
+            let cost = m.content.chars().count() + 8;
+            if used + cost > budget_chars {
+                break;
+            }
+            used += cost;
+            out.push(m);
+        }
+        Ok(out)
+    }
+
     /// Seeing the same fact again is weak evidence it is true.
     pub fn raise_confidence(&self, id: &str, confidence: f64) -> rusqlite::Result<()> {
         self.conn.execute(
@@ -819,6 +868,28 @@ fn fts_query(raw: &str) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(" OR "))
 }
 
+/// How much a memory deserves a place in a session's opening context.
+///
+/// Confidence dominates, recency tilts, and lasting facts outrank episodes —
+/// "prefers pnpm" is worth more at the start of a session than "on Tuesday we
+/// debugged the CI cache", however recent the latter is.
+fn context_score(m: &Memory, now: i64) -> f64 {
+    const HALF_LIFE_DAYS: f64 = 60.0;
+    let age_days = ((now - m.updated_at).max(0) as f64) / 86_400.0;
+    let recency = 0.70 + 0.30 * (-age_days / HALF_LIFE_DAYS).exp();
+    let kind = match m.kind.as_str() {
+        "semantic" | "procedural" => 1.0,
+        _ => 0.55,
+    };
+    // Curated memories outrank passively extracted ones at equal confidence.
+    let curated = if m.source == "mcp" || m.source == "manual" {
+        1.1
+    } else {
+        1.0
+    };
+    m.confidence * recency * kind * curated
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1053,6 +1124,155 @@ mod tests {
         drop(s);
         Store::open(&path).unwrap();
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn seed(s: &mut Store, content: &str, kind: &str, project: Option<&str>, conf: f64) -> Memory {
+        let mut n = NewMemory::new(content);
+        n.kind = kind.into();
+        n.project = project.map(str::to_string);
+        n.confidence = conf;
+        n.source = "extraction".into();
+        s.insert(n).unwrap()
+    }
+
+    #[test]
+    fn context_leads_with_lasting_facts_and_caps_episodes() {
+        let mut s = store();
+        seed(&mut s, "the user prefers pnpm", "semantic", Some("/p"), 0.9);
+        seed(
+            &mut s,
+            "always run the linter first",
+            "procedural",
+            Some("/p"),
+            0.9,
+        );
+        for i in 0..6 {
+            seed(
+                &mut s,
+                &format!("on day {i} we debugged the cache"),
+                "episodic",
+                Some("/p"),
+                0.9,
+            );
+        }
+
+        let ctx = s.context_for("/p", 4800).unwrap();
+        let kinds: Vec<&str> = ctx.iter().map(|m| m.kind.as_str()).collect();
+        assert_eq!(
+            kinds.iter().filter(|k| **k == "episodic").count(),
+            3,
+            "episodes are capped"
+        );
+        assert_ne!(kinds[0], "episodic", "lasting facts come first");
+        assert!(ctx.iter().any(|m| m.content.contains("pnpm")));
+    }
+
+    #[test]
+    fn context_includes_global_memories_but_not_other_projects() {
+        let mut s = store();
+        seed(&mut s, "the user works in Berlin", "semantic", None, 0.9);
+        seed(
+            &mut s,
+            "this project uses Postgres",
+            "semantic",
+            Some("/p"),
+            0.9,
+        );
+        seed(
+            &mut s,
+            "the other project uses MySQL",
+            "semantic",
+            Some("/other"),
+            0.9,
+        );
+
+        let ctx = s.context_for("/p", 4800).unwrap();
+        let text: String = ctx
+            .iter()
+            .map(|m| m.content.clone())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains("Berlin"), "global facts apply everywhere");
+        assert!(text.contains("Postgres"));
+        assert!(
+            !text.contains("MySQL"),
+            "another project's facts must not leak in"
+        );
+    }
+
+    #[test]
+    fn context_respects_its_budget() {
+        let mut s = store();
+        for i in 0..50 {
+            seed(
+                &mut s,
+                &format!("fact number {i} {}", "x".repeat(100)),
+                "semantic",
+                Some("/p"),
+                0.9,
+            );
+        }
+        let ctx = s.context_for("/p", 600).unwrap();
+        let used: usize = ctx.iter().map(|m| m.content.chars().count()).sum();
+        assert!(used <= 600, "used {used}");
+        assert!(!ctx.is_empty(), "a tight budget still returns something");
+    }
+
+    #[test]
+    fn context_is_empty_for_an_unknown_project() {
+        let mut s = store();
+        seed(
+            &mut s,
+            "something about another project",
+            "semantic",
+            Some("/other"),
+            0.9,
+        );
+        assert!(s.context_for("/fresh", 4800).unwrap().is_empty());
+    }
+
+    #[test]
+    fn forgotten_and_superseded_memories_never_reach_the_context() {
+        let mut s = store();
+        let old = seed(&mut s, "the budget is $50K", "semantic", Some("/p"), 0.9);
+        let mut newer = NewMemory::new("the budget is $70K");
+        newer.project = Some("/p".into());
+        s.supersede(&old.id, newer).unwrap();
+        let gone = seed(&mut s, "a mistaken fact", "semantic", Some("/p"), 0.9);
+        s.forget(&gone.id, false).unwrap();
+
+        let text: String = s
+            .context_for("/p", 4800)
+            .unwrap()
+            .iter()
+            .map(|m| m.content.clone())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains("$70K"));
+        assert!(
+            !text.contains("$50K"),
+            "superseded facts are history, not context"
+        );
+        assert!(!text.contains("mistaken"));
+    }
+
+    #[test]
+    fn confidence_outranks_recency() {
+        let mut s = store();
+        let weak = seed(&mut s, "a shaky guess", "semantic", Some("/p"), 0.5);
+        let strong = seed(&mut s, "a certain fact", "semantic", Some("/p"), 1.0);
+        // Make the weak one newer.
+        s.conn
+            .execute(
+                "UPDATE memories SET updated_at = ?1 WHERE id = ?2",
+                params![now() + 100, weak.id],
+            )
+            .unwrap();
+        let ctx = s.context_for("/p", 4800).unwrap();
+        assert_eq!(
+            ctx[0].id, strong.id,
+            "a confident old fact beats a shaky new one"
+        );
     }
 
     #[test]
