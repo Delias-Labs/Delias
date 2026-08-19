@@ -26,42 +26,46 @@ painted monochromes; the discipline is the point. Klein blue plus paper plus
 ink, and nothing else fighting for attention.
 
 ```
---ikb          #002FA7   the brand. Ultramarine, deep, saturated
---ikb-lift     #6A88EE   dark-theme accent (see the trap below)
---ikb-wash     #EEF1FC   tint for fills, chips, selected rows
+--ikb      #002FA7   the brand. Ultramarine, deep, saturated
+--on-ikb            the ink that belongs on it (see below — it is not always white)
 ```
 
-**The trap, and it is unavoidable.** `#002FA7` is a *dark* colour. Measured:
-**10.7:1 against white** — superb for text on paper — but **1.8:1 against
-`--paper` dark**, which is invisible. Any dark theme therefore cannot use the
-real Klein blue as its accent. It must use `--ikb-lift`, which keeps the hue and
-raises the luminance.
-
-The lift value is not a matter of taste; it is a floor. Measured against the
-dark paper and the dark card respectively:
+**The trap.** `#002FA7` is a *dark* colour. Measured: **10.7:1 against white** —
+superb for text on paper — but **1.8:1 against a near-black page**, which is
+invisible. So a conventional dark theme cannot use the real Klein blue as its
+accent at all. It has to lighten it, and the floor is not a matter of taste:
 
 | candidate | on `#121114` | on `#1A181D` | |
 |---|---|---|---|
 | `#4361D8` | 3.5:1 | 3.3:1 | fails normal text |
-| **`#6A88EE`** | **5.7:1** | **5.3:1** | passes with margin — use this |
+| `#6A88EE` | 5.7:1 | 5.3:1 | passes — and on it *white* text falls to 3.3:1 |
 | `#8AA3F5` | 7.7:1 | 7.2:1 | safe, but drifting toward periwinkle |
 
-Anything below 4.5:1 fails an accent's only job at body-text size, however
-faithful the hue.
+The bottom of that table is where the conventional answer runs out. A lightened
+blue passes as text but can no longer carry white on top of it, so filled
+buttons need dark ink, and by then the colour on screen is a periwinkle that
+Klein never mixed. The dark theme would be a translation of the painting rather
+than the painting.
 
-Second-order consequence, found while applying this to the dashboard: on
-`--ikb-lift` **white text falls to 3.3:1**. So a filled primary button cannot
-keep white ink in the dark theme — it takes `--paper` ink instead (5.7:1). Hence
-a third token, `--on-ikb`, rather than a hardcoded white:
+**So the dashboard does not lighten the blue — it inverts the page.** In dark
+mode the field *becomes* `#002FA7` and the ink turns white. The real pigment
+survives at full strength, at 10.7:1, and the accent role passes to white:
 
 ```
---on-ikb   #FFFFFF (light, 10.7:1 on #002FA7)   #121114 (dark, 5.7:1 on #6A88EE)
+                 light theme          dark theme (the field)
+--paper          #FBFAF8              #002FA7
+--ink            #17161A              #FFFFFF
+--ikb            #002FA7              #FFFFFF   the accent inverts with the ground
+--on-ikb         #FFFFFF              #002FA7
 ```
 
-Consequence to accept up front: **the true Klein blue only exists in the light
-theme.** The dark theme is a translation, not the same painting. Do not try to
-force `#002FA7` into dark surfaces to be faithful — it fails the one job an
-accent has.
+This is why `--on-ikb` exists as a token rather than a hardcoded white: the
+accent and the ink on it swap places between themes.
+
+Consequence to accept up front: **the dashboard has no near-black theme.** Dark
+mode is a blue monochrome, which is a stronger reading of Klein than a dimmed
+grey one, and it makes the two surfaces rhyme — the website is a blue field by
+day, the dashboard becomes one by night.
 
 ### The website is a blue field, not a white page
 
@@ -82,43 +86,68 @@ and more electric; ours being deeper is a difference worth having, and it is the
 actual Klein pigment rather than a web approximation of it. It also buys the
 most contrast of any candidate, in both directions.
 
-The dashboard is the opposite: paper ground, blue used sparingly. The two
-surfaces are deliberately inverted — a marketing page should announce itself,
-an instrument should not.
+The dashboard's light theme is the opposite: paper ground, blue used sparingly
+— a marketing page should announce itself, an instrument should not. Its dark
+theme, though, arrives at the same blue field from the other direction (see
+below), which is a coincidence worth keeping rather than designing away.
 
-### Neutrals — dashboard only
+### Neutrals — light theme only
 
 Warm, paper-like, never the blue-grey default of every SaaS dashboard. The
 warmth is what makes the blue read as pigment rather than as a hyperlink.
 
 ```
-light                                  dark
---paper    #FBFAF8  page               #121114
---surface  #FFFFFF  cards              #1A181D
---line     #E4E0DA  hairlines          #2E2B33
---ink      #17161A  text               #ECE9E4
---muted    #6A645E  secondary          #A09A93
---faint    #97918A  tertiary           #6F6A64
+--paper    #FBFAF8  page
+--surface  #FFFFFF  cards
+--line     #E4E0DA  hairlines
+--ink      #17161A  text          17.3:1 on paper
+--muted    #6A645E  secondary      5.6:1
+--faint    #97918A  tertiary       3.9:1 — labels and captions only
 ```
+
+The dark theme has no neutrals at all. Its surfaces are the pigment at two
+values, and its greys are white at reduced opacity over that pigment — measured
+against the *card*, which is lighter than the field and therefore the harder
+test:
+
+```
+--paper    #002FA7  the field
+--surface  #0F3CB0  cards — white 6% over the field
+--line     #3358B9  hairlines
+--ink      #FFFFFF  text          10.7:1 field / 9.2:1 card
+--muted    #CBD3ED  secondary      7.2 / 6.1
+--faint    #ADBCE3  tertiary       5.6 / 4.8
+```
+
+Note where the first draft of this would have failed: `--faint` at white 60%
+measures 4.7:1 on the field and passes, but **4.1:1 on a card** and does not.
+Checking against the page alone is not checking.
 
 ### Semantic
 
 Used sparingly; the palette is near-monochrome by intent.
 
 ```
---ok       #3F6B46 / #86B58E
---warn     #8A5A2B / #D0A066
---danger   #9B3D2F / #D98676
+--ok       #3F6B46 / #A8E6B8      7.5:1 on the field
+--danger   #9B3D2F / #FFB3A7      6.2:1
 ```
 
+**There is no amber.** The dashboard's only recurring "attention" state is
+extraction being paused, and amber made it the loudest thing on a near-
+monochrome page while saying the wrong thing: nothing has gone wrong, the setup
+is unfinished, and there is an action that clears it. So attention is expressed
+by **inversion instead of hue** — a solid block of the accent with the ink that
+belongs on it. Blue block with white type on paper; white block with blue type
+on the field. One rule, both themes, no third colour.
+
 **Rule:** Klein blue never means "success" or "danger". It means *this is
-Noesis* — the wordmark, the active tab, a primary action, a selected row.
+Noesis* — the wordmark, the active tab, a primary action, a selected row — and,
+by the paragraph above, a state that needs a decision rather than a rescue.
 Overuse turns a signature into wallpaper.
 
-**Every token pair here is measured, not eyeballed.** Ink on paper is 17.3:1
-light and 15.5:1 dark; `--muted` on paper is 5.6:1. Any new colour is checked
+**Every token pair here is measured, not eyeballed.** Any new colour is checked
 before it ships — a palette that looks right on the designer's display and
-fails at 5.6:1 for someone else is not a palette, it is a preference.
+fails at 4.1:1 for someone else is not a palette, it is a preference.
 
 ---
 

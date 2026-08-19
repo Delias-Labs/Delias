@@ -17,44 +17,46 @@
     --muted:   #6A645E;
     --faint:   #97918A;
 
-    --ikb:      #002FA7;   /* Klein blue: wordmark, active tab, primary action */
-    --ikb-wash: #EEF1FC;
-    --on-ikb:   #FFFFFF;   /* 10.7:1 on the true blue */
+    --ikb:    #002FA7;   /* Klein blue: wordmark, active tab, primary action */
+    --on-ikb: #FFFFFF;   /* 10.7:1 on the true blue */
 
-    --ok:        #3F6B46;
-    --warn:      #8A5A2B;
-    --warn-wash: #FBF1E4;
-    --danger:    #9B3D2F;
+    --ok:     #3F6B46;
+    --danger: #9B3D2F;
 
     --specular: color-mix(in oklab, white 40%, transparent);
+    --shadow:   color-mix(in oklab, #17161A 5%, transparent);
 
     --r-ctl:  10px;
     --r-card: 14px;
     --ease: cubic-bezier(0.32, 0.72, 0, 1);
   }
+  /* Dark is not a dimmed light theme — it is the monochrome. The whole page
+     becomes the pigment and the ink turns white, which is the one move that
+     lets the real #002FA7 survive: lightening it to sit on near-black would
+     have meant giving up the colour. Every value below is measured against
+     the field (and against the card, which is lighter and therefore the
+     harder test). */
   @media (prefers-color-scheme: dark) {
     :root {
-      --paper:   #121114;
-      --surface: #1A181D;
-      --line:    #2E2B33;
-      --ink:     #ECE9E4;
-      --muted:   #A09A93;
-      --faint:   #6F6A64;
+      color-scheme: dark;
 
-      /* The true Klein blue is 1.8:1 on dark paper — invisible. The dark
-         theme is a translation: same hue, raised luminance, 5.7:1. And on
-         that lighter blue white text falls to 3.3:1, so filled buttons take
-         dark ink instead. */
-      --ikb:      #6A88EE;
-      --ikb-wash: #1E2233;
-      --on-ikb:   #121114;
+      --paper:   #002FA7;  /* the field */
+      --surface: #0F3CB0;  /* white 6% over it — white text still 9.2:1 */
+      --line:    #3358B9;
+      --ink:     #FFFFFF;  /* 10.7 on the field, 9.2 on a card */
+      --muted:   #CBD3ED;  /* 7.1 / 6.1 */
+      --faint:   #ADBCE3;  /* 5.6 / 4.8 */
 
-      --ok:        #86B58E;
-      --warn:      #D0A066;
-      --warn-wash: #2C2419;
-      --danger:    #D98676;
+      /* On the field the accent inverts: white is what stands out, and the
+         blue becomes the ink that sits on it. */
+      --ikb:    #FFFFFF;
+      --on-ikb: #002FA7;
 
-      --specular: color-mix(in oklab, white 10%, transparent);
+      --ok:     #A8E6B8;   /* 7.5 / 6.4 */
+      --danger: #FFB3A7;   /* 6.2 / 5.3 */
+
+      --specular: color-mix(in oklab, white 14%, transparent);
+      --shadow:   color-mix(in oklab, #000A2E 34%, transparent);
     }
   }
 
@@ -76,7 +78,7 @@
     border-bottom: 1px solid color-mix(in oklab, var(--ink) 8%, transparent);
     box-shadow:
       inset 0 1px 0 var(--specular),
-      0 6px 20px color-mix(in oklab, var(--ink) 5%, transparent);
+      0 6px 20px var(--shadow);
   }
   @supports not (backdrop-filter: blur(1px)) {
     .chrome { background: var(--surface); }
@@ -94,7 +96,10 @@
     border: 1px solid var(--line); color: var(--muted); white-space: nowrap;
   }
   .badge.ok { color: var(--ok); border-color: color-mix(in oklab, var(--ok) 40%, var(--line)); }
-  .badge.warn { color: var(--warn); background: var(--warn-wash); border-color: color-mix(in oklab, var(--warn) 35%, var(--line)); }
+  /* Paused is not a warning, it is an unfinished setup — so it wears the
+     accent, which is also the colour of the action that clears it. */
+  .badge.attention { color: var(--ikb); border-color: var(--ikb); }
+  .badge.danger { color: var(--danger); border-color: color-mix(in oklab, var(--danger) 45%, var(--line)); }
 
   nav { display: flex; gap: 2px; margin: 14px 0 0; }
   nav button {
@@ -115,6 +120,7 @@
     border: 1px solid var(--line); border-radius: var(--r-ctl); padding: 7px 10px;
   }
   input[type=search] { flex: 1; min-width: 200px; }
+  ::placeholder { color: var(--faint); opacity: 1; }
   :focus-visible { outline: 2px solid var(--ikb); outline-offset: 2px; }
 
   /* Content is solid. Always. */
@@ -136,7 +142,7 @@
     border: 1px solid var(--line); color: var(--muted);
     padding: 1px 7px; border-radius: var(--r-ctl); font-size: 11.5px;
   }
-  .facets .state { color: var(--warn); text-transform: uppercase; letter-spacing: .04em; font-size: 11px; }
+  .facets .state { color: var(--faint); text-transform: uppercase; letter-spacing: .04em; font-size: 11px; }
   .facets .sep { color: var(--faint); }
   .path { font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
 
@@ -176,11 +182,13 @@
     padding: 1px 6px; border-radius: var(--r-ctl);
   }
 
+  /* Inverted: solid accent, ink that belongs on it. Blue block in the light
+     theme, white block on the blue field — the same idea both ways round. */
   .note {
-    background: var(--warn-wash); border: 1px solid color-mix(in oklab, var(--warn) 30%, var(--line));
+    background: var(--ikb); color: var(--on-ikb);
     border-radius: var(--r-card); padding: 12px 14px; margin-bottom: 16px; font-size: 13.5px;
   }
-  .note b { color: var(--warn); }
+  .note b { font-weight: 600; }
 
   .stats { display: flex; gap: 22px; flex-wrap: wrap; margin-bottom: 18px; }
   .stat .n { font-size: 22px; font-variant-numeric: tabular-nums; }
@@ -517,7 +525,7 @@ async function loadStatus() {
       b.className = "badge ok";
       b.textContent = `extracting via ${status.extraction.provider}`;
     } else {
-      b.className = "badge warn";
+      b.className = "badge attention";
       b.textContent = "extraction paused — run noesis setup";
     }
 
@@ -534,7 +542,7 @@ async function loadStatus() {
     sel.value = chosen;
   } catch {
     const b = $("#extraction");
-    b.className = "badge warn";
+    b.className = "badge danger";
     b.textContent = "daemon not reachable";
   }
 }
