@@ -1,0 +1,325 @@
+//! End-to-end tests against the real binary.
+//!
+//! These spawn `noesis daemon run` as a subprocess and talk to it over HTTP,
+//! exactly as the CLI, the hooks and the MCP shim do. That is the layer unit
+//! tests cannot reach: the bug where `list` reported an empty store against a
+//! full database lived precisely in the seam between two processes.
+
+use std::path::PathBuf;
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+struct Daemon {
+    child: Child,
+    port: u16,
+    home: PathBuf,
+    agent: ureq::Agent,
+}
+
+impl Daemon {
+    fn start() -> Self {
+        let port = free_port();
+        let home = std::env::temp_dir().join(format!("noesis-it-{}-{port}", std::process::id()));
+        std::fs::remove_dir_all(&home).ok();
+
+        let child = Command::new(env!("CARGO_BIN_EXE_noesis"))
+            .args(["daemon", "run"])
+            .env("NOESIS_HOME", &home)
+            .env("NOESIS_PORT", port.to_string())
+            // Point capture at an empty tree so the test never reads the
+            // developer's own transcripts.
+            .env("HOME", &home)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("failed to spawn the daemon binary");
+
+        let d = Self {
+            child,
+            port,
+            home,
+            agent: ureq::Agent::new_with_defaults(),
+        };
+        d.await_health();
+        d
+    }
+
+    fn await_health(&self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if self.try_get("/api/health").is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("daemon never became healthy on port {}", self.port);
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    fn try_get(&self, path: &str) -> Option<serde_json::Value> {
+        self.agent
+            .get(self.url(path))
+            .call()
+            .ok()?
+            .body_mut()
+            .read_json()
+            .ok()
+    }
+
+    fn get(&self, path: &str) -> serde_json::Value {
+        self.agent
+            .get(self.url(path))
+            .call()
+            .unwrap_or_else(|e| panic!("GET {path}: {e}"))
+            .body_mut()
+            .read_json()
+            .expect("response was not JSON")
+    }
+
+    fn post(&self, path: &str, body: serde_json::Value) -> serde_json::Value {
+        self.agent
+            .post(self.url(path))
+            .send_json(body)
+            .unwrap_or_else(|e| panic!("POST {path}: {e}"))
+            .body_mut()
+            .read_json()
+            .expect("response was not JSON")
+    }
+
+    /// Write a transcript where the daemon's watcher will find it.
+    fn write_transcript(&self, session: &str, messages: &[&str]) -> PathBuf {
+        let dir = self.home.join(".claude/projects/-test-project");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{session}.jsonl"));
+        let body: String = messages
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                serde_json::json!({
+                    "type": "user",
+                    "uuid": format!("u{i}"),
+                    "sessionId": session,
+                    "cwd": "/test/project",
+                    "message": { "role": "user", "content": m },
+                })
+                .to_string()
+                    + "\n"
+            })
+            .collect();
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.child.kill().ok();
+        self.child.wait().ok();
+        std::fs::remove_dir_all(&self.home).ok();
+    }
+}
+
+fn free_port() -> u16 {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap().port()
+}
+
+#[test]
+fn health_and_status_answer() {
+    let d = Daemon::start();
+    assert_eq!(d.get("/api/health")["ok"], true);
+    let status = d.get("/api/status");
+    assert_eq!(status["memories"]["total"], 0);
+    assert_eq!(status["jobs"]["queued"], 0);
+}
+
+#[test]
+fn non_localhost_hosts_are_refused() {
+    let d = Daemon::start();
+    let resp = d
+        .agent
+        .get(d.url("/api/health"))
+        .header("Host", "evil.example.com")
+        .call();
+    let status = match resp {
+        Ok(r) => r.status().as_u16(),
+        Err(ureq::Error::StatusCode(c)) => c,
+        Err(e) => panic!("unexpected transport error: {e}"),
+    };
+    assert_eq!(
+        status, 403,
+        "DNS-rebinding guard must reject foreign Host headers"
+    );
+}
+
+/// The whole point of the store: a changed fact replaces its predecessor
+/// instead of sitting beside it, and the old wording stops being retrievable.
+#[test]
+fn a_superseded_fact_leaves_search_but_stays_as_history() {
+    let d = Daemon::start();
+    let first = d.post(
+        "/api/memories",
+        serde_json::json!({"content": "project budget is $50K", "subject": "budget"}),
+    );
+    let id = first["id"].as_str().unwrap().to_string();
+
+    let hits = d.get("/api/search?q=budget")["memories"].clone();
+    assert_eq!(hits.as_array().unwrap().len(), 1);
+
+    d.post(
+        &format!("/api/memories/{id}/supersede"),
+        serde_json::json!({"content": "project budget is $70K", "subject": "budget"}),
+    );
+
+    let hits = d.get("/api/search?q=budget");
+    let memories = hits["memories"].as_array().unwrap();
+    assert_eq!(memories.len(), 1, "only the current fact is retrievable");
+    assert_eq!(memories[0]["content"], "project budget is $70K");
+
+    // The old wording is gone from search but not from the record.
+    let old = d.get(&format!("/api/memories/{id}"));
+    assert_eq!(old["memory"]["status"], "superseded");
+    assert_eq!(old["chain"].as_array().unwrap().len(), 2);
+    assert_eq!(old["chain"][0]["content"], "project budget is $50K");
+}
+
+/// `/api/memories` answers with a bare array while `/api/search` wraps its
+/// results — the mismatch that once made the MCP `list` tool report an empty
+/// store. Pin both shapes so a change to either is caught here.
+#[test]
+fn list_and_search_response_shapes_are_stable() {
+    let d = Daemon::start();
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "user prefers pnpm"}),
+    );
+
+    let list = d.get("/api/memories");
+    assert!(list.is_array(), "/api/memories returns a bare array");
+    assert_eq!(list[0]["content"], "user prefers pnpm");
+
+    let search = d.get("/api/search?q=pnpm");
+    assert!(
+        search["memories"].is_array(),
+        "/api/search wraps in an envelope"
+    );
+    assert!(
+        search["memories"][0]["score"].is_number(),
+        "search results carry a score"
+    );
+}
+
+/// Passive capture, end to end through the process boundary: a transcript on
+/// disk becomes a queued extraction job with a byte range that spans it.
+#[test]
+fn a_transcript_becomes_a_queued_job() {
+    let d = Daemon::start();
+    let path = d.write_transcript(
+        "sess-1",
+        &[
+            "deploys run on GitHub Actions, not CircleCI",
+            "always run the linter before pushing",
+        ],
+    );
+
+    let ingest = d.post(
+        "/api/ingest",
+        serde_json::json!({"path": path, "reason": "SessionEnd"}),
+    );
+    assert_eq!(ingest["entries"], 2, "both messages were salient");
+
+    let jobs = d.get("/api/jobs?status=queued");
+    let jobs = jobs["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1);
+    let payload = &jobs[0]["payload"];
+    assert_eq!(payload["session_id"], "sess-1");
+    assert_eq!(payload["project"], "/test/project");
+    assert_eq!(payload["forced"], true);
+    assert_eq!(payload["start"], 0);
+    assert_eq!(
+        payload["end"].as_u64().unwrap(),
+        std::fs::metadata(&path).unwrap().len(),
+        "the range must cover the whole file"
+    );
+
+    // Re-ingesting the unchanged file must not queue the same work twice.
+    d.post("/api/ingest", serde_json::json!({"path": path}));
+    let jobs = d.get("/api/jobs?status=queued");
+    assert_eq!(
+        jobs["jobs"].as_array().unwrap().len(),
+        1,
+        "no duplicate job"
+    );
+}
+
+/// The ingest endpoint takes a path from a hook's stdin, so it must refuse to
+/// be pointed anywhere outside the transcript tree.
+#[test]
+fn ingest_refuses_paths_outside_the_transcript_tree() {
+    let d = Daemon::start();
+    let outside = d.home.join("secret.jsonl");
+    std::fs::write(&outside, "{}\n").unwrap();
+
+    let resp = d
+        .agent
+        .post(d.url("/api/ingest"))
+        .send_json(serde_json::json!({"path": outside}));
+    let status = match resp {
+        Ok(r) => r.status().as_u16(),
+        Err(ureq::Error::StatusCode(c)) => c,
+        Err(e) => panic!("unexpected transport error: {e}"),
+    };
+    assert_eq!(status, 400);
+}
+
+/// Memory must outlive the process that wrote it — this is the product's
+/// central promise, verified across a real restart of a real binary.
+#[test]
+fn memory_survives_a_daemon_restart() {
+    let port = free_port();
+    let home = std::env::temp_dir().join(format!("noesis-restart-{}-{port}", std::process::id()));
+    std::fs::remove_dir_all(&home).ok();
+
+    let spawn = || {
+        Command::new(env!("CARGO_BIN_EXE_noesis"))
+            .args(["daemon", "run"])
+            .env("NOESIS_HOME", &home)
+            .env("NOESIS_PORT", port.to_string())
+            .env("HOME", &home)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+
+    let mut first = Daemon {
+        child: spawn(),
+        port,
+        home: home.clone(),
+        agent: ureq::Agent::new_with_defaults(),
+    };
+    first.await_health();
+    first.post(
+        "/api/memories",
+        serde_json::json!({"content": "the API key lives in 1Password, not in .env"}),
+    );
+    first.child.kill().unwrap();
+    first.child.wait().unwrap();
+    std::mem::forget(first); // keep the home dir for the second daemon
+
+    let second = Daemon {
+        child: spawn(),
+        port,
+        home,
+        agent: ureq::Agent::new_with_defaults(),
+    };
+    second.await_health();
+    let hits = second.get("/api/search?q=1Password");
+    assert_eq!(
+        hits["memories"][0]["content"], "the API key lives in 1Password, not in .env",
+        "a fresh process must find what the previous one stored"
+    );
+}

@@ -1,0 +1,17 @@
+//! Noesis — a local-first memory layer for AI agents.
+//!
+//! The crate is split into a library and a thin binary so the pieces can be
+//! exercised from `tests/` as an outside consumer would. Unit tests still live
+//! beside the code they cover, because Rust's module privacy is what lets them
+//! reach private internals; integration tests here drive the real daemon over
+//! its real HTTP surface, which is the layer unit tests structurally cannot see.
+
+pub mod api_client;
+pub mod cli;
+pub mod config;
+pub mod daemon;
+pub mod hook;
+pub mod mcp;
+pub mod store;
+pub mod transcript;
+pub mod watcher;

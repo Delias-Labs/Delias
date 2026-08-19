@@ -127,7 +127,12 @@ async fn ingest(
     let path = std::path::PathBuf::from(&body.path);
     // The path arrives from a hook's stdin. Confine it to the transcript tree
     // so this endpoint can never be talked into reading somewhere else.
+    //
+    // Both sides are resolved before comparing: on macOS /var is a symlink to
+    // /private/var, so comparing a canonicalised path against a raw root
+    // rejects perfectly legitimate transcripts.
     let root = crate::watcher::projects_dir();
+    let root = root.canonicalize().unwrap_or(root);
     let resolved = path.canonicalize().unwrap_or(path);
     if !resolved.starts_with(&root) {
         return Err(err(

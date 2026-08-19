@@ -1,15 +1,6 @@
-mod api_client;
-mod cli;
-mod config;
-mod daemon;
-mod hook;
-mod mcp;
-mod store;
-mod transcript;
-mod watcher;
-
 use clap::{Parser, Subcommand};
-use config::Config;
+use noesis::config::Config;
+use noesis::{api_client, cli, daemon, hook, mcp};
 
 #[derive(Parser)]
 #[command(
