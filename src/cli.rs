@@ -475,6 +475,30 @@ fn restart_daemon(config: &Config) {
     }
 }
 
+/// Open the dashboard, starting the daemon if it is not already up.
+pub fn dashboard(config: &Config) -> Result<()> {
+    client(config)?;
+    let url = config.base_url();
+    println!("{url}");
+
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    // Failing to open a browser is not a failure to run the command — the URL
+    // is printed either way.
+    std::process::Command::new(opener)
+        .arg(&url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok();
+    Ok(())
+}
+
 pub fn status(config: &Config) -> Result<()> {
     let client = ApiClient::new(config);
     match client.get("/api/status") {

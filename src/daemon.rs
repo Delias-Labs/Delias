@@ -55,6 +55,9 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/ingest", post(ingest))
         .route("/api/jobs", get(jobs))
         .route("/api/context", get(context))
+        .route("/api/cursors", get(cursors))
+        .route("/api/jobs/{id}/retry", post(retry_job))
+        .route("/", get(dashboard))
         .route("/api/search", get(search))
         .route("/api/memories", get(list).post(create))
         .route("/api/memories/{id}", get(show))
@@ -114,6 +117,10 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
         let store = state.store.lock().unwrap();
         store.counts().map_err(db)?
     };
+    {
+        let store = state.store.lock().unwrap();
+        counts["projects"] = serde_json::json!(store.projects().map_err(db)?);
+    }
     counts["extraction"] = match &state.compute {
         crate::llm::Compute::None => serde_json::json!({
             "ready": false,
@@ -123,6 +130,50 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
         c => serde_json::json!({ "ready": true, "provider": c.label() }),
     };
     Ok(Json(counts))
+}
+
+/// The dashboard is one self-contained file baked into the binary: no build
+/// step, no CDN, nothing to install. It is the only window into what Noesis
+/// stored, which for a memory product is a matter of trust rather than comfort.
+async fn dashboard() -> axum::response::Html<&'static str> {
+    axum::response::Html(include_str!("../assets/dashboard.html"))
+}
+
+/// Which transcripts are being followed, and how far. Answers the question a
+/// passive-capture product gets asked most: "is it actually watching?"
+async fn cursors(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
+    let store = state.store.lock().unwrap();
+    let rows: Vec<serde_json::Value> = store
+        .cursors()
+        .map_err(db)?
+        .into_iter()
+        .map(|(path, cursor, updated_at)| {
+            // Size alongside offset, so the dashboard can show progress rather
+            // than a bare "0.0 MB read", which reads as "broken" when it only
+            // means "waiting for enough to be worth a batch".
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            serde_json::json!({
+                "path": path,
+                "offset": cursor.offset,
+                "size": size,
+                "session_id": cursor.session_id,
+                "updated_at": updated_at,
+            })
+        })
+        .collect();
+    Ok(Json(serde_json::json!({ "cursors": rows })))
+}
+
+async fn retry_job(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let store = state.store.lock().unwrap();
+    if store.retry_job(id).map_err(db)? {
+        Ok(Json(serde_json::json!({ "ok": true })))
+    } else {
+        Err(err(StatusCode::NOT_FOUND, "no parked job with that id"))
+    }
 }
 
 async fn shutdown(State(state): State<AppState>) -> Json<serde_json::Value> {

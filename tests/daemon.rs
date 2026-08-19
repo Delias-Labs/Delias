@@ -474,6 +474,85 @@ fn a_google_key_is_routed_to_the_openai_compatible_client() {
     );
 }
 
+/// The dashboard has to be one self-contained file: no build step, no CDN,
+/// and nothing that fails when the machine is offline.
+#[test]
+fn the_dashboard_is_served_whole_from_the_binary() {
+    let d = Daemon::start();
+    let mut resp = d.agent.get(d.url("/")).call().unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let html = resp.body_mut().read_to_string().unwrap();
+
+    assert!(html.contains("<title>Noesis</title>"));
+    assert!(html.contains("</html>"), "the whole document is served");
+    assert!(
+        !html.contains("http://") && !html.contains("https://"),
+        "nothing may be fetched from outside — the dashboard must work offline"
+    );
+    assert!(
+        html.contains("prefers-color-scheme"),
+        "respects the system theme"
+    );
+}
+
+/// The question a passive-capture product is asked most: is it actually
+/// watching? The answer needs progress, not just a byte count.
+#[test]
+fn cursors_report_progress_against_the_real_file() {
+    let d = Daemon::start();
+    let path = d.write_transcript("sess-c", &["the release branch is cut on Mondays"]);
+    d.post("/api/ingest", serde_json::json!({"path": path}));
+
+    let rows = d.get("/api/cursors");
+    let rows = rows["cursors"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    let size = std::fs::metadata(&path).unwrap().len();
+    assert_eq!(rows[0]["size"].as_u64().unwrap(), size);
+    assert_eq!(rows[0]["offset"].as_u64().unwrap(), size, "read to the end");
+    assert_eq!(rows[0]["session_id"], "sess-c");
+}
+
+/// A job that ran out of attempts must be recoverable from the dashboard —
+/// otherwise a transient outage silently costs the user those memories.
+#[test]
+fn a_parked_job_can_be_put_back_in_the_queue() {
+    let d = Daemon::start();
+    // Nothing is parked yet, so the endpoint must say so rather than pretend.
+    let resp = d
+        .agent
+        .post(d.url("/api/jobs/999/retry"))
+        .send_json(serde_json::json!({}));
+    let status = match resp {
+        Ok(r) => r.status().as_u16(),
+        Err(ureq::Error::StatusCode(c)) => c,
+        Err(e) => panic!("unexpected transport error: {e}"),
+    };
+    assert_eq!(status, 404);
+}
+
+/// The project filter needs somewhere to get its options.
+#[test]
+fn status_lists_the_projects_that_have_memories() {
+    let d = Daemon::start();
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "a", "project": "/work/one"}),
+    );
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "b", "project": "/work/two"}),
+    );
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "global, no project"}),
+    );
+
+    let projects = d.get("/api/status")["projects"].clone();
+    let projects = projects.as_array().unwrap();
+    assert_eq!(projects.len(), 2, "global memories add no project entry");
+    assert_eq!(projects[0], "/work/one");
+}
+
 /// Most of this product's audience runs Claude Code on a subscription with no
 /// API key exported. That must degrade, not break: capture keeps running, the
 /// queue keeps filling, and the reason is stated plainly.

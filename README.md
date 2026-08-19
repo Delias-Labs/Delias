@@ -53,7 +53,7 @@ Built in milestones. What is actually true today:
 | M4 | LLM extraction pipeline (salience → typing → dedup) | ✅ done |
 | M5 | Context injection on session start | ✅ done |
 | M6 | Embeddings + hybrid search | ⬜ next |
-| M7 | Web dashboard | ⬜ |
+| M7 | Local dashboard | ✅ done |
 | M8 | JSON-LD export/import, perf gates, cross-builds | ⬜ |
 | M9 | Public release: install script, binaries | ⬜ |
 
@@ -80,8 +80,14 @@ Recently:
 ```
 
 Nothing known about a project means nothing is injected — silence beats noise competing
-with your own `CLAUDE.md`. Still missing before this is a finished product: semantic
-search (M6), a dashboard to inspect and correct what was stored (M7), and export (M8).
+with your own `CLAUDE.md`.
+
+**See and correct everything.** `noesis dashboard` opens a local page listing every
+memory with where it came from, how a fact changed over time, and which transcripts are
+being followed and how far. Edit a wording, hide a memory that is wrong, retry a failed
+extraction. It is one file baked into the binary — no build step, no CDN, works offline.
+
+Still missing before this is a finished product: semantic search (M6) and export (M8).
 
 **Distillation needs a model — any model.** Noesis finds one by itself: a key already in
 your environment (Anthropic, Gemini, OpenAI, OpenRouter, Groq) or a model already running

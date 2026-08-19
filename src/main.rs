@@ -40,6 +40,8 @@ enum Command {
         /// pre-compact | session-end
         event: String,
     },
+    /// Open the local dashboard in a browser
+    Dashboard,
     /// Show daemon status and memory counts
     Status,
     /// Store a memory by hand
@@ -161,6 +163,7 @@ fn main() -> anyhow::Result<()> {
             hook::run(&event, &config);
             Ok(())
         }
+        Command::Dashboard => cli::dashboard(&config),
         Command::Status => cli::status(&config),
         Command::Remember {
             content,

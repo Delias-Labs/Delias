@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Noesis</title>
+<style>
+  /* Light is the base; only the tokens change in dark. */
+  :root {
+    --bg: #fbfaf8;
+    --panel: #ffffff;
+    --line: #e6e2dc;
+    --ink: #1c1a17;
+    --muted: #6b6560;
+    --faint: #97918a;
+    --accent: #7a5a3a;
+    --accent-soft: #f2ece4;
+    --warn: #8a5a2b;
+    --warn-soft: #fbf1e4;
+    --danger: #9b3d2f;
+    --ok: #3f6b46;
+    --radius: 10px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16151a;
+      --panel: #1d1c22;
+      --line: #302e37;
+      --ink: #ece9e4;
+      --muted: #a29c95;
+      --faint: #746e68;
+      --accent: #c9a37a;
+      --accent-soft: #2a2520;
+      --warn: #d0a066;
+      --warn-soft: #2c2419;
+      --danger: #d98676;
+      --ok: #86b58e;
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.55 ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 28px 20px 80px; }
+
+  header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+  h1 span { color: var(--faint); font-weight: 400; }
+  .grow { flex: 1; }
+
+  .badge {
+    font-size: 12px; padding: 3px 9px; border-radius: 999px;
+    border: 1px solid var(--line); color: var(--muted); white-space: nowrap;
+  }
+  .badge.ok { color: var(--ok); border-color: color-mix(in oklab, var(--ok) 40%, var(--line)); }
+  .badge.warn { color: var(--warn); background: var(--warn-soft); border-color: color-mix(in oklab, var(--warn) 35%, var(--line)); }
+
+  nav { display: flex; gap: 4px; margin: 22px 0 16px; border-bottom: 1px solid var(--line); }
+  nav button {
+    background: none; border: 0; border-bottom: 2px solid transparent;
+    padding: 8px 12px; margin-bottom: -1px; cursor: pointer;
+    color: var(--muted); font: inherit; font-size: 14px;
+  }
+  nav button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+  nav button:hover { color: var(--ink); }
+
+  .controls { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+  input[type=search], select, textarea {
+    font: inherit; color: var(--ink); background: var(--panel);
+    border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px;
+  }
+  input[type=search] { flex: 1; min-width: 200px; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 14px 16px; margin-bottom: 10px;
+  }
+  .card.superseded, .card.forgotten { opacity: 0.62; }
+  .content { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .facets {
+    margin-top: 8px; font-size: 12.5px; color: var(--muted);
+    display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
+  }
+  .facets .tag {
+    background: var(--accent-soft); color: var(--accent);
+    padding: 1px 7px; border-radius: 5px; font-size: 11.5px;
+  }
+  .facets .state { color: var(--warn); text-transform: uppercase; letter-spacing: .04em; font-size: 11px; }
+  .facets .sep { color: var(--faint); }
+  .path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+
+  .actions { margin-top: 10px; display: flex; gap: 6px; flex-wrap: wrap; }
+  button.act {
+    font: inherit; font-size: 12.5px; cursor: pointer;
+    background: none; color: var(--muted);
+    border: 1px solid var(--line); border-radius: 7px; padding: 4px 10px;
+  }
+  button.act:hover { color: var(--ink); border-color: var(--faint); }
+  button.act.danger:hover { color: var(--danger); border-color: var(--danger); }
+  button.act.primary { color: var(--accent); border-color: var(--accent); }
+
+  .detail {
+    margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line);
+    font-size: 13px; color: var(--muted);
+  }
+  .detail dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px 14px; margin: 0; }
+  .detail dt { color: var(--faint); }
+  .detail dd { margin: 0; overflow-wrap: anywhere; }
+  .chain { margin-top: 10px; }
+  .chain li { margin: 3px 0; }
+  .chain .now { color: var(--ink); }
+
+  textarea { width: 100%; min-height: 76px; resize: vertical; }
+
+  .empty { color: var(--muted); padding: 36px 4px; text-align: center; }
+  .empty strong { display: block; color: var(--ink); margin-bottom: 6px; font-weight: 600; }
+  .empty code {
+    font-family: ui-monospace, Menlo, monospace; font-size: 13px;
+    background: var(--accent-soft); color: var(--accent); padding: 2px 6px; border-radius: 5px;
+  }
+
+  .note {
+    background: var(--warn-soft); border: 1px solid color-mix(in oklab, var(--warn) 30%, var(--line));
+    border-radius: var(--radius); padding: 12px 14px; margin-bottom: 16px; font-size: 13.5px;
+  }
+  .note b { color: var(--warn); }
+
+  .stats { display: flex; gap: 22px; flex-wrap: wrap; margin-bottom: 18px; }
+  .stat .n { font-size: 22px; font-variant-numeric: tabular-nums; }
+  .stat .k { font-size: 12px; color: var(--muted); }
+
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em;
+       color: var(--faint); margin: 24px 0 10px; font-weight: 600; }
+  .err { color: var(--danger); font-size: 12.5px; overflow-wrap: anywhere; }
+  .hide { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Noesis <span id="version"></span></h1>
+    <div class="grow"></div>
+    <span class="badge" id="extraction">…</span>
+  </header>
+
+  <nav role="tablist">
+    <button role="tab" aria-selected="true" data-tab="memories">Memories</button>
+    <button role="tab" aria-selected="false" data-tab="activity">Activity</button>
+  </nav>
+
+  <section id="tab-memories">
+    <div class="controls">
+      <input type="search" id="q" placeholder="Search memories…" autocomplete="off">
+      <select id="project"><option value="">All projects</option></select>
+      <select id="type">
+        <option value="">All types</option>
+        <option value="semantic">semantic</option>
+        <option value="procedural">procedural</option>
+        <option value="episodic">episodic</option>
+      </select>
+      <select id="status">
+        <option value="">Active</option>
+        <option value="all">Include history</option>
+      </select>
+    </div>
+    <div id="memories"></div>
+  </section>
+
+  <section id="tab-activity" class="hide">
+    <div id="activity"></div>
+  </section>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const api = async (path, opts) => {
+  const r = await fetch(path, opts);
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
+  return body;
+};
+// Everything user-authored goes through here. A memory extracted from a
+// transcript can contain anything at all, including markup.
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+};
+const day = (unix) => new Date(unix * 1000).toISOString().slice(0, 10);
+const ago = (unix) => {
+  const s = Math.max(0, Math.floor(Date.now() / 1000) - unix);
+  if (s < 90) return "just now";
+  if (s < 5400) return `${Math.round(s / 60)}m ago`;
+  if (s < 129600) return `${Math.round(s / 3600)}h ago`;
+  return `${Math.round(s / 86400)}d ago`;
+};
+
+let state = { tab: "memories", status: null };
+
+/* ---------- memories ---------- */
+
+function facets(m) {
+  const f = el("div", "facets");
+  if (m.status !== "active") f.append(el("span", "state", m.status));
+  f.append(el("span", "tag", m.type));
+  f.append(el("span", null, `conf ${m.confidence.toFixed(2)}`));
+  f.append(el("span", "sep", "·"));
+  f.append(el("span", null, day(m.updated_at)));
+  if (m.subject) { f.append(el("span", "sep", "·")); f.append(el("span", null, m.subject)); }
+  if (m.project) { f.append(el("span", "sep", "·")); f.append(el("span", "path", m.project)); }
+  return f;
+}
+
+function card(m, reload) {
+  const c = el("div", `card ${m.status}`);
+  c.append(el("div", "content", m.content));
+  c.append(facets(m));
+
+  const acts = el("div", "actions");
+  const details = el("div", "detail hide");
+
+  const info = el("button", "act", "Details");
+  info.onclick = async () => {
+    if (!details.classList.contains("hide")) return details.classList.add("hide");
+    details.replaceChildren(el("span", null, "loading…"));
+    details.classList.remove("hide");
+    try {
+      const { memory, chain } = await api(`/api/memories/${m.id}`);
+      details.replaceChildren(provenance(memory, chain));
+    } catch (e) {
+      details.replaceChildren(el("div", "err", e.message));
+    }
+  };
+
+  const edit = el("button", "act", "Edit");
+  edit.onclick = () => {
+    const box = el("textarea");
+    box.value = m.content;
+    const save = el("button", "act primary", "Save");
+    const cancel = el("button", "act", "Cancel");
+    save.onclick = async () => {
+      save.disabled = true;
+      try {
+        await api(`/api/memories/${m.id}`, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ content: box.value }),
+        });
+        reload();
+      } catch (e) {
+        details.replaceChildren(el("div", "err", e.message));
+        details.classList.remove("hide");
+        save.disabled = false;
+      }
+    };
+    cancel.onclick = reload;
+    c.replaceChildren(box, el("div", "actions"));
+    c.lastChild.append(save, cancel);
+    box.focus();
+  };
+
+  const forget = el("button", "act danger", "Forget");
+  forget.onclick = async () => {
+    // Soft by default: hidden from search, still recoverable in history.
+    if (!confirm("Hide this memory? It stays in history and can be restored.")) return;
+    try { await api(`/api/memories/${m.id}`, { method: "DELETE" }); reload(); }
+    catch (e) { details.replaceChildren(el("div", "err", e.message)); details.classList.remove("hide"); }
+  };
+
+  acts.append(info, edit);
+  if (m.status === "active") acts.append(forget);
+  c.append(acts, details);
+  return c;
+}
+
+function provenance(m, chain) {
+  const box = el("div");
+  const dl = el("dl");
+  const row = (k, v) => { dl.append(el("dt", null, k), el("dd", null, v)); };
+  row("id", m.id);
+  row("source", `${m.source} (${m.agent})`);
+  if (m.source_ref) row("from", m.source_ref);
+  if (m.session_id) row("session", m.session_id);
+  row("created", day(m.created_at));
+  row("version", String(m.version));
+  box.append(dl);
+
+  if (chain && chain.length > 1) {
+    const wrap = el("div", "chain");
+    wrap.append(el("div", null, "This fact changed over time:"));
+    const ol = el("ol");
+    for (const c of chain) {
+      const li = el("li", c.id === m.id ? "now" : null, `${day(c.updated_at)} — ${c.content}`);
+      ol.append(li);
+    }
+    wrap.append(ol);
+    box.append(wrap);
+  }
+  return box;
+}
+
+function emptyMemories(searching) {
+  const e = el("div", "empty");
+  if (searching) {
+    e.append(el("strong", null, "Nothing matched"));
+    e.append(el("div", null, "Try fewer words, or clear the filters."));
+    return e;
+  }
+  e.append(el("strong", null, "No memories yet"));
+  if (state.status && !state.status.extraction?.ready) {
+    const p = el("div");
+    p.append(document.createTextNode("Capture is running, but nothing can be distilled until a model is connected. Run "));
+    p.append(el("code", null, "noesis setup"));
+    p.append(document.createTextNode("."));
+    e.append(p);
+  } else if (state.status?.jobs?.queued) {
+    e.append(el("div", null, `${state.status.jobs.queued} session(s) are queued and will be distilled shortly.`));
+  } else {
+    e.append(el("div", null, "Work a session in Claude Code and they will appear here."));
+  }
+  return e;
+}
+
+async function loadMemories() {
+  const box = $("#memories");
+  const q = $("#q").value.trim();
+  const p = new URLSearchParams();
+  if ($("#project").value) p.set("project", $("#project").value);
+  if ($("#type").value) p.set("type", $("#type").value);
+
+  try {
+    let memories;
+    if (q) {
+      p.set("q", q);
+      p.set("limit", "50");
+      memories = (await api(`/api/search?${p}`)).memories;
+    } else {
+      if ($("#status").value) p.set("status", $("#status").value);
+      p.set("limit", "100");
+      memories = await api(`/api/memories?${p}`);
+    }
+    box.replaceChildren();
+    if (!memories.length) return box.append(emptyMemories(!!q));
+    for (const m of memories) box.append(card(m, loadMemories));
+  } catch (e) {
+    box.replaceChildren(el("div", "err", e.message));
+  }
+}
+
+/* ---------- activity ---------- */
+
+function stat(n, k) {
+  const s = el("div", "stat");
+  s.append(el("div", "n", String(n)), el("div", "k", k));
+  return s;
+}
+
+async function loadActivity() {
+  const box = $("#activity");
+  box.replaceChildren();
+  try {
+    const [status, jobs, cursors] = await Promise.all([
+      api("/api/status"),
+      api("/api/jobs?limit=100"),
+      api("/api/cursors"),
+    ]);
+    state.status = status;
+
+    if (!status.extraction?.ready) {
+      const n = el("div", "note");
+      n.append(el("b", null, "Extraction is paused. "));
+      n.append(document.createTextNode(status.extraction?.reason || ""));
+      box.append(n);
+    }
+
+    const stats = el("div", "stats");
+    stats.append(stat(status.memories.total, "memories"));
+    stats.append(stat(status.jobs.queued, "queued"));
+    stats.append(stat(status.jobs.error, "parked"));
+    stats.append(stat(cursors.cursors.length, "transcripts followed"));
+    box.append(stats);
+
+    const failed = jobs.jobs.filter((j) => j.status === "error");
+    if (failed.length) {
+      box.append(el("h2", null, "Parked jobs"));
+      for (const j of failed) {
+        const c = el("div", "card");
+        c.append(el("div", "err", j.last_error || "unknown error"));
+        c.append(el("div", "facets", `job ${j.id} · ${j.attempts} attempts · ${ago(j.created_at)}`));
+        const acts = el("div", "actions");
+        const retry = el("button", "act primary", "Retry");
+        retry.onclick = async () => {
+          retry.disabled = true;
+          try { await api(`/api/jobs/${j.id}/retry`, { method: "POST" }); loadActivity(); }
+          catch (e) { c.append(el("div", "err", e.message)); }
+        };
+        acts.append(retry);
+        c.append(acts);
+        box.append(c);
+      }
+    }
+
+    box.append(el("h2", null, "Transcripts being followed"));
+    if (!cursors.cursors.length) {
+      const e = el("div", "empty");
+      e.append(el("strong", null, "Nothing followed yet"));
+      e.append(el("div", null, "Start a session in Claude Code — it will show up here."));
+      box.append(e);
+    } else {
+      for (const c of cursors.cursors) {
+        const row = el("div", "card");
+        // Paths are long and repetitive; the project and a short session id
+        // are what a person actually recognises.
+        const m = c.path.match(/([^/]+)\/([^/]+)\.jsonl$/);
+        const project = m ? m[1].replace(/^-/, "").replace(/-/g, "/") : c.path;
+        row.append(el("div", "path", project));
+
+        const mb = (b) => (b / 1048576).toFixed(1);
+        const behind = Math.max(0, c.size - c.offset);
+        const meta = el("div", "facets");
+        meta.append(el("span", null, `${mb(c.offset)} of ${mb(c.size)} MB read`));
+        meta.append(el("span", "sep", "·"));
+        meta.append(el("span", null, `seen ${ago(c.updated_at)}`));
+        if (behind > 0) {
+          meta.append(el("span", "sep", "·"));
+          // Not a backlog to worry about: text waits in the file until there
+          // is enough of it to be worth one extraction call.
+          meta.append(el("span", null, "rest waiting for a full batch"));
+        }
+        if (m) { meta.append(el("span", "sep", "·")); meta.append(el("span", null, `session ${m[2].slice(0, 8)}`)); }
+        row.append(meta);
+        box.append(row);
+      }
+    }
+  } catch (e) {
+    box.replaceChildren(el("div", "err", `Cannot reach the daemon: ${e.message}`));
+  }
+}
+
+/* ---------- shell ---------- */
+
+async function loadStatus() {
+  try {
+    const [status, health] = await Promise.all([api("/api/status"), api("/api/health")]);
+    state.status = status;
+    $("#version").textContent = `v${health.version}`;
+
+    const b = $("#extraction");
+    if (status.extraction?.ready) {
+      b.className = "badge ok";
+      b.textContent = `extracting via ${status.extraction.provider}`;
+    } else {
+      b.className = "badge warn";
+      b.textContent = "extraction paused — run noesis setup";
+    }
+
+    const sel = $("#project");
+    const chosen = sel.value;
+    sel.replaceChildren(el("option", null, "All projects"));
+    sel.firstChild.value = "";
+    for (const p of status.projects || []) {
+      const o = el("option", null, p.replace(/^.*\//, "") || p);
+      o.value = p;
+      o.title = p;
+      sel.append(o);
+    }
+    sel.value = chosen;
+  } catch {
+    const b = $("#extraction");
+    b.className = "badge warn";
+    b.textContent = "daemon not reachable";
+  }
+}
+
+// The tab lives in the URL hash so a view can be linked to and survives a
+// reload — "look at your Activity tab" is a sentence support has to say.
+function showTab(name) {
+  state.tab = name === "activity" ? "activity" : "memories";
+  for (const b of document.querySelectorAll("nav button"))
+    b.setAttribute("aria-selected", String(b.dataset.tab === state.tab));
+  $("#tab-memories").classList.toggle("hide", state.tab !== "memories");
+  $("#tab-activity").classList.toggle("hide", state.tab !== "activity");
+  if (state.tab === "activity") loadActivity(); else loadMemories();
+}
+
+for (const btn of document.querySelectorAll("nav button")) {
+  btn.onclick = () => { location.hash = btn.dataset.tab; };
+}
+addEventListener("hashchange", () => showTab(location.hash.slice(1)));
+
+let debounce;
+$("#q").oninput = () => { clearTimeout(debounce); debounce = setTimeout(loadMemories, 180); };
+for (const id of ["project", "type", "status"]) $(`#${id}`).onchange = loadMemories;
+
+loadStatus().then(() => showTab(location.hash.slice(1)));
+setInterval(() => { loadStatus(); if (state.tab === "activity") loadActivity(); }, 10000);
+</script>
+</body>
+</html>

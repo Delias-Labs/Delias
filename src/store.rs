@@ -614,6 +614,26 @@ impl Store {
         Ok(out)
     }
 
+    /// Projects that have memories, for the dashboard's filter.
+    pub fn projects(&self) -> rusqlite::Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT project FROM memories \
+             WHERE status='active' AND project IS NOT NULL ORDER BY project",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect()
+    }
+
+    /// Put a parked job back in the queue, clearing its backoff.
+    pub fn retry_job(&self, id: i64) -> rusqlite::Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE jobs SET status='queued', attempts=0, run_after=NULL, updated_at=?2 \
+             WHERE id=?1 AND status='error'",
+            params![id, now()],
+        )?;
+        Ok(n > 0)
+    }
+
     /// Seeing the same fact again is weak evidence it is true.
     pub fn raise_confidence(&self, id: &str, confidence: f64) -> rusqlite::Result<()> {
         self.conn.execute(
