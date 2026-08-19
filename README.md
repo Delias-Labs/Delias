@@ -157,8 +157,8 @@ your machine next to your editor:
 
 | | Budget | Now |
 |---|---|---|
-| Binary size | < 20 MB | 6.3 MB |
-| Idle RAM | < 30 MB | — |
+| Binary size | < 20 MB | 6.6 MB |
+| Idle RAM | < 30 MB | 10.9 MB |
 | Cold start | < 100 ms | — |
 | Local recall (p95) | < 30 ms | — |
 | MCP tool call (p95) | < 50 ms | — |
