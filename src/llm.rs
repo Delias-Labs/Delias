@@ -287,13 +287,18 @@ impl Compute {
                 ..
             } => (base_url.clone(), key.clone(), label.clone()),
         };
-        let model = std::env::var("NOESIS_EMBED_MODEL").ok().or_else(|| {
-            PROVIDERS
-                .iter()
-                .find(|p| p.label == label)
-                .map(|p| p.embed_model.to_string())
-                .filter(|m| !m.is_empty())
-        })?;
+        let model = std::env::var("NOESIS_EMBED_MODEL")
+            .ok()
+            .or_else(|| {
+                PROVIDERS
+                    .iter()
+                    .find(|p| p.label == label)
+                    .map(|p| p.embed_model.to_string())
+                    .filter(|m| !m.is_empty())
+            })
+            // A local runtime is not in the provider table — its models are
+            // whatever the user pulled — so ask it what it has.
+            .or_else(|| local_embed_model(&base_url))?;
         Some(Embedder {
             agent: ureq::Agent::config_builder()
                 .timeout_global(Some(std::time::Duration::from_secs(60)))
@@ -322,6 +327,46 @@ fn env_override() -> Option<Compute> {
     })
 }
 
+/// Names that mean "this model produces vectors, not sentences".
+///
+/// A heuristic, because neither Ollama nor LM Studio says so in the
+/// OpenAI-shaped model list. Being wrong is cheap in both directions: a chat
+/// model asked for embeddings errors and recall stays keyword-only, and an
+/// embedding model kept out of extraction only means it is not offered a job
+/// it cannot do.
+const EMBED_NAMES: &[&str] = &[
+    "embed",
+    "embedding",
+    "bge-",
+    "gte-",
+    "e5-",
+    "minilm",
+    "nomic",
+    "mxbai",
+    "arctic",
+];
+
+fn looks_like_an_embedder(model: &str) -> bool {
+    let m = model.to_lowercase();
+    EMBED_NAMES.iter().any(|n| m.contains(n))
+}
+
+/// Which of the locally pulled models can make vectors, if any.
+fn local_embed_model(base_url: &str) -> Option<String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_millis(500)))
+        .build()
+        .into();
+    let mut resp = agent.get(format!("{base_url}/models")).call().ok()?;
+    let body: serde_json::Value = resp.body_mut().read_json().ok()?;
+    body.get("data")?
+        .as_array()?
+        .iter()
+        .filter_map(|m| m.get("id")?.as_str())
+        .find(|id| looks_like_an_embedder(id))
+        .map(str::to_string)
+}
+
 /// Ask localhost whether a model server is already running here.
 ///
 /// A user with Ollama installed should never be asked for a key: they already
@@ -348,13 +393,20 @@ pub fn detect_local() -> Option<Compute> {
             continue;
         };
         let body: serde_json::Value = resp.body_mut().read_json().unwrap_or_default();
-        let model = body
-            .pointer("/data/0/id")
-            .and_then(|m| m.as_str())
-            .unwrap_or_default();
-        if model.is_empty() {
+        // The first model, but never an embedding one: it cannot hold a
+        // conversation, and extraction would fail on every job forever.
+        let Some(model) = body
+            .get("data")
+            .and_then(|d| d.as_array())
+            .and_then(|models| {
+                models
+                    .iter()
+                    .filter_map(|m| m.get("id")?.as_str())
+                    .find(|id| !looks_like_an_embedder(id))
+            })
+        else {
             continue;
-        }
+        };
         return Some(Compute::OpenAiCompatible {
             label: label.into(),
             base_url: base_url.into(),
@@ -696,6 +748,34 @@ pub mod mock {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    /// A locally pulled embedding model must be found for vectors and kept
+    /// away from extraction. Getting this backwards means either silently no
+    /// semantic recall, or every extraction job failing against a model that
+    /// cannot hold a conversation.
+    fn embedding_models_are_told_apart_from_chat_models() {
+        for id in [
+            "nomic-embed-text",
+            "mxbai-embed-large",
+            "bge-m3",
+            "all-minilm",
+            "text-embedding-3-small",
+            "snowflake-arctic-embed2",
+            "embeddinggemma",
+        ] {
+            assert!(looks_like_an_embedder(id), "{id} should be an embedder");
+        }
+        for id in [
+            "llama3.2",
+            "qwen3:8b",
+            "gpt-oss-20b",
+            "gemini-3.5-flash-lite",
+            "mistral-small",
+        ] {
+            assert!(!looks_like_an_embedder(id), "{id} should not be");
+        }
+    }
     use super::*;
 
     fn tool_use_response(input: serde_json::Value) -> serde_json::Value {
