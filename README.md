@@ -92,6 +92,11 @@ memory with where it came from, how a fact changed over time, and which transcri
 being followed and how far. Edit a wording, hide a memory that is wrong, retry a failed
 extraction. It is one file baked into the binary — no build step, no CDN, works offline.
 
+A **Map** tab draws what it knows as a radial tree over subjects, so "what does it
+think it knows about deploys" is a glance rather than a search. Clicking a branch takes
+you to those memories — the map is navigation, not a picture. Drawn as plain SVG for
+the same reason the rest of the page has no dependencies.
+
 Still missing before this is a finished product: semantic search (M6) and export (M8).
 
 **Distillation needs a model — any model.** Noesis finds one by itself: a key already in

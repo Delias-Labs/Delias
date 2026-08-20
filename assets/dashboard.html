@@ -197,6 +197,22 @@
   }
   .note.quiet b { color: var(--ink); }
 
+  #mapsvg { width: 100%; height: auto; display: block; }
+  .mapmeta { color: var(--muted); font-size: 12.5px; margin-bottom: 4px; }
+  .mapmeta:first-letter { text-transform: uppercase; }
+  /* Hover highlighting is a CSS concern, so the drawing code does not have to
+     track what is under the pointer. */
+  .branch { cursor: pointer; }
+  .edge { stroke: var(--line); fill: none; }
+  .leaf { fill: var(--muted); }
+  .hub { fill: var(--surface); stroke: var(--muted); }
+  .hub-label { fill: var(--muted); font-size: 11px; }
+  .core { fill: var(--ikb); }
+  .branch:hover .edge { stroke: var(--ikb); }
+  .branch:hover .leaf { fill: var(--ikb); }
+  .branch:hover .hub { stroke: var(--ikb); }
+  .branch:hover .hub-label { fill: var(--ink); }
+
   .stats { display: flex; gap: 22px; flex-wrap: wrap; margin-bottom: 18px; }
   .stat .n { font-size: 22px; font-variant-numeric: tabular-nums; }
   .stat .k { font-size: 12px; color: var(--muted); }
@@ -222,6 +238,7 @@
 
     <nav role="tablist">
       <button role="tab" aria-selected="true" data-tab="memories">Memories</button>
+      <button role="tab" aria-selected="false" data-tab="map">Map</button>
       <button role="tab" aria-selected="false" data-tab="activity">Activity</button>
     </nav>
 
@@ -245,6 +262,16 @@
 <div class="wrap">
   <section id="tab-memories">
     <div id="memories"></div>
+  </section>
+
+  <section id="tab-map" class="hide">
+    <div class="mapmeta" id="mapmeta"></div>
+    <!-- Written in the markup rather than created in script so that the SVG
+         namespace comes from the document. Spelling it out in JS would put a
+         URL in this file, and a test asserts there are none — the dashboard
+         has to be provably free of anything it could try to fetch. -->
+    <svg id="mapsvg" viewBox="0 0 900 620" role="img" aria-label="Memory map"></svg>
+    <div id="mapempty"></div>
   </section>
 
   <section id="tab-activity" class="hide">
@@ -403,29 +430,165 @@ function emptyMemories(searching) {
   return e;
 }
 
-async function loadMemories() {
-  const box = $("#memories");
+// Both the list and the map read the same rows through here, so a filter set
+// on one is honoured by the other.
+async function fetchMemories(limit) {
   const q = $("#q").value.trim();
   const p = new URLSearchParams();
   if ($("#project").value) p.set("project", $("#project").value);
   if ($("#type").value) p.set("type", $("#type").value);
+  p.set("limit", String(limit));
+  if (q) {
+    p.set("q", q);
+    return (await api(`/api/search?${p}`)).memories;
+  }
+  if ($("#status").value) p.set("status", $("#status").value);
+  return await api(`/api/memories?${p}`);
+}
 
+async function loadMemories() {
+  const box = $("#memories");
+  const q = $("#q").value.trim();
   try {
-    let memories;
-    if (q) {
-      p.set("q", q);
-      p.set("limit", "50");
-      memories = (await api(`/api/search?${p}`)).memories;
-    } else {
-      if ($("#status").value) p.set("status", $("#status").value);
-      p.set("limit", "100");
-      memories = await api(`/api/memories?${p}`);
-    }
+    const memories = await fetchMemories(q ? 50 : 100);
     box.replaceChildren();
     if (!memories.length) return box.append(emptyMemories(!!q));
     for (const m of memories) box.append(card(m, loadMemories));
   } catch (e) {
     box.replaceChildren(el("div", "err", e.message));
+  }
+}
+
+/* ---------- map ---------- */
+
+// A radial tree over `subject`, which is a real axis rather than a convenient
+// one: the extractor is told to reuse the obvious wording, and deduplication
+// looks facts up by subject, so memories that share one are the same topic
+// arguing with itself over time.
+//
+// Grouped in the browser from the rows the list already fetches. A second
+// endpoint returning the same data in another shape is a second thing to keep
+// correct, and this store holds hundreds of memories, not millions.
+// ponytail: aggregate server-side if this ever has to draw more than ~2k nodes.
+function bySubject(memories) {
+  const groups = new Map();
+  for (const m of memories) {
+    const key = m.subject || "unfiled";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(m);
+  }
+  return [...groups.entries()].sort((a, b) => b[1].length - a[1].length);
+}
+
+function drawMap(memories) {
+  const svg = $("#mapsvg");
+  const meta = $("#mapmeta");
+  const empty = $("#mapempty");
+  svg.replaceChildren();
+  empty.replaceChildren();
+
+  const groups = bySubject(memories);
+  if (!groups.length) {
+    meta.textContent = "";
+    svg.classList.add("hide");
+    empty.append(emptyMemories(!!$("#q").value.trim()));
+    return;
+  }
+  svg.classList.remove("hide");
+
+  // The number worth watching: subjects far below memories means the map has
+  // a middle layer, subjects equal to memories means every fact stands alone.
+  const chosen = $("#project").value;
+  meta.textContent = [
+    chosen ? chosen.replace(/^.*\//, "") : "everything",
+    `${groups.length} subject${groups.length === 1 ? "" : "s"}`,
+    `${memories.length} memories`,
+  ].join(" · ");
+
+  const NS = svg.namespaceURI;
+  const node = (tag, attrs, text) => {
+    const n = document.createElementNS(NS, tag);
+    for (const k in attrs) n.setAttribute(k, attrs[k]);
+    if (text !== undefined) n.textContent = text;
+    return n;
+  };
+  const tip = (parent, text) => parent.append(node("title", {}, text));
+
+  const CX = 450, CY = 310, R_HUB = 140, R_LEAF = 245;
+  const at = (r, a) => [CX + r * Math.cos(a), CY + r * Math.sin(a)];
+
+  const total = groups.reduce((n, [, ms]) => n + ms.length, 0);
+  let angle = -Math.PI / 2;  // start at the top
+
+  for (const [subject, ms] of groups) {
+    // Sectors proportional to how much each subject holds, so one crowded
+    // topic does not overlap its quiet neighbours.
+    const span = (2 * Math.PI * ms.length) / total;
+    const mid = angle + span / 2;
+    const [hx, hy] = at(R_HUB, mid);
+
+    const branch = node("g", { class: "branch" });
+    branch.append(node("line", { class: "edge", x1: CX, y1: CY, x2: hx, y2: hy }));
+
+    ms.forEach((m, i) => {
+      const a = span > 0 ? angle + (span * (i + 0.5)) / ms.length : mid;
+      const [lx, ly] = at(R_LEAF, a);
+      branch.append(node("line", { class: "edge", x1: hx, y1: hy, x2: lx, y2: ly }));
+      const dot = node("circle", {
+        class: "leaf",
+        cx: lx, cy: ly,
+        r: m.status === "active" ? 4 : 2.5,
+        "fill-opacity": m.status === "active" ? 1 : 0.5,
+      });
+      tip(dot, `${m.type} · ${m.content}`);
+      branch.append(dot);
+    });
+
+    const hub = node("circle", {
+      class: "hub", cx: hx, cy: hy,
+      r: 4 + Math.min(9, Math.sqrt(ms.length) * 2.4),
+      "stroke-width": 1.5,
+    });
+    tip(hub, `${subject} — ${ms.length} memories`);
+    branch.append(hub);
+
+    // Labels are dropped where the sector is too narrow to hold one; the
+    // subject is still in the tooltip, and a ring of overlapping text would
+    // be worse than no text.
+    if (span > 0.09) {
+      // Left upright rather than rotated along the spoke: a ring of tilted
+      // words is tidy and much harder to read, and there is room here.
+      const left = Math.cos(mid) < -0.1;
+      const [tx, ty] = at(R_HUB + 12, mid);
+      branch.append(node("text", {
+        class: "hub-label",
+        x: tx, y: ty,
+        "text-anchor": left ? "end" : Math.cos(mid) > 0.1 ? "start" : "middle",
+        "dominant-baseline": "middle",
+      }, subject));
+    }
+
+    // The map is navigation, not decoration: a subject leads back to the
+    // list, filtered to itself.
+    branch.onclick = () => {
+      $("#q").value = subject === "unfiled" ? "" : subject;
+      location.hash = "memories";
+    };
+
+    svg.append(branch);
+    angle += span;
+  }
+
+  svg.append(node("circle", { class: "core", cx: CX, cy: CY, r: 7 }));
+}
+
+async function loadMap() {
+  try {
+    drawMap(await fetchMemories(500));
+  } catch (e) {
+    $("#mapmeta").textContent = "";
+    $("#mapsvg").replaceChildren();
+    $("#mapempty").replaceChildren(el("div", "err", e.message));
   }
 }
 
@@ -576,15 +739,19 @@ async function loadStatus() {
 
 // The tab lives in the URL hash so a view can be linked to and survives a
 // reload — "look at your Activity tab" is a sentence support has to say.
+const TABS = ["memories", "map", "activity"];
+
 function showTab(name) {
-  state.tab = name === "activity" ? "activity" : "memories";
+  state.tab = TABS.includes(name) ? name : "memories";
   for (const b of document.querySelectorAll("nav button"))
     b.setAttribute("aria-selected", String(b.dataset.tab === state.tab));
-  $("#tab-memories").classList.toggle("hide", state.tab !== "memories");
-  $("#tab-activity").classList.toggle("hide", state.tab !== "activity");
-  // The toolbar lives in the sticky chrome, so it has to follow the tab.
-  $("#controls").classList.toggle("hide", state.tab !== "memories");
-  if (state.tab === "activity") loadActivity(); else loadMemories();
+  for (const t of TABS) $(`#tab-${t}`).classList.toggle("hide", state.tab !== t);
+  // The toolbar lives in the sticky chrome, so it has to follow the tab. The
+  // map reads the same filters as the list, so it keeps them.
+  $("#controls").classList.toggle("hide", state.tab === "activity");
+  if (state.tab === "activity") loadActivity();
+  else if (state.tab === "map") loadMap();
+  else loadMemories();
 }
 
 for (const btn of document.querySelectorAll("nav button")) {
@@ -592,9 +759,10 @@ for (const btn of document.querySelectorAll("nav button")) {
 }
 addEventListener("hashchange", () => showTab(location.hash.slice(1)));
 
+const refresh = () => (state.tab === "map" ? loadMap() : loadMemories());
 let debounce;
-$("#q").oninput = () => { clearTimeout(debounce); debounce = setTimeout(loadMemories, 180); };
-for (const id of ["project", "type", "status"]) $(`#${id}`).onchange = loadMemories;
+$("#q").oninput = () => { clearTimeout(debounce); debounce = setTimeout(refresh, 180); };
+for (const id of ["project", "type", "status"]) $(`#${id}`).onchange = refresh;
 
 loadStatus().then(() => showTab(location.hash.slice(1)));
 setInterval(() => { loadStatus(); if (state.tab === "activity") loadActivity(); }, 10000);

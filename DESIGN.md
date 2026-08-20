@@ -379,6 +379,21 @@ section break, and it does the work a decorative divider would do badly.
 person is scanning facts, not admiring layout. Filters and search in a sticky
 glass toolbar; the list below it plain and solid.
 
+**The map.** A radial tree over `subject`, drawn as hand-written SVG rather than
+with a library: the dashboard is forbidden from fetching anything, and a
+400 KB graph library inlined into a 17 KB page to draw a few hundred dots is
+not a trade worth making. A tree layout is forty lines.
+
+It inherits the tokens, so the light theme reads as a diagram on paper and the
+blue field turns it into a star chart — which is the engraving language of the
+website arriving in the app by accident rather than by decoration.
+
+Two rules keep it from becoming ornament. It encodes only what is measured —
+subject, count, active or superseded — and **never colour by category**, since
+blue means *this is Noesis* and a palette of type colours would spend the
+signature on a legend. And every node is a way back to the list: the map is
+navigation, not a picture of the data.
+
 **Pricing page.** The one place where a table is honest. Klein blue only on the
 recommended tier. No "most popular" ribbons, no strikethrough theatrics — the
 tiers already differ by *whose compute pays*, which is a real distinction and
