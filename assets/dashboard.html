@@ -312,7 +312,14 @@ function facets(m) {
   const f = el("div", "facets");
   if (m.status !== "active") f.append(el("span", "state", m.status));
   f.append(el("span", "tag", m.type));
+  // "conf 0.91" is a number the extractor invented; "confirmed 4 times" is a
+  // thing that happened, and it is what makes the number believable.
   f.append(el("span", null, `conf ${m.confidence.toFixed(2)}`));
+  if (m.corroborations > 0) {
+    f.append(el("span", "sep", "·"));
+    f.append(el("span", null,
+      m.corroborations === 1 ? "said again once" : `said again ${m.corroborations} times`));
+  }
   f.append(el("span", "sep", "·"));
   f.append(el("span", null, day(m.updated_at)));
   if (m.subject) { f.append(el("span", "sep", "·")); f.append(el("span", null, m.subject)); }

@@ -155,6 +155,9 @@ pub fn show(config: &Config, id: String) -> Result<()> {
     println!("  subject    {}", m.subject.as_deref().unwrap_or("—"));
     println!("  project    {}", m.project.as_deref().unwrap_or("—"));
     println!("  confidence {:.2}", m.confidence);
+    if m.corroborations > 0 {
+        println!("  restated   {} times since", m.corroborations);
+    }
     println!("  version    {}", m.version);
     println!("  source     {} ({})", m.source, m.agent);
     if let Some(r) = &m.source_ref {

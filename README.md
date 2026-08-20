@@ -33,6 +33,9 @@ Three properties the design refuses to compromise on:
 - **Provenance** — every memory knows which agent, session and moment produced it.
 - **Supersede, not append** — "budget is $50K" → "budget is $70K" *replaces* the fact.
   A memory store that only grows is a landfill in six months.
+- **Repetition counts as evidence** — a fact restated across sessions is trusted more
+  than one said once, with diminishing returns and never certainty. A transcript shows
+  that something was said, not that it is true.
 - **Local and fast** — one static binary, one SQLite file, no runtime, no cloud required.
   Hot path never waits on a network call; extraction happens off to the side.
 

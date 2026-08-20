@@ -79,19 +79,26 @@ const MIGRATIONS: &[&str] = &[
     // its rows are grouped by project first.
     "CREATE INDEX idx_mem_recent ON memories(status, updated_at DESC);
      CREATE INDEX idx_mem_project_recent ON memories(status, project, updated_at DESC);",
+    // v4: how many times a fact has been independently restated.
+    //
+    // Confidence alone could not say it. The extractor produces a number per
+    // statement, so a thing said once with conviction outranked a thing said
+    // four times across four months, which is backwards.
+    "ALTER TABLE memories ADD COLUMN corroborations INTEGER NOT NULL DEFAULT 0;",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
 pub const SOURCES: [&str; 4] = ["extraction", "mcp", "import", "manual"];
 
 const COLS: &str = "id, type, content, subject, project, agent, session_id, source, source_ref, \
-                    confidence, status, superseded_by, version, event_at, created_at, updated_at, embedded";
+                    confidence, status, superseded_by, version, event_at, created_at, updated_at, embedded, \
+                    corroborations";
 
 /// The injection query: the hot path at session start, so it is written once
 /// and the gate explains this exact string.
 const CONTEXT_SQL: &str = "SELECT id, type, content, subject, project, agent, session_id, source, \
      source_ref, confidence, status, superseded_by, version, event_at, created_at, updated_at, \
-     embedded FROM memories WHERE status='active' AND (project = ?1 OR project IS NULL) \
+     embedded, corroborations FROM memories WHERE status='active' AND (project = ?1 OR project IS NULL) \
      ORDER BY updated_at DESC LIMIT 300";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,6 +121,9 @@ pub struct Memory {
     pub created_at: i64,
     pub updated_at: i64,
     pub embedded: i64,
+    /// Independent restatements seen since. Zero means "said once".
+    #[serde(default)]
+    pub corroborations: i64,
 }
 
 impl Memory {
@@ -136,6 +146,7 @@ impl Memory {
             created_at: r.get(14)?,
             updated_at: r.get(15)?,
             embedded: r.get(16)?,
+            corroborations: r.get(17)?,
         })
     }
 }
@@ -493,7 +504,7 @@ impl Store {
         let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
             Ok(Hit {
                 memory: Memory::from_row(r)?,
-                score: r.get(17)?,
+                score: r.get(18)?,
             })
         })?;
         rows.collect()
@@ -773,12 +784,27 @@ impl Store {
     }
 
     /// Seeing the same fact again is weak evidence it is true.
-    pub fn raise_confidence(&self, id: &str, confidence: f64) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "UPDATE memories SET confidence=MAX(confidence, ?2), updated_at=?3 WHERE id=?1",
-            params![id, confidence, now()],
+    /// Record that a fact already known was said again, and raise how much it
+    /// is trusted.
+    ///
+    /// Replaces taking the larger of the two numbers, which meant a thing said
+    /// once with conviction outranked a thing said four times over four
+    /// months. Repetition is evidence; the extractor's per-statement guess is
+    /// only ever an opinion about one telling.
+    pub fn corroborate(&mut self, id: &str, incoming: f64) -> rusqlite::Result<f64> {
+        let tx = self.conn.transaction()?;
+        let current: f64 =
+            tx.query_row("SELECT confidence FROM memories WHERE id=?1", [id], |r| {
+                r.get(0)
+            })?;
+        let raised = corroborated(current, incoming);
+        tx.execute(
+            "UPDATE memories SET confidence=?2, corroborations=corroborations+1, updated_at=?3 \
+             WHERE id=?1",
+            params![id, raised, now()],
         )?;
-        Ok(())
+        tx.commit()?;
+        Ok(raised)
     }
 
     pub fn jobs(&self, status: Option<&str>, limit: i64) -> rusqlite::Result<Vec<Job>> {
@@ -897,11 +923,12 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
         created_at: ts,
         updated_at: ts,
         embedded: 0,
+        corroborations: 0,
     };
     tx.execute(
         &format!(
             "INSERT INTO memories ({COLS}) VALUES \
-             (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)"
+             (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)"
         ),
         params![
             m.id,
@@ -920,7 +947,8 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
             m.event_at,
             m.created_at,
             m.updated_at,
-            m.embedded
+            m.embedded,
+            m.corroborations
         ],
     )?;
     fts_add(tx, tx.last_insert_rowid(), &m.content, m.subject.as_deref())?;
@@ -1020,6 +1048,25 @@ fn fts_query(raw: &str) -> Option<String> {
 /// Confidence dominates, recency tilts, and lasting facts outrank episodes —
 /// "prefers pnpm" is worth more at the start of a session than "on Tuesday we
 /// debugged the CI cache", however recent the latter is.
+/// Confidence after one more independent telling.
+///
+/// Each corroboration closes a third of the remaining distance to certainty,
+/// so the fourth telling adds less than the second and nothing ever reaches
+/// 1.0. That ceiling is the honest part: a transcript is evidence that
+/// something was said, never proof that it is true, and a memory that claimed
+/// certainty would be lying about where it came from.
+///
+/// Deliberately a ratchet. The counterweight is not a matching decrement —
+/// there is no event in this system that means "less true" — it is supersede,
+/// which removes the old claim from recall entirely, and recency, which the
+/// context score already applies.
+fn corroborated(current: f64, incoming: f64) -> f64 {
+    const CEILING: f64 = 0.98;
+    const STEP: f64 = 1.0 / 3.0;
+    let base = current.max(incoming).clamp(0.0, CEILING);
+    base + (CEILING - base) * STEP
+}
+
 fn context_score(m: &Memory, now: i64) -> f64 {
     const HALF_LIFE_DAYS: f64 = 60.0;
     let age_days = ((now - m.updated_at).max(0) as f64) / 86_400.0;
@@ -1110,6 +1157,62 @@ mod tests {
             "dropping the index must bring the sort back, or the gate is \
              asserting something that was never in question:\n{without}"
         );
+    }
+
+    #[test]
+    /// The point of the change: repetition has to be able to outweigh one
+    /// confident telling, because the extractor's number is an opinion about a
+    /// single statement and repetition is evidence. It should take several
+    /// tellings, though — one confident statement is evidence too.
+    fn repetition_eventually_outweighs_one_confident_telling() {
+        let mut s = store();
+        let mut sure = NewMemory::new("the deploy pipeline runs on GitHub Actions");
+        sure.confidence = 0.92;
+        let sure = s.insert(sure).unwrap();
+
+        let mut hedged = NewMemory::new("the team stands up at 10:15");
+        hedged.confidence = 0.60;
+        let hedged = s.insert(hedged).unwrap();
+        let sure = s.get(&sure.id).unwrap().unwrap();
+
+        // One restatement is not enough to overtake conviction.
+        let after_one = s.corroborate(&hedged.id, 0.60).unwrap();
+        assert!(after_one < sure.confidence, "{after_one:.3}");
+
+        // Persistence is.
+        let mut told = 1;
+        while s.get(&hedged.id).unwrap().unwrap().confidence <= sure.confidence {
+            s.corroborate(&hedged.id, 0.60).unwrap();
+            told += 1;
+            assert!(
+                told < 20,
+                "repetition never caught up, which defeats the point"
+            );
+        }
+        let hedged = s.get(&hedged.id).unwrap().unwrap();
+        assert_eq!(hedged.corroborations, told);
+        assert_eq!(
+            told, 5,
+            "the calibration, pinned so a change to it is deliberate"
+        );
+    }
+
+    #[test]
+    /// A memory extracted from a transcript is evidence that something was
+    /// said, never proof that it is true, so certainty is unreachable however
+    /// often it is repeated.
+    fn corroboration_approaches_certainty_without_arriving() {
+        let mut c = 0.5;
+        for _ in 0..200 {
+            c = corroborated(c, 0.5);
+            assert!(c < 1.0, "confidence reached {c}");
+        }
+        assert!(c > 0.97, "but it should get close: {c}");
+
+        // Diminishing: the second telling adds less than the first.
+        let first = corroborated(0.5, 0.5) - 0.5;
+        let second = corroborated(corroborated(0.5, 0.5), 0.5) - corroborated(0.5, 0.5);
+        assert!(second < first);
     }
 
     #[test]

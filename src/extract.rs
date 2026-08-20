@@ -47,11 +47,12 @@ pub fn reconcile(store: &mut Store, candidate: &Extracted, mut new: NewMemory) -
         ..Default::default()
     };
 
-    // Near-identical wording: the fact is already known. Keep the more
-    // confident of the two and leave the record alone.
+    // Near-identical wording: the fact is already known. Not a no-op — being
+    // said again is the evidence that a single extraction cannot provide, so
+    // it is recorded against the memory that already holds the claim.
     for hit in store.search(&candidate.content, &filter)? {
         if similarity(&hit.memory.content, &candidate.content) >= DUPLICATE {
-            store.raise_confidence(&hit.memory.id, candidate.confidence)?;
+            store.corroborate(&hit.memory.id, candidate.confidence)?;
             return Ok(Outcome::Duplicate(hit.memory.id));
         }
     }
@@ -349,6 +350,17 @@ mod tests {
         let out = reconcile(&mut s, &again, as_new(&again)).unwrap();
         assert!(matches!(out, Outcome::Duplicate(_)), "got {out:?}");
         assert_eq!(s.list(&ListFilter::default()).unwrap().len(), 1);
+
+        // The second telling is not discarded, it lands on the memory that
+        // already holds the claim: one row, but a better-evidenced one.
+        let stored = &s.list(&ListFilter::default()).unwrap()[0];
+        assert_eq!(stored.corroborations, 1);
+        assert!(
+            stored.confidence > first.confidence,
+            "{} should have risen above {}",
+            stored.confidence,
+            first.confidence
+        );
     }
 
     #[test]
