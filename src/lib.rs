@@ -14,6 +14,7 @@ pub mod embed;
 pub mod extract;
 pub mod hook;
 pub mod llm;
+pub mod local_embed;
 pub mod mcp;
 pub mod project;
 pub mod store;

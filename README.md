@@ -100,6 +100,12 @@ think it knows about deploys" is a glance rather than a search. Clicking a branc
 you to those memories — the map is navigation, not a picture. Drawn as plain SVG for
 the same reason the rest of the page has no dependencies.
 
+**Semantic recall with no provider at all.** If your setup has no embeddings API —
+an Anthropic key, or a Claude subscription with no key — `noesis setup
+--local-embeddings` downloads a 30 MB static table that does the job on your machine.
+It is a lookup and an average, not a neural network: no GPU, no model server, and
+nothing leaves the machine.
+
 **Recall by meaning, not only by word.** Ask "how do we ship code" and it finds "the
 deploy pipeline runs on GitHub Actions" — no shared words. Keyword and vector results
 are merged by rank rather than by blending scores, so a memory only keyword search can
@@ -223,11 +229,16 @@ your machine next to your editor:
 
 | | Budget | Now |
 |---|---|---|
-| Binary size | < 20 MB | 6.7 MB |
+| Binary size | < 20 MB | 8.9 MB |
 | Idle RAM | < 30 MB | 12.3 MB |
 | Cold start | < 100 ms | 28 ms |
 | Local recall (p95) | < 30 ms | 15.3 ms |
 | MCP tool call (p95) | < 50 ms | 5.3 ms |
+
+Idle means idle, including with local embeddings installed: the table costs ~120 MB
+while it is in use and is dropped three minutes after the last one, so a daemon that
+is not being asked anything holds 12 MB. Peak during an active stretch is ~134 MB,
+which is the honest number for that mode.
 
 Measured on 50,000 memories, which is roughly a heavy year of use, on an M-series
 laptop. Recall is the slowest realistic query — two words against the full-text

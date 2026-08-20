@@ -522,7 +522,10 @@ pub fn doctor(config: &Config) -> Result<()> {
     if let (Some(e), Some(t)) = (sem["embedded"].as_i64(), sem["total"].as_i64()) {
         let line = match (e, t) {
             (_, 0) => "nothing stored yet".to_string(),
-            (0, t) => format!("off — recall is keyword-only ({t} memories have no vector)"),
+            (0, t) => format!(
+                "off — {t} memories have no vector. \
+                 `noesis setup --local-embeddings` turns it on without a provider"
+            ),
             (e, t) if e < t => format!("{e} of {t} memories have vectors, the rest catching up"),
             (_, t) => format!("all {t} memories searchable by meaning"),
         };
@@ -561,6 +564,43 @@ pub fn doctor(config: &Config) -> Result<()> {
         (0, _) => println!("Everything checks out."),
         (p, f) if p == f => println!("Fixed {f} problem(s). Nothing left to do."),
         (p, f) => println!("Fixed {f} of {p} problem(s); the rest are listed above."),
+    }
+    Ok(())
+}
+
+/// Download the static embedding table, so recall works by meaning without a
+/// provider that offers embeddings.
+pub fn local_embeddings(config: &Config) -> Result<()> {
+    if crate::local_embed::LocalEmbedder::is_present(&config.home) {
+        println!("· local embeddings are already installed");
+        return Ok(());
+    }
+    config.ensure_home()?;
+    println!("Local embeddings let recall find a memory that shares no words with");
+    println!("your question, without sending anything anywhere.\n");
+    println!("  model   potion-base-8M, a static table — no inference, no GPU");
+    println!("  size    ~30 MB, downloaded once from huggingface.co");
+    println!("  after   nothing leaves this machine\n");
+
+    if std::io::stdin().is_terminal() && !confirm("  Download it now?")? {
+        println!("\n· left alone; recall stays keyword-only");
+        return Ok(());
+    }
+
+    println!("\n· downloading…");
+    crate::local_embed::LocalEmbedder::load(&config.home)?;
+    println!("· installed");
+
+    // The daemon resolved its embedder at startup and will not notice a model
+    // that appeared afterwards.
+    let client = ApiClient::new(config);
+    if client.healthy() {
+        client.post("/api/shutdown", &json!({})).ok();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        match client.ensure_daemon() {
+            Ok(()) => println!("· daemon restarted; memories will be vectorised in the background"),
+            Err(e) => println!("· could not restart the daemon: {e}"),
+        }
     }
     Ok(())
 }
@@ -698,7 +738,15 @@ fn register_via_json(path: &std::path::Path, exe: &str) -> Result<()> {
 /// Capture already works with nothing configured, so this never blocks the
 /// product — but it is the one step that decides whether a user ends up with
 /// memory or with an empty database they blame us for.
-pub fn setup(config: &Config, key: Option<String>, model: Option<String>) -> Result<()> {
+pub fn setup(
+    config: &Config,
+    key: Option<String>,
+    model: Option<String>,
+    local_embeddings: bool,
+) -> Result<()> {
+    if local_embeddings {
+        return self::local_embeddings(config);
+    }
     use crate::llm::{Compute, PROVIDERS};
 
     if let Some(key) = key {

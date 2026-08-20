@@ -580,7 +580,7 @@ impl Store {
     pub fn hybrid_search(
         &self,
         query: &str,
-        vector: Option<&[f32]>,
+        vector: Option<(&[f32], f32)>,
         f: &ListFilter,
     ) -> rusqlite::Result<Vec<Hit>> {
         const K: f64 = 60.0; // the usual damping: rank 1 is worth ~1.6× rank 10
@@ -591,13 +591,13 @@ impl Store {
             ..f.clone()
         };
         let keyword = self.search(query, &wide)?;
-        let Some(vector) = vector else {
+        let Some((vector, floor)) = vector else {
             let mut keyword = keyword;
             keyword.truncate(limit);
             return Ok(keyword);
         };
 
-        let semantic = self.nearest(vector, f.project.as_deref(), limit * 3)?;
+        let semantic = self.nearest(vector, floor, f.project.as_deref(), limit * 3)?;
 
         let mut fused: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
         for (rank, hit) in keyword.iter().enumerate() {
@@ -684,6 +684,7 @@ impl Store {
     pub fn nearest(
         &self,
         query: &[f32],
+        floor: f32,
         project: Option<&str>,
         limit: usize,
     ) -> rusqlite::Result<Vec<(String, f32)>> {
@@ -707,7 +708,7 @@ impl Store {
         // in the fused ranking and read as answers. Keyword search has no such
         // failure mode: no match means no result, and vectors have to be held
         // to the same standard.
-        let floor = similarity_floor();
+        let floor = floor_override().unwrap_or(floor);
         let mut scored: Vec<(String, f32)> = rows
             .filter_map(|row| {
                 let (id, blob) = row.ok()?;
@@ -1252,18 +1253,14 @@ fn corroborated(current: f64, incoming: f64) -> f64 {
     base + (CEILING - base) * STEP
 }
 
-/// How close a vector has to be to count as related at all.
+/// A hand-set floor, for trying a different model without a rebuild.
 ///
-/// Cosine between unrelated short texts sits near zero for the embedding
-/// models in common use, and related pairs clear 0.4, so this is loose enough
-/// to keep genuine paraphrases and tight enough to reject the tail. It is a
-/// default rather than a discovery: it wants checking against each model, and
-/// the override exists so that costs nothing.
-fn similarity_floor() -> f32 {
-    std::env::var("NOESIS_EMBED_FLOOR")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0.35)
+/// The floor normally comes from the backend, because the two do not share a
+/// scale: an API embedding scores a good match around 0.6–0.8, while averaged
+/// token vectors put the same match near 0.3. One global constant would have
+/// rejected almost everything the local table ever matched.
+fn floor_override() -> Option<f32> {
+    std::env::var("NOESIS_EMBED_FLOOR").ok()?.parse().ok()
 }
 
 fn encode_vector(v: &[f32]) -> Vec<u8> {

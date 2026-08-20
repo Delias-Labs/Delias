@@ -14,7 +14,7 @@ pub struct AppState {
     /// Where extraction compute comes from, resolved once at startup.
     pub compute: crate::llm::Compute,
     /// Turns a search query into a vector, when the provider has embeddings.
-    pub embedder: Arc<Option<crate::llm::Embedder>>,
+    pub embedder: Arc<Option<crate::llm::AnyEmbedder>>,
 }
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
@@ -47,7 +47,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         store: Arc::new(Mutex::new(store)),
         shutdown: shutdown_tx,
         compute: compute.clone(),
-        embedder: Arc::new(compute.embedder()),
+        embedder: Arc::new(compute.any_embedder(&config.home)),
     };
 
     let app: Router = Router::new()
@@ -77,7 +77,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     // while it was down; extraction drains the queue behind it.
     crate::watcher::spawn(state.store.clone());
     crate::extract::spawn(state.store.clone(), compute.clone());
-    crate::embed::spawn(state.store.clone(), compute.embedder());
+    crate::embed::spawn(state.store.clone(), compute.any_embedder(&config.home));
 
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -511,7 +511,9 @@ async fn search(
                     .as_ref()
                     .as_ref()
                     .and_then(|e| match e.embed(&[q]) {
-                        Ok(mut v) if !v.is_empty() => Some(v.remove(0)),
+                        // The floor travels with the vector: the two backends
+                        // do not share a similarity scale.
+                        Ok(mut v) if !v.is_empty() => Some((v.remove(0), e.floor())),
                         Ok(_) => None,
                         Err(e) => {
                             tracing::warn!(
@@ -528,7 +530,11 @@ async fn search(
 
     let store = state.store.lock().unwrap();
     let hits = store
-        .hybrid_search(&sq.q, vector.as_deref(), &filter)
+        .hybrid_search(
+            &sq.q,
+            vector.as_ref().map(|(v, floor)| (v.as_slice(), *floor)),
+            &filter,
+        )
         .map_err(db)?;
     Ok(Json(serde_json::json!({ "memories": hits })))
 }

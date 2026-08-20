@@ -211,6 +211,10 @@ impl Embedder {
         self.model.clone()
     }
 
+    /// Cosine floor for API embeddings. Below this, "nearest" stops meaning
+    /// "related" — see the local backend, which calibrates differently.
+    pub const FLOOR: f32 = 0.35;
+
     pub fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         if texts.is_empty() {
             return Ok(Vec::new());
@@ -261,6 +265,52 @@ impl Embedder {
     }
 }
 
+/// Whatever can turn text into a vector: a provider's endpoint, or the static
+/// table that needs nobody.
+///
+/// One type rather than a trait object, because the two differ in a way a
+/// trait would hide: their similarity scores are not on the same scale, so the
+/// floor has to travel with the backend. A `Box<dyn Embed>` would make it easy
+/// to compare a local score against an API threshold and get nonsense.
+pub enum AnyEmbedder {
+    // Boxed to keep the variants a similar size: one holds an HTTP agent and
+    // three strings, the other a mutex around a model handle.
+    Api(Box<Embedder>),
+    Local(Box<crate::local_embed::LocalEmbedder>),
+}
+
+impl AnyEmbedder {
+    pub fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        match self {
+            Self::Api(e) => e.embed(texts),
+            Self::Local(e) => e.embed(texts),
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Api(e) => e.describe(),
+            Self::Local(e) => e.describe(),
+        }
+    }
+
+    /// Let a cold local table go, freeing what it holds. A no-op for the API
+    /// backend, which holds nothing.
+    pub fn unload_if_cold(&self) {
+        if let Self::Local(e) = self {
+            e.unload_if_cold();
+        }
+    }
+
+    /// The similarity below which a result is noise, for this backend.
+    pub fn floor(&self) -> f32 {
+        match self {
+            Self::Api(_) => Embedder::FLOOR,
+            Self::Local(_) => crate::local_embed::FLOOR,
+        }
+    }
+}
+
 /// Stored unit-length, so similarity is a dot product and every comparison
 /// skips a square root it would otherwise repeat for the same vector.
 fn normalise(mut v: Vec<f32>) -> Vec<f32> {
@@ -274,6 +324,28 @@ fn normalise(mut v: Vec<f32>) -> Vec<f32> {
 }
 
 impl Compute {
+    /// Whatever can make vectors here.
+    ///
+    /// The provider's own endpoint when it has one, since it is better and
+    /// costs nothing extra. Otherwise the local table, but only once it has
+    /// been downloaded — 30 MB is not something to fetch behind someone's
+    /// back, so `noesis setup --local-embeddings` is what puts it there.
+    pub fn any_embedder(&self, home: &std::path::Path) -> Option<AnyEmbedder> {
+        if let Some(api) = self.embedder() {
+            return Some(AnyEmbedder::Api(Box::new(api)));
+        }
+        if !crate::local_embed::LocalEmbedder::is_present(home) {
+            return None;
+        }
+        match crate::local_embed::LocalEmbedder::load(home) {
+            Ok(local) => Some(AnyEmbedder::Local(Box::new(local))),
+            Err(e) => {
+                tracing::warn!("local embeddings are present but unusable: {e}");
+                None
+            }
+        }
+    }
+
     /// An embedder for this compute, when the provider has one.
     pub fn embedder(&self) -> Option<Embedder> {
         let (base_url, key, label) = match self {

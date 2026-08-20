@@ -5,7 +5,7 @@
 //! keyword and injectable at session start, so this can lag or stop entirely
 //! without anything being lost.
 
-use crate::llm::Embedder;
+use crate::llm::AnyEmbedder;
 use crate::store::Store;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -20,12 +20,13 @@ const MODEL_KEY: &str = "embed_model";
 /// Nothing to do most of the time; this is the interval between looks.
 const IDLE: Duration = Duration::from_secs(20);
 
-pub fn spawn(store: Arc<Mutex<Store>>, embedder: Option<Embedder>) {
+pub fn spawn(store: Arc<Mutex<Store>>, embedder: Option<AnyEmbedder>) {
     let Some(embedder) = embedder else {
         tracing::info!(
-            "semantic recall is off: the connected provider has no embeddings API. \
-             Recall stays keyword-only, which works — it just cannot find a memory \
-             that shares no words with the question."
+            "semantic recall is off: this provider has no embeddings API and no local \
+             model is downloaded. Recall stays keyword-only, which works — it just \
+             cannot find a memory that shares no words with the question. \
+             `noesis setup --local-embeddings` fixes that without any provider."
         );
         return;
     };
@@ -41,7 +42,11 @@ pub fn spawn(store: Arc<Mutex<Store>>, embedder: Option<Embedder>) {
 
         loop {
             match drain_once(&store, &embedder) {
-                Ok(0) => std::thread::sleep(IDLE),
+                Ok(0) => {
+                    // Nothing to embed: a good moment to let a cold model go.
+                    embedder.unload_if_cold();
+                    std::thread::sleep(IDLE)
+                }
                 Ok(n) => tracing::debug!("embedded {n} memories"),
                 Err(e) => {
                     // Backing off rather than retrying hard: the usual causes
@@ -55,7 +60,7 @@ pub fn spawn(store: Arc<Mutex<Store>>, embedder: Option<Embedder>) {
     });
 }
 
-fn reset_if_model_changed(store: &Arc<Mutex<Store>>, embedder: &Embedder) -> anyhow::Result<()> {
+fn reset_if_model_changed(store: &Arc<Mutex<Store>>, embedder: &AnyEmbedder) -> anyhow::Result<()> {
     let store = store.lock().unwrap();
     let current = embedder.describe();
     match store.meta_get(MODEL_KEY)? {
@@ -72,7 +77,7 @@ fn reset_if_model_changed(store: &Arc<Mutex<Store>>, embedder: &Embedder) -> any
     Ok(())
 }
 
-fn drain_once(store: &Arc<Mutex<Store>>, embedder: &Embedder) -> anyhow::Result<usize> {
+fn drain_once(store: &Arc<Mutex<Store>>, embedder: &AnyEmbedder) -> anyhow::Result<usize> {
     let batch = store.lock().unwrap().unembedded(BATCH)?;
     if batch.is_empty() {
         return Ok(0);

@@ -30,6 +30,10 @@ enum Command {
         /// Override the model to use
         #[arg(short, long)]
         model: Option<String>,
+        /// Download the local embedding table, for recall by meaning without
+        /// a provider that offers embeddings
+        #[arg(long)]
+        local_embeddings: bool,
     },
     /// Run the MCP server over stdio (used by agents, not by humans)
     #[command(hide = true)]
@@ -168,7 +172,11 @@ fn main() -> anyhow::Result<()> {
             }
         },
         Command::Install => cli::install(&config),
-        Command::Setup { key, model } => cli::setup(&config, key, model),
+        Command::Setup {
+            key,
+            model,
+            local_embeddings,
+        } => cli::setup(&config, key, model, local_embeddings),
         Command::History { forward } => cli::history(&config, forward),
         Command::Doctor => cli::doctor(&config),
         Command::Pause => cli::capture(&config, true),
