@@ -66,6 +66,19 @@ const MIGRATIONS: &[&str] = &[
     // index actually in step". This costs no storage — it is a view over data
     // fts5 already keeps.
     "CREATE VIRTUAL TABLE fts_vocab USING fts5vocab('memories_fts', 'instance');",
+    // v3: make the default listing stop reading at LIMIT.
+    //
+    // idx_mem_active covers the WHERE but not the ORDER BY, so every listing
+    // sorted its whole result set to return the first page: measured at 50k
+    // rows, an unfiltered list cost 35ms whether it asked for 1 row or 500,
+    // because the cost was the sort rather than the rows. With the ordering in
+    // the index SQLite walks it and stops.
+    //
+    // Two of them, because a composite (status, project, updated_at) cannot
+    // order by updated_at unless project is also pinned — for a fixed status
+    // its rows are grouped by project first.
+    "CREATE INDEX idx_mem_recent ON memories(status, updated_at DESC);
+     CREATE INDEX idx_mem_project_recent ON memories(status, project, updated_at DESC);",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];

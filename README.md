@@ -209,10 +209,16 @@ your machine next to your editor:
 | | Budget | Now |
 |---|---|---|
 | Binary size | < 20 MB | 6.7 MB |
-| Idle RAM | < 30 MB | 10.9 MB |
-| Cold start | < 100 ms | — |
-| Local recall (p95) | < 30 ms | — |
-| MCP tool call (p95) | < 50 ms | — |
+| Idle RAM | < 30 MB | 12.3 MB |
+| Cold start | < 100 ms | 28 ms |
+| Local recall (p95) | < 30 ms | 15.3 ms |
+| MCP tool call (p95) | < 50 ms | 5.3 ms |
+
+Measured on 50,000 memories, which is roughly a heavy year of use, on an M-series
+laptop. Recall is the slowest realistic query — two words against the full-text
+index; a single word is 10.9 ms and pulling a project's context for injection is
+1.9 ms. The MCP figure is a real round-trip over stdio, framing included, since
+that is what the agent actually waits for.
 
 The size budget is enforced on every release build; the rest lands with M8. Rust, SQLite with FTS5 (and sqlite-vec from M6), no Neo4j, no
 Pinecone, no Kafka, no Kubernetes. Every external dependency has to earn its place by
