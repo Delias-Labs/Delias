@@ -36,6 +36,11 @@ Three properties the design refuses to compromise on:
 - **Local and fast** — one static binary, one SQLite file, no runtime, no cloud required.
   Hot path never waits on a network call; extraction happens off to the side.
 
+Memory belongs to a **repository**, not a directory: git worktrees of the same
+project share what they know, so reviewing a branch in one and fixing it in
+another are the same context. Submodules stay separate — a submodule is a
+different codebase that happens to be checked out inside this one.
+
 Memories are typed the way human memory is: **episodic** (what happened, when),
 **semantic** (facts and preferences), **procedural** (how you work, rules learned from
 failures).

@@ -51,6 +51,7 @@ fn inject(config: &Config) -> anyhow::Result<()> {
                 .map(|p| p.display().to_string())
         })
         .ok_or_else(|| anyhow::anyhow!("no cwd in hook input"))?;
+    let project = crate::project::resolve_str(&project);
 
     let client = ApiClient::new(config);
     if !client.healthy() {

@@ -14,6 +14,7 @@ pub mod extract;
 pub mod hook;
 pub mod llm;
 pub mod mcp;
+pub mod project;
 pub mod store;
 pub mod transcript;
 pub mod watcher;

@@ -261,7 +261,12 @@ fn job_payload(
         "end": end,
         "entries": entries.len(),
         "chars": entries.iter().map(|e| e.text.chars().count()).sum::<usize>(),
-        "project": entries.iter().find_map(|e| e.cwd.clone()),
+        // Resolved rather than taken raw: a worktree and its repository are
+        // one project, and storing them apart splits what the agent knows.
+        "project": entries
+            .iter()
+            .find_map(|e| e.cwd.clone())
+            .map(|c| crate::project::resolve_str(&c)),
         "has_summary": entries.iter().any(|e| e.is_summary),
         "forced": forced,
     })

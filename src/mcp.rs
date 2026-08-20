@@ -323,10 +323,11 @@ pub fn serve_stdio(config: &Config) -> Result<()> {
     let api = ApiClient::new(config);
     api.ensure_daemon()?;
     // Claude Code launches the shim inside the project directory, so the cwd
-    // is the project these memories belong to.
+    // identifies the project — once a worktree has been resolved back to the
+    // repository it belongs to.
     let project = std::env::current_dir()
         .ok()
-        .map(|p| p.to_string_lossy().into_owned());
+        .map(|p| crate::project::resolve(&p).to_string_lossy().into_owned());
     let handler = NoesisMcp::new(Backend::Remote(Arc::new(api)), project);
 
     let rt = tokio::runtime::Builder::new_current_thread()
