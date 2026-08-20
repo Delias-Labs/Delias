@@ -198,7 +198,18 @@ pub fn detect_local() -> Option<Compute> {
         .timeout_global(Some(std::time::Duration::from_millis(300)))
         .build()
         .into();
-    for (label, base_url) in LOCAL_RUNTIMES {
+    // An override, because the default ports are a guess: someone running
+    // Ollama on another host or port has no other way to be found, and the
+    // test suite needs a way to say "probe nothing" so it does not depend on
+    // what happens to be listening on the machine running it.
+    let overridden = std::env::var("NOESIS_LOCAL_URL").ok();
+    let candidates: Vec<(&str, &str)> = match overridden.as_deref() {
+        None => LOCAL_RUNTIMES.to_vec(),
+        Some("") => Vec::new(),
+        Some(url) => vec![("local", url)],
+    };
+
+    for (label, base_url) in candidates {
         let Ok(mut resp) = agent.get(format!("{base_url}/models")).call() else {
             continue;
         };
@@ -211,8 +222,8 @@ pub fn detect_local() -> Option<Compute> {
             continue;
         }
         return Some(Compute::OpenAiCompatible {
-            label: (*label).into(),
-            base_url: (*base_url).into(),
+            label: label.into(),
+            base_url: base_url.into(),
             key: "local".into(),
             model: model.to_string(),
         });

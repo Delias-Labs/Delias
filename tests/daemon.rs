@@ -33,6 +33,9 @@ impl Daemon {
             // must never spend a real key, and the keyless path is the one
             // most users are on anyway.
             .env_remove("ANTHROPIC_API_KEY")
+            // Probe no local runtimes: otherwise the suite passes or fails
+            // depending on whether the developer happens to have Ollama up.
+            .env("NOESIS_LOCAL_URL", "")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -387,6 +390,7 @@ impl Daemon {
             .env_remove("OPENAI_API_KEY")
             .env_remove("GEMINI_API_KEY")
             .env_remove("GOOGLE_API_KEY")
+            .env("NOESIS_LOCAL_URL", "")
             .output()
             .unwrap();
         (

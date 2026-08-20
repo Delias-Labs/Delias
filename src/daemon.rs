@@ -226,7 +226,7 @@ async fn history(
             }
         }
         if body.distil {
-            crate::watcher::reconcile(&store)
+            crate::watcher::distil_history(&store)
         } else {
             Ok(0)
         }

@@ -269,6 +269,20 @@ pub fn reconcile(store: &Arc<Mutex<Store>>) -> anyhow::Result<usize> {
     Ok(caught)
 }
 
+/// Read past transcripts to the last byte.
+///
+/// Not the same call as `reconcile`: that one leaves a trailing part-batch
+/// waiting for the session to say more, which is right for a live transcript
+/// and wrong for a finished one — nobody is going to add to a conversation
+/// from March, so waiting for a full batch means never distilling its tail.
+pub fn distil_history(store: &Arc<Mutex<Store>>) -> anyhow::Result<usize> {
+    let mut queued = 0;
+    for path in transcripts(&projects_dir()) {
+        queued += ingest_file(store, &path, true)?;
+    }
+    Ok(queued)
+}
+
 fn transcripts(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Ok(dirs) = std::fs::read_dir(root) else {

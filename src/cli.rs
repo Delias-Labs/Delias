@@ -4,6 +4,7 @@ use crate::store::{Memory, iso};
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::io::IsTerminal;
+use std::time::{Duration, Instant};
 
 fn client(config: &Config) -> Result<ApiClient> {
     let c = ApiClient::new(config);
@@ -266,8 +267,6 @@ pub fn install(config: &Config) -> Result<()> {
     println!("\nRestart Claude Code — the agent can then call remember / recall / forget / list,");
     println!("and your sessions are captured automatically from now on.\n");
 
-    offer_history(config)?;
-
     // The last thing installation says, because it is the step that decides
     // whether the user ends up with memory or with an empty database.
     match crate::llm::Compute::detect(config.saved_compute()) {
@@ -277,7 +276,11 @@ pub fn install(config: &Config) -> Result<()> {
         }
         found => println!("· extraction ready via {}", found.label()),
     }
-    Ok(())
+
+    // Last, because it is the step that uses everything above: the daemon has
+    // to be up and the model chosen before there is any point offering to
+    // distil what is already on disk.
+    offer_history(config)
 }
 
 /// Everything other memory tools do only going forward, Noesis can also do
@@ -290,13 +293,16 @@ fn offer_history(config: &Config) -> Result<()> {
         return Ok(());
     }
 
-    let mb = bytes as f64 / 1_048_576.0;
-    println!("· found {sessions} earlier session(s) already on this machine ({mb:.1} MB)");
+    println!(
+        "· found {sessions} earlier session(s) already on this machine ({})",
+        human_size(bytes)
+    );
     println!("\n  Noesis can distil them now, so your next session starts knowing your");
     println!("  projects instead of starting empty. The filter discards ~99% locally");
     println!(
-        "  first, so roughly {:.1} MB would reach the model.\n",
-        mb * 0.007
+        "  first, so roughly {} would reach the model.\n",
+        // 99.3% measured on real transcripts — an order of magnitude, not a promise.
+        human_size(bytes / 143)
     );
 
     if !std::io::stdin().is_terminal() {
@@ -331,10 +337,7 @@ pub fn history(config: &Config, forward: bool) -> Result<()> {
         );
         return Ok(());
     }
-    println!(
-        "· {sessions} earlier session(s), {:.1} MB",
-        bytes as f64 / 1_048_576.0
-    );
+    println!("· {sessions} earlier session(s), {}", human_size(bytes));
     set_history(config, true)
 }
 
@@ -342,21 +345,86 @@ fn set_history(config: &Config, distil: bool) -> Result<()> {
     let client = ApiClient::new(config);
     client.ensure_daemon()?;
     let out = client.post("/api/history", &json!({ "distil": distil }))?;
-    if distil {
-        let queued = out["queued"].as_u64().unwrap_or(0);
-        println!("\n· queued {queued} entries from your history");
-        match crate::llm::Compute::detect(config.saved_compute()) {
-            crate::llm::Compute::None => {
-                println!("  They will be distilled as soon as a model is connected.")
-            }
-            found => println!(
-                "  Distilling via {} — run `noesis list` in a minute.",
-                found.label()
-            ),
-        }
-        println!();
+    if !distil {
+        return Ok(());
     }
+    let queued = out["queued"].as_u64().unwrap_or(0);
+    println!("\n· queued {queued} entries from your history");
+
+    match crate::llm::Compute::detect(config.saved_compute()) {
+        crate::llm::Compute::None => {
+            println!("  Nothing is distilled until a model is connected — the queue waits.");
+            println!("  Connect one with `noesis setup`.\n");
+            Ok(())
+        }
+        found => {
+            println!("  Distilling via {}.\n", found.label());
+            watch_first_memories(&client)
+        }
+    }
+}
+
+/// How long to stand and watch before handing the terminal back. Long enough
+/// for the first batches to land, short enough that nobody feels trapped.
+const FIRST_LOOK: Duration = Duration::from_secs(45);
+
+/// The point of distilling history is that the value shows up immediately
+/// rather than in three days. So show it: wait for the first memories and
+/// print them, instead of saying "done" and leaving the person to find out
+/// for themselves whether anything happened.
+fn watch_first_memories(client: &ApiClient) -> Result<()> {
+    let deadline = Instant::now() + FIRST_LOOK;
+    let tty = std::io::stdout().is_terminal();
+    let mut total = 0;
+
+    while Instant::now() < deadline {
+        let status = client.get("/api/status")?;
+        total = status["memories"]["total"].as_u64().unwrap_or(0);
+        let left = status["jobs"]["queued"].as_u64().unwrap_or(0);
+
+        if tty {
+            use std::io::Write;
+            print!("\r  {left} batches left · {total} memories so far   ");
+            std::io::stdout().flush().ok();
+        }
+        // Three is enough to prove it works. Waiting for all of them would
+        // hold the terminal for several minutes.
+        if total >= 3 || left == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    if tty {
+        print!("\r{:60}\r", "");
+    }
+
+    if total == 0 {
+        // True whether batches are still running or the filter found nothing
+        // worth keeping, and we cannot tell those apart from here.
+        println!("  Nothing has landed yet — `noesis list` will show memories as they appear.\n");
+        return Ok(());
+    }
+
+    println!("Here is some of what it already knows about you:\n");
+    if let Some(rows) = client.get("/api/memories?limit=5")?.as_array() {
+        for m in rows {
+            if let Some(text) = m["content"].as_str() {
+                println!("  · {text}");
+            }
+        }
+    }
+    println!("\nThe rest keeps distilling in the background. `noesis list` shows everything,");
+    println!("`noesis dashboard` lets you correct or delete any of it.\n");
     Ok(())
+}
+
+/// "0.0 MB" for a real 27 KB of transcripts reads as "nothing there".
+fn human_size(bytes: u64) -> String {
+    match bytes {
+        0..=1023 => format!("{bytes} bytes"),
+        1024..=1_048_575 => format!("{:.0} KB", bytes as f64 / 1024.0),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+    }
 }
 
 /// A yes/no question with "no" as the answer to a bare Enter.
