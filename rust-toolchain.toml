@@ -1,0 +1,9 @@
+# Pinned so that "it passes locally" means the same thing as "it passes in CI".
+#
+# A floating stable meant the two disagreed about which lints exist: a clippy
+# rule added after this laptop's toolchain broke the build on a push that had
+# been checked clean. Bump this deliberately, with the failures visible here
+# first, rather than finding them by pushing.
+[toolchain]
+channel = "1.92.0"
+components = ["clippy", "rustfmt"]

@@ -1271,10 +1271,8 @@ fn encode_vector(v: &[f32]) -> Vec<u8> {
 }
 
 fn decode_vector(bytes: &[u8]) -> Vec<f32> {
-    bytes
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect()
+    let (quads, _) = bytes.as_chunks::<4>();
+    quads.iter().copied().map(f32::from_le_bytes).collect()
 }
 
 /// Cosine similarity, given both sides are stored unit-length.
