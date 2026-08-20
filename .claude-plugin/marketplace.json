@@ -1,0 +1,11 @@
+{
+  "name": "noesis",
+  "owner": { "name": "Noesis", "url": "https://github.com/lexaisnotdead/Noesis" },
+  "plugins": [
+    {
+      "name": "noesis",
+      "source": "./plugins/noesis",
+      "description": "Local-first memory for your agents. One static binary, one SQLite file, no runtime."
+    }
+  ]
+}

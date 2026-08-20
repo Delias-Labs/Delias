@@ -1,0 +1,92 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          # musl, not gnu: a binary that depends on the host glibc version is
+          # not the "one static file, no runtime" this project is selling.
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      # rusqlite is bundled, so every target needs a C compiler that can reach
+      # it. `cross` carries one per target in a container instead of us
+      # assembling toolchains by hand.
+      - name: Build (linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo install cross --locked
+          cross build --release --target ${{ matrix.target }}
+
+      - name: Build (macos)
+        if: runner.os == 'macOS'
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Package
+        run: |
+          tar -czf noesis-${{ matrix.target }}.tar.gz \
+            -C target/${{ matrix.target }}/release noesis
+          if command -v sha256sum >/dev/null; then
+            sha256sum noesis-${{ matrix.target }}.tar.gz > noesis-${{ matrix.target }}.tar.gz.sha256
+          else
+            shasum -a 256 noesis-${{ matrix.target }}.tar.gz > noesis-${{ matrix.target }}.tar.gz.sha256
+          fi
+
+      # The budget in the README is a promise; a release that quietly doubles
+      # the binary is the moment to notice, not the next time someone measures.
+      - name: Check the size budget
+        run: |
+          bytes=$(wc -c < target/${{ matrix.target }}/release/noesis)
+          echo "binary is $((bytes / 1048576)) MB ($bytes bytes)"
+          test "$bytes" -lt 20971520 || {
+            echo "over the 20 MB budget"; exit 1;
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: noesis-${{ matrix.target }}
+          path: |
+            noesis-${{ matrix.target }}.tar.gz
+            noesis-${{ matrix.target }}.tar.gz.sha256
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            *.tar.gz
+            *.tar.gz.sha256
+          generate_release_notes: true

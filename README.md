@@ -134,7 +134,24 @@ content ever leaves your machine.
 
 ## Try it
 
-Requires Rust 1.92+. No binary releases yet.
+```sh
+curl -fsSL https://raw.githubusercontent.com/lexaisnotdead/Noesis/main/install.sh | sh
+```
+
+One static binary into `~/.local/bin`, then it registers itself and starts. No
+Node, no Python, no Docker, no database to run — that is the whole reason this is
+written in Rust, and it is the difference you will notice against every other
+memory tool for agents.
+
+Inside Claude Code you can instead use the plugin, which fetches the same binary
+on first use:
+
+```
+/plugin marketplace add lexaisnotdead/Noesis
+/plugin install noesis@noesis
+```
+
+Or build it yourself — requires Rust 1.92+:
 
 ```sh
 git clone https://github.com/lexaisnotdead/Noesis.git
@@ -181,13 +198,13 @@ your machine next to your editor:
 
 | | Budget | Now |
 |---|---|---|
-| Binary size | < 20 MB | 6.6 MB |
+| Binary size | < 20 MB | 6.7 MB |
 | Idle RAM | < 30 MB | 10.9 MB |
 | Cold start | < 100 ms | — |
 | Local recall (p95) | < 30 ms | — |
 | MCP tool call (p95) | < 50 ms | — |
 
-Enforced in CI from M8. Rust, SQLite with FTS5 (and sqlite-vec from M6), no Neo4j, no
+The size budget is enforced on every release build; the rest lands with M8. Rust, SQLite with FTS5 (and sqlite-vec from M6), no Neo4j, no
 Pinecone, no Kafka, no Kubernetes. Every external dependency has to earn its place by
 measurement.
 
