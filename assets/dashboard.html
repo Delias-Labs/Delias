@@ -190,6 +190,12 @@
     border-radius: var(--r-card); padding: 12px 14px; margin-bottom: 16px; font-size: 13.5px;
   }
   .note b { font-weight: 600; }
+  /* A statement of fact, not a call to action — so it states rather than shouts. */
+  .note.quiet {
+    background: none; color: var(--muted);
+    border: 1px solid var(--line);
+  }
+  .note.quiet b { color: var(--ink); }
 
   .stats { display: flex; gap: 22px; flex-wrap: wrap; margin-bottom: 18px; }
   .stat .n { font-size: 22px; font-variant-numeric: tabular-nums; }
@@ -446,6 +452,16 @@ async function loadActivity() {
       const n = el("div", "note");
       n.append(el("b", null, "Extraction is paused. "));
       n.append(document.createTextNode(status.extraction?.reason || ""));
+      box.append(n);
+    }
+
+    // Without this the row below reads "144.7 of 144.7 MB read" for a file
+    // nothing was taken from, which is the wrong thing to imply on this page.
+    if (status.history === false) {
+      const n = el("div", "note quiet");
+      n.append(el("b", null, "Sessions from before the install were not read. "));
+      n.append(document.createTextNode(
+        "Their cursors sit at the end of the file, so the figures below count bytes skipped, not distilled. To distil them: noesis history"));
       box.append(n);
     }
 

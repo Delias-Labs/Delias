@@ -56,6 +56,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/jobs", get(jobs))
         .route("/api/context", get(context))
         .route("/api/cursors", get(cursors))
+        .route("/api/history", post(history))
         .route("/api/jobs/{id}/retry", post(retry_job))
         .route("/", get(dashboard))
         .route("/api/search", get(search))
@@ -121,6 +122,13 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
         let store = state.store.lock().unwrap();
         counts["projects"] = serde_json::json!(store.projects().map_err(db)?);
     }
+    // A cursor parked at the end of a file looks identical to one that read
+    // the whole file. On a page whose job is to show what was taken, that
+    // difference has to be stated rather than inferred.
+    counts["history"] = {
+        let store = state.store.lock().unwrap();
+        serde_json::json!(crate::watcher::history_allowed(&store))
+    };
     counts["extraction"] = match &state.compute {
         crate::llm::Compute::None => serde_json::json!({
             "ready": false,
@@ -186,6 +194,48 @@ struct IngestBody {
     path: String,
     #[serde(default)]
     reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct HistoryBody {
+    /// true distils transcripts that pre-date the install; false keeps
+    /// following them from wherever they are now.
+    distil: bool,
+}
+
+/// Answer the one question install asks. Opting in rewinds every cursor, so
+/// transcripts that were skipped get read from the top on the next pass.
+async fn history(
+    State(state): State<AppState>,
+    Json(body): Json<HistoryBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let store = state.store.clone();
+    let queued = tokio::task::spawn_blocking(move || -> anyhow::Result<usize> {
+        {
+            let s = store.lock().unwrap();
+            s.meta_set(
+                crate::watcher::HISTORY_KEY,
+                if body.distil {
+                    crate::watcher::HISTORY_DISTIL
+                } else {
+                    "forward"
+                },
+            )?;
+            if body.distil {
+                s.rewind_cursors()?;
+            }
+        }
+        if body.distil {
+            crate::watcher::reconcile(&store)
+        } else {
+            Ok(0)
+        }
+    })
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    Ok(Json(serde_json::json!({ "queued": queued })))
 }
 
 /// Read a transcript now rather than waiting for the debounce — this is what

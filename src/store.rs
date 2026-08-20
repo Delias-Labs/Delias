@@ -233,6 +233,13 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let mut store = Self { conn };
         store.migrate()?;
+        // The moment this store came into being. Transcripts older than it are
+        // the user's history, which is a different thing from their current
+        // work and is not read without being asked.
+        store.conn.execute(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES ('history_at', ?1)",
+            [now().to_string()],
+        )?;
         Ok(store)
     }
 
@@ -432,6 +439,31 @@ impl Store {
 
     // ---- ingest cursors --------------------------------------------------
     // One row per transcript file: how far we have read, and which file it was.
+
+    /// Small key/value settings that belong to the store rather than to the
+    /// config file, because the daemon has to read them on the ingest path.
+    pub fn meta_get(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        self.conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .optional()
+    }
+
+    pub fn meta_set(&self, key: &str, value: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Send every cursor back to the start of its file, so transcripts that
+    /// were skipped get read from the top on the next pass. Used when someone
+    /// opts into distilling history after having declined it.
+    pub fn rewind_cursors(&self) -> rusqlite::Result<usize> {
+        self.conn
+            .execute("UPDATE ingest_cursors SET offset = 0", [])
+    }
 
     pub fn cursor(&self, path: &str) -> rusqlite::Result<Option<Cursor>> {
         self.conn

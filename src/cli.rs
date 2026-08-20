@@ -3,6 +3,7 @@ use crate::config::Config;
 use crate::store::{Memory, iso};
 use anyhow::{Context, Result};
 use serde_json::json;
+use std::io::IsTerminal;
 
 fn client(config: &Config) -> Result<ApiClient> {
     let c = ApiClient::new(config);
@@ -265,6 +266,8 @@ pub fn install(config: &Config) -> Result<()> {
     println!("\nRestart Claude Code — the agent can then call remember / recall / forget / list,");
     println!("and your sessions are captured automatically from now on.\n");
 
+    offer_history(config)?;
+
     // The last thing installation says, because it is the step that decides
     // whether the user ends up with memory or with an empty database.
     match crate::llm::Compute::detect(config.saved_compute()) {
@@ -275,6 +278,95 @@ pub fn install(config: &Config) -> Result<()> {
         found => println!("· extraction ready via {}", found.label()),
     }
     Ok(())
+}
+
+/// Everything other memory tools do only going forward, Noesis can also do
+/// backwards: the transcripts are already on this machine. That is the whole
+/// difference between a first session that knows the project and one that is
+/// empty — so it is worth asking properly rather than doing it silently.
+fn offer_history(config: &Config) -> Result<()> {
+    let (sessions, bytes) = crate::watcher::history_size();
+    if sessions == 0 {
+        return Ok(());
+    }
+
+    let mb = bytes as f64 / 1_048_576.0;
+    println!("· found {sessions} earlier session(s) already on this machine ({mb:.1} MB)");
+    println!("\n  Noesis can distil them now, so your next session starts knowing your");
+    println!("  projects instead of starting empty. The filter discards ~99% locally");
+    println!(
+        "  first, so roughly {:.1} MB would reach the model.\n",
+        mb * 0.007
+    );
+
+    if !std::io::stdin().is_terminal() {
+        println!("  Not a terminal, so nothing from before is read. To distil it later:");
+        println!("    noesis history\n");
+        return Ok(());
+    }
+
+    if !confirm("  Distil these past sessions?")? {
+        println!("\n· leaving history alone; new sessions are captured from here on");
+        println!("  Changed your mind later:  noesis history\n");
+        set_history(config, false)?;
+        return Ok(());
+    }
+    set_history(config, true)?;
+    Ok(())
+}
+
+/// Distil transcripts that pre-date the install. Also the way to decline
+/// later, which matters because `--forward` is how someone undoes a yes.
+pub fn history(config: &Config, forward: bool) -> Result<()> {
+    if forward {
+        set_history(config, false)?;
+        println!("· history left alone; new sessions are captured from here on");
+        return Ok(());
+    }
+    let (sessions, bytes) = crate::watcher::history_size();
+    if sessions == 0 {
+        println!(
+            "no earlier sessions found in {}",
+            crate::watcher::projects_dir().display()
+        );
+        return Ok(());
+    }
+    println!(
+        "· {sessions} earlier session(s), {:.1} MB",
+        bytes as f64 / 1_048_576.0
+    );
+    set_history(config, true)
+}
+
+fn set_history(config: &Config, distil: bool) -> Result<()> {
+    let client = ApiClient::new(config);
+    client.ensure_daemon()?;
+    let out = client.post("/api/history", &json!({ "distil": distil }))?;
+    if distil {
+        let queued = out["queued"].as_u64().unwrap_or(0);
+        println!("\n· queued {queued} entries from your history");
+        match crate::llm::Compute::detect(config.saved_compute()) {
+            crate::llm::Compute::None => {
+                println!("  They will be distilled as soon as a model is connected.")
+            }
+            found => println!(
+                "  Distilling via {} — run `noesis list` in a minute.",
+                found.label()
+            ),
+        }
+        println!();
+    }
+    Ok(())
+}
+
+/// A yes/no question with "no" as the answer to a bare Enter.
+fn confirm(question: &str) -> Result<bool> {
+    use std::io::Write;
+    print!("{question} [y/N] ");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
 }
 
 /// Add our hook commands to `~/.claude/settings.json`, leaving every other hook

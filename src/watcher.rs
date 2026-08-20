@@ -26,6 +26,59 @@ const IDLE_FLUSH: i64 = 300;
 /// is only the safety net for a session that ended without a hook firing.
 const IDLE_TICK: Duration = Duration::from_secs(60);
 
+/// Whether transcripts that existed before Noesis did should be read.
+///
+/// Not a default we get to pick silently. A fresh install finds months of past
+/// conversations sitting on disk, and distilling them means sending a slice of
+/// them to whichever model is connected — so it is asked, once, and remembered
+/// here.
+pub const HISTORY_KEY: &str = "history";
+pub const HISTORY_DISTIL: &str = "distil";
+
+pub fn history_allowed(store: &Store) -> bool {
+    store
+        .meta_get(HISTORY_KEY)
+        .ok()
+        .flatten()
+        .is_some_and(|v| v == HISTORY_DISTIL)
+}
+
+/// Was this transcript already on disk before Noesis was installed?
+///
+/// The distinction matters: skipping a file because it is history is right,
+/// skipping the opening messages of a session happening right now is data loss.
+/// When the filesystem cannot say when a file was created, the answer is yes —
+/// erring toward not reading is the only safe direction here.
+fn predates_install(store: &Store, meta: &std::fs::Metadata) -> bool {
+    let Ok(Ok(created)) = meta
+        .created()
+        .map(|t| t.duration_since(std::time::UNIX_EPOCH))
+    else {
+        return true;
+    };
+    let cutoff = store
+        .meta_get("history_at")
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    // Strictly older: a file created in the same second as the store was made
+    // at install time, which makes it current work rather than history.
+    created.as_secs() < cutoff
+}
+
+/// What a fresh install would be looking at: how many past sessions, and how
+/// many bytes. Metadata only — nothing is read or parsed.
+pub fn history_size() -> (usize, u64) {
+    let files = transcripts(&projects_dir());
+    let bytes = files
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .sum();
+    (files.len(), bytes)
+}
+
 pub fn projects_dir() -> PathBuf {
     dirs::home_dir()
         .expect("no home directory")
@@ -56,6 +109,24 @@ pub fn ingest_file(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> anyho
         );
         start = 0;
     }
+    // A transcript we have never seen that also pre-dates the install. Its
+    // contents are the user's history, not their current work, and reading
+    // them is their call — so unless they said yes, follow it from the end.
+    if prior.is_none() && size > 0 {
+        let s = store.lock().unwrap();
+        if predates_install(&s, &meta) && !history_allowed(&s) {
+            s.set_cursor(
+                &path.to_string_lossy(),
+                &Cursor {
+                    inode,
+                    offset: size,
+                    session_id: None,
+                },
+            )?;
+            return Ok(0);
+        }
+    }
+
     if size == start && !force {
         return Ok(0);
     }
@@ -336,6 +407,30 @@ mod tests {
             }
         }
 
+        /// A machine where months of transcripts already existed before
+        /// Noesis was ever installed.
+        fn with_prior_history() -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "noesis-watch-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::SeqCst)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("session.jsonl");
+            std::fs::write(&path, "").unwrap();
+            // The file has to be strictly older than the store, and the cutoff
+            // is stored in whole seconds.
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            let store = Arc::new(Mutex::new(Store::open(&dir.join("t.db")).unwrap()));
+            Self { store, path }
+        }
+
+        fn allow_history(&self) {
+            let s = self.store.lock().unwrap();
+            s.meta_set(HISTORY_KEY, HISTORY_DISTIL).unwrap();
+            s.rewind_cursors().unwrap();
+        }
+
         fn append(&self, text: &str) {
             let line = format!(
                 r#"{{"type":"user","uuid":"u{}","sessionId":"s1","cwd":"/tmp/p","message":{{"role":"user","content":{}}}}}"#,
@@ -361,6 +456,10 @@ mod tests {
 
         fn ingest(&self, force: bool) -> usize {
             ingest_file(&self.store, &self.path, force).unwrap()
+        }
+
+        fn size(&self) -> u64 {
+            std::fs::metadata(&self.path).unwrap().len()
         }
 
         fn cursor(&self) -> Option<Cursor> {
@@ -549,6 +648,41 @@ mod tests {
     fn a_missing_file_is_not_an_error() {
         let f = Fixture::new();
         assert_eq!(f.ingest(true), 0);
+    }
+
+    #[test]
+    /// Installing a memory tool must not mean it quietly reads a year of your
+    /// past conversations and ships a slice of them to a model.
+    fn history_is_not_read_until_it_is_offered() {
+        let f = Fixture::with_prior_history();
+        f.append("a private conversation from long before any of this");
+        assert_eq!(f.ingest(true), 0, "nothing from before the install is read");
+        assert_eq!(f.queued().len(), 0);
+        // Still followed from here on, so nothing new is lost either.
+        assert_eq!(f.cursor().unwrap().offset, f.size());
+    }
+
+    #[test]
+    /// ...and saying yes gets it back, which is the whole point: the next
+    /// session starts knowing the project instead of starting empty.
+    fn saying_yes_distils_what_was_already_there() {
+        let f = Fixture::with_prior_history();
+        f.append("the deploy pipeline runs on GitHub Actions, never CircleCI");
+        assert_eq!(f.ingest(true), 0);
+
+        f.allow_history();
+        assert_eq!(f.ingest(true), 1, "the same bytes are read after opting in");
+        assert_eq!(f.queued().len(), 1);
+    }
+
+    #[test]
+    /// The dangerous half of the rule above: a session happening right now is
+    /// not history, however new its file is to us.
+    fn a_session_starting_now_is_never_skipped() {
+        let f = Fixture::new(); // file created after the store, i.e. current work
+        f.append("switching the cache to redis");
+        assert_eq!(f.ingest(true), 1);
+        assert_eq!(f.queued().len(), 1);
     }
 
     #[test]
