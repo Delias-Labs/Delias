@@ -120,6 +120,12 @@ is the exception — there is no embeddings API — so recall stays keyword-only
 
 Still missing before this is a finished product: export (M8).
 
+**Tuned for code, and adjustable.** The default extraction prompt is written for a
+developer working with a coding agent. If you use your agent for planning, writing or
+research, point `NOESIS_EXTRACT_PROMPT` at your own instructions — measured on ordinary
+conversation, the default keeps two memories where a neutral prompt keeps a hundred,
+and every one of those transcripts had passed the filter whole.
+
 **Distillation needs a model — any model.** Noesis finds one by itself: a key already in
 your environment (Anthropic, Gemini, OpenAI, OpenRouter, Groq) or a model already running
 on your machine (Ollama, LM Studio). If it finds nothing, `noesis setup` shows the

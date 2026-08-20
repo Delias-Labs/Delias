@@ -2,3 +2,6 @@
 
 Noesis.md
 legal
+# Never: holds API keys.
+.env
+.env.*

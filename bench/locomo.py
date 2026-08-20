@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""Run LoCoMo against a live Noesis daemon.
+
+LoCoMo is multi-session conversation between two friends, with questions whose
+answers are spread across months of chat. It is the benchmark the memory tools
+in this space quote, which is the only reason to use it: it measures Noesis
+somewhere other than where Noesis lives.
+
+That gap is the headline caveat and is not hidden. The extraction prompt says
+"a transcript of a developer working with an AI coding agent", the salience
+filter is built to throw away tool traffic that does not exist here, and the
+memory types were chosen for engineering work. A number from this run measures
+a port of the system, not the system.
+
+  export GEMINI_API_KEY=...
+  python3 bench/locomo.py --conversations 1
+
+What it does, per conversation:
+  1. writes each session as a Claude Code transcript
+  2. lets the daemon capture, filter and extract it as it would a real session
+  3. answers each question from recall alone, with no access to the transcript
+  4. grades with an LLM judge, on the same model, against the reference answer
+"""
+
+import argparse, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
+MODEL = os.environ.get("BENCH_MODEL", "gemini-3.5-flash-lite")
+NOESIS = os.environ.get("NOESIS_URL", "http://127.0.0.1:5757")
+
+# Category 5 is adversarial: the question presupposes something never said, and
+# the correct behaviour is to decline. Scored separately, because a system that
+# answers everything looks good on the other four and is useless in practice.
+ADVERSARIAL = 5
+
+
+# The free Gemini tier limits requests per minute, so a backoff measured in
+# seconds never clears it — it has to outlast the window.
+BACKOFF = [10, 35, 70, 70, 90, 90]
+
+
+def chat(messages, temperature=0.0, retries=6):
+    key = os.environ["GEMINI_API_KEY"].strip().strip('"')
+    body = json.dumps(
+        {"model": MODEL, "messages": messages, "temperature": temperature}
+    ).encode()
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(
+                f"{BASE}/chat/completions",
+                body,
+                {"content-type": "application/json", "authorization": f"Bearer {key}"},
+            )
+            with urllib.request.urlopen(req, timeout=120) as r:
+                return json.load(r)["choices"][0]["message"]["content"].strip()
+        except urllib.error.HTTPError as e:
+            # 429 is the free tier working as intended, not a failure.
+            if e.code in (429, 500, 503) and attempt < retries - 1:
+                time.sleep(BACKOFF[min(attempt, len(BACKOFF) - 1)])
+                continue
+            raise
+        except Exception:
+            if attempt < retries - 1:
+                time.sleep(2 ** attempt)
+                continue
+            raise
+    raise RuntimeError("unreachable")
+
+
+def api(path, body=None):
+    url = f"{NOESIS}{path}"
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(
+        url, data, {"content-type": "application/json"} if data else {}
+    )
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.load(r)
+
+
+def write_transcript(home, project, session_id, speaker_a, turns, when):
+    """One LoCoMo session as one Claude Code transcript.
+
+    Speakers become user/assistant turns. That is a translation, not a
+    disguise: the parser only understands those two roles, and the point is to
+    exercise the real capture path rather than to inject rows into SQLite.
+    """
+    d = os.path.join(home, ".claude", "projects", project)
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, f"{session_id}.jsonl")
+    with open(path, "w") as f:
+        for i, t in enumerate(turns):
+            role = "user" if t["speaker"] == speaker_a else "assistant"
+            text = f"[{when}] {t['speaker']}: {t['text']}"
+            f.write(
+                json.dumps(
+                    {
+                        "type": role,
+                        "uuid": f"{session_id}-{i}",
+                        "sessionId": session_id,
+                        "cwd": f"/bench/{project}",
+                        "message": {"role": role, "content": text},
+                    }
+                )
+                + "\n"
+            )
+    return path
+
+
+def drain(timeout=900):
+    """Wait for the extraction queue to empty."""
+    start = time.time()
+    last = None
+    while time.time() - start < timeout:
+        s = api("/api/status")
+        queued, errors = s["jobs"]["queued"], s["jobs"]["error"]
+        if queued != last:
+            print(f"    queue {queued}, parked {errors}, memories {s['memories']['total']}")
+            last = queued
+        if queued == 0:
+            return s
+        time.sleep(5)
+    raise TimeoutError("extraction did not finish")
+
+
+ANSWER_PROMPT = """You answer strictly from the notes below, which are all you \
+remember of a long conversation. Answer in as few words as possible — a date, a \
+name, a short phrase.
+
+If the notes do not contain the answer, reply exactly: I don't know.
+Never guess, and never use knowledge from outside the notes.
+
+NOTES:
+{context}
+
+QUESTION: {question}
+ANSWER:"""
+
+JUDGE_PROMPT = """You are grading one answer against a reference.
+
+QUESTION: {question}
+REFERENCE ANSWER: {reference}
+GIVEN ANSWER: {given}
+
+Reply with exactly one word, CORRECT or WRONG. Judge the substance, not the \
+wording: a different phrasing, more or less detail, or a differently formatted \
+date is CORRECT if it means the same thing. "I don't know" is WRONG unless the \
+reference is also a refusal."""
+
+
+def answer_one(q, project):
+    question = q["question"]
+    hits = api(
+        "/api/search?"
+        + urllib.parse.urlencode({"q": question, "project": project, "limit": 20})
+    )["memories"]
+    context = "\n".join(f"- {m['content']}" for m in hits) or "(nothing remembered)"
+    given = chat([{"role": "user", "content": ANSWER_PROMPT.format(context=context, question=question)}])
+
+    adversarial = q.get("category") == ADVERSARIAL
+    declined = bool(re.match(r"\s*i don'?t know", given, re.I))
+    if adversarial:
+        # The reference answer here is the plausible-sounding wrong one; the
+        # only correct response is to decline.
+        correct = declined
+    elif declined:
+        correct = False
+    else:
+        verdict = chat(
+            [
+                {
+                    "role": "user",
+                    "content": JUDGE_PROMPT.format(
+                        question=question,
+                        reference=q.get("answer", ""),
+                        given=given,
+                    ),
+                }
+            ]
+        )
+        correct = verdict.strip().upper().startswith("CORRECT")
+
+    return {
+        "question": question,
+        "category": q.get("category"),
+        "reference": q.get("answer") or q.get("adversarial_answer"),
+        "given": given,
+        "recalled": len(hits),
+        "correct": correct,
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", default="locomo.json")
+    ap.add_argument("--conversations", type=int, default=1)
+    ap.add_argument("--questions", type=int, default=0, help="0 = all")
+    ap.add_argument("--home", required=True, help="the HOME the daemon runs with")
+    ap.add_argument("--out", default="locomo-results.json")
+    args = ap.parse_args()
+
+    data = json.load(open(args.data))[: args.conversations]
+    results = []
+
+    for n, sample in enumerate(data):
+        project = f"-bench-{sample['sample_id']}"
+        conv = sample["conversation"]
+        speaker_a = conv["speaker_a"]
+        sessions = sorted(
+            (k for k in conv if re.fullmatch(r"session_\d+", k)),
+            key=lambda k: int(k.split("_")[1]),
+        )
+        print(f"\n[{n + 1}/{len(data)}] {sample['sample_id']}: {len(sessions)} sessions")
+
+        for s in sessions:
+            path = write_transcript(
+                args.home, project, f"{sample['sample_id']}-{s}",
+                speaker_a, conv[s], conv.get(f"{s}_date_time", ""),
+            )
+            api("/api/ingest", {"path": path})
+        status = drain()
+        print(f"    extracted {status['memories']['total']} memories")
+
+        qa = sample["qa"][: args.questions] if args.questions else sample["qa"]
+        print(f"    answering {len(qa)} questions")
+        # Serial rather than parallel: the free tier's per-minute limit makes
+        # concurrency counterproductive — four threads reach it four times
+        # faster and then all four sit in backoff.
+        with ThreadPoolExecutor(1) as ex:
+            answers = list(ex.map(lambda q: answer_one(q, f"/bench/{project}"), qa))
+        results.extend(answers)
+
+    json.dump(results, open(args.out, "w"), indent=1)
+
+    total = len(results)
+    right = sum(r["correct"] for r in results)
+    print(f"\n{'=' * 52}\nLoCoMo — {right}/{total} = {right / total:.1%}\n")
+    by_cat = {}
+    for r in results:
+        c = by_cat.setdefault(r["category"], [0, 0])
+        c[0] += r["correct"]
+        c[1] += 1
+    names = {1: "multi-hop", 2: "temporal", 3: "open-domain", 4: "single-hop", 5: "adversarial"}
+    for cat in sorted(by_cat):
+        ok, n = by_cat[cat]
+        print(f"  {names.get(cat, cat):14} {ok:4}/{n:<4} {ok / n:6.1%}")
+    empty = sum(1 for r in results if r["recalled"] == 0)
+    print(f"\n  recalled nothing for {empty}/{total} questions")
+    print(f"  written to {args.out}")
+
+
+if __name__ == "__main__":
+    main()

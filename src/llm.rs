@@ -511,7 +511,7 @@ impl Anthropic {
         serde_json::json!({
             "model": self.model,
             "max_tokens": MAX_TOKENS,
-            "system": SYSTEM_PROMPT,
+            "system": system_prompt(),
             // Forcing the tool is what makes the output a schema, not prose.
             "tool_choice": { "type": "tool", "name": "record_memories" },
             "tools": [{
@@ -606,7 +606,7 @@ impl OpenAiCompatible {
                 }
             },
             "messages": [
-                { "role": "system", "content": SYSTEM_PROMPT },
+                { "role": "system", "content": system_prompt() },
                 { "role": "user", "content": conversation },
             ],
         })
@@ -745,6 +745,22 @@ static MEMORY_SCHEMA: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLo
         }
     })
 });
+
+/// The extraction instructions, overridable.
+///
+/// The default is written for a developer working with a coding agent, which
+/// is who this is for — but that focus is narrower than it looks. Measured on
+/// a benchmark of ordinary conversation, the same pipeline extracted two
+/// memories from nineteen sessions the filter had passed through whole: the
+/// loss was entirely here. Anyone using their agent for planning, writing or
+/// research would see the same thin result, so the instructions are a setting
+/// rather than a constant.
+pub fn system_prompt() -> String {
+    std::env::var("NOESIS_EXTRACT_PROMPT")
+        .ok()
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| SYSTEM_PROMPT.to_string())
+}
 
 const SYSTEM_PROMPT: &str = "\
 You extract durable memories from a transcript of a developer working with an AI coding agent.
