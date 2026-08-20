@@ -29,3 +29,42 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
+
+  # Separate from the test job because it needs a release build: timings taken
+  # in a debug build measure the debug build, and the size budget is about the
+  # artifact people actually download.
+  perf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: perf
+
+      - name: Performance gates
+        run: cargo test --release --test perf -- --nocapture
+
+      # The number in the README is a promise, and a build that quietly doubles
+      # the binary is worth hearing about on the pull request rather than at
+      # release time.
+      - name: Size budget
+        run: |
+          cargo build --release
+          bytes=$(wc -c < target/release/noesis)
+          printf 'binary: %s bytes (%.1f MB)\n' "$bytes" "$(echo "$bytes/1048576" | bc -l)"
+          test "$bytes" -lt 20971520 || { echo "over the 20 MB budget"; exit 1; }
+
+      # Idle footprint, which is the budget a daemon is most likely to break by
+      # accident. Generous against the 30 MB in the README because a runner is
+      # not a laptop.
+      - name: Idle memory
+        run: |
+          export NOESIS_HOME=$(mktemp -d) NOESIS_PORT=5799
+          ./target/release/noesis daemon start
+          sleep 5
+          pid=$(cat "$NOESIS_HOME/noesisd.pid")
+          rss=$(ps -o rss= -p "$pid" | tr -d ' ')
+          printf 'idle RSS: %s KB\n' "$rss"
+          ./target/release/noesis daemon stop
+          test "$rss" -lt 61440 || { echo "over 60 MB idle"; exit 1; }

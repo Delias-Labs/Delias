@@ -1,0 +1,189 @@
+//! Performance gates.
+//!
+//! Two kinds, because they fail for different reasons.
+//!
+//! The **plan assertions** are exact and machine-independent. "Does this query
+//! sort the whole table to return one page" has the same answer on a laptop
+//! and on a shared CI runner, and it is the question that mattered: a listing
+//! once cost the same for one row as for five hundred, because the cost was a
+//! sort rather than the rows. No stopwatch would have caught that reliably —
+//! at the fourteen memories a fresh install has, the sort is free.
+//!
+//! The **timing ceilings** are deliberately loose. A shared runner is several
+//! times slower than a laptop and occasionally pauses altogether, so these are
+//! set to catch a collapse rather than a slowdown, and they compare medians
+//! rather than tails. The honest numbers live in the README and are measured
+//! on real hardware.
+//!
+//! Run in release: timings in a debug build measure the debug build.
+
+use noesis::store::{ListFilter, NewMemory, Store};
+use std::time::Instant;
+
+/// Enough rows that an unindexed sort is visibly different from an index walk,
+/// and few enough that seeding does not dominate the suite.
+const SCALE: usize = 20_000;
+
+const WORDS: [&str; 16] = [
+    "deploy",
+    "pipeline",
+    "cache",
+    "postgres",
+    "redis",
+    "migration",
+    "rollback",
+    "lint",
+    "worktree",
+    "branch",
+    "review",
+    "budget",
+    "staging",
+    "replica",
+    "schema",
+    "cursor",
+];
+
+/// One database per test: these run in parallel threads, and sharing a file
+/// means one of them deleting it while the other holds it open.
+fn seeded(name: &str) -> Store {
+    let dir = std::env::temp_dir().join(format!("noesis-perf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{name}.db"));
+    std::fs::remove_file(&path).ok();
+    let mut store = Store::open(&path).unwrap();
+
+    for i in 0..SCALE {
+        let mut m = NewMemory::new(format!(
+            "{} {} — note {i}",
+            WORDS[i % WORDS.len()],
+            WORDS[(i * 7) % WORDS.len()]
+        ));
+        m.subject = Some(format!("topic {}", i % 400));
+        m.project = Some(format!("/home/dev/project-{}", i % 20));
+        store.insert(m).unwrap();
+    }
+    store
+}
+
+fn median_ms(runs: usize, mut f: impl FnMut()) -> f64 {
+    for _ in 0..10 {
+        f();
+    }
+    let mut ts: Vec<f64> = (0..runs)
+        .map(|_| {
+            let t = Instant::now();
+            f();
+            t.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    ts[ts.len() / 2]
+}
+
+#[test]
+fn the_hot_queries_never_sort_the_whole_table() {
+    let store = seeded("plans");
+
+    let listings = [
+        ("everything, newest first", ListFilter::default()),
+        (
+            "one project",
+            ListFilter {
+                project: Some("/home/dev/project-3".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            "one project, one type",
+            ListFilter {
+                project: Some("/home/dev/project-3".into()),
+                kind: Some("semantic".into()),
+                ..Default::default()
+            },
+        ),
+    ];
+
+    for (what, filter) in listings {
+        let plan = store.explain_list(&filter).unwrap();
+        assert!(
+            !plan.contains("TEMP B-TREE"),
+            "listing {what} sorts every matching row to return one page.\n\
+             An index has to carry the ORDER BY, not only the WHERE.\n\
+             plan:\n{plan}"
+        );
+    }
+
+    // Session start waits on this one, so it is the least affordable place for
+    // a scan that grows with the store.
+    let plan = store.explain_context("/home/dev/project-3").unwrap();
+    assert!(
+        !plan.contains("SCAN memories"),
+        "context injection scans the whole table:\n{plan}"
+    );
+}
+
+#[test]
+fn recall_and_listing_stay_fast_at_scale() {
+    let store = seeded("timing");
+    let project = "/home/dev/project-3".to_string();
+
+    // Ceilings are several times the measured figures on real hardware (see
+    // the budget table in the README), because a shared runner is slower and
+    // sometimes stalls. These catch a collapse, not a regression.
+    /// What to run, the ceiling in milliseconds, and how to run it.
+    type Check<'a> = (&'a str, f64, Box<dyn Fn() + 'a>);
+
+    let checks: [Check; 4] = [
+        (
+            "list, unfiltered",
+            60.0,
+            Box::new(|| {
+                store
+                    .list(&ListFilter {
+                        limit: Some(100),
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }),
+        ),
+        (
+            "list, by project",
+            60.0,
+            Box::new(|| {
+                store
+                    .list(&ListFilter {
+                        project: Some(project.clone()),
+                        limit: Some(100),
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }),
+        ),
+        (
+            "recall, two words",
+            150.0,
+            Box::new(|| {
+                store
+                    .search("cache rollback", &ListFilter::default())
+                    .unwrap();
+            }),
+        ),
+        (
+            "context for injection",
+            60.0,
+            Box::new(|| {
+                store.context_for(&project, 2000).unwrap();
+            }),
+        ),
+    ];
+
+    let mut failures = Vec::new();
+    for (what, ceiling, run) in checks {
+        let ms = median_ms(60, run);
+        println!("{what:24} {ms:7.2} ms   (ceiling {ceiling} ms)");
+        if ms > ceiling {
+            failures.push(format!("{what}: {ms:.2}ms over the {ceiling}ms ceiling"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

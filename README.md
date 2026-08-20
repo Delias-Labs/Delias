@@ -220,7 +220,11 @@ index; a single word is 10.9 ms and pulling a project's context for injection is
 1.9 ms. The MCP figure is a real round-trip over stdio, framing included, since
 that is what the agent actually waits for.
 
-The size budget is enforced on every release build; the rest lands with M8. Rust, SQLite with FTS5 (and sqlite-vec from M6), no Neo4j, no
+Enforced in CI on every push: the size and idle-memory budgets, and a gate over the
+query plans of the hot paths. The plan check is the one that earns its place — it
+asks "does this sort the whole table to return one page", which has the same answer
+on any machine, and a stopwatch cannot ask it reliably because at the fourteen
+memories a fresh install has the sort is free. Rust, SQLite with FTS5 (and sqlite-vec from M6), no Neo4j, no
 Pinecone, no Kafka, no Kubernetes. Every external dependency has to earn its place by
 measurement.
 

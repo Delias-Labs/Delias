@@ -87,6 +87,13 @@ pub const SOURCES: [&str; 4] = ["extraction", "mcp", "import", "manual"];
 const COLS: &str = "id, type, content, subject, project, agent, session_id, source, source_ref, \
                     confidence, status, superseded_by, version, event_at, created_at, updated_at, embedded";
 
+/// The injection query: the hot path at session start, so it is written once
+/// and the gate explains this exact string.
+const CONTEXT_SQL: &str = "SELECT id, type, content, subject, project, agent, session_id, source, \
+     source_ref, confidence, status, superseded_by, version, event_at, created_at, updated_at, \
+     embedded FROM memories WHERE status='active' AND (project = ?1 OR project IS NULL) \
+     ORDER BY updated_at DESC LIMIT 300";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Memory {
     pub id: String,
@@ -391,6 +398,41 @@ impl Store {
     }
 
     pub fn list(&self, f: &ListFilter) -> rusqlite::Result<Vec<Memory>> {
+        let (sql, args) = list_sql(f);
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), Memory::from_row)?;
+        rows.collect()
+    }
+
+    /// The plan SQLite picks for a listing.
+    ///
+    /// Exists for the performance gate, which asserts on the plan rather than
+    /// on a stopwatch: "does this sort the whole table" is the same answer on
+    /// every machine, and it is the question that caught a listing costing the
+    /// same for one row as for five hundred.
+    pub fn explain_list(&self, f: &ListFilter) -> rusqlite::Result<String> {
+        let (sql, args) = list_sql(f);
+        self.explain(&sql, args)
+    }
+
+    pub fn explain_context(&self, project: &str) -> rusqlite::Result<String> {
+        self.explain(CONTEXT_SQL, vec![Value::Text(project.into())])
+    }
+
+    /// The values are bound even though the plan does not depend on them:
+    /// SQLite will not prepare a statement whose placeholders are unaccounted
+    /// for, and binding the real ones keeps this honest anyway.
+    fn explain(&self, sql: &str, args: Vec<Value>) -> rusqlite::Result<String> {
+        let mut stmt = self.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), |r| r.get::<_, String>(3))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.join("\n"))
+    }
+}
+
+/// Built here rather than inline so the gate can explain the same SQL that
+/// runs, instead of a copy of it that drifts.
+fn list_sql(f: &ListFilter) -> (String, Vec<Value>) {
+    {
         let mut sql = format!("SELECT {COLS} FROM memories WHERE 1=1");
         let mut args: Vec<Value> = Vec::new();
         match f.status.as_deref() {
@@ -412,12 +454,11 @@ impl Store {
         sql.push_str(" ORDER BY updated_at DESC LIMIT ? OFFSET ?");
         args.push(Value::Integer(f.limit.unwrap_or(50).clamp(1, 1000)));
         args.push(Value::Integer(f.offset.unwrap_or(0).max(0)));
-
-        let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(args.iter()), Memory::from_row)?;
-        rows.collect()
+        (sql, args)
     }
+}
 
+impl Store {
     /// Full-text search over active memories, ranked by bm25.
     /// Hybrid vector search arrives in M6; the signature already returns scores.
     pub fn search(&self, query: &str, f: &ListFilter) -> rusqlite::Result<Vec<Hit>> {
@@ -676,12 +717,7 @@ impl Store {
     /// ones follow, newest first, and only a few — what happened in March is
     /// rarely what you need today.
     pub fn context_for(&self, project: &str, budget_chars: usize) -> rusqlite::Result<Vec<Memory>> {
-        let sql = format!(
-            "SELECT {COLS} FROM memories \
-             WHERE status='active' AND (project = ?1 OR project IS NULL) \
-             ORDER BY updated_at DESC LIMIT 300"
-        );
-        let mut stmt = self.conn.prepare(&sql)?;
+        let mut stmt = self.conn.prepare(CONTEXT_SQL)?;
         let rows = stmt.query_map(params![project], Memory::from_row)?;
         let mut candidates: Vec<Memory> = rows.collect::<rusqlite::Result<_>>()?;
 
@@ -1050,6 +1086,30 @@ mod tests {
             .into_iter()
             .map(|h| h.memory.content)
             .collect()
+    }
+
+    #[test]
+    /// The other half of the performance gate: proof that its assertion can
+    /// fail. A check that passes whether or not the thing it guards is present
+    /// guards nothing, which is a mistake worth only making once.
+    fn the_listing_index_is_what_keeps_the_sort_away() {
+        let mut s = store();
+        for i in 0..500 {
+            s.insert(NewMemory::new(format!("note {i}"))).unwrap();
+        }
+        let with = s.explain_list(&ListFilter::default()).unwrap();
+        assert!(
+            !with.contains("TEMP B-TREE"),
+            "plan with the index:\n{with}"
+        );
+
+        s.conn.execute_batch("DROP INDEX idx_mem_recent").unwrap();
+        let without = s.explain_list(&ListFilter::default()).unwrap();
+        assert!(
+            without.contains("TEMP B-TREE"),
+            "dropping the index must bring the sort back, or the gate is \
+             asserting something that was never in question:\n{without}"
+        );
     }
 
     #[test]
