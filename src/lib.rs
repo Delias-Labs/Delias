@@ -10,6 +10,7 @@ pub mod api_client;
 pub mod cli;
 pub mod config;
 pub mod daemon;
+pub mod embed;
 pub mod extract;
 pub mod hook;
 pub mod llm;

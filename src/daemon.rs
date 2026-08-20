@@ -13,6 +13,8 @@ pub struct AppState {
     pub shutdown: tokio::sync::mpsc::Sender<()>,
     /// Where extraction compute comes from, resolved once at startup.
     pub compute: crate::llm::Compute,
+    /// Turns a search query into a vector, when the provider has embeddings.
+    pub embedder: Arc<Option<crate::llm::Embedder>>,
 }
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
@@ -45,6 +47,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         store: Arc::new(Mutex::new(store)),
         shutdown: shutdown_tx,
         compute: compute.clone(),
+        embedder: Arc::new(compute.embedder()),
     };
 
     let app: Router = Router::new()
@@ -73,7 +76,8 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     // Passive capture starts with the daemon and catches up on anything written
     // while it was down; extraction drains the queue behind it.
     crate::watcher::spawn(state.store.clone());
-    crate::extract::spawn(state.store.clone(), compute);
+    crate::extract::spawn(state.store.clone(), compute.clone());
+    crate::embed::spawn(state.store.clone(), compute.embedder());
 
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -229,8 +233,11 @@ async fn doctor(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
             }
         }
 
+        let (embedded, total) = store.lock().unwrap().embedding_coverage()?;
+
         Ok(serde_json::json!({
             "index": { "active": active, "indexed": indexed, "repaired": repaired },
+            "semantic": { "embedded": embedded, "total": total },
             "cursors": { "followed": cursors.len(), "missing": missing, "ahead": ahead },
         }))
     })
@@ -491,7 +498,37 @@ async fn search(
         limit: sq.limit,
         ..Default::default()
     };
+    // Embedding the question costs a round trip to the provider — local for
+    // Ollama, remote otherwise — so it is done off the async executor and its
+    // failure is not the caller's problem: keyword search alone still answers.
+    let vector = match state.embedder.as_ref() {
+        None => None,
+        Some(_) => {
+            let embedder = state.embedder.clone();
+            let q = sq.q.clone();
+            tokio::task::spawn_blocking(move || {
+                embedder
+                    .as_ref()
+                    .as_ref()
+                    .and_then(|e| match e.embed(&[q]) {
+                        Ok(mut v) if !v.is_empty() => Some(v.remove(0)),
+                        Ok(_) => None,
+                        Err(e) => {
+                            tracing::warn!(
+                                "could not embed the query, falling back to keywords: {e}"
+                            );
+                            None
+                        }
+                    })
+            })
+            .await
+            .unwrap_or(None)
+        }
+    };
+
     let store = state.store.lock().unwrap();
-    let hits = store.search(&sq.q, &filter).map_err(db)?;
+    let hits = store
+        .hybrid_search(&sq.q, vector.as_deref(), &filter)
+        .map_err(db)?;
     Ok(Json(serde_json::json!({ "memories": hits })))
 }

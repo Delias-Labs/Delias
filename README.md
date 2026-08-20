@@ -60,7 +60,7 @@ Built in milestones. What is actually true today:
 | M3 | Passive capture: transcript watcher + hooks | ✅ done |
 | M4 | LLM extraction pipeline (salience → typing → dedup) | ✅ done |
 | M5 | Context injection on session start | ✅ done |
-| M6 | Embeddings + hybrid search | ⬜ next |
+| M6 | Embeddings + hybrid search | ✅ done |
 | M7 | Local dashboard | ✅ done |
 | M8 | JSON-LD export/import, perf gates, cross-builds | ⬜ |
 | M9 | Public release: install script, binaries | ⬜ |
@@ -100,7 +100,19 @@ think it knows about deploys" is a glance rather than a search. Clicking a branc
 you to those memories — the map is navigation, not a picture. Drawn as plain SVG for
 the same reason the rest of the page has no dependencies.
 
-Still missing before this is a finished product: semantic search (M6) and export (M8).
+**Recall by meaning, not only by word.** Ask "how do we ship code" and it finds "the
+deploy pipeline runs on GitHub Actions" — no shared words. Keyword and vector results
+are merged by rank rather than by blending scores, so a memory only keyword search can
+find still places, and asking about something never discussed comes back empty instead
+of handing over the least-unrelated rows.
+
+Vectors are computed by whichever model you already connected, in the background. That
+covers Ollama and LM Studio locally as well as the hosted providers, and it means there
+is no second model for Noesis to download, version and keep in step. An Anthropic key
+is the exception — there is no embeddings API — so recall stays keyword-only there, and
+`noesis doctor` says so rather than leaving you to wonder.
+
+Still missing before this is a finished product: export (M8).
 
 **Distillation needs a model — any model.** Noesis finds one by itself: a key already in
 your environment (Anthropic, Gemini, OpenAI, OpenRouter, Groq) or a model already running

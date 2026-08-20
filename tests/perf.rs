@@ -17,6 +17,7 @@
 //!
 //! Run in release: timings in a debug build measure the debug build.
 
+use noesis::llm::EMBED_DIMS;
 use noesis::store::{ListFilter, NewMemory, Store};
 use std::time::Instant;
 
@@ -63,6 +64,28 @@ fn seeded(name: &str) -> Store {
         store.insert(m).unwrap();
     }
     store
+}
+
+/// Vectors for every row, so the scan is measured at full width.
+fn embed_all(store: &Store) {
+    let ids: Vec<String> = store
+        .list(&ListFilter {
+            limit: Some(SCALE as i64),
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    for (i, id) in ids.iter().enumerate() {
+        let v: Vec<f32> = (0..EMBED_DIMS)
+            .map(|d| (((i * 31 + d * 7) % 1000) as f32 / 1000.0) - 0.5)
+            .collect();
+        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        store
+            .set_embedding(id, &v.iter().map(|x| x / norm).collect::<Vec<_>>())
+            .unwrap();
+    }
 }
 
 fn median_ms(runs: usize, mut f: impl FnMut()) -> f64 {
@@ -119,6 +142,34 @@ fn the_hot_queries_never_sort_the_whole_table() {
     assert!(
         !plan.contains("SCAN memories"),
         "context injection scans the whole table:\n{plan}"
+    );
+}
+
+#[test]
+/// The vector search is a full scan on purpose — no index, no extension, no
+/// second structure to keep in step with the rows. That is only defensible
+/// while the scan is cheap, so the scan is measured.
+fn the_vector_scan_is_cheaper_than_an_index_would_be() {
+    let store = seeded("vectors");
+    embed_all(&store);
+    let query: Vec<f32> = {
+        let v: Vec<f32> = (0..EMBED_DIMS)
+            .map(|d| ((d % 13) as f32 / 13.0) - 0.5)
+            .collect();
+        let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        v.iter().map(|x| x / n).collect()
+    };
+
+    let found = store.nearest(&query, None, 10).unwrap();
+    assert!(found.len() <= 10);
+
+    let ms = median_ms(30, || {
+        store.nearest(&query, None, 10).unwrap();
+    });
+    println!("vector scan over {SCALE} memories: {ms:7.2} ms");
+    assert!(
+        ms < 250.0,
+        "a {SCALE}-row scan took {ms:.1}ms; past this an index starts paying for itself"
     );
 }
 

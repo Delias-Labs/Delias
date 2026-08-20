@@ -52,6 +52,8 @@ pub struct ProviderSpec {
     pub default_model: &'static str,
     /// Where a human goes to get a key, shown during onboarding.
     pub signup: &'static str,
+    /// Default embedding model, or empty where the provider has none.
+    pub embed_model: &'static str,
 }
 
 /// Checked in order. Anthropic leads because a Claude Code user most often
@@ -63,7 +65,11 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         env_keys: &["ANTHROPIC_API_KEY"],
         base_url: "",
         default_model: DEFAULT_MODEL,
+        // Anthropic publishes no embeddings API. Semantic recall falls back
+        // to keywords for a key-only-Anthropic setup, which is stated rather
+        // than silently degraded.
         signup: "https://console.anthropic.com/settings/keys",
+        embed_model: "",
     },
     ProviderSpec {
         label: "gemini",
@@ -71,6 +77,7 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
         default_model: "gemini-3.5-flash-lite",
         signup: "https://aistudio.google.com/apikey  (free, no card needed)",
+        embed_model: "gemini-embedding-001",
     },
     ProviderSpec {
         label: "openai",
@@ -80,6 +87,7 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         // across generations, and the model is overridable anyway.
         default_model: "gpt-5-mini",
         signup: "https://platform.openai.com/api-keys",
+        embed_model: "text-embedding-3-small",
     },
     ProviderSpec {
         label: "openrouter",
@@ -87,6 +95,7 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         base_url: "https://openrouter.ai/api/v1",
         default_model: "google/gemini-3.5-flash-lite",
         signup: "https://openrouter.ai/keys",
+        embed_model: "",
     },
     ProviderSpec {
         label: "groq",
@@ -94,6 +103,7 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         base_url: "https://api.groq.com/openai/v1",
         default_model: "openai/gpt-oss-20b",
         signup: "https://console.groq.com/keys",
+        embed_model: "",
     },
 ];
 
@@ -169,6 +179,130 @@ impl Compute {
             } => Some(Box::new(OpenAiCompatible::new(label, base_url, key, model))),
             Self::None => None,
         }
+    }
+}
+
+/// How many dimensions of each vector are kept.
+///
+/// Modern embedding models are trained so that a prefix of the vector is
+/// itself a usable embedding, so truncating costs little and decides what a
+/// full scan costs: at 256 floats a memory, fifty thousand of them is 51 MB to
+/// read, and the alternative is a vector index — a C extension, a build
+/// dependency and a second thing to keep consistent — bought before there is
+/// any evidence of needing it.
+pub const EMBED_DIMS: usize = 256;
+
+/// Turns text into a vector using whatever compute is already connected.
+///
+/// Deliberately not a model of our own. A bundled one would have to be
+/// downloaded, versioned and kept in step, and its only real advantage —
+/// working with no compute configured — is worth nothing here, because
+/// extraction already needs compute and a store with no memories has nothing
+/// to search.
+pub struct Embedder {
+    agent: ureq::Agent,
+    base_url: String,
+    key: String,
+    model: String,
+}
+
+impl Embedder {
+    pub fn describe(&self) -> String {
+        self.model.clone()
+    }
+
+    pub fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut req = self
+            .agent
+            .post(format!("{}/embeddings", self.base_url))
+            .header("content-type", "application/json");
+        if !self.key.is_empty() {
+            req = req.header("authorization", format!("Bearer {}", self.key));
+        }
+        let mut resp = req
+            .send_json(serde_json::json!({ "model": self.model, "input": texts }))
+            .with_context(|| format!("calling {} for embeddings", self.model))?;
+
+        let status = resp.status();
+        let body: serde_json::Value = resp.body_mut().read_json().context("reading embeddings")?;
+        if !status.is_success() {
+            let detail = body
+                .pointer("/error/message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("no detail");
+            anyhow::bail!("embeddings {status}: {detail}");
+        }
+
+        let rows = body
+            .get("data")
+            .and_then(|d| d.as_array())
+            .context("no data in the embeddings response")?;
+        if rows.len() != texts.len() {
+            anyhow::bail!("asked for {} embeddings, got {}", texts.len(), rows.len());
+        }
+        rows.iter()
+            .map(|row| {
+                let v = row
+                    .get("embedding")
+                    .and_then(|e| e.as_array())
+                    .context("a row had no embedding")?;
+                Ok(normalise(
+                    v.iter()
+                        .take(EMBED_DIMS)
+                        .filter_map(|f| f.as_f64())
+                        .map(|f| f as f32)
+                        .collect(),
+                ))
+            })
+            .collect()
+    }
+}
+
+/// Stored unit-length, so similarity is a dot product and every comparison
+/// skips a square root it would otherwise repeat for the same vector.
+fn normalise(mut v: Vec<f32>) -> Vec<f32> {
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norm > 0.0 {
+        for x in &mut v {
+            *x /= norm;
+        }
+    }
+    v
+}
+
+impl Compute {
+    /// An embedder for this compute, when the provider has one.
+    pub fn embedder(&self) -> Option<Embedder> {
+        let (base_url, key, label) = match self {
+            // No embeddings API. Recall stays keyword-only, which is the
+            // honest outcome rather than a silent half-feature.
+            Self::Anthropic { .. } | Self::None => return None,
+            Self::OpenAiCompatible {
+                base_url,
+                key,
+                label,
+                ..
+            } => (base_url.clone(), key.clone(), label.clone()),
+        };
+        let model = std::env::var("NOESIS_EMBED_MODEL").ok().or_else(|| {
+            PROVIDERS
+                .iter()
+                .find(|p| p.label == label)
+                .map(|p| p.embed_model.to_string())
+                .filter(|m| !m.is_empty())
+        })?;
+        Some(Embedder {
+            agent: ureq::Agent::config_builder()
+                .timeout_global(Some(std::time::Duration::from_secs(60)))
+                .build()
+                .into(),
+            base_url,
+            key,
+            model,
+        })
     }
 }
 

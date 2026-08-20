@@ -518,6 +518,17 @@ pub fn doctor(config: &Config) -> Result<()> {
         ),
     }
 
+    let sem = &report["semantic"];
+    if let (Some(e), Some(t)) = (sem["embedded"].as_i64(), sem["total"].as_i64()) {
+        let line = match (e, t) {
+            (_, 0) => "nothing stored yet".to_string(),
+            (0, t) => format!("off — recall is keyword-only ({t} memories have no vector)"),
+            (e, t) if e < t => format!("{e} of {t} memories have vectors, the rest catching up"),
+            (_, t) => format!("all {t} memories searchable by meaning"),
+        };
+        println!("· semantic       {line}");
+    }
+
     let cur = &report["cursors"];
     let (followed, missing, ahead) = (
         cur["followed"].as_i64().unwrap_or(0),

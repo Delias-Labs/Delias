@@ -85,6 +85,12 @@ const MIGRATIONS: &[&str] = &[
     // statement, so a thing said once with conviction outranked a thing said
     // four times across four months, which is backwards.
     "ALTER TABLE memories ADD COLUMN corroborations INTEGER NOT NULL DEFAULT 0;",
+    // v5: the vector itself.
+    //
+    // Deliberately outside COLS: a blob per row would be read by every listing
+    // that never looks at it, and listings are the hot path. It is fetched
+    // only by the one query that compares vectors.
+    "ALTER TABLE memories ADD COLUMN embedding BLOB;",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
@@ -221,7 +227,7 @@ impl NewMemory {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 pub struct ListFilter {
     pub project: Option<String>,
     #[serde(rename = "type")]
@@ -560,6 +566,158 @@ impl Store {
         }
         tx.commit()?;
         Ok(n)
+    }
+
+    /// Keyword and meaning, merged.
+    ///
+    /// Reciprocal rank fusion rather than a weighted sum of scores: bm25 and
+    /// cosine are not on the same scale and never will be, so blending the
+    /// numbers means inventing a conversion rate between them. Blending the
+    /// *positions* needs no such invention — a result both methods rank highly
+    /// wins, and one that only keyword search can find still places.
+    ///
+    /// With no vectors this degrades to exactly the keyword search it replaced.
+    pub fn hybrid_search(
+        &self,
+        query: &str,
+        vector: Option<&[f32]>,
+        f: &ListFilter,
+    ) -> rusqlite::Result<Vec<Hit>> {
+        const K: f64 = 60.0; // the usual damping: rank 1 is worth ~1.6× rank 10
+        let limit = f.limit.unwrap_or(20).clamp(1, 200) as usize;
+
+        let wide = ListFilter {
+            limit: Some(limit as i64 * 3),
+            ..f.clone()
+        };
+        let keyword = self.search(query, &wide)?;
+        let Some(vector) = vector else {
+            let mut keyword = keyword;
+            keyword.truncate(limit);
+            return Ok(keyword);
+        };
+
+        let semantic = self.nearest(vector, f.project.as_deref(), limit * 3)?;
+
+        let mut fused: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+        for (rank, hit) in keyword.iter().enumerate() {
+            *fused.entry(hit.memory.id.clone()).or_default() += 1.0 / (K + rank as f64 + 1.0);
+        }
+        for (rank, (id, _)) in semantic.iter().enumerate() {
+            *fused.entry(id.clone()).or_default() += 1.0 / (K + rank as f64 + 1.0);
+        }
+
+        let mut ranked: Vec<(String, f64)> = fused.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        ranked.truncate(limit);
+
+        // Rows the keyword pass already read are reused; only what semantics
+        // added is fetched.
+        let known: std::collections::HashMap<&str, &Hit> =
+            keyword.iter().map(|h| (h.memory.id.as_str(), h)).collect();
+        let mut out = Vec::with_capacity(ranked.len());
+        for (id, score) in ranked {
+            match known.get(id.as_str()) {
+                Some(hit) => out.push(Hit {
+                    memory: hit.memory.clone(),
+                    score,
+                }),
+                None => {
+                    if let Some(memory) = self.get(&id)? {
+                        out.push(Hit { memory, score });
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// How much of the store is searchable by meaning.
+    pub fn embedding_coverage(&self) -> rusqlite::Result<(i64, i64)> {
+        let total = self.conn.query_row(
+            "SELECT COUNT(*) FROM memories WHERE status='active'",
+            [],
+            |r| r.get(0),
+        )?;
+        let embedded = self.conn.query_row(
+            "SELECT COUNT(*) FROM memories WHERE status='active' AND embedding IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok((embedded, total))
+    }
+
+    /// Memories with no vector yet, oldest first so a backlog drains in the
+    /// order it arrived.
+    pub fn unembedded(&self, limit: i64) -> rusqlite::Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, COALESCE(subject || '. ', '') || content FROM memories \
+             WHERE embedding IS NULL AND status != 'forgotten' ORDER BY created_at LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    pub fn set_embedding(&self, id: &str, vector: &[f32]) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE memories SET embedding = ?2, embedded = 1 WHERE id = ?1",
+            params![id, encode_vector(vector)],
+        )?;
+        Ok(())
+    }
+
+    /// Drop every vector, for when the embedding model changes and the old
+    /// ones stop being comparable to the new ones.
+    pub fn clear_embeddings(&self) -> rusqlite::Result<usize> {
+        self.conn
+            .execute("UPDATE memories SET embedding = NULL, embedded = 0", [])
+    }
+
+    /// Nearest active memories by cosine similarity.
+    ///
+    /// A full scan, on purpose. Vectors are unit-length so similarity is a dot
+    /// product, and at 256 dimensions a 50,000-memory store is 51 MB to read
+    /// and a few million multiply-adds — measurably cheaper than carrying a
+    /// vector index, which means a C extension, a build dependency, and a
+    /// second structure to keep consistent with the rows.
+    /// ponytail: revisit at ~100k memories, where the scan stops being free.
+    pub fn nearest(
+        &self,
+        query: &[f32],
+        project: Option<&str>,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<(String, f32)>> {
+        let mut sql = String::from(
+            "SELECT id, embedding FROM memories WHERE status='active' AND embedding IS NOT NULL",
+        );
+        let mut args: Vec<Value> = Vec::new();
+        if let Some(p) = project {
+            // Same rule as recall: a memory with no project still applies.
+            sql.push_str(" AND (project = ? OR project IS NULL)");
+            args.push(Value::Text(p.into()));
+        }
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+
+        // Nearest is not the same as related. Without a floor this always
+        // returns something — ask about a topic the store knows nothing about
+        // and it hands back the least-unrelated rows it has, which then place
+        // in the fused ranking and read as answers. Keyword search has no such
+        // failure mode: no match means no result, and vectors have to be held
+        // to the same standard.
+        let floor = similarity_floor();
+        let mut scored: Vec<(String, f32)> = rows
+            .filter_map(|row| {
+                let (id, blob) = row.ok()?;
+                let score = dot(query, &decode_vector(&blob));
+                (score >= floor).then_some((id, score))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        scored.truncate(limit);
+        Ok(scored)
     }
 
     /// Small key/value settings that belong to the store rather than to the
@@ -1034,10 +1192,37 @@ fn fts_remove(
 /// FTS5 operators in user input are data, not syntax. OR-joined: bm25 already
 /// ranks documents matching more terms higher, and AND returns empty too often
 /// for natural-language queries.
+/// Words carried by nearly every sentence, which therefore say nothing about
+/// which sentence is wanted.
+///
+/// English only, like the extraction prompt. A stemmer or a stopword-aware
+/// tokeniser would be the general answer; this is the version that fits in a
+/// constant and fixes the failure that matters.
+const STOPWORDS: &[&str] = &[
+    "a", "about", "all", "am", "an", "and", "any", "are", "as", "at", "be", "been", "but", "by",
+    "can", "did", "do", "does", "for", "from", "get", "had", "has", "have", "how", "i", "if", "in",
+    "is", "it", "its", "me", "my", "no", "not", "of", "on", "or", "our", "out", "so", "some",
+    "than", "that", "the", "their", "them", "then", "there", "these", "they", "this", "to", "up",
+    "us", "was", "we", "were", "what", "when", "where", "which", "who", "why", "will", "with",
+    "would", "you", "your",
+];
+
+/// Turn a question into an FTS match expression.
+///
+/// Stopwords are dropped, and that is not tidiness. Joining every token with
+/// OR meant "what is the airspeed of a swallow" matched most of the store
+/// through "the" and "is" — so a question about something never discussed came
+/// back with five confident-looking answers, and "nothing is known about that"
+/// was an answer the search could not give. Ranking did not save it: bm25
+/// orders the results, it does not decide whether there should be any.
+///
+/// When nothing but stopwords remains the keyword channel returns nothing,
+/// which is correct. Meaning is the vector channel's job.
 fn fts_query(raw: &str) -> Option<String> {
     let terms: Vec<String> = raw
-        .split_whitespace()
+        .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '-')
         .filter(|t| t.chars().any(|c| c.is_alphanumeric()))
+        .filter(|t| !STOPWORDS.contains(&t.to_lowercase().as_str()))
         .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
         .collect();
     (!terms.is_empty()).then(|| terms.join(" OR "))
@@ -1065,6 +1250,41 @@ fn corroborated(current: f64, incoming: f64) -> f64 {
     const STEP: f64 = 1.0 / 3.0;
     let base = current.max(incoming).clamp(0.0, CEILING);
     base + (CEILING - base) * STEP
+}
+
+/// How close a vector has to be to count as related at all.
+///
+/// Cosine between unrelated short texts sits near zero for the embedding
+/// models in common use, and related pairs clear 0.4, so this is loose enough
+/// to keep genuine paraphrases and tight enough to reject the tail. It is a
+/// default rather than a discovery: it wants checking against each model, and
+/// the override exists so that costs nothing.
+fn similarity_floor() -> f32 {
+    std::env::var("NOESIS_EMBED_FLOOR")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.35)
+}
+
+fn encode_vector(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+fn decode_vector(bytes: &[u8]) -> Vec<f32> {
+    bytes
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
+}
+
+/// Cosine similarity, given both sides are stored unit-length.
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    // A vector written by a different model has a different width; scoring it
+    // against this query would compare unrelated numbers.
+    if a.len() != b.len() {
+        return f32::MIN;
+    }
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
 fn context_score(m: &Memory, now: i64) -> f64 {
@@ -1213,6 +1433,26 @@ mod tests {
         let first = corroborated(0.5, 0.5) - 0.5;
         let second = corroborated(corroborated(0.5, 0.5), 0.5) - corroborated(0.5, 0.5);
         assert!(second < first);
+    }
+
+    #[test]
+    /// Asking about something never discussed has to come back empty. Joining
+    /// every token with OR meant "the" and "is" matched most of the store, so
+    /// the answer to an unrelated question was five confident-looking rows.
+    fn a_question_about_nothing_we_know_returns_nothing() {
+        let mut s = store();
+        for text in [
+            "the deploy pipeline runs on GitHub Actions",
+            "the user prefers pnpm over npm",
+            "budget is $70K with the deadline in May",
+        ] {
+            s.insert(NewMemory::new(text)).unwrap();
+        }
+        assert!(hits(&s, "what is the airspeed of a swallow").is_empty());
+        assert!(hits(&s, "what about the thing that is on it").is_empty());
+
+        // And the words that carry meaning still work.
+        assert_eq!(hits(&s, "what is the deploy pipeline").len(), 1);
     }
 
     #[test]
