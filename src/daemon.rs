@@ -58,6 +58,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/cursors", get(cursors))
         .route("/api/history", post(history))
         .route("/api/capture", post(capture))
+        .route("/api/doctor", post(doctor))
         .route("/api/jobs/{id}/retry", post(retry_job))
         .route("/", get(dashboard))
         .route("/api/search", get(search))
@@ -199,6 +200,45 @@ struct IngestBody {
     path: String,
     #[serde(default)]
     reason: Option<String>,
+}
+
+/// Everything the daemon can check about itself, and repair where it can.
+/// The environment checks — MCP registration, hooks — belong to the CLI,
+/// which is the side that can see the user's Claude Code config.
+async fn doctor(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
+    let store = state.store.clone();
+    let report = tokio::task::spawn_blocking(move || -> rusqlite::Result<serde_json::Value> {
+        let (active, indexed) = store.lock().unwrap().fts_drift()?;
+        let repaired = if active != indexed {
+            Some(store.lock().unwrap().fts_repair()?)
+        } else {
+            None
+        };
+
+        let cursors = store.lock().unwrap().cursors()?;
+        let mut missing = 0;
+        let mut ahead = 0;
+        for (path, c, _) in &cursors {
+            match std::fs::metadata(path) {
+                Err(_) => missing += 1,
+                // A cursor past the end of its file means the transcript was
+                // replaced; ingest already handles that, so this is reported
+                // rather than touched.
+                Ok(m) if m.len() < c.offset => ahead += 1,
+                Ok(_) => {}
+            }
+        }
+
+        Ok(serde_json::json!({
+            "index": { "active": active, "indexed": indexed, "repaired": repaired },
+            "cursors": { "followed": cursors.len(), "missing": missing, "ahead": ahead },
+        }))
+    })
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .map_err(db)?;
+
+    Ok(Json(report))
 }
 
 #[derive(Deserialize)]

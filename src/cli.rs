@@ -427,6 +427,130 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
+/// Check everything and repair what can be repaired.
+///
+/// A product that lives inside someone else's tool breaks in ways they cannot
+/// see: a hook that got dropped when they edited settings.json, an MCP entry
+/// pointing at a binary that moved, a search index that drifted. Each of those
+/// looks the same from the outside — memory that stopped working — and each is
+/// a support thread that this command replaces.
+pub fn doctor(config: &Config) -> Result<()> {
+    let mut problems = 0;
+    let mut fixed = 0;
+
+    let exe = std::env::current_exe()?;
+    let exe = exe.canonicalize().unwrap_or(exe);
+    let exe = exe.to_string_lossy().to_string();
+
+    let client = ApiClient::new(config);
+    match client.healthy() {
+        true => println!("· daemon         running on {}", config.base_url()),
+        false => {
+            problems += 1;
+            match client.ensure_daemon() {
+                Ok(()) => {
+                    fixed += 1;
+                    println!("· daemon         was not running — started");
+                }
+                Err(e) => println!("· daemon         cannot start: {e}"),
+            }
+        }
+    }
+
+    let mcp = Config::claude_json_path();
+    if registered_with(&mcp, &exe).unwrap_or(false) {
+        println!("· mcp server     registered");
+    } else {
+        problems += 1;
+        if register_via_cli(&exe) || register_via_json(&mcp, &exe).is_ok() {
+            fixed += 1;
+            println!("· mcp server     was missing or stale — re-registered");
+        } else {
+            println!(
+                "· mcp server     could not be registered in {}",
+                mcp.display()
+            );
+        }
+    }
+
+    let hooks_path = Config::claude_settings_path();
+    match install_hooks(&hooks_path, &exe)? {
+        0 => println!("· hooks          registered"),
+        n => {
+            problems += 1;
+            fixed += 1;
+            println!("· hooks          {n} were missing — re-registered");
+        }
+    }
+
+    match crate::llm::Compute::detect(config.saved_compute()) {
+        crate::llm::Compute::None => {
+            problems += 1;
+            println!("· extraction     no model connected — run `noesis setup`");
+        }
+        found => println!("· extraction     {}", found.label()),
+    }
+
+    // Everything below needs the store, which belongs to the daemon.
+    let Ok(report) = client.post("/api/doctor", &json!({})) else {
+        println!("\nCould not reach the daemon for the rest of the checks.");
+        return Ok(());
+    };
+
+    let idx = &report["index"];
+    let (active, indexed) = (idx["active"].as_i64(), idx["indexed"].as_i64());
+    match idx["repaired"].as_i64() {
+        Some(n) => {
+            problems += 1;
+            fixed += 1;
+            println!(
+                "· search index   {} of {} memories were missing — rebuilt ({n} indexed)",
+                active.unwrap_or(0) - indexed.unwrap_or(0),
+                active.unwrap_or(0)
+            );
+        }
+        None => println!(
+            "· search index   {} memories, all searchable",
+            active.unwrap_or(0)
+        ),
+    }
+
+    let cur = &report["cursors"];
+    let (followed, missing, ahead) = (
+        cur["followed"].as_i64().unwrap_or(0),
+        cur["missing"].as_i64().unwrap_or(0),
+        cur["ahead"].as_i64().unwrap_or(0),
+    );
+    print!("· transcripts    {followed} followed");
+    if missing > 0 {
+        // Not a fault: deleting old sessions is normal, and the cursor is
+        // harmless once its file is gone.
+        print!(", {missing} whose file has since been deleted");
+    }
+    if ahead > 0 {
+        print!(", {ahead} replaced since last read");
+    }
+    println!();
+
+    if crate::watcher::history_size().0 > 0 {
+        let paused = client
+            .get("/api/status")
+            .map(|s| s["capture_paused"].as_bool().unwrap_or(false))
+            .unwrap_or(false);
+        if paused {
+            println!("· capture        PAUSED — nothing is being remembered (`noesis resume`)");
+        }
+    }
+
+    println!();
+    match (problems, fixed) {
+        (0, _) => println!("Everything checks out."),
+        (p, f) if p == f => println!("Fixed {f} problem(s). Nothing left to do."),
+        (p, f) => println!("Fixed {f} of {p} problem(s); the rest are listed above."),
+    }
+    Ok(())
+}
+
 /// Stop following transcripts, or start again.
 pub fn capture(config: &Config, paused: bool) -> Result<()> {
     let client = ApiClient::new(config);

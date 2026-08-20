@@ -40,6 +40,8 @@ enum Command {
         /// pre-compact | session-end
         event: String,
     },
+    /// Check everything and repair what can be repaired
+    Doctor,
     /// Stop remembering anything until resumed
     Pause,
     /// Start remembering again
@@ -168,6 +170,7 @@ fn main() -> anyhow::Result<()> {
         Command::Install => cli::install(&config),
         Command::Setup { key, model } => cli::setup(&config, key, model),
         Command::History { forward } => cli::history(&config, forward),
+        Command::Doctor => cli::doctor(&config),
         Command::Pause => cli::capture(&config, true),
         Command::Resume => cli::capture(&config, false),
         Command::Mcp => mcp::serve_stdio(&config),

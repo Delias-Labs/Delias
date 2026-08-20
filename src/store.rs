@@ -58,6 +58,14 @@ const MIGRATIONS: &[&str] = &[
 
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
     ",
+    // v2: a window onto the search index itself.
+    //
+    // Needed because the index mirrors only the *active* rows while fts5
+    // believes it mirrors the whole table, so neither `COUNT(*)` (which reads
+    // the content table) nor fts5's own integrity-check can answer "is the
+    // index actually in step". This costs no storage — it is a view over data
+    // fts5 already keeps.
+    "CREATE VIRTUAL TABLE fts_vocab USING fts5vocab('memories_fts', 'instance');",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
@@ -439,6 +447,55 @@ impl Store {
 
     // ---- ingest cursors --------------------------------------------------
     // One row per transcript file: how far we have read, and which file it was.
+
+    /// How many memories should be searchable, and how many actually are.
+    ///
+    /// The index mirrors the active rows and is maintained by hand at one
+    /// choke point rather than by triggers. That is the right trade for a
+    /// mirror that has to follow supersede, but it means a bug anywhere near
+    /// that point shows up as memories quietly not being found — which to the
+    /// person using it is indistinguishable from having lost them.
+    pub fn fts_drift(&self) -> rusqlite::Result<(i64, i64)> {
+        let active = self.conn.query_row(
+            "SELECT COUNT(*) FROM memories WHERE status = 'active'",
+            [],
+            |r| r.get(0),
+        )?;
+        // Not `COUNT(*) FROM memories_fts`: for an external-content table that
+        // reads the content table and would report agreement no matter how
+        // broken the index is. fts_vocab asks the index itself.
+        //
+        // A memory whose text tokenises to nothing would not appear here and
+        // would read as drift. Rebuilding is cheap and idempotent, so the cost
+        // of that is a redundant repair rather than a wrong answer.
+        let indexed =
+            self.conn
+                .query_row("SELECT COUNT(DISTINCT doc) FROM fts_vocab", [], |r| {
+                    r.get(0)
+                })?;
+        Ok((active, indexed))
+    }
+
+    /// Throw the index away and build it again from the active rows.
+    pub fn fts_repair(&mut self) -> rusqlite::Result<i64> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO memories_fts(memories_fts) VALUES ('delete-all')",
+            [],
+        )?;
+        let rows: Vec<(i64, String, Option<String>)> = {
+            let mut stmt =
+                tx.prepare("SELECT rowid, content, subject FROM memories WHERE status = 'active'")?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let n = rows.len() as i64;
+        for (rowid, content, subject) in rows {
+            fts_add(&tx, rowid, &content, subject.as_deref())?;
+        }
+        tx.commit()?;
+        Ok(n)
+    }
 
     /// Small key/value settings that belong to the store rather than to the
     /// config file, because the daemon has to read them on the ingest path.
@@ -1123,6 +1180,37 @@ mod tests {
             .len(),
             0
         );
+    }
+
+    #[test]
+    /// A drifted index is the worst failure this store has, because it looks
+    /// exactly like memory loss: the rows are all there, and search finds
+    /// nothing. Doctor has to notice and fix it without touching the rows.
+    fn a_drifted_search_index_is_detected_and_rebuilt() {
+        let mut s = store();
+        s.insert(NewMemory::new("the deploy pipeline runs on GitHub Actions"))
+            .unwrap();
+        s.insert(NewMemory::new("the user prefers pnpm over npm"))
+            .unwrap();
+        assert_eq!(s.fts_drift().unwrap(), (2, 2));
+        assert_eq!(hits(&s, "pnpm").len(), 1);
+
+        // Corrupt the mirror the way a bug at the choke point would.
+        s.conn
+            .execute(
+                "INSERT INTO memories_fts(memories_fts) VALUES ('delete-all')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(s.fts_drift().unwrap(), (2, 0));
+        assert!(
+            hits(&s, "pnpm").is_empty(),
+            "this is what the user would experience as lost memory"
+        );
+
+        assert_eq!(s.fts_repair().unwrap(), 2);
+        assert_eq!(s.fts_drift().unwrap(), (2, 2));
+        assert_eq!(hits(&s, "pnpm").len(), 1);
     }
 
     #[test]
