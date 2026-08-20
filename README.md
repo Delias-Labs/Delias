@@ -107,6 +107,28 @@ takes two minutes and needs no card.
 **Nothing is lost while you decide.** Capture runs from the first second with zero
 configuration; the queue simply waits and drains once a model is connected.
 
+**Memory from the first session, not the third.** Other memory tools start capturing
+the day you install them, so the first conversation is as blank as it was before. Your
+transcripts are already on this machine — Noesis offers to distil them at install time,
+so a new session starts knowing your projects. It asks first, with the real numbers in
+front of you, and never reads anything from before the install unless you say yes:
+
+```sh
+noesis history              # distil sessions from before the install
+noesis history --forward    # or leave them alone; follow from here on
+```
+
+**Two ways to not remember something.** Wrap it and it never reaches a model, a job, or
+the database — the span is dropped where transcripts are parsed, on your side, before
+anything is sent anywhere:
+
+```
+my key is <private>s3cr3t</private>
+```
+
+And for a whole sensitive session, `noesis pause`. Bytes written while paused are
+skipped rather than deferred: resuming does not go back for them.
+
 **Fully local is a first-class option.** Point Noesis at Ollama and no conversation
 content ever leaves your machine.
 
@@ -144,6 +166,7 @@ noesis show <id>         # provenance + the full version chain
 noesis list --all        # history included, superseded entries marked
 noesis forget <id>       # hide it;  --hard drops the whole version chain
 noesis status            # daemon state and counts
+noesis pause             # stop remembering;  noesis resume  starts again
 ```
 
 Data lives in `~/.noesis/noesis.db` (override with `NOESIS_HOME`). The daemon binds

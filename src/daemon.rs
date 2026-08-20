@@ -57,6 +57,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/context", get(context))
         .route("/api/cursors", get(cursors))
         .route("/api/history", post(history))
+        .route("/api/capture", post(capture))
         .route("/api/jobs/{id}/retry", post(retry_job))
         .route("/", get(dashboard))
         .route("/api/search", get(search))
@@ -129,6 +130,10 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
         let store = state.store.lock().unwrap();
         serde_json::json!(crate::watcher::history_allowed(&store))
     };
+    counts["capture_paused"] = {
+        let store = state.store.lock().unwrap();
+        serde_json::json!(crate::watcher::capture_paused(&store))
+    };
     counts["extraction"] = match &state.compute {
         crate::llm::Compute::None => serde_json::json!({
             "ready": false,
@@ -194,6 +199,26 @@ struct IngestBody {
     path: String,
     #[serde(default)]
     reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CaptureBody {
+    paused: bool,
+}
+
+/// Stop or resume following transcripts. Paused bytes are skipped, not queued.
+async fn capture(
+    State(state): State<AppState>,
+    Json(body): Json<CaptureBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let store = state.store.lock().unwrap();
+    store
+        .meta_set(
+            crate::watcher::CAPTURE_KEY,
+            if body.paused { "paused" } else { "active" },
+        )
+        .map_err(db)?;
+    Ok(Json(serde_json::json!({ "paused": body.paused })))
 }
 
 #[derive(Deserialize)]

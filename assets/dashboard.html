@@ -448,6 +448,16 @@ async function loadActivity() {
     ]);
     state.status = status;
 
+    // The loudest thing on the page when true: a memory tool that is not
+    // capturing looks identical to one that is, until you go looking.
+    if (status.capture_paused) {
+      const n = el("div", "note");
+      n.append(el("b", null, "Capture is paused. "));
+      n.append(document.createTextNode(
+        "Nothing said while paused is remembered, and it is skipped rather than deferred. Resume with: noesis resume"));
+      box.append(n);
+    }
+
     if (!status.extraction?.ready) {
       const n = el("div", "note");
       n.append(el("b", null, "Extraction is paused. "));

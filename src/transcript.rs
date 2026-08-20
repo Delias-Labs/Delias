@@ -59,6 +59,8 @@ pub fn parse_line(line: &str) -> Option<Entry> {
         Role::User => clean_user(&raw),
         Role::Assistant => raw,
     };
+    // Both roles: whatever the user wrapped, the agent tends to say back.
+    let cleaned = strip_tag(&cleaned, PRIVATE_TAG);
     let text = salience(&cleaned, role)?;
 
     Some(Entry {
@@ -124,6 +126,16 @@ const INJECTED_TAGS: &[&str] = &[
     "task-notification",
     "function_results",
 ];
+
+/// What a person wraps in this never reaches a model, a job or the database.
+///
+/// Deliberately handled at the same choke point as the harness scaffolding
+/// rather than later: by the time an entry exists, the text has already been
+/// through here, so there is no path where a private span survives into an
+/// extraction batch. And an unclosed `<private>` drops everything after it,
+/// which is the same rule as the other tags and the right way round for this
+/// one in particular.
+pub const PRIVATE_TAG: &str = "private";
 
 /// Remove every `<tag>…</tag>` span, content included.
 fn strip_tag(text: &str, tag: &str) -> String {
@@ -279,6 +291,40 @@ mod tests {
         format!(
             r#"{{"type":"assistant","uuid":"a1","sessionId":"s1","message":{{"role":"assistant","content":{blocks}}}}}"#
         )
+    }
+
+    #[test]
+    /// A product about remembering everything has to have a way of not
+    /// remembering something.
+    fn a_private_span_never_leaves_the_parser() {
+        let e = parse_line(&user(
+            "my staging password is hunter2 <private>and the prod one is s3cr3t</private> anyway",
+        ))
+        .unwrap();
+        assert!(e.text.contains("hunter2"), "the rest of the turn survives");
+        assert!(!e.text.contains("s3cr3t"), "the private span does not");
+    }
+
+    #[test]
+    /// The agent repeats back what you tell it, so stripping only the user
+    /// side would leak the secret one turn later.
+    fn private_spans_are_stripped_from_the_agent_too() {
+        let e = parse_line(&assistant_blocks(
+            r#"[{"type":"text","text":"noted <private>the prod key is s3cr3t</private> and I will use it in the deploy"}]"#,
+        ))
+        .unwrap();
+        assert!(!e.text.contains("s3cr3t"));
+    }
+
+    #[test]
+    /// An unclosed tag is the case where guessing wrong is expensive, so the
+    /// rest of the turn goes rather than the tag being ignored.
+    fn an_unclosed_private_tag_drops_the_remainder() {
+        let e = parse_line(&user(
+            "here is the deployment plan we agreed <private>and here is everything secret",
+        ))
+        .unwrap();
+        assert!(!e.text.contains("secret"));
     }
 
     #[test]

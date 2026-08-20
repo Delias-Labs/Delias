@@ -33,6 +33,7 @@ const IDLE_TICK: Duration = Duration::from_secs(60);
 /// them to whichever model is connected — so it is asked, once, and remembered
 /// here.
 pub const HISTORY_KEY: &str = "history";
+pub const CAPTURE_KEY: &str = "capture";
 pub const HISTORY_DISTIL: &str = "distil";
 
 pub fn history_allowed(store: &Store) -> bool {
@@ -41,6 +42,14 @@ pub fn history_allowed(store: &Store) -> bool {
         .ok()
         .flatten()
         .is_some_and(|v| v == HISTORY_DISTIL)
+}
+
+pub fn capture_paused(store: &Store) -> bool {
+    store
+        .meta_get(CAPTURE_KEY)
+        .ok()
+        .flatten()
+        .is_some_and(|v| v == "paused")
 }
 
 /// Was this transcript already on disk before Noesis was installed?
@@ -109,6 +118,21 @@ pub fn ingest_file(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> anyho
         );
         start = 0;
     }
+    // Paused: skip these bytes rather than defer them. Someone who pauses
+    // capture for a sensitive session means "do not remember this", not
+    // "remember it later", so the cursor moves past it and it is gone.
+    if capture_paused(&store.lock().unwrap()) {
+        store.lock().unwrap().set_cursor(
+            &path.to_string_lossy(),
+            &Cursor {
+                inode,
+                offset: size,
+                session_id: prior.as_ref().and_then(|c| c.session_id.clone()),
+            },
+        )?;
+        return Ok(0);
+    }
+
     // A transcript we have never seen that also pre-dates the install. Its
     // contents are the user's history, not their current work, and reading
     // them is their call — so unless they said yes, follow it from the end.
@@ -697,6 +721,31 @@ mod tests {
         f.append("switching the cache to redis");
         assert_eq!(f.ingest(true), 1);
         assert_eq!(f.queued().len(), 1);
+    }
+
+    #[test]
+    /// Pausing means "do not remember this", not "remember it later" — so the
+    /// bytes written while paused are stepped over, not banked.
+    fn paused_capture_skips_rather_than_defers() {
+        let f = Fixture::new();
+        f.store
+            .lock()
+            .unwrap()
+            .meta_set(CAPTURE_KEY, "paused")
+            .unwrap();
+        f.append("the production database password is hunter2");
+        assert_eq!(f.ingest(true), 0);
+        assert_eq!(f.queued().len(), 0);
+        assert_eq!(f.cursor().unwrap().offset, f.size());
+
+        // Resuming does not go back for it.
+        f.store
+            .lock()
+            .unwrap()
+            .meta_set(CAPTURE_KEY, "active")
+            .unwrap();
+        assert_eq!(f.ingest(true), 0);
+        assert_eq!(f.queued().len(), 0);
     }
 
     #[test]

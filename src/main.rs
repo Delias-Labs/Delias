@@ -40,6 +40,10 @@ enum Command {
         /// pre-compact | session-end
         event: String,
     },
+    /// Stop remembering anything until resumed
+    Pause,
+    /// Start remembering again
+    Resume,
     /// Distil sessions that happened before Noesis was installed
     History {
         /// Do not read them — follow transcripts from here on instead
@@ -164,6 +168,8 @@ fn main() -> anyhow::Result<()> {
         Command::Install => cli::install(&config),
         Command::Setup { key, model } => cli::setup(&config, key, model),
         Command::History { forward } => cli::history(&config, forward),
+        Command::Pause => cli::capture(&config, true),
+        Command::Resume => cli::capture(&config, false),
         Command::Mcp => mcp::serve_stdio(&config),
         // Always succeeds: a failing hook would break the user's agent.
         Command::Hook { event } => {

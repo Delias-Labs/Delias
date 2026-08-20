@@ -427,6 +427,21 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
+/// Stop following transcripts, or start again.
+pub fn capture(config: &Config, paused: bool) -> Result<()> {
+    let client = ApiClient::new(config);
+    client.ensure_daemon()?;
+    client.post("/api/capture", &json!({ "paused": paused }))?;
+    if paused {
+        println!("· capture paused — nothing said from here on is remembered");
+        println!("  Anything written while paused is skipped, not deferred.");
+        println!("  Resume with: noesis resume");
+    } else {
+        println!("· capture resumed");
+    }
+    Ok(())
+}
+
 /// A yes/no question with "no" as the answer to a bare Enter.
 fn confirm(question: &str) -> Result<bool> {
     use std::io::Write;
@@ -664,6 +679,9 @@ pub fn status(config: &Config) -> Result<()> {
     match client.get("/api/status") {
         Ok(s) => {
             println!("daemon: running on {}", config.base_url());
+            if s["capture_paused"].as_bool().unwrap_or(false) {
+                println!("capture: PAUSED — run `noesis resume` to start remembering again");
+            }
             println!("{}", serde_json::to_string_pretty(&s)?);
         }
         Err(_) => println!("daemon: not running (try `noesis daemon start`)"),
