@@ -233,10 +233,7 @@ impl Embedder {
         let status = resp.status();
         let body: serde_json::Value = resp.body_mut().read_json().context("reading embeddings")?;
         if !status.is_success() {
-            let detail = body
-                .pointer("/error/message")
-                .and_then(|m| m.as_str())
-                .unwrap_or("no detail");
+            let detail = error_detail(&body);
             anyhow::bail!("embeddings {status}: {detail}");
         }
 
@@ -542,10 +539,7 @@ impl Extractor for Anthropic {
             .read_json()
             .context("reading the response")?;
         if !status.is_success() {
-            let detail = body
-                .pointer("/error/message")
-                .and_then(|m| m.as_str())
-                .unwrap_or("no detail");
+            let detail = error_detail(&body);
             // 401/403 mean the key is wrong and retrying will never help;
             // the runner reads this to decide whether to back off or park.
             anyhow::bail!("anthropic api {status}: {detail}");
@@ -635,10 +629,7 @@ impl Extractor for OpenAiCompatible {
             .read_json()
             .context("reading the response")?;
         if !status.is_success() {
-            let detail = body
-                .pointer("/error/message")
-                .and_then(|m| m.as_str())
-                .unwrap_or("no detail");
+            let detail = error_detail(&body);
             anyhow::bail!("{} api {status}: {detail}", self.label);
         }
 
@@ -691,6 +682,20 @@ fn parse_response(body: &serde_json::Value) -> Result<Vec<Extracted>> {
 /// Validate and clean whatever a model produced, whichever provider it came
 /// from. Every path lands here, so a provider that honours the schema loosely
 /// cannot put junk in the store.
+/// The human-readable reason in an error body.
+///
+/// Providers disagree on the envelope: most send `{"error": {"message": …}}`,
+/// Gemini wraps that in a one-element array. Missing the second form turned
+/// "User location is not supported for the API use" into "400 Bad Request:
+/// no detail", which is the difference between a user fixing their VPN and
+/// a user filing a bug.
+fn error_detail(body: &serde_json::Value) -> &str {
+    body.pointer("/error/message")
+        .or_else(|| body.pointer("/0/error/message"))
+        .and_then(|m| m.as_str())
+        .unwrap_or("no detail")
+}
+
 /// The response shape as prose, for models that ignore `response_format`.
 const SHAPE_IN_WORDS: &str = "\
 Reply with a single JSON object and nothing else — no prose, no markdown fences. \
@@ -899,6 +904,21 @@ pub mod mock {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn error_detail_reads_both_envelopes() {
+        let plain = serde_json::json!({"error": {"message": "invalid key"}});
+        assert_eq!(error_detail(&plain), "invalid key");
+        // Gemini's shape, from a real reply.
+        let wrapped = serde_json::json!([{"error": {"code": 400,
+            "message": "User location is not supported for the API use.",
+            "status": "FAILED_PRECONDITION"}}]);
+        assert_eq!(
+            error_detail(&wrapped),
+            "User location is not supported for the API use."
+        );
+        assert_eq!(error_detail(&serde_json::json!({})), "no detail");
+    }
 
     #[test]
     /// What real models send back when asked for strict JSON and not meaning
