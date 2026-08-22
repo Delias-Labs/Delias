@@ -1,6 +1,43 @@
 # Benchmarks
 
-## LoCoMo — 58.8%
+## LoCoMo — 66.3%
+
+Measured 22 August 2026 after the supersede fix (commit `6109a31`), on
+`stealth/ox-alpha` via OpenRouter for extraction, answering and judging, with
+local model2vec embeddings — the configuration an OpenRouter free-tier user
+actually gets, since that tier has no embeddings API. Same conversation, same
+199 questions. Raw results in `results-locomo-conv26-ox.json`.
+
+| | 20 Aug (flash-lite) | 22 Aug (ox-alpha) | |
+|---|---|---|---|
+| adversarial | 93.6% | 89.4% | 42/47 |
+| temporal | 70.3% | **78.4%** | 29/37 |
+| single-hop | 45.7% | **62.9%** | 44/70 |
+| multi-hop | 40.6% | 40.6% | 13/32 |
+| open-domain | 15.4% | **30.8%** | 4/13 |
+| **overall** | **58.8%** | **66.3%** | 132/199 |
+| "I don't know" errors | 63 | **35** | |
+| memories surviving | 103 | 144 | |
+
+### What changed, and what is confounded
+
+Two things moved between the runs: the supersede rule, and the model. The
+Gemini re-run that would separate them did not happen — Google geo-blocks the
+free API from this machine's current location — so the split below is a
+reading of the data, not a controlled result.
+
+The supersede fix is the larger part. Before it, a model naming subjects by
+person wiped every earlier fact about that person: on ox-alpha, 144 extracted,
+136 superseded, 8 left, and a 12-question smoke scored 2/12. After it, the
+same 144 survive and the same 12 score 7/12. That is the mechanism behind
+"I don't know" falling from 63 to 35, and it is a product bug fixed, not a
+benchmark tuned.
+
+Adversarial slipped 93.6 → 89.4: with more memories recalled, ox-alpha
+answers more confidently, and five times it should not have. That is the
+trade-off D2 is about, visible in the numbers.
+
+### Earlier: 58.8% on gemini-3.5-flash-lite (20 August)
 
 First measured 20 August 2026, on `gemini-3.5-flash-lite` for extraction,
 answering and judging. One conversation (`conv-26`), 19 sessions, 419 turns,
@@ -14,6 +51,8 @@ answering and judging. One conversation (`conv-26`), 19 sessions, 419 turns,
 | multi-hop | 40.6% | 13/32 |
 | open-domain | 15.4% | 2/13 |
 | **overall** | **58.8%** | 117/199 |
+
+*(Superseded by the 22 August run above; kept for the record.)*
 
 ### Where it stands
 
