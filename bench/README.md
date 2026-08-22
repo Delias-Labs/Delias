@@ -37,6 +37,30 @@ Adversarial slipped 93.6 → 89.4: with more memories recalled, ox-alpha
 answers more confidently, and five times it should not have. That is the
 trade-off D2 is about, visible in the numbers.
 
+### The judge was checked, and it was not the problem
+
+The suspicion was that a small model judging strictly was marking correct
+answers wrong, and that the real number was higher. It was checked two ways
+on the 27 answers the judge called wrong (the other 35 errors are "I don't
+know", wrong by construction, and the adversarial set is scored without a
+judge).
+
+By hand, all 27. None is a clear false negative. The case that raised the
+suspicion — "Friday, 7 July 2023" against "the Friday before 15 July 2023" —
+is a real miss: 15 July 2023 was a Saturday, so the Friday before it is the
+14th, and the answer is a week out. The rest are incomplete lists on multi-hop
+questions ("beach and forest", reference "beach, mountains, forest"; "clarinet",
+reference "clarinet and violin") and dates off by a day or a week. Those are
+gaps in what was remembered, not in how it was graded.
+
+By a second model, `nvidia/nemotron-3.5-lightning`, which confirmed the first
+four as wrong before its free endpoint rate-limited out. Not a full second
+vote, but in agreement as far as it went.
+
+So the number stands, and the failures point at specific work: multi-hop
+lists want wider recall or reading the source (B3, B5); dates want
+normalising at extraction (B4).
+
 ### Earlier: 58.8% on gemini-3.5-flash-lite (20 August)
 
 First measured 20 August 2026, on `gemini-3.5-flash-lite` for extraction,
