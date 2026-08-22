@@ -166,10 +166,11 @@ reference is also a refusal."""
 
 def answer_one(q, project):
     question = q["question"]
-    hits = api(
-        "/api/search?"
-        + urllib.parse.urlencode({"q": question, "project": project, "limit": 20})
-    )["memories"]
+    # No limit: the product's own default is what gets measured. Passing one
+    # here would tune the benchmark instead of the thing being benchmarked.
+    hits = api("/api/search?" + urllib.parse.urlencode({"q": question, "project": project}))[
+        "memories"
+    ]
     context = "\n".join(f"- {m['content']}" for m in hits) or "(nothing remembered)"
     given = chat([{"role": "user", "content": ANSWER_PROMPT.format(context=context, question=question)}])
 

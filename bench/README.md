@@ -1,6 +1,55 @@
 # Benchmarks
 
-## LoCoMo — 66.3%
+## LoCoMo — 67.3%
+
+`stealth/ox-alpha` for extraction, answering and judging, local model2vec
+embeddings, one conversation, 199 questions. Raw results in
+`results-locomo-conv26-ox.json`.
+
+| | 20 Aug | 22 Aug (supersede fix) | 22 Aug (recall 30) |
+|---|---|---|---|
+| adversarial | 93.6% | 89.4% | 87.2% |
+| temporal | 70.3% | 78.4% | 75.7% |
+| single-hop | 45.7% | 62.9% | **65.7%** |
+| multi-hop | 40.6% | 40.6% | **46.9%** |
+| open-domain | 15.4% | 30.8% | 30.8% |
+| **overall** | 58.8% | 66.3% | **67.3%** |
+
+### Where the remaining loss is, measured
+
+Splitting the 199 questions rather than guessing. A fact counts as present if
+60% of its content words appear in the text being checked — crude, but applied
+the same way everywhere.
+
+| | count | |
+|---|---|---|
+| fact never extracted | 32 | 21% — extraction |
+| fact retrieved, answer still wrong | 27 | 18% — the answerer |
+| answered correctly | 133 | |
+
+The ceiling at the current extraction is 79%: for 120 of 152 non-adversarial
+questions the answer is somewhere in the store.
+
+### Raising the recall window bought less than it should have
+
+The default `recall` window was 8 memories. Measured against this store, the
+needed fact reached a window of 8 for 63% of questions, of 20 for 78%, of 30
+for 86%, after which the curve flattens while the context keeps growing. Eight
+was a setting under which the tool held the answer and did not hand it over a
+third of the time, so the default is now 30.
+
+Recall went 78% → 86%. The score went 66.3% → 67.3%. Almost none of the extra
+retrieval turned into extra answers, and that is the finding: **27 questions
+now have the fact in front of the answerer and are still answered wrong**, 13
+of them with "I don't know". Retrieval is no longer the binding constraint.
+The remaining failures are dates given as "the Friday before X" and never
+normalised (B4), and list questions where one item of three was remembered.
+
+Adversarial slipped 93.6 → 87.2 across the two changes: with more in front of
+it, the model invents more. That trade-off is now visible in a number and is
+the reason completeness is not pursued blindly.
+
+### Earlier: 66.3% (supersede fix, recall window 20)
 
 Measured 22 August 2026 after the supersede fix (commit `6109a31`), on
 `stealth/ox-alpha` via OpenRouter for extraction, answering and judging, with

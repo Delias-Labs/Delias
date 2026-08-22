@@ -504,7 +504,7 @@ impl Store {
             args.push(Value::Text(k.clone()));
         }
         sql.push_str(" ORDER BY bm25(memories_fts) LIMIT ?");
-        args.push(Value::Integer(f.limit.unwrap_or(20).clamp(1, 200)));
+        args.push(Value::Integer(f.limit.unwrap_or(30).clamp(1, 200)));
 
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
@@ -584,7 +584,7 @@ impl Store {
         f: &ListFilter,
     ) -> rusqlite::Result<Vec<Hit>> {
         const K: f64 = 60.0; // the usual damping: rank 1 is worth ~1.6× rank 10
-        let limit = f.limit.unwrap_or(20).clamp(1, 200) as usize;
+        let limit = f.limit.unwrap_or(30).clamp(1, 200) as usize;
 
         let wide = ListFilter {
             limit: Some(limit as i64 * 3),
