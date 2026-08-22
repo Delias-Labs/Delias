@@ -82,6 +82,25 @@ def api(path, body=None):
         return json.load(r)
 
 
+MONTHS = {m: i for i, m in enumerate(
+    "january february march april may june july august september october november december".split(), 1)}
+
+
+def to_iso(when):
+    """LoCoMo's "1:56 pm on 8 May, 2023" into the ISO stamp a real transcript
+    carries. Returning None on anything unexpected keeps a parsing slip from
+    silently inventing a date."""
+    m = re.search(r"(\d{1,2})\s+([A-Za-z]+),?\s+(\d{4})", when or "")
+    if not m:
+        return None
+    day, month, year = int(m.group(1)), MONTHS.get(m.group(2).lower()), int(m.group(3))
+    if not month:
+        return None
+    t = re.search(r"(\d{1,2}):(\d{2})\s*([ap]m)", (when or "").lower())
+    hour, minute = (int(t.group(1)) % 12 + (12 if t.group(3) == "pm" else 0), int(t.group(2))) if t else (12, 0)
+    return f"{year:04d}-{month:02d}-{day:02d}T{hour:02d}:{minute:02d}:00.000Z"
+
+
 def write_transcript(home, project, session_id, speaker_a, turns, when):
     """One LoCoMo session as one Claude Code transcript.
 
@@ -92,22 +111,23 @@ def write_transcript(home, project, session_id, speaker_a, turns, when):
     d = os.path.join(home, ".claude", "projects", project)
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, f"{session_id}.jsonl")
+    stamp = to_iso(when)
     with open(path, "w") as f:
         for i, t in enumerate(turns):
             role = "user" if t["speaker"] == speaker_a else "assistant"
-            text = f"[{when}] {t['speaker']}: {t['text']}"
-            f.write(
-                json.dumps(
-                    {
-                        "type": role,
-                        "uuid": f"{session_id}-{i}",
-                        "sessionId": session_id,
-                        "cwd": f"/bench/{project}",
-                        "message": {"role": role, "content": text},
-                    }
-                )
-                + "\n"
-            )
+            # The date goes in the timestamp field, where a real Claude Code
+            # transcript puts it, not inside the text. Otherwise this would be
+            # testing a path the product does not have.
+            entry = {
+                "type": role,
+                "uuid": f"{session_id}-{i}",
+                "sessionId": session_id,
+                "cwd": f"/bench/{project}",
+                "message": {"role": role, "content": f"{t['speaker']}: {t['text']}"},
+            }
+            if stamp:
+                entry["timestamp"] = stamp
+            f.write(json.dumps(entry) + "\n")
     return path
 
 

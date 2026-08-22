@@ -157,7 +157,13 @@ pub fn conversation_for(payload: &serde_json::Value) -> Result<String> {
                 Role::User => "user",
                 Role::Assistant => "assistant",
             };
-            format!("{who}: {}", e.text)
+            // The date has to travel with the turn. Without it the model
+            // cannot resolve "last Tuesday" into anything, and a memory that
+            // says "last Tuesday" is unreadable by the time it is recalled.
+            match e.timestamp.as_deref().and_then(|t| t.get(..10)) {
+                Some(day) => format!("[{day}] {who}: {}", e.text),
+                None => format!("{who}: {}", e.text),
+            }
         })
         .collect::<Vec<_>>()
         .join("\n\n"))
@@ -212,6 +218,7 @@ fn run_job(
         // and which stretch of it.
         new.source_ref = Some(format!("transcript:{path}#{start}"));
         new.confidence = candidate.confidence;
+        new.event_at = candidate.event_at();
 
         match reconcile(&mut store, candidate, new)? {
             Outcome::Created(_) | Outcome::Superseded { .. } => stored += 1,
@@ -336,6 +343,7 @@ mod tests {
             subject: subject.map(str::to_string),
             confidence: 0.9,
             supersedes_hint: None,
+            event_date: None,
         }
     }
 

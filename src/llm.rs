@@ -28,6 +28,54 @@ pub struct Extracted {
     /// dedup pass, never trusted on its own.
     #[serde(default)]
     pub supersedes_hint: Option<String>,
+    /// When the thing happened, as the model resolved it: `2023-07-14`, or
+    /// with a time. Kept as text because that is what a model returns and
+    /// because an unparseable answer should be visible, not silently zero.
+    #[serde(default)]
+    pub event_date: Option<String>,
+}
+
+impl Extracted {
+    /// The event date as a unix timestamp, if the model gave one we can read.
+    pub fn event_at(&self) -> Option<i64> {
+        parse_iso_date(self.event_date.as_deref()?)
+    }
+}
+
+/// `2023-07-14`, optionally followed by a time, to unix seconds.
+///
+/// Hand-rolled rather than pulling in a date library: this parses one shape,
+/// the one the schema asks for, and rejects everything else. A wrong date is
+/// worse than no date, so anything unexpected returns None.
+pub fn parse_iso_date(s: &str) -> Option<i64> {
+    let date = s.trim().get(..10)?;
+    let mut parts = date.split('-');
+    let y: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = parts.next()?.parse().ok()?;
+    let d: i64 = parts.next()?.parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || !(1900..=2200).contains(&y) {
+        return None;
+    }
+
+    // Howard Hinnant's days_from_civil: the standard closed form, no lookup
+    // tables and correct across leap years and centuries.
+    let y = y - i64::from(m <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+
+    // A time after the date is used when present, ignored when malformed.
+    let secs = s
+        .get(11..16)
+        .and_then(|hm| {
+            let (h, mi) = hm.split_once(':')?;
+            Some(h.trim().parse::<i64>().ok()? * 3600 + mi.trim().parse::<i64>().ok()? * 60)
+        })
+        .filter(|s| (0..86_400).contains(s))
+        .unwrap_or(0);
+    Some(days * 86_400 + secs)
 }
 
 fn half() -> f64 {
@@ -701,7 +749,8 @@ const SHAPE_IN_WORDS: &str = "\
 Reply with a single JSON object and nothing else — no prose, no markdown fences. \
 Its exact shape: {\"memories\": [{\"content\": string, \"type\": \"episodic\" | \"semantic\" | \
 \"procedural\", \"subject\": string or null, \"confidence\": number 0-1, \
-\"supersedes_hint\": string or null}]}. Escape newlines inside strings as \\n. \
+\"supersedes_hint\": string or null, \"event_date\": \"YYYY-MM-DD\" or null}]}. \
+Escape newlines inside strings as \\n. \
 If there is nothing worth remembering, reply {\"memories\": []}.";
 
 /// Parse JSON out of whatever a model actually sent back.
@@ -784,7 +833,7 @@ static MEMORY_SCHEMA: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLo
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["content", "type", "subject", "confidence", "supersedes_hint"],
+                    "required": ["content", "type", "subject", "confidence", "supersedes_hint", "event_date"],
                     "properties": {
                         "content": {
                             "type": "string",
@@ -806,6 +855,10 @@ static MEMORY_SCHEMA: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLo
                         "supersedes_hint": {
                             "type": ["string", "null"],
                             "description": "The earlier fact this replaces, if the conversation shows one changing. Null otherwise."
+                        },
+                        "event_date": {
+                            "type": ["string", "null"],
+                            "description": "When this happened, as YYYY-MM-DD. Each turn is prefixed with its date, so resolve 'last Tuesday' or 'two weeks ago' against that and write the actual date. Null for facts with no date, and null rather than a guess."
                         }
                     }
                 }
@@ -853,7 +906,12 @@ attention.
 
 Write each memory as one self-contained sentence in the third person about the user or \
 project. Do not write 'as discussed above' or refer to this conversation. Never invent \
-specifics that were not said.";
+specifics that were not said.
+
+Every turn is prefixed with the date it was written. When something happened on a \
+particular day, resolve it against that prefix and record the actual date — 'last \
+Tuesday' in a turn dated 2026-03-19 is 2026-03-10, not 'last Tuesday'. A date left \
+relative is unreadable a month later, which is exactly when it will be read.";
 
 #[cfg(test)]
 pub mod mock {
@@ -904,6 +962,47 @@ pub mod mock {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    /// The whole point of the field: a date that survives being read a month
+    /// later. Wrong is worse than absent, so anything unexpected is None.
+    fn iso_dates_become_timestamps_and_junk_does_not() {
+        // 1970-01-01 is the epoch; the rest are checked against known values.
+        assert_eq!(parse_iso_date("1970-01-01"), Some(0));
+        assert_eq!(parse_iso_date("2023-07-14"), Some(1_689_292_800));
+        assert_eq!(
+            parse_iso_date("2024-02-29"),
+            Some(1_709_164_800),
+            "a leap day"
+        );
+        assert_eq!(
+            parse_iso_date("2000-03-01"),
+            Some(951_868_800),
+            "after a leap century"
+        );
+        // A time is used when it is there.
+        assert_eq!(
+            parse_iso_date("2023-07-14T09:30:00Z"),
+            Some(1_689_292_800 + 9 * 3600 + 1800)
+        );
+        assert_eq!(
+            parse_iso_date("2023-07-14 09:30"),
+            Some(1_689_292_800 + 9 * 3600 + 1800)
+        );
+        // And ignored when it is not readable, rather than failing the date.
+        assert_eq!(parse_iso_date("2023-07-14Tlater"), Some(1_689_292_800));
+
+        for junk in [
+            "last Tuesday",
+            "July 2023",
+            "2023-13-01",
+            "2023-07-32",
+            "",
+            "07/14/2023",
+        ] {
+            assert_eq!(parse_iso_date(junk), None, "{junk} should not parse");
+        }
+    }
 
     #[test]
     fn error_detail_reads_both_envelopes() {

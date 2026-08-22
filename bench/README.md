@@ -15,6 +15,29 @@ embeddings, one conversation, 199 questions. Raw results in
 | open-domain | 15.4% | 30.8% | 30.8% |
 | **overall** | 58.8% | 66.3% | **67.3%** |
 
+### Dates are normalised at extraction (B4, 22 August)
+
+Extraction now resolves dates and stores them. Of 143 memories from the same
+conversation, **60 carry a real date** where none did before:
+
+```
+2023-05-07  Caroline attended an LGBTQ support group on 2023-05-07 …
+2023-05-20  Melanie ran a charity race for mental health on Saturday, May 20, 2023 …
+```
+
+The cause was not a missing field — `event_at` has been in the schema since
+M1. It was that `conversation_for` assembled the text for the model as
+`"user: …"` and dropped the timestamp the parser had already read, so "last
+Tuesday" had nothing to be resolved against. The turn's date now travels with
+it, the schema asks for `event_date`, and an ISO date is parsed into a
+timestamp by hand — fifteen lines of Howard Hinnant's `days_from_civil`
+rather than a date library, rejecting anything that is not the one shape it
+asks for, because a wrong date is worse than no date.
+
+The score for this change is not measured yet: OpenRouter's free daily
+allowance for stealth models ran out mid-run. The store is built and the
+harness resumes from a partial file, so it is a re-run rather than a rebuild.
+
 ### Where the remaining loss is, measured
 
 Splitting the 199 questions rather than guessing. A fact counts as present if
