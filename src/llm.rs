@@ -576,7 +576,7 @@ pub struct OpenAiCompatible {
 impl OpenAiCompatible {
     pub fn new(label: String, base_url: String, key: String, model: String) -> Self {
         let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(120)))
+            .timeout_global(Some(std::time::Duration::from_secs(180)))
             .http_status_as_error(false)
             .build()
             .into();
@@ -606,7 +606,10 @@ impl OpenAiCompatible {
                 }
             },
             "messages": [
-                { "role": "system", "content": system_prompt() },
+                // The schema goes in the request, and again in words: a model
+                // that treats response_format as a hint — most OpenRouter and
+                // local models do — still sees the shape it is asked for.
+                { "role": "system", "content": format!("{}\n\n{SHAPE_IN_WORDS}", system_prompt()) },
                 { "role": "user", "content": conversation },
             ],
         })
@@ -649,7 +652,7 @@ impl Extractor for OpenAiCompatible {
         // Local runtimes may not honour the schema at all — their compatibility
         // layers often treat it as a hint. Everything downstream validates and
         // drops what does not fit, so the worst case is a thinner harvest.
-        let parsed: serde_json::Value = serde_json::from_str(content)
+        let parsed = decode_leniently(content)
             .with_context(|| format!("{} returned text that is not JSON", self.label))?;
         collect(&parsed)
     }
@@ -688,6 +691,66 @@ fn parse_response(body: &serde_json::Value) -> Result<Vec<Extracted>> {
 /// Validate and clean whatever a model produced, whichever provider it came
 /// from. Every path lands here, so a provider that honours the schema loosely
 /// cannot put junk in the store.
+/// The response shape as prose, for models that ignore `response_format`.
+const SHAPE_IN_WORDS: &str = "\
+Reply with a single JSON object and nothing else — no prose, no markdown fences. \
+Its exact shape: {\"memories\": [{\"content\": string, \"type\": \"episodic\" | \"semantic\" | \
+\"procedural\", \"subject\": string or null, \"confidence\": number 0-1, \
+\"supersedes_hint\": string or null}]}. Escape newlines inside strings as \\n. \
+If there is nothing worth remembering, reply {\"memories\": []}.";
+
+/// Parse JSON out of whatever a model actually sent back.
+///
+/// Observed from real models asked for strict JSON: markdown fences around it,
+/// a paragraph of prose before it, and raw newlines inside string values,
+/// which serde rightly rejects. Each is tried in turn, strict first, so a
+/// compliant reply costs nothing extra.
+fn decode_leniently(content: &str) -> Result<serde_json::Value> {
+    if let Ok(v) = serde_json::from_str(content) {
+        return Ok(v);
+    }
+    // Fenced, or wrapped in prose: take the outermost object.
+    let start = content.find('{').context("no JSON object in the reply")?;
+    let end = content.rfind('}').context("no JSON object in the reply")?;
+    if end <= start {
+        anyhow::bail!("no JSON object in the reply");
+    }
+    let object = &content[start..=end];
+    if let Ok(v) = serde_json::from_str(object) {
+        return Ok(v);
+    }
+    // Raw control characters inside strings — escape them and try once more.
+    Ok(serde_json::from_str(&escape_control_chars(object))?)
+}
+
+/// Turn literal newlines and tabs inside JSON strings into their escapes.
+/// Outside strings they are whitespace and left alone.
+fn escape_control_chars(json: &str) -> String {
+    let mut out = String::with_capacity(json.len() + 16);
+    let mut in_string = false;
+    let mut escaped = false;
+    for c in json.chars() {
+        match c {
+            '"' if !escaped => {
+                in_string = !in_string;
+                out.push(c);
+            }
+            '\\' if in_string && !escaped => {
+                escaped = true;
+                out.push(c);
+                continue;
+            }
+            '\n' if in_string => out.push_str("\\n"),
+            '\r' if in_string => out.push_str("\\r"),
+            '\t' if in_string => out.push_str("\\t"),
+            c if in_string && c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+        escaped = false;
+    }
+    out
+}
+
 fn collect(input: &serde_json::Value) -> Result<Vec<Extracted>> {
     let memories = input
         .get("memories")
@@ -729,7 +792,7 @@ static MEMORY_SCHEMA: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLo
                         },
                         "subject": {
                             "type": ["string", "null"],
-                            "description": "Two to four words naming the topic, e.g. 'package manager'. Facts sharing a subject replace each other, so reuse the obvious wording."
+                            "description": "Two to four words naming the specific topic, e.g. 'package manager' or 'Caroline's adoption plans' — never just a person's name or 'the user'. Facts sharing a subject replace each other, so reuse the obvious wording."
                         },
                         "confidence": {
                             "type": "number",
@@ -836,6 +899,41 @@ pub mod mock {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    /// What real models send back when asked for strict JSON and not meaning
+    /// it. Each of these came from an actual reply.
+    fn json_is_recovered_from_fences_prose_and_raw_newlines() {
+        let fenced = "```json\n{\"memories\": []}\n```";
+        assert_eq!(
+            decode_leniently(fenced).unwrap()["memories"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+
+        let prose = "**Memory extraction**\n\nHere you go:\n{\"memories\": [{\"content\": \"x\"}]}\nHope that helps.";
+        assert_eq!(
+            decode_leniently(prose).unwrap()["memories"][0]["content"],
+            "x"
+        );
+
+        let raw_newline = "{\"memories\": [{\"content\": \"line one\nline two\"}]}";
+        assert_eq!(
+            decode_leniently(raw_newline).unwrap()["memories"][0]["content"],
+            "line one\nline two"
+        );
+
+        // An already-escaped newline must not be doubled.
+        let fine = "{\"memories\": [{\"content\": \"a\\nb\"}]}";
+        assert_eq!(
+            decode_leniently(fine).unwrap()["memories"][0]["content"],
+            "a\nb"
+        );
+
+        assert!(decode_leniently("no json here at all").is_err());
+    }
 
     #[test]
     /// A locally pulled embedding model must be found for vectors and kept

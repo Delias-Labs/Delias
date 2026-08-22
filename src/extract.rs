@@ -17,6 +17,12 @@ use std::sync::{Arc, Mutex};
 const MIN_CONFIDENCE: f64 = 0.5;
 /// Above this the two texts say the same thing.
 const DUPLICATE: f64 = 0.9;
+/// Above this two texts are about the same claim — the same fact, stated
+/// with a different value. Below it they are different facts that happen to
+/// share a subject. Calibrated on the cases that matter: "budget is $50K" vs
+/// "budget is now $70K" measures 0.67; "Caroline is an artist" vs "Caroline
+/// wants to adopt" measures 0.40.
+const RELATED: f64 = 0.5;
 /// Give up on a job after this many tries and leave it visible as an error.
 const MAX_ATTEMPTS: i64 = 5;
 
@@ -57,13 +63,23 @@ pub fn reconcile(store: &mut Store, candidate: &Extracted, mut new: NewMemory) -
         }
     }
 
-    // Same topic, same type, same project — the newer statement replaces the
-    // older one. This is the rule that keeps "budget is $50K" from sitting
-    // beside "budget is $70K" forever.
-    if let Some(subject) = new.subject.clone()
+    // Same topic, same type, same project, and the same claim — the newer
+    // statement replaces the older one. This is the rule that keeps "budget
+    // is $50K" from sitting beside "budget is $70K" forever.
+    //
+    // "Same claim" is the part that was missing. Matching on subject alone
+    // meant a model that names subjects coarsely — "Caroline" rather than
+    // "Caroline's career" — had every new fact about a person erase the last:
+    // measured once at 144 extracted, 136 superseded, 8 left. So either the
+    // model says what this replaces, or the two texts have to be about the
+    // same thing. And events never replace each other at all: March's flaky
+    // test does not un-happen because April had one too.
+    if new.kind != "episodic"
+        && let Some(subject) = new.subject.clone()
         && let Some(existing) =
             store.find_by_subject(&subject, &new.kind, new.project.as_deref())?
         && similarity(&existing.content, &candidate.content) < DUPLICATE
+        && is_same_claim(&existing.content, candidate)
     {
         let id = existing.id.clone();
         let created = store
@@ -77,6 +93,20 @@ pub fn reconcile(store: &mut Store, candidate: &Extracted, mut new: NewMemory) -
 
     new.confidence = candidate.confidence;
     Ok(Outcome::Created(store.insert(new)?.id))
+}
+
+/// Does the candidate restate the claim an existing memory makes?
+///
+/// Either the model said so — `supersedes_hint` names the earlier fact, and it
+/// matches — or the two texts overlap enough to be the same fact with a
+/// different value.
+fn is_same_claim(existing: &str, candidate: &Extracted) -> bool {
+    if let Some(hint) = candidate.supersedes_hint.as_deref()
+        && similarity(existing, hint) >= RELATED
+    {
+        return true;
+    }
+    similarity(existing, &candidate.content) >= RELATED
 }
 
 /// Word-level Jaccard overlap: cheap, language-agnostic, and good enough to
@@ -361,6 +391,67 @@ mod tests {
             stored.confidence,
             first.confidence
         );
+    }
+
+    #[test]
+    /// The bug found on a benchmark: a model naming subjects by person wiped
+    /// every earlier fact about that person. Different facts about one
+    /// subject are different facts.
+    fn different_facts_about_one_subject_coexist() {
+        let mut s = store();
+        for text in [
+            "Caroline is a transgender woman and an artist",
+            "Caroline wants to adopt a child",
+            "Caroline is putting together an LGBTQ art show",
+        ] {
+            let c = candidate(text, Some("Caroline"));
+            let out = reconcile(&mut s, &c, as_new(&c)).unwrap();
+            assert!(matches!(out, Outcome::Created(_)), "{text}: {out:?}");
+        }
+        assert_eq!(s.list(&ListFilter::default()).unwrap().len(), 3);
+    }
+
+    #[test]
+    /// Events accumulate. Two camping trips with the same subject are two
+    /// trips, not one trip that changed.
+    fn episodes_never_replace_each_other() {
+        let mut s = store();
+        let a = candidate(
+            "Melanie went camping at the beach in June",
+            Some("Melanie camping"),
+        );
+        let b = candidate(
+            "Melanie went camping in the mountains in July",
+            Some("Melanie camping"),
+        );
+        for c in [&a, &b] {
+            let mut n = as_new(c);
+            n.kind = "episodic".into();
+            let out = reconcile(&mut s, c, n).unwrap();
+            assert!(matches!(out, Outcome::Created(_)), "{out:?}");
+        }
+        assert_eq!(s.list(&ListFilter::default()).unwrap().len(), 2);
+    }
+
+    #[test]
+    /// When the model says what a fact replaces, that is the signal — even if
+    /// the wording has moved on.
+    fn a_supersedes_hint_is_honoured() {
+        let mut s = store();
+        let first = candidate("the project budget is $50K", Some("project budget"));
+        reconcile(&mut s, &first, as_new(&first)).unwrap();
+
+        let mut second = candidate(
+            "funding was cut to $70K after the review",
+            Some("project budget"),
+        );
+        assert!(
+            similarity(&first.content, &second.content) < RELATED,
+            "wording alone would not match"
+        );
+        second.supersedes_hint = Some("the project budget is $50K".into());
+        let out = reconcile(&mut s, &second, as_new(&second)).unwrap();
+        assert!(matches!(out, Outcome::Superseded { .. }), "{out:?}");
     }
 
     #[test]

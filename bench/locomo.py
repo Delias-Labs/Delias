@@ -25,8 +25,12 @@ What it does, per conversation:
 import argparse, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
+# Any OpenAI-shaped endpoint. Defaults to Gemini; OpenRouter is
+#   BENCH_BASE_URL=https://openrouter.ai/api/v1 BENCH_API_KEY=... BENCH_MODEL=stealth/ox-alpha
+BASE = os.environ.get("BENCH_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai")
 MODEL = os.environ.get("BENCH_MODEL", "gemini-3.5-flash-lite")
+# The judge can be a different, stronger model than the answerer.
+JUDGE_MODEL = os.environ.get("BENCH_JUDGE_MODEL", MODEL)
 NOESIS = os.environ.get("NOESIS_URL", "http://127.0.0.1:5757")
 
 # Category 5 is adversarial: the question presupposes something never said, and
@@ -40,10 +44,10 @@ ADVERSARIAL = 5
 BACKOFF = [10, 35, 70, 70, 90, 90]
 
 
-def chat(messages, temperature=0.0, retries=6):
-    key = os.environ["GEMINI_API_KEY"].strip().strip('"')
+def chat(messages, temperature=0.0, retries=6, model=None):
+    key = (os.environ.get("BENCH_API_KEY") or os.environ["GEMINI_API_KEY"]).strip().strip('"')
     body = json.dumps(
-        {"model": MODEL, "messages": messages, "temperature": temperature}
+        {"model": model or MODEL, "messages": messages, "temperature": temperature}
     ).encode()
     for attempt in range(retries):
         try:
@@ -118,9 +122,21 @@ def drain(timeout=900):
             print(f"    queue {queued}, parked {errors}, memories {s['memories']['total']}")
             last = queued
         if queued == 0:
-            return s
+            break
         time.sleep(5)
-    raise TimeoutError("extraction did not finish")
+    else:
+        raise TimeoutError("extraction did not finish")
+
+    # Vectors are made in the background after extraction, and answering
+    # before they exist would measure keyword search while claiming hybrid.
+    while time.time() - start < timeout:
+        rows = api("/api/memories?limit=1000")
+        missing = sum(1 for m in rows if not m["embedded"])
+        if missing == 0:
+            return s
+        print(f"    waiting for {missing} vectors")
+        time.sleep(5)
+    raise TimeoutError("embedding did not finish")
 
 
 ANSWER_PROMPT = """You answer strictly from the notes below, which are all you \
@@ -176,7 +192,8 @@ def answer_one(q, project):
                         given=given,
                     ),
                 }
-            ]
+            ],
+            model=JUDGE_MODEL,
         )
         correct = verdict.strip().upper().startswith("CORRECT")
 
@@ -234,7 +251,8 @@ def main():
 
     total = len(results)
     right = sum(r["correct"] for r in results)
-    print(f"\n{'=' * 52}\nLoCoMo — {right}/{total} = {right / total:.1%}\n")
+    print(f"\n{'=' * 52}\nLoCoMo — {right}/{total} = {right / total:.1%}")
+    print(f"answer: {MODEL} · judge: {JUDGE_MODEL}\n")
     by_cat = {}
     for r in results:
         c = by_cat.setdefault(r["category"], [0, 0])
