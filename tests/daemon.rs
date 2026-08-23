@@ -478,6 +478,49 @@ fn a_google_key_is_routed_to_the_openai_compatible_client() {
     );
 }
 
+/// Extraction is lossy, so a memory doubles as an index back into the
+/// conversation it came from. The detail that answers a specific question is
+/// usually exactly what got compressed away.
+#[test]
+fn a_memory_can_hand_back_the_conversation_it_came_from() {
+    let d = Daemon::start();
+    let path = d.write_transcript(
+        "sess-ev",
+        &[
+            "we moved the deploy pipeline to GitHub Actions because CircleCI queued for twenty minutes",
+            "the API key is <private>sk-live-abcdef123456</private> but never write it down",
+        ],
+    );
+    d.post("/api/ingest", serde_json::json!({"path": path}));
+
+    // Stand in for extraction, which needs a model: the memory only has to
+    // carry a source_ref pointing into the transcript.
+    let created = d.post(
+        "/api/memories",
+        serde_json::json!({
+            "content": "the deploy pipeline runs on GitHub Actions",
+            "source": "extraction",
+            "source_ref": format!("transcript:{}#0", path.display()),
+        }),
+    );
+    let id = created["id"].as_str().expect("created").to_string();
+
+    let text = d.get(&format!("/api/memories/{id}/evidence"))["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        text.contains("CircleCI queued for twenty minutes"),
+        "the detail extraction dropped is what this is for:\n{text}"
+    );
+    // The parser is what strips private spans, so evidence has to go through
+    // it. Handing back raw bytes would leak straight past every other guard.
+    assert!(
+        !text.contains("sk-live-abcdef123456"),
+        "a private span reached the caller through evidence:\n{text}"
+    );
+}
+
 /// The dashboard has to be one self-contained file: no build step, no CDN,
 /// and nothing that fails when the machine is offline.
 #[test]

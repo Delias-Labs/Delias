@@ -90,6 +90,12 @@ Recently:
 Nothing known about a project means nothing is injected — silence beats noise competing
 with your own `CLAUDE.md`.
 
+**Memory as an index, not only a summary.** Distillation is lossy on purpose, so
+every memory keeps the byte range it came from and can hand back that stretch of
+conversation on request — for the questions whose answer was in the detail that got
+compressed away. It is read through the same parser as capture, so `<private>` spans
+never come back out this way either.
+
 **See and correct everything.** `noesis dashboard` opens a local page listing every
 memory with where it came from, how a fact changed over time, and which transcripts are
 being followed and how far. Edit a wording, hide a memory that is wrong, retry a failed

@@ -128,6 +128,72 @@ fn words(s: &str) -> std::collections::HashSet<String> {
         .collect()
 }
 
+/// How much of the original conversation one memory can pull back.
+///
+/// A batch can be 24k characters, and handing all of that to an agent for one
+/// remembered fact would drown the thing the fact was meant to summarise —
+/// which is the wall of text this product exists to avoid. Two and a half
+/// thousand is a few turns either side of where the fact came from.
+const EVIDENCE_CHARS: usize = 2_500;
+
+/// The conversation a memory was drawn from.
+///
+/// Extraction compresses: 419 turns became 143 memories on the benchmark
+/// conversation, and the detail that answers a specific question is usually
+/// what got compressed away. The memory knows which bytes it came from, so it
+/// can serve as an index back into them.
+///
+/// Read through the same parser the capture path uses, never as raw bytes.
+/// That is what keeps `<private>` spans out: they are stripped where entries
+/// are parsed, so anything that skipped the parser would leak them straight
+/// back out.
+pub fn evidence_for(source_ref: &str) -> Result<String> {
+    let rest = source_ref
+        .strip_prefix("transcript:")
+        .context("this memory did not come from a transcript")?;
+    let (path, start) = rest
+        .rsplit_once('#')
+        .context("malformed source reference")?;
+    let start: u64 = start.parse().context("malformed byte offset")?;
+
+    // The same confinement as the ingest endpoint: a stored path is data, and
+    // data decides which file gets read.
+    let root = crate::watcher::projects_dir();
+    let root = root.canonicalize().unwrap_or(root);
+    let resolved = std::path::Path::new(path);
+    let resolved = resolved
+        .canonicalize()
+        .unwrap_or_else(|_| resolved.to_path_buf());
+    if !resolved.starts_with(&root) {
+        anyhow::bail!("that transcript is outside the transcript directory");
+    }
+
+    let mut file = std::fs::File::open(&resolved)
+        .with_context(|| format!("the transcript is gone: {}", resolved.display()))?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut buf = vec![0u8; EVIDENCE_CHARS * 4];
+    let read = read_at_most(&mut file, &mut buf)?;
+    buf.truncate(read);
+
+    let (_, entries) = parse_chunk(&buf);
+    let mut out = String::new();
+    for (_, e) in &entries {
+        let who = match e.role {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+        };
+        let line = match e.timestamp.as_deref().and_then(|t| t.get(..10)) {
+            Some(day) => format!("[{day}] {who}: {}\n", e.text),
+            None => format!("{who}: {}\n", e.text),
+        };
+        if out.chars().count() + line.chars().count() > EVIDENCE_CHARS {
+            break;
+        }
+        out.push_str(&line);
+    }
+    Ok(out)
+}
+
 /// Read back the byte range a job names and rebuild the conversation text.
 ///
 /// The queue carries a range, not the text: re-reading keeps the job small and

@@ -186,6 +186,12 @@ def drain(timeout=900):
     raise TimeoutError("embedding did not finish")
 
 
+# How many of the top memories pull their original conversation back. Two,
+# because three put 18k characters in front of the model for one question —
+# the wall of text this product exists to avoid, and slow enough that a run
+# would have taken five hours.
+EVIDENCE_DEPTH = 2
+
 ANSWER_PROMPT = """You answer strictly from the notes below, which are all you \
 remember of a long conversation. Answer in as few words as possible — a date, a \
 name, a short phrase.
@@ -195,7 +201,7 @@ Never guess, and never use knowledge from outside the notes.
 
 NOTES:
 {context}
-
+{evidence}
 QUESTION: {question}
 ANSWER:"""
 
@@ -219,7 +225,30 @@ def answer_one(q, project):
         "memories"
     ]
     context = "\n".join(f"- {m['content']}" for m in hits) or "(nothing remembered)"
-    given = chat([{"role": "user", "content": ANSWER_PROMPT.format(context=context, question=question)}])
+
+    # Each memory knows the stretch of conversation it came from. Extraction
+    # is lossy, so for the questions whose answer was in the detail it dropped,
+    # the note is only useful as a pointer back.
+    evidence, seen = [], set()
+    for m in hits[:EVIDENCE_DEPTH]:
+        ref = m.get("source_ref")
+        if not ref or ref in seen:
+            continue
+        seen.add(ref)
+        try:
+            text = api(f"/api/memories/{m['id']}/evidence")["text"]
+        except Exception:
+            continue
+        if text.strip():
+            evidence.append(text.strip())
+    evidence = (
+        "\nThe conversations those notes came from:\n\n" + "\n---\n".join(evidence) + "\n"
+        if evidence
+        else ""
+    )
+
+    given = chat([{"role": "user", "content": ANSWER_PROMPT.format(
+        context=context, evidence=evidence, question=question)}])
 
     adversarial = q.get("category") == ADVERSARIAL
     declined = bool(re.match(r"\s*i don'?t know", given, re.I))

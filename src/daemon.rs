@@ -67,6 +67,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/search", get(search))
         .route("/api/memories", get(list).post(create))
         .route("/api/memories/{id}", get(show))
+        .route("/api/memories/{id}/evidence", get(evidence))
         .route("/api/memories/{id}", put(edit))
         .route("/api/memories/{id}", delete(forget))
         .route("/api/memories/{id}/supersede", post(supersede))
@@ -148,6 +149,36 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
         c => serde_json::json!({ "ready": true, "provider": c.label() }),
     };
     Ok(Json(counts))
+}
+
+/// The conversation a memory was drawn from.
+///
+/// Extraction is lossy by design, so a memory doubles as an index back into
+/// the transcript it came from — for the questions whose answer was in the
+/// detail that got compressed away.
+async fn evidence(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let memory = {
+        let store = state.store.lock().unwrap();
+        store.get(&id).map_err(db)?
+    }
+    .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such memory"))?;
+
+    let source_ref = memory
+        .source_ref
+        .clone()
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "this memory has no source"))?;
+
+    let text = tokio::task::spawn_blocking(move || crate::extract::evidence_for(&source_ref))
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .map_err(|e| err(StatusCode::NOT_FOUND, e))?;
+
+    Ok(Json(
+        serde_json::json!({ "id": memory.id, "source_ref": memory.source_ref, "text": text }),
+    ))
 }
 
 /// The dashboard is one self-contained file baked into the binary: no build
