@@ -22,7 +22,7 @@ What it does, per conversation:
   4. grades with an LLM judge, on the same model, against the reference answer
 """
 
-import argparse, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, json, os, re, signal, sys, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 # Any OpenAI-shaped endpoint. Defaults to Gemini; OpenRouter is
@@ -41,10 +41,28 @@ ADVERSARIAL = 5
 
 # The free Gemini tier limits requests per minute, so a backoff measured in
 # seconds never clears it — it has to outlast the window.
-BACKOFF = [10, 35, 70, 70, 90, 90]
+BACKOFF = [10, 35, 70, 90, 120, 180, 240, 300, 300, 300]
+
+# urlopen's timeout bounds each socket operation, not the request: a server
+# that holds the connection open and dribbles bytes never trips it, and one
+# such hang stalled a run for 93 minutes with the socket ESTABLISHED and
+# nothing arriving. SIGALRM actually bounds it, and is safe here only because
+# this runs single-threaded.
+HARD_DEADLINE = 150
 
 
-def chat(messages, temperature=0.0, retries=6, model=None):
+class Hung(Exception):
+    pass
+
+
+def _hang(_sig, _frame):
+    raise Hung()
+
+
+signal.signal(signal.SIGALRM, _hang)
+
+
+def chat(messages, temperature=0.0, retries=10, model=None):
     key = (os.environ.get("BENCH_API_KEY") or os.environ["GEMINI_API_KEY"]).strip().strip('"')
     body = json.dumps(
         {"model": model or MODEL, "messages": messages, "temperature": temperature}
@@ -56,8 +74,17 @@ def chat(messages, temperature=0.0, retries=6, model=None):
                 body,
                 {"content-type": "application/json", "authorization": f"Bearer {key}"},
             )
-            with urllib.request.urlopen(req, timeout=120) as r:
-                return json.load(r)["choices"][0]["message"]["content"].strip()
+            signal.alarm(HARD_DEADLINE)
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    return json.load(r)["choices"][0]["message"]["content"].strip()
+            finally:
+                signal.alarm(0)
+        except Hung:
+            print(f"      hung past {HARD_DEADLINE}s, retrying", flush=True)
+            if attempt < retries - 1:
+                continue
+            raise
         except urllib.error.HTTPError as e:
             # 429 is the free tier working as intended, not a failure.
             if e.code in (429, 500, 503) and attempt < retries - 1:
@@ -260,12 +287,23 @@ def main():
         print(f"    extracted {status['memories']['total']} memories")
 
         qa = sample["qa"][: args.questions] if args.questions else sample["qa"]
-        print(f"    answering {len(qa)} questions")
-        # Serial rather than parallel: the free tier's per-minute limit makes
-        # concurrency counterproductive — four threads reach it four times
-        # faster and then all four sit in backoff.
-        with ThreadPoolExecutor(1) as ex:
-            answers = list(ex.map(lambda q: answer_one(q, f"/bench/{project}"), qa))
+        print(f"    answering {len(qa)} questions", flush=True)
+        # Serial: the free tier limits by the minute, so concurrency is
+        # counterproductive — four threads reach the limit four times faster
+        # and then all four sit in backoff.
+        #
+        # Written after every answer, because a limit two hundred questions in
+        # should cost the next question rather than the previous two hundred.
+        partial = f"{args.out}.{sample['sample_id']}.partial"
+        done = {r["question"]: r for r in json.load(open(partial))} if os.path.exists(partial) else {}
+        if done:
+            print(f"    resuming, {len(done)} already answered", flush=True)
+        answers = []
+        for i, q in enumerate(qa, 1):
+            answers.append(done.get(q["question"]) or answer_one(q, f"/bench/{project}"))
+            json.dump(answers, open(partial, "w"))
+            if i % 25 == 0:
+                print(f"      {i}/{len(qa)}", flush=True)
         results.extend(answers)
 
     json.dump(results, open(args.out, "w"), indent=1)

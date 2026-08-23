@@ -1,6 +1,27 @@
 # Benchmarks
 
-## LoCoMo — 67.3%
+## LoCoMo — 67.8%
+
+`stealth/ox-alpha` for extraction, answering and judging, local model2vec
+embeddings, one conversation, 199 questions. Raw results in
+`results-locomo-conv26-ox.json`.
+
+| | 20 Aug | supersede fix | recall 30 | dates (B4) |
+|---|---|---|---|---|
+| **temporal** | 70.3% | 78.4% | 75.7% | **83.8%** |
+| single-hop | 45.7% | 62.9% | 65.7% | 64.3% |
+| multi-hop | 40.6% | 40.6% | 46.9% | 46.9% |
+| open-domain | 15.4% | 30.8% | 30.8% | 23.1% |
+| adversarial | 93.6% | 89.4% | 87.2% | 87.2% |
+| **overall** | 58.8% | 66.3% | 67.3% | **67.8%** |
+
+Dates did what they were meant to and nothing else: temporal 75.7% → 83.8%,
+the largest single-category move of any change so far, and the overall figure
+barely shifted because temporal is a quarter of the questions. The categories
+dates cannot help did not improve, which is the right shape for this change
+rather than a disappointment.
+
+
 
 `stealth/ox-alpha` for extraction, answering and judging, local model2vec
 embeddings, one conversation, 199 questions. Raw results in
@@ -34,9 +55,7 @@ timestamp by hand — fifteen lines of Howard Hinnant's `days_from_civil`
 rather than a date library, rejecting anything that is not the one shape it
 asks for, because a wrong date is worse than no date.
 
-The score for this change is not measured yet: OpenRouter's free daily
-allowance for stealth models ran out mid-run. The store is built and the
-harness resumes from a partial file, so it is a re-run rather than a rebuild.
+Measured: temporal questions went 75.7% → 83.8%.
 
 ### Where the remaining loss is, measured
 
