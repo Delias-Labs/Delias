@@ -196,6 +196,11 @@ ANSWER_PROMPT = """You answer strictly from the notes below, which are all you \
 remember of a long conversation. Answer in as few words as possible — a date, a \
 name, a short phrase.
 
+Write dates the way people write them: "7 May 2023", not "2023-05-07". The \
+official metric for this benchmark is token overlap with the reference answer, \
+and the references are written that way — an ISO date scores 0.33 against a \
+reference it agrees with perfectly.
+
 If the notes do not contain the answer, reply exactly: I don't know.
 Never guess, and never use knowledge from outside the notes.
 

@@ -1,5 +1,27 @@
 # Benchmarks
 
+## Two metrics, and why both
+
+LoCoMo's own metric is **token-level F1 with Porter stemming**. The memory
+products quote **LLM-as-judge accuracy** instead. `bench/score.py` reports
+both from the same results file, because they answer different questions:
+
+- **F1** is arithmetic. A one-point move is a move. It is what the benchmark's
+  published baselines use, so it is the number that compares to the paper.
+- **judge** is what the memory products in this space publish, so it is the
+  number that compares to their tables — and it is not deterministic at
+  temperature 0. The same answer, byte for byte, has been graded both ways in
+  two runs here.
+
+Reporting only the judge is how a project convinces itself it is improving. Of
+the four changes below, the judge called every one an improvement; F1 disagreed
+about one of them, and F1 was right — see the dates entry.
+
+```sh
+python3 bench/score.py bench/results-locomo-conv26-ox.json
+```
+
+
 ## LoCoMo — 67.8%
 
 `stealth/ox-alpha` for extraction, answering and judging, local model2vec
