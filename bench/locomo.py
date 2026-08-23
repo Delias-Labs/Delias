@@ -205,16 +205,45 @@ NOTES:
 QUESTION: {question}
 ANSWER:"""
 
-JUDGE_PROMPT = """You are grading one answer against a reference.
+# Judged in batches, because grading is half of all the model calls and the
+# cheapest half: each verdict is independent, the prompt is three short lines,
+# and there is no context for the model to confuse between items. Answering
+# stays one call per question — there each item carries its own memories and
+# source conversations, and merging them is how a model starts answering one
+# question from another one's notes.
+JUDGE_BATCH = 20
 
-QUESTION: {question}
-REFERENCE ANSWER: {reference}
-GIVEN ANSWER: {given}
+JUDGE_PROMPT = """You are grading answers against reference answers.
 
-Reply with exactly one word, CORRECT or WRONG. Judge the substance, not the \
-wording: a different phrasing, more or less detail, or a differently formatted \
-date is CORRECT if it means the same thing. "I don't know" is WRONG unless the \
-reference is also a refusal."""
+Judge the substance, not the wording: a different phrasing, more or less \
+detail, or a differently formatted date is CORRECT if it means the same thing. \
+"I don't know" is WRONG unless the reference is also a refusal.
+
+Reply with one line per item, in order, each exactly "<number>. CORRECT" or \
+"<number>. WRONG". Nothing else.
+
+{items}"""
+
+
+def judge(items):
+    """[(question, reference, given)] -> [bool], one verdict per item."""
+    verdicts = []
+    for start in range(0, len(items), JUDGE_BATCH):
+        chunk = items[start : start + JUDGE_BATCH]
+        body = "\n\n".join(
+            f"{i}. QUESTION: {q}\n   REFERENCE: {r}\n   GIVEN: {g}"
+            for i, (q, r, g) in enumerate(chunk, 1)
+        )
+        reply = chat([{"role": "user", "content": JUDGE_PROMPT.format(items=body)}], model=JUDGE_MODEL)
+        seen = {}
+        for line in reply.splitlines():
+            m = re.match(r"\s*(\d+)\s*[.)]?\s*(CORRECT|WRONG)", line.strip(), re.I)
+            if m:
+                seen[int(m.group(1))] = m.group(2).upper() == "CORRECT"
+        # A missing verdict counts as wrong rather than silently dropping the
+        # question: an unparseable reply must not flatter the score.
+        verdicts.extend(seen.get(i, False) for i in range(1, len(chunk) + 1))
+    return verdicts
 
 
 def answer_one(q, project):
@@ -252,27 +281,10 @@ def answer_one(q, project):
 
     adversarial = q.get("category") == ADVERSARIAL
     declined = bool(re.match(r"\s*i don'?t know", given, re.I))
-    if adversarial:
-        # The reference answer here is the plausible-sounding wrong one; the
-        # only correct response is to decline.
-        correct = declined
-    elif declined:
-        correct = False
-    else:
-        verdict = chat(
-            [
-                {
-                    "role": "user",
-                    "content": JUDGE_PROMPT.format(
-                        question=question,
-                        reference=q.get("answer", ""),
-                        given=given,
-                    ),
-                }
-            ],
-            model=JUDGE_MODEL,
-        )
-        correct = verdict.strip().upper().startswith("CORRECT")
+    # Two verdicts need no judge at all. An adversarial question presumes
+    # something never said, so declining is the whole test; and a refusal to a
+    # real question is wrong whatever a judge would say.
+    settled = declined if adversarial else (False if declined else None)
 
     return {
         "question": question,
@@ -280,8 +292,19 @@ def answer_one(q, project):
         "reference": q.get("answer") or q.get("adversarial_answer"),
         "given": given,
         "recalled": len(hits),
-        "correct": correct,
+        "correct": settled,
     }
+
+
+def grade(answers):
+    """Fill in every verdict a judge is actually needed for."""
+    pending = [a for a in answers if a["correct"] is None]
+    if not pending:
+        return answers
+    verdicts = judge([(a["question"], a["reference"], a["given"]) for a in pending])
+    for a, v in zip(pending, verdicts):
+        a["correct"] = v
+    return answers
 
 
 def main():
@@ -333,6 +356,9 @@ def main():
             json.dump(answers, open(partial, "w"))
             if i % 25 == 0:
                 print(f"      {i}/{len(qa)}", flush=True)
+        print(f"    grading {sum(a['correct'] is None for a in answers)} answers", flush=True)
+        grade(answers)
+        json.dump(answers, open(partial, "w"))
         results.extend(answers)
 
     json.dump(results, open(args.out, "w"), indent=1)

@@ -57,6 +57,38 @@ asks for, because a wrong date is worse than no date.
 
 Measured: temporal questions went 75.7% → 83.8%.
 
+### Reading the source conversation (B3, 23 August)
+
+A memory can hand back the stretch of transcript it came from. Measured as an
+A/B on the same store, same model, same 40 questions, same judge — the only
+difference being whether the top two memories pulled their source back:
+
+| | without | with |
+|---|---|---|
+| overall | 52.5% | 60.0% |
+| temporal | 70.0% | 80.0% |
+| multi-hop | 40.0% | 46.7% |
+
+**Do not read that as +7.5 points.** Of the four questions that flipped to
+correct, two are the judge changing its mind rather than the answer changing:
+one went from "Counseling and mental health work" to "Counseling or mental
+health work", and one gave a *byte-identical* answer both times. One question
+broke. The honest reading is two real fixes against one regression on forty
+questions — a real effect, inside the noise.
+
+The mechanism does work, and one case shows exactly what it is for:
+
+```
+? What is Caroline's relationship status?
+  without:  I don't know      the fact never made it into a note
+  with:     Single            it was in the transcript the note points at
+```
+
+The judge is the measurement's weak point now, not the memory. It is not
+deterministic at temperature 0, which puts roughly ±2 points of noise on every
+figure in this file and makes single-point movements meaningless. Comparisons
+worth trusting need either a larger sample or a judge that agrees with itself.
+
 ### Where the remaining loss is, measured
 
 Splitting the 199 questions rather than guessing. A fact counts as present if
