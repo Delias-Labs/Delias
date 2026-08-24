@@ -677,10 +677,24 @@ impl Store {
     ///
     /// A full scan, on purpose. Vectors are unit-length so similarity is a dot
     /// product, and at 256 dimensions a 50,000-memory store is 51 MB to read
-    /// and a few million multiply-adds — measurably cheaper than carrying a
-    /// vector index, which means a C extension, a build dependency, and a
-    /// second structure to keep consistent with the rows.
+    /// and a few million multiply-adds. Measured at 3.5 ms over 20,000
+    /// memories, against a 30 ms budget — cheaper than carrying a vector
+    /// index, which means a dependency and a second structure to keep
+    /// consistent with the rows.
+    ///
     /// ponytail: revisit at ~100k memories, where the scan stops being free.
+    /// The answer then is probably `turbovec` (Rust, MIT, TurboQuant
+    /// quantisation, brute force over compressed vectors) rather than
+    /// sqlite-vec: it is a plain crate instead of a C extension, so it
+    /// cross-compiles to every release target without a C toolchain, and 2-bit
+    /// compression puts 100k vectors in ~6 MB where f32 needs ~98 MB — the
+    /// difference between fitting the idle budget and abandoning it.
+    ///
+    /// Two things to measure before believing any of that. Its published
+    /// gains are at 1536 dimensions and its own README says 2-bit accuracy
+    /// varies with dimensionality, so it wants checking at our 256. And it
+    /// holds its index resident, where this holds nothing between queries —
+    /// that is a change of storage architecture, not a change of dependency.
     pub fn nearest(
         &self,
         query: &[f32],

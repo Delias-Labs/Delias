@@ -291,6 +291,7 @@ def answer_one(q, project):
     # real question is wrong whatever a judge would say.
     settled = declined if adversarial else (False if declined else None)
 
+
     return {
         "question": question,
         "category": q.get("category"),
