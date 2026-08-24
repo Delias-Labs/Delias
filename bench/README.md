@@ -22,6 +22,36 @@ python3 bench/score.py bench/results-locomo-conv26-ox.json
 ```
 
 
+## LoCoMo — F1 51.7%
+
+`stealth/ox-alpha` for extraction and answering, local model2vec embeddings,
+one conversation (`conv-26`), 199 questions. Raw results in
+`results-locomo-conv26-ox.json`.
+
+Every change so far, rescored with the deterministic metric:
+
+| | F1 | temporal F1 | judge |
+|---|---|---|---|
+| 20 Aug, baseline | 35.0% | 49.2% | 48.0% |
+| supersede only the same claim | 47.2% | 72.3% | 59.2% |
+| recall window 8 → 30 | 48.6% | 71.8% | 61.2% |
+| dates normalised, answered in ISO | 44.4% | 57.3% | 61.8% |
+| **dates, answered as the references write them** | **51.7%** | **71.7%** | not graded |
+
+The fourth row is the reason both metrics are kept. Extraction had started
+resolving "last Tuesday" into a real date, and the answers said "2023-05-07"
+where the reference said "7 May 2023" — the same day, agreeing perfectly,
+scoring 0.33 on token overlap. The judge saw an improvement, F1 saw a
+regression, and both were right about what they measure. Matching the answer
+format to the references recovered 14 points of temporal F1 without touching
+the memory at all.
+
+The judge column for the last row is missing because OpenRouter's free daily
+quota ran out during grading. `score.py` withholds a partly-graded column
+rather than averaging what survives: the verdicts that land without a judge
+are the refusals, all of them wrong, so a partial average reads as
+catastrophe.
+
 ## LoCoMo — 67.8%
 
 `stealth/ox-alpha` for extraction, answering and judging, local model2vec

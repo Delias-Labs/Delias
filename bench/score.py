@@ -103,18 +103,31 @@ def report(path):
     # the plausible wrong one — so F1 there would reward saying it.
     scored = [r for r in rows if r["category"] != 5]
     overall = sum(f1(r["given"], r["reference"]) for r in scored) / len(scored)
-    judged = sum(bool(r["correct"]) for r in scored) / len(scored)
     adv = [r for r in rows if r["category"] == 5]
+
+    # A missing verdict is missing, not wrong. And a partly graded run is
+    # worse than an ungraded one: what survives is the verdicts settled
+    # without a judge — refusals, all of them wrong — so the average of what
+    # is left reads as catastrophe. Either the judge finished or the column
+    # says nothing.
+    ungraded = sum(1 for r in rows if r["correct"] is None)
+
+    def pct(subset):
+        if ungraded:
+            return "—"
+        return f"{sum(bool(r['correct']) for r in subset) / len(subset):.1%}"
 
     print(f"\n{path}   ({len(rows)} questions)")
     print(f"  {'':14} {'F1':>7} {'judge':>7}")
     for cat in sorted({r["category"] for r in scored}):
         sub = [r for r in scored if r["category"] == cat]
-        print(f"  {NAMES.get(cat, cat):14} {sum(f1(r['given'], r['reference']) for r in sub) / len(sub):7.1%}"
-              f" {sum(bool(r['correct']) for r in sub) / len(sub):7.1%}")
+        print(f"  {NAMES.get(cat, cat):14} "
+              f"{sum(f1(r['given'], r['reference']) for r in sub) / len(sub):7.1%} {pct(sub):>7}")
     if adv:
-        print(f"  {'adversarial':14} {'—':>7} {sum(bool(r['correct']) for r in adv) / len(adv):7.1%}")
-    print(f"  {'OVERALL':14} {overall:7.1%} {judged:7.1%}")
+        print(f"  {'adversarial':14} {'—':>7} {pct(adv):>7}")
+    print(f"  {'OVERALL':14} {overall:7.1%} {pct(scored):>7}")
+    if ungraded:
+        print(f"  (judge incomplete: {ungraded} of {len(rows)} ungraded, so that column is withheld)")
 
 
 if __name__ == "__main__":
