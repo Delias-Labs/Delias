@@ -74,20 +74,6 @@ dates cannot help did not improve, which is the right shape for this change
 rather than a disappointment.
 
 
-
-`stealth/ox-alpha` for extraction, answering and judging, local model2vec
-embeddings, one conversation, 199 questions. Raw results in
-`results-locomo-conv26-ox.json`.
-
-| | 20 Aug | 22 Aug (supersede fix) | 22 Aug (recall 30) |
-|---|---|---|---|
-| adversarial | 93.6% | 89.4% | 87.2% |
-| temporal | 70.3% | 78.4% | 75.7% |
-| single-hop | 45.7% | 62.9% | **65.7%** |
-| multi-hop | 40.6% | 40.6% | **46.9%** |
-| open-domain | 15.4% | 30.8% | 30.8% |
-| **overall** | 58.8% | 66.3% | **67.3%** |
-
 ### Dates are normalised at extraction (B4, 22 August)
 
 Extraction now resolves dates and stores them. Of 143 memories from the same
