@@ -22,7 +22,7 @@ What it does, per conversation:
   4. grades with an LLM judge, on the same model, against the reference answer
 """
 
-import argparse, json, os, re, signal, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, json, os, re, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 # Any OpenAI-shaped endpoint. Defaults to Gemini; OpenRouter is
@@ -46,20 +46,48 @@ BACKOFF = [10, 35, 70, 90, 120, 180, 240, 300, 300, 300]
 # urlopen's timeout bounds each socket operation, not the request: a server
 # that holds the connection open and dribbles bytes never trips it, and one
 # such hang stalled a run for 93 minutes with the socket ESTABLISHED and
-# nothing arriving. SIGALRM actually bounds it, and is safe here only because
-# this runs single-threaded.
+# nothing arriving. Something has to bound the whole call.
 HARD_DEADLINE = 150
+
+# How many questions are in flight at once. Answering is one request each and
+# they share nothing, so this is pure wall-clock: serial, the last full run
+# was five hours. A paid endpoint carries it; a free tier that limits by the
+# minute does not, and there the right value is 1.
+WORKERS = int(os.environ.get("BENCH_WORKERS", "6"))
 
 
 class Hung(Exception):
     pass
 
 
-def _hang(_sig, _frame):
-    raise Hung()
+def with_deadline(fn, seconds):
+    """Run fn, giving up after `seconds` however stuck it is.
 
+    This was SIGALRM, which is the better tool and only exists on the main
+    thread — which is what kept the whole run serial. A watchdog works
+    anywhere.
 
-signal.signal(signal.SIGALRM, _hang)
+    ponytail: an abandoned call keeps its thread until the process ends. That
+    is fine while hangs are rare, and if they ever stop being rare the fix is
+    a session with a connection pool that can actually be closed, not a
+    bigger hammer here.
+    """
+    box = {}
+
+    def run():
+        try:
+            box["ok"] = fn()
+        except BaseException as e:  # noqa: BLE001 — re-raised on the caller's thread
+            box["err"] = e
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(seconds)
+    if t.is_alive():
+        raise Hung()
+    if "err" in box:
+        raise box["err"]
+    return box["ok"]
 
 
 def chat(messages, temperature=0.0, retries=10, model=None):
@@ -82,12 +110,11 @@ def chat(messages, temperature=0.0, retries=10, model=None):
                     "user-agent": "noesis-bench/1.0",
                 },
             )
-            signal.alarm(HARD_DEADLINE)
-            try:
+            def call():
                 with urllib.request.urlopen(req, timeout=60) as r:
                     return json.load(r)["choices"][0]["message"]["content"].strip()
-            finally:
-                signal.alarm(0)
+
+            return with_deadline(call, HARD_DEADLINE)
         except Hung:
             print(f"      hung past {HARD_DEADLINE}s, retrying", flush=True)
             if attempt < retries - 1:
@@ -357,22 +384,27 @@ def main():
 
         qa = sample["qa"][: args.questions] if args.questions else sample["qa"]
         print(f"    answering {len(qa)} questions", flush=True)
-        # Serial: the free tier limits by the minute, so concurrency is
-        # counterproductive — four threads reach the limit four times faster
-        # and then all four sit in backoff.
-        #
-        # Written after every answer, because a limit two hundred questions in
+        # Written to disk as it goes, because a quota two hundred questions in
         # should cost the next question rather than the previous two hundred.
         partial = f"{args.out}.{sample['sample_id']}.partial"
         done = {r["question"]: r for r in json.load(open(partial))} if os.path.exists(partial) else {}
         if done:
             print(f"    resuming, {len(done)} already answered", flush=True)
+
+        def answer(q):
+            return done.get(q["question"]) or answer_one(q, f"/bench/{project}")
+
         answers = []
-        for i, q in enumerate(qa, 1):
-            answers.append(done.get(q["question"]) or answer_one(q, f"/bench/{project}"))
-            json.dump(answers, open(partial, "w"))
-            if i % 25 == 0:
-                print(f"      {i}/{len(qa)}", flush=True)
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            for i, a in enumerate(pool.map(answer, qa), 1):
+                answers.append(a)
+                # Every tenth rather than every one: the file is rewritten
+                # whole each time, and at this size that is the slowest thing
+                # in the loop.
+                if i % 10 == 0 or i == len(qa):
+                    json.dump(answers, open(partial, "w"))
+                if i % 25 == 0:
+                    print(f"      {i}/{len(qa)}", flush=True)
         print(f"    grading {sum(a['correct'] is None for a in answers)} answers", flush=True)
         grade(answers)
         json.dump(answers, open(partial, "w"))
