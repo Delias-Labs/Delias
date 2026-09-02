@@ -72,7 +72,15 @@ def chat(messages, temperature=0.0, retries=10, model=None):
             req = urllib.request.Request(
                 f"{BASE}/chat/completions",
                 body,
-                {"content-type": "application/json", "authorization": f"Bearer {key}"},
+                {
+                    "content-type": "application/json",
+                    "authorization": f"Bearer {key}",
+                    # Cloudflare sits in front of some of these endpoints and
+                    # rejects urllib's default User-Agent outright (error
+                    # 1010), before the request is ever a request. Any other
+                    # string is fine; the default is the one on the list.
+                    "user-agent": "noesis-bench/1.0",
+                },
             )
             signal.alarm(HARD_DEADLINE)
             try:
@@ -177,7 +185,10 @@ def drain(timeout=900):
     # Vectors are made in the background after extraction, and answering
     # before they exist would measure keyword search while claiming hybrid.
     while time.time() - start < timeout:
-        rows = api("/api/memories?limit=1000")
+        # Every conversation lands in the same store, so this has to be
+        # wider than one conversation's worth or the check silently passes on
+        # a page rather than on everything.
+        rows = api("/api/memories?limit=20000")
         missing = sum(1 for m in rows if not m["embedded"])
         if missing == 0:
             return s

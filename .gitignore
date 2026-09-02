@@ -5,3 +5,6 @@ legal
 # Never: holds API keys.
 .env
 .env.*
+
+__pycache__/
+*.partial
