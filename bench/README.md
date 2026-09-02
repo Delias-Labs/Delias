@@ -52,6 +52,22 @@ stated, and useless at everything else.
 `gpt-4o-mini` is in the table because it is what the published comparisons use
 as the answerer. It is not a good one.
 
+Repeated on a better store (150 notes from `deepseek-v4-flash` rather than 78
+from `gemini-3.7-flash`), 40 questions, with the tokens each call spent:
+
+| | correct | "I don't know" | per call |
+|---|---|---|---|
+| gpt-5.6-luna | **70.0%** | 4 | 1806 in, 43 out |
+| deepseek-v4-flash | 65.0% | 6 | 1897 in, 144 out |
+| gpt-5.4-mini | 62.5% | 6 | 2017 in, 9 out |
+
+Three questions clear of the next, and the cheapest output of the three. The
+other two `gpt-5.6` variants, `terra` and `sol`, were tried and dropped before
+the table: fifty seconds for a one-word answer, and a hidden 723-token system
+prompt on every call.
+
+**The pair, then: `deepseek-v4-flash` extracts, `gpt-5.6-luna` answers.**
+
 **Who extracts**, measured with no store, no recall and no judge —
 `bench/extractors.py` counts how many of the conversation's own reference
 answers are still findable in the notes the model kept. Counting notes would
