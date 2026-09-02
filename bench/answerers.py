@@ -37,8 +37,21 @@ for m in models:
     idk = sum(a["given"].lower().startswith("i don't know") for a in answers)
     ok = sum(a["correct"] for a in answers)
     rows[m] = (ok, idk)
-    print(f"  {m:22} {ok:3}/{len(qa)} = {ok / len(qa):5.1%}   I don't know: {idk}", flush=True)
+    print(f"  {m:22} {ok:3}/{len(qa)} = {ok / len(qa):5.1%}   "
+          f"I don't know: {idk:2}   {locomo.usage_line(m)}", flush=True)
     json.dump(answers, open(f"/tmp/answerers-{m.replace('/', '-')}.json", "w"), indent=1)
 
-best = max(rows, key=lambda m: rows[m][0])
-print(f"\nbest answerer: {best}")
+
+def spend(m):
+    r = locomo.USAGE.get(m)
+    return (r["in"] + r["out"]) / max(r["calls"], 1) if r else 0
+
+
+# Ties go to the cheaper model, and near-ties too: one question in forty is
+# well inside the judge's own noise, and a model that costs twice as much for
+# it is not better, it is more expensive.
+NOISE = 1
+best = min((m for m in rows if rows[m][0] >= max(r[0] for r in rows.values()) - NOISE),
+           key=spend)
+print(f"\nbest answerer: {best}"
+      f"{'  (within a question of the top, and cheaper)' if rows[best][0] < max(r[0] for r in rows.values()) else ''}")

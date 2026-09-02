@@ -22,6 +22,65 @@ python3 bench/score.py bench/results-locomo-conv26-ox.json
 ```
 
 
+## The model matters more than anything else measured here
+
+Moving the whole pipeline to one small model dropped conv-26 from 51.7% F1 to
+28.7%. That is larger than every change this project has made to the memory
+itself, put together, and it is worth knowing which half it came from — so
+each half was measured alone.
+
+**Who answers**, holding the memory still. Same store, same 50 questions, same
+judge; only the model writing the answer changes.
+
+| | correct | "I don't know" |
+|---|---|---|
+| gpt-5.4-mini | **62%** | 9 |
+| claude-haiku-4-5 | 52% | 19 |
+| deepseek-v4-flash | 50% | 16 |
+| glm-5.3-flash | 48% | 10 |
+| gemini-3.6-flash | 46% | 14 |
+| gpt-4o-mini | 44% | 16 |
+| gemini-3.7-flash | 42% | 14 |
+
+Twenty points between the best and the worst with the memories identical. The
+refusals move with the score, which is the shape to expect: the failure is a
+model declining to answer from notes that hold the answer, not a model getting
+it wrong. This is why the adversarial score rises exactly when the rest falls
+— a timid model looks excellent at declining questions whose premise was never
+stated, and useless at everything else.
+
+`gpt-4o-mini` is in the table because it is what the published comparisons use
+as the answerer. It is not a good one.
+
+**Who extracts**, measured with no store, no recall and no judge —
+`bench/extractors.py` counts how many of the conversation's own reference
+answers are still findable in the notes the model kept. Counting notes would
+reward a model that writes forty vague ones and let the product pay for the
+noise at every session start.
+
+| | notes | characters | answers kept |
+|---|---|---|---|
+| claude-haiku-4-5 | 186 | 19,269 | **74.3%** |
+| deepseek-v4-flash | 156 | 16,944 | **74.3%** |
+| gemini-3.7-flash | 115 | 11,223 | 60.5% |
+
+A tie on the number that matters, and `deepseek-v4-flash` reaches it with
+thirty fewer notes and two thousand fewer characters. Same ceiling, less to
+put in front of the agent, so it wins.
+
+`gpt-5.4-mini` is absent: it is the best answerer here and it spent more than
+two minutes on a single session, repeatedly. Extraction runs after every
+session in the background, so that disqualifies it whatever it would have
+scored.
+
+**What this means for the numbers below.** They were measured on a model that
+is no longer available, and are not directly comparable to anything measured
+after this section. The finding they support is not "we scored X" but that a
+benchmark number for this product is a number for a pair of models, and saying
+which pair is part of saying the number.
+
+
+
 ## LoCoMo — F1 51.7%
 
 `stealth/ox-alpha` for extraction and answering, local model2vec embeddings,

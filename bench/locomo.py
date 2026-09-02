@@ -60,6 +60,35 @@ class Hung(Exception):
     pass
 
 
+# What a run costs, per model. The endpoint publishes no prices, so this is
+# the closest thing available to a bill: reasoning tokens are billed as output
+# everywhere that has them, and they are where the surprises live — a model
+# can think five times as long as it speaks and cost accordingly.
+USAGE = {}
+_usage_lock = threading.Lock()
+
+
+def note_usage(model, u):
+    if not u:
+        return
+    thinking = (u.get("completion_tokens_details") or {}).get("reasoning_tokens", 0)
+    with _usage_lock:
+        row = USAGE.setdefault(model, {"calls": 0, "in": 0, "out": 0, "thinking": 0})
+        row["calls"] += 1
+        row["in"] += u.get("prompt_tokens", 0)
+        row["out"] += u.get("completion_tokens", 0)
+        row["thinking"] += thinking
+
+
+def usage_line(model):
+    r = USAGE.get(model)
+    if not r or not r["calls"]:
+        return ""
+    return (f"{r['in'] / r['calls']:6.0f} in, {r['out'] / r['calls']:5.0f} out"
+            + (f" ({r['thinking'] / r['calls']:.0f} thinking)" if r["thinking"] else "")
+            + " per call")
+
+
 def with_deadline(fn, seconds):
     """Run fn, giving up after `seconds` however stuck it is.
 
@@ -112,7 +141,9 @@ def chat(messages, temperature=0.0, retries=10, model=None):
             )
             def call():
                 with urllib.request.urlopen(req, timeout=60) as r:
-                    return json.load(r)["choices"][0]["message"]["content"].strip()
+                    d = json.load(r)
+                note_usage(model or MODEL, d.get("usage"))
+                return d["choices"][0]["message"]["content"].strip()
 
             return with_deadline(call, HARD_DEADLINE)
         except Hung:

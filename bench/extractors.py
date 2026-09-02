@@ -50,11 +50,15 @@ def extract(model, text):
         "user-agent": "noesis-bench/1.0"})
 
     def call():
-        with urllib.request.urlopen(req, timeout=120) as r:
+        # Matches the daemon's own global timeout. A reasoning model can spend
+        # two minutes on a single session, and it is fairer to let it than to
+        # score it as an empty extraction — though a model that needs that
+        # long is disqualified for a job that runs after every session anyway.
+        with urllib.request.urlopen(req, timeout=180) as r:
             return json.load(r)["choices"][0]["message"]["content"]
 
     try:
-        content = locomo.with_deadline(call, locomo.HARD_DEADLINE)
+        content = locomo.with_deadline(call, 200)
     except Exception as e:
         print(f"    {model}: {e}", flush=True)
         return []
