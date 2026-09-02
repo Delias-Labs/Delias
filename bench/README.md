@@ -68,6 +68,37 @@ prompt on every call.
 
 **The pair, then: `deepseek-v4-flash` extracts, `gpt-5.6-luna` answers.**
 
+### Baseline on that pair, and the first change measured against it
+
+conv-26, all 199 questions, `deepseek-v4-flash` extracting and `gpt-5.6-luna`
+answering, judged by `gemini-3.7-flash` — **F1 49.4%, judge 66.4%**. Within
+noise of the 51.7% / 67.8% measured on the model that is no longer available,
+so the numbers below this point compare with the ones above it after all.
+
+**Letting the answerer infer (B5).** Every open-domain miss was a refusal on a
+question the notes could answer by inference — "would she pursue writing?"
+when the notes say she wants to be a counsellor. "Never guess" was being read
+as "never conclude". The answer prompt now draws the line where it belongs:
+an inference from what the notes say is an answer; a fact they do not contain
+is an invention. Measured on two conversations, because a change tuned on one
+can be a fit to it:
+
+| | conv-26 F1 | conv-26 judge | conv-30 F1 | conv-30 judge |
+|---|---|---|---|---|
+| before | 49.4% | 66.4% | 51.8% | 64.2% |
+| after | **50.4%** | **71.1%** | **53.1%** | **65.4%** |
+| open-domain | 10.5 → 22.1 | 38.5 → 53.8 | — | — |
+| adversarial | — | 80.9 → 87.2 | — | 83.3 → 75.0 |
+
+Up on both conversations by both metrics. The open-domain gain is conv-26's
+alone — conv-30 has no such questions — and the adversarial column is the
+trade being made, visible in both directions: on conv-26 the refusals moved to
+where they belong and the score rose; on conv-30 one question of twelve went
+the other way. The refusal count did not change (62 → 61); where the refusals
+land did.
+
+`--only conv-30` exists in the harness because of this section.
+
 **Who extracts**, measured with no store, no recall and no judge —
 `bench/extractors.py` counts how many of the conversation's own reference
 answers are still findable in the notes the model kept. Counting notes would

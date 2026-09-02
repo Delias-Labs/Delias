@@ -20,7 +20,8 @@ import locomo
 
 BASE = locomo.BASE
 KEY = (os.environ.get("BENCH_API_KEY") or os.environ["GEMINI_API_KEY"]).strip().strip('"')
-PROMPT = open(os.path.join(os.path.dirname(__file__), "prompt-general.txt")).read()
+PROMPT = open(os.environ.get("BENCH_EXTRACT_PROMPT") or
+              os.path.join(os.path.dirname(__file__), "prompt-general.txt")).read()
 
 # The shape the daemon asks for, kept in step with SHAPE_IN_WORDS and
 # MEMORY_SCHEMA in src/llm.rs. Not imported from there because a Python

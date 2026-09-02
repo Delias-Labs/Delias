@@ -270,8 +270,14 @@ official metric for this benchmark is token overlap with the reference answer, \
 and the references are written that way — an ISO date scores 0.33 against a \
 reference it agrees with perfectly.
 
-If the notes do not contain the answer, reply exactly: I don't know.
-Never guess, and never use knowledge from outside the notes.
+Some questions ask what a person would likely do, prefer or believe. Answer \
+those by inference from what the notes say about them — "she collects classic \
+children's books" answers whether she would own Dr. Seuss — and give the \
+inference, not a refusal. Hedge it the way the notes warrant: "likely no".
+
+If the notes say nothing about the subject of the question, reply exactly: \
+I don't know. Never state a fact the notes do not contain, and never use \
+knowledge from outside them — but do not refuse an inference they support.
 
 NOTES:
 {context}
@@ -386,12 +392,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default="locomo.json")
     ap.add_argument("--conversations", type=int, default=1)
+    ap.add_argument("--only", help="one sample id, e.g. conv-30; the check that a change "
+                    "tuned on one conversation holds on another")
     ap.add_argument("--questions", type=int, default=0, help="0 = all")
     ap.add_argument("--home", required=True, help="the HOME the daemon runs with")
     ap.add_argument("--out", default="locomo-results.json")
     args = ap.parse_args()
 
-    data = json.load(open(args.data))[: args.conversations]
+    data = json.load(open(args.data))
+    data = [s for s in data if s["sample_id"] == args.only] if args.only else data[: args.conversations]
     results = []
 
     for n, sample in enumerate(data):
