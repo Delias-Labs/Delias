@@ -227,6 +227,8 @@ noesis list --all        # history included, superseded entries marked
 noesis forget <id>       # hide it;  --hard drops the whole version chain
 noesis status            # daemon state and counts
 noesis doctor            # check everything, repair what can be repaired
+noesis export -o memory.jsonld   # everything, every version — works with the daemon stopped
+noesis import memory.jsonld      # back in; rows already present are skipped
 noesis pause             # stop remembering;  noesis resume  starts again
 ```
 
