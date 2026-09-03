@@ -99,31 +99,29 @@ land did.
 
 `--only conv-30` exists in the harness because of this section.
 
-**Keeping the specifics (D2).** Of conv-26's 152 answers, 23 were not in the
-store at all, and nearly every one was a specific inside a topic the notes did
-cover: a book title, "bowls, cup", "3 children", "a sunset with a palm tree".
-The model wrote "she read a book". One paragraph in the extraction prompt now
-says not to. Measured with `extractors.py` — no store, no judge, just how many
-answers survive the compression — on both conversations:
+**Keeping the specifics (D2) — tried, measured, reverted.** Of conv-26's 152
+answers, 23 were not in the store, nearly all of them specifics inside a topic
+the notes did cover: a book title, "bowls, cup", "3 children". One paragraph
+was added to the extraction prompt telling the model to keep them. By the
+proxy — how many reference answers are findable by word overlap in the notes,
+`extractors.py` — it looked like a small gain: 77.0 → 77.6% on conv-26,
+54.3 → 60.5% on conv-30.
 
-| | notes | chars | answers kept |
+Then the full run started on a store built with it, and conv-26 came in at
+41.2% F1 / 49.3% judge where the same pair had measured 54.1% / 75.0% hours
+earlier. The control that settled it — same model, same hour, same forty
+questions, same answerer, the only difference the prompt:
+
+| extraction prompt | notes | luna correct | refusals |
 |---|---|---|---|
-| conv-26 before | 148 | 16,805 | 117/152 = 77.0% |
-| conv-26 after | 158 | 17,900 | 118/152 = 77.6% |
-| conv-30 before | 122 | 12,420 | 44/81 = 54.3% |
-| conv-30 after | 135 | 12,796 | 49/81 = 60.5% |
+| without the paragraph | 119 | **65%** | 2 |
+| with it | 116 | 45% | 8 |
 
-Combined, 69.1% → 71.7% for 3–6% more text. Two identical runs of the
-"before" on conv-26 differed by three points, so the combined gain is at the
-edge of the noise and is not claimed as more than that; the second
-conversation moved by twice the noise, and neither moved down. Kept because
-it is cheap, and because "she read a book" is a bad memory whatever the
-benchmark says.
-
-What the table also shows: conv-30's ceiling is 54–60% where conv-26's is
-77%. conv-26 is an easy conversation, and every figure above this line was
-tuned on it. The ten-conversation run will be lower than conv-26, and that
-will not be a regression.
+Twenty points, and the proxy saw none of it: both stores put ~76% of the
+answers' words somewhere in the notes. What changed was how the notes were
+*phrased*, and word overlap cannot see phrasing. The paragraph is gone, and
+so is the idea that an extraction change can be accepted on coverage alone —
+it has to be answered from, on the same questions, before and after.
 
 **Reading four sources instead of two.** Each memory points back at the
 stretch of conversation it came from, and the answerer reads the sources of

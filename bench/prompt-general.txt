@@ -15,5 +15,3 @@ Attribute every memory to the person it is about, by name.
 Write each memory as one self-contained sentence understandable with no other context. Never invent specifics that were not said.
 
 Prefer completeness over brevity: it is better to record a detail that turns out not to matter than to lose one that does.
-
-Keep the specifics. A title, a place name, a count, the thing that was bought or made or painted — "she read a book" is not a memory, "she read Charlotte's Web" is. When someone names several things, record every one of them, not a summary of the list.
