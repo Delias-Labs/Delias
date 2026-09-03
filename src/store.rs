@@ -259,24 +259,6 @@ pub struct Job {
     pub created_at: i64,
 }
 
-/// How many memories a search returns when the caller does not say.
-///
-/// This is where a memory tool most often fails silently: by holding the
-/// answer and not handing it over. Measured on two benchmark stores, with the
-/// fact the question needed counted as reachable if it was in the window or
-/// in the source conversations behind the top four hits:
-///
-/// | window | conv-26 | conv-30 | chars of notes |
-/// |---|---|---|---|
-/// | 30 | 75.7% | 79.0% | 2.4k |
-/// | 50 | 80.9% | 88.9% | 4.3k |
-/// | 80 | 85.5% | 91.4% | 7.5k |
-///
-/// Fifty: most of the gain for a third of the extra text. This governs an
-/// explicit `recall` — session-start injection and the per-turn hook have
-/// their own, tighter budgets and are not affected.
-pub const RECALL_WINDOW: i64 = 50;
-
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Hit {
     #[serde(flatten)]
@@ -522,9 +504,7 @@ impl Store {
             args.push(Value::Text(k.clone()));
         }
         sql.push_str(" ORDER BY bm25(memories_fts) LIMIT ?");
-        args.push(Value::Integer(
-            f.limit.unwrap_or(RECALL_WINDOW).clamp(1, 200),
-        ));
+        args.push(Value::Integer(f.limit.unwrap_or(30).clamp(1, 200)));
 
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
@@ -604,7 +584,7 @@ impl Store {
         f: &ListFilter,
     ) -> rusqlite::Result<Vec<Hit>> {
         const K: f64 = 60.0; // the usual damping: rank 1 is worth ~1.6× rank 10
-        let limit = f.limit.unwrap_or(RECALL_WINDOW).clamp(1, 200) as usize;
+        let limit = f.limit.unwrap_or(30).clamp(1, 200) as usize;
 
         let wide = ListFilter {
             limit: Some(limit as i64 * 3),

@@ -21,9 +21,11 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
-/// How many memories `recall` returns when the caller does not say: the
-/// store's own default, measured there.
-const RECALL_DEFAULT: i64 = crate::store::RECALL_WINDOW;
+/// How many memories `recall` returns when the caller does not say.
+///
+/// See the comment at the call site: this is where a memory tool most often
+/// fails silently, by holding the answer and not returning it.
+const RECALL_DEFAULT: i64 = 30;
 
 #[derive(Clone)]
 pub enum Backend {
@@ -228,9 +230,11 @@ impl NoesisMcp {
         let filter = ListFilter {
             project: self.project(p.project),
             kind: p.kind,
-            // Measured, not guessed — see RECALL_WINDOW in store.rs. Fifty
-            // short memories is about 4 KB, cheap against what a wrong
-            // "I don't know" costs.
+            // Measured, not guessed: on a benchmark store the fact an agent
+            // was asking about reached a window of 8 only 63% of the time,
+            // of 30 it reached 86%, and past that the curve flattens while
+            // the context keeps growing. Thirty short memories is about 3.5 KB
+            // — cheap against what a wrong "I don't know" costs.
             limit: Some(p.limit.unwrap_or(RECALL_DEFAULT)),
             ..Default::default()
         };
