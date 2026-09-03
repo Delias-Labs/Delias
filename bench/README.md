@@ -217,6 +217,30 @@ Settling it costs a 199-question A/B at each window scored by token-F1, so no
 judge is involved. Until that is run the default stays at 30, where it was
 last measured to work. `BENCH_RECALL` overrides it in the harness.
 
+**A stronger answerer, tried.** The remaining hypothesis was that a flash-class
+model was the wall and a frontier one would convert the reach. `grok-4.6`,
+same store, same 199 questions, same judge, default reach:
+
+| answerer | F1 | judge | refusals | thinking tokens / answer |
+|---|---|---|---|---|
+| gpt-5.6-luna | 54.1% | 71.1% | 54 | 27 |
+| grok-4.6 | 44.0% | 57.2% | 82 | 1,636 |
+
+Ten points worse. It thinks sixty times longer and then declines: of the 28
+questions luna got right and grok got wrong, 18 were refusals, and in 10 of
+those the answer was in the recalled notes — "19 October 2023" against a
+reference of 19 October 2023, refused. Adversarial rose to 91.5% for the same
+reason a timid model always scores well there.
+
+So "stronger" is not the axis. The prompt says *never state a fact the notes
+do not contain*, and a model that reasons harder about that instruction
+refuses harder. What converts reach into answers is a model's disposition
+toward the prompt, not its size — and the prompt was tuned on luna. A
+frontier model would need its own prompt, measured on its own, which is a
+different and more expensive question than the one asked here. The wide-reach
+run for grok was stopped before it started: a model that refuses with the
+answer in front of it does not need more in front of it.
+
 **Reach, answered.** The arithmetic said a window of 80 with six sources
 reaches 85–93% of the answers against 76–79% for the default. Whether the
 answerer can *use* that reach is the question the grader bug destroyed the
