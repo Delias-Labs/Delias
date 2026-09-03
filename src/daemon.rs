@@ -267,22 +267,10 @@ async fn doctor(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
 
         let (embedded, total) = store.lock().unwrap().embedding_coverage()?;
 
-        // The second tier catches up with the first: every stretch a finished
-        // extraction read gets indexed if it is not already. Idempotent and
-        // local, so it belongs in the thing that repairs.
-        let passages = crate::extract::backfill_passages(&store)
-            .map(|(now, already, gone)| {
-                serde_json::json!({
-                    "indexed_now": now, "already": already, "transcript_gone": gone,
-                })
-            })
-            .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }));
-
         Ok(serde_json::json!({
             "index": { "active": active, "indexed": indexed, "repaired": repaired },
             "semantic": { "embedded": embedded, "total": total },
             "cursors": { "followed": cursors.len(), "missing": missing, "ahead": ahead },
-            "passages": passages,
         }))
     })
     .await

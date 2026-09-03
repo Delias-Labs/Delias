@@ -814,15 +814,6 @@ impl Store {
         Ok(n)
     }
 
-    pub fn has_passages(&self, path: &str, chunk_start: u64) -> rusqlite::Result<bool> {
-        let n: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM passages WHERE path=?1 AND chunk_start=?2",
-            params![path, chunk_start as i64],
-            |r| r.get(0),
-        )?;
-        Ok(n > 0)
-    }
-
     pub fn unembedded_passages(&self, limit: i64) -> rusqlite::Result<Vec<(i64, String)>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, text FROM passages WHERE embedding IS NULL ORDER BY id LIMIT ?1",
