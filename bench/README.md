@@ -123,6 +123,30 @@ answers' words somewhere in the notes. What changed was how the notes were
 so is the idea that an extraction change can be accepted on coverage alone —
 it has to be answered from, on the same questions, before and after.
 
+**The recall window, measured again.** Where the answer to each question can
+be reached from — in the recalled notes, or in the source conversations
+behind the top four of them — by window size, on the same store the figures
+above were measured on. No model involved; this is arithmetic over the store.
+
+| window | conv-26 in notes | + 4 sources | conv-30 in notes | + 4 sources | chars of notes |
+|---|---|---|---|---|---|
+| 30 | 64.5% | 75.7% | 65.4% | 79.0% | 2.4k |
+| 50 | 73.0% | **80.9%** | 76.5% | **88.9%** | 4.3k |
+| 80 | 80.9% | 85.5% | 84.0% | 91.4% | 7.5k |
+
+The curve that flattened at 30 on the first store does not flatten here.
+Between "the fact is in the store" and "the fact reached the answerer" the
+window of 30 was losing about twelve points, which is the same defect the
+move from 8 to 30 fixed, one size up. The default is now 50: most of the
+gain for a third of the extra text. Session-start injection and the per-turn
+hook have their own budgets and do not change.
+
+This also puts a number on the ceiling. At 50 with four sources, 81–89% of
+the answers are reachable, and the answerer converts 85–96% of what it can
+reach. Anything above the low eighties needs either a stronger answerer than
+the flash-class one used here, or more kept at extraction — which is the
+noise this product exists to avoid.
+
 **Reading four sources instead of two.** Each memory points back at the
 stretch of conversation it came from, and the answerer reads the sources of
 the top few. Two became four:
