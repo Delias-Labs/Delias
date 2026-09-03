@@ -243,16 +243,17 @@ your machine next to your editor:
 
 | | Budget | Now |
 |---|---|---|
-| Binary size | < 20 MB | 8.9 MB |
+| Binary size | < 20 MB | 8.2 MB |
 | Idle RAM | < 30 MB | 12.3 MB |
 | Cold start | < 100 ms | 28 ms |
-| Local recall (p95) | < 30 ms | 15.3 ms |
+| Local recall (p95) | < 30 ms | 15 ms by keyword, 18 ms by meaning |
 | MCP tool call (p95) | < 50 ms | 5.3 ms |
 
-Idle means idle, including with local embeddings installed: the table costs ~120 MB
-while it is in use and is dropped three minutes after the last one, so a daemon that
-is not being asked anything holds 12 MB. Peak during an active stretch is ~134 MB,
-which is the honest number for that mode.
+Idle means idle, including with local embeddings installed: the model costs ~146 MB
+while it is loaded and is dropped ten minutes after the last query, so a daemon that
+is not being asked anything holds 12 MB. Right after re-embedding a large backlog the
+figure is ~310 MB until the allocator settles, which is the honest number for that
+moment. How the model came down from a gigabyte to that is in `bench/README.md`.
 
 Measured on 50,000 memories, which is roughly a heavy year of use, on an M-series
 laptop. Recall is the slowest realistic query — two words against the full-text
