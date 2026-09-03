@@ -15,15 +15,18 @@ use std::io::Read;
 /// Hook events Noesis registers for.
 pub const EVENTS: &[(&str, &str)] = &[
     ("SessionStart", "session-start"),
+    ("UserPromptSubmit", "prompt"),
     ("PreCompact", "pre-compact"),
     ("SessionEnd", "session-end"),
 ];
 
 pub fn run(event: &str, config: &Config) {
     let result = match event {
-        // The only hook that writes to stdout: whatever it prints becomes part
-        // of the agent's opening context.
+        // The two hooks that write to stdout: whatever they print becomes part
+        // of the agent's context — at the start of the session, and on the
+        // turn it was relevant to.
         "session-start" => inject(config),
+        "prompt" => recall(config),
         _ => nudge(event, config),
     };
     if let Err(e) = result {
@@ -67,6 +70,91 @@ fn inject(config: &Config) -> anyhow::Result<()> {
         println!("{md}");
     }
     Ok(())
+}
+
+/// Put what we know about *this question* in front of the agent, on the turn
+/// it was asked.
+///
+/// Session start hands over the durable picture; this hands over the one
+/// memory that matters right now, which the agent would otherwise have to
+/// know to ask for. A hosted memory pays a network round trip for every turn
+/// and so cannot afford to; this is a local query in the low milliseconds.
+///
+/// The whole design is in what it does *not* say. Nothing, most turns. A note
+/// every turn is noise, and noise in front of the agent is the cost this
+/// product exists to avoid — so only a memory that both keyword and semantic
+/// search rank near the top is spoken, and at most three of them.
+fn recall(config: &Config) -> anyhow::Result<()> {
+    let mut raw = String::new();
+    std::io::stdin().read_to_string(&mut raw)?;
+    let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let prompt = payload.get("prompt").and_then(|p| p.as_str()).unwrap_or("");
+    // "yes", "continue", "ok do it": nothing to recall against, and a search
+    // for it would only find noise.
+    if prompt.split_whitespace().count() < MIN_PROMPT_WORDS {
+        return Ok(());
+    }
+    let project = payload
+        .get("cwd")
+        .and_then(|c| c.as_str())
+        .map(crate::project::resolve_str)
+        .ok_or_else(|| anyhow::anyhow!("no cwd in hook input"))?;
+
+    let client = ApiClient::new(config);
+    if !client.healthy() {
+        anyhow::bail!("daemon not running");
+    }
+    let body = client.get(&format!(
+        "/api/search?q={}&project={}&limit={RECALL_LIMIT}",
+        encode(prompt),
+        encode(&project)
+    ))?;
+    let hits: Vec<crate::store::Hit> =
+        serde_json::from_value(body["memories"].clone()).unwrap_or_default();
+    let md = render_recall(&agreed(&hits));
+    if !md.is_empty() {
+        println!("{md}");
+    }
+    Ok(())
+}
+
+/// Below this many words a prompt is an acknowledgement, not a question.
+const MIN_PROMPT_WORDS: usize = 3;
+/// How many memories are asked for, and the most that are ever spoken.
+const RECALL_LIMIT: usize = 5;
+const RECALL_SPEAK: usize = 3;
+
+/// The hits both rankers agreed on.
+///
+/// Hybrid search scores are reciprocal-rank fusion: a memory found by one
+/// ranker alone scores at most 1/61, and only one found by both can exceed it.
+/// That threshold is the search's own arithmetic rather than a number chosen
+/// by eye, and it is what makes the hook quiet — a memory that merely shares
+/// a word with the prompt does not clear it.
+///
+/// Keyword-only search (no embeddings) scores in bm25 units, which are ≥ 1,
+/// so nothing passes and the hook says nothing. Deliberate: without a second
+/// opinion there is no agreement to require, and speaking on keywords alone
+/// would be exactly the noise this filter exists to prevent.
+/// `noesis setup --local-embeddings` turns it on.
+fn agreed(hits: &[crate::store::Hit]) -> Vec<&crate::store::Hit> {
+    const ONE_RANKER: f64 = 1.0 / 61.0;
+    hits.iter()
+        .filter(|h| h.score > ONE_RANKER + 1e-9 && h.score < 1.0)
+        .take(RECALL_SPEAK)
+        .collect()
+}
+
+fn render_recall(hits: &[&crate::store::Hit]) -> String {
+    if hits.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("## Noesis recall\n\nFrom earlier sessions, relevant to this:\n");
+    for h in hits {
+        out.push_str(&format!("\n- {}", h.memory.content));
+    }
+    out.push('\n');
+    out
 }
 
 /// Render memories as the block the agent sees.
@@ -130,4 +218,41 @@ fn nudge(event: &str, config: &Config) -> anyhow::Result<()> {
         }),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Hit;
+
+    /// Built the way the hook receives it: as the daemon's JSON.
+    fn hit(score: f64) -> Hit {
+        serde_json::from_value(serde_json::json!({
+            "id": format!("m{score}"), "type": "semantic", "content": "x",
+            "agent": "claude-code", "source": "extract", "confidence": 0.7,
+            "status": "active", "version": 1, "created_at": 0, "updated_at": 0,
+            "embedded": 1, "score": score,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_memories_both_rankers_found_are_spoken() {
+        let hits = vec![
+            hit(2.0 / 61.0),        // rank 1 in both: spoken
+            hit(1.0 / 61.0 + 0.01), // found by both, lower: spoken
+            hit(1.0 / 61.0),        // rank 1 in exactly one ranker: silent
+            hit(1.0 / 70.0),        // one ranker, further down: silent
+            hit(3.2),               // bm25, keyword-only mode: silent
+        ];
+        let spoken: Vec<f64> = agreed(&hits).iter().map(|h| h.score).collect();
+        assert_eq!(spoken, vec![2.0 / 61.0, 1.0 / 61.0 + 0.01]);
+    }
+
+    #[test]
+    fn never_more_than_three_and_nothing_renders_as_nothing() {
+        let hits: Vec<Hit> = (0..6).map(|_| hit(2.0 / 61.0)).collect();
+        assert_eq!(agreed(&hits).len(), RECALL_SPEAK);
+        assert_eq!(render_recall(&[]), "");
+    }
 }

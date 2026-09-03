@@ -1007,6 +1007,12 @@ mod tests {
             root["hooks"]["SessionStart"][0]["hooks"][0]["command"],
             "/bin/noesis hook session-start"
         );
+        // And the per-turn one, which is the half of the product a hosted
+        // memory cannot afford.
+        assert_eq!(
+            root["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
+            "/bin/noesis hook prompt"
+        );
     }
 
     #[test]

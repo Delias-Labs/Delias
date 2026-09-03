@@ -259,7 +259,7 @@ pub struct Job {
     pub created_at: i64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Hit {
     #[serde(flatten)]
     pub memory: Memory,
