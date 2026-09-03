@@ -125,6 +125,26 @@ What the table also shows: conv-30's ceiling is 54–60% where conv-26's is
 tuned on it. The ten-conversation run will be lower than conv-26, and that
 will not be a regression.
 
+**Reading four sources instead of two.** Each memory points back at the
+stretch of conversation it came from, and the answerer reads the sources of
+the top few. Two became four:
+
+| | conv-26 F1 | conv-26 judge | conv-30 F1 | conv-30 judge | tokens in / question |
+|---|---|---|---|---|---|
+| depth 2 | 50.4% | 71.1% | 53.1% | 65.4% | 1,806 |
+| depth 4 | **54.1%** | **75.0%** | **54.6%** | **69.1%** | 3,221 |
+
+The largest single move of the day, on both conversations, and its price is
+in the last column: 1.8× the input per question. Single-hop gained the most
+(+7 and +9 judge), which is the category where the note is a pointer to a
+detail extraction rightly did not keep. Adversarial fell three questions on
+one conversation and rose one on the other — noise, not a cost.
+
+This is the finding the D2 section was circling. The extraction prompt buys
+almost nothing because the details it loses are not memories, they are
+trivia — and the right place for trivia is the source, reached through the
+note. Reading the source is what moves the number.
+
 **Who extracts**, measured with no store, no recall and no judge —
 `bench/extractors.py` counts how many of the conversation's own reference
 answers are still findable in the notes the model kept. Counting notes would

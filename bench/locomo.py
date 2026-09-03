@@ -255,11 +255,14 @@ def drain(timeout=900):
     raise TimeoutError("embedding did not finish")
 
 
-# How many of the top memories pull their original conversation back. Two,
-# because three put 18k characters in front of the model for one question —
-# the wall of text this product exists to avoid, and slow enough that a run
-# would have taken five hours.
-EVIDENCE_DEPTH = int(os.environ.get("BENCH_EVIDENCE_DEPTH", "2"))
+# How many of the top memories pull their original conversation back.
+#
+# Four, measured against two: +3.7 F1 on conv-26 and +1.5 on conv-30, at 1.8×
+# the input tokens per question (3.2k against 1.8k). The notes are pointers,
+# and this is how far the reader follows them. It was two when following
+# them was slow enough to put a run at five hours; concurrency fixed that,
+# and the accuracy was there to be had.
+EVIDENCE_DEPTH = int(os.environ.get("BENCH_EVIDENCE_DEPTH", "4"))
 
 ANSWER_PROMPT = """You answer strictly from the notes below, which are all you \
 remember of a long conversation. Answer in as few words as possible — a date, a \
@@ -455,7 +458,10 @@ def main():
     total = len(results)
     right = sum(r["correct"] for r in results)
     print(f"\n{'=' * 52}\nLoCoMo — {right}/{total} = {right / total:.1%}")
-    print(f"answer: {MODEL} · judge: {JUDGE_MODEL}\n")
+    print(f"answer: {MODEL} · judge: {JUDGE_MODEL}")
+    # What it cost. Evidence depth in particular buys accuracy with input
+    # tokens, and a figure without its price is half a figure.
+    print(f"  {usage_line(MODEL)}   (evidence depth {EVIDENCE_DEPTH})\n")
     by_cat = {}
     for r in results:
         c = by_cat.setdefault(r["category"], [0, 0])
