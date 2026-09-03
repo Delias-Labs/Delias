@@ -235,6 +235,24 @@ the question, where does that note rank?
 | + bm25 subject weight ×3 / ×6 | 83% | — |
 | + a longer stopword list | 83% | — |
 
+**And then the one that is not noise.** The same search simulated with
+`intfloat/multilingual-e5-small` — a small contextual model, int8, run on
+the CPU through ONNX in Python — in place of the static table, same bm25
+lists, same fusion (`bench/embedder_sim.py`):
+
+| | right note in top 30 | answer words in the 30 recalled |
+|---|---|---|
+| conv-26, shipped | 83% | 64.5% |
+| conv-26, bm25 + e5 | **90%** | **72%** |
+| conv-30, shipped | 72% | 65% |
+| conv-30, bm25 + e5 | **79%** | **72%** |
+
+Seven to eight points on both conversations by both measures, and the second
+measure is the one that sees answers spread across several notes. 300 texts
+embed in 0.6 s on a laptop CPU. A contextual model is a dependency, a
+download and a resident cost; this is what it buys, measured before a line
+of Rust was written for it.
+
 One real fix: the index had no stemmer, so "paint" found two notes and
 "painted" seven. Everything else is noise, and the most telling row is the
 second — turning the vectors off costs two questions. The semantic half of
