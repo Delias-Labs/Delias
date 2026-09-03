@@ -23,6 +23,44 @@ python3 bench/score.py bench/results-locomo-conv26-ox.json
 ```
 
 
+## The "run-to-run noise" was a bug in the grader
+
+Six measurements of the same forty questions, same store, same models,
+varying only the recall window, came out 45.0, 47.5, 72.5, 77.5, 77.5, 80.0.
+Thirty points of spread inside identical configurations. The conclusion drawn
+from them — that a wider window collapses accuracy — was about to be shipped.
+
+It was not noise. `judge()` parsed the grader's reply line by line with
+`^(\d+)[.)]?\s*(CORRECT|WRONG)` and, for anything it could not parse,
+counted the answer **wrong**. `gpt-4o-mini` intermittently replies
+`1. 1. CORRECT`, doubling the number, so *every* line of a batch misses and
+all twenty answers are silently marked wrong. On a forty-question set one lost
+batch moves the score by fifty points.
+
+Judging the same thirty-eight answers four times, before and after:
+
+| | trials |
+|---|---|
+| before | 47.4%, 73.7%, 47.4%, 73.7% |
+| after | 73.7%, 73.7%, 78.9%, 78.9% |
+
+The remaining ±2.5 points is the judge genuinely disagreeing with itself at
+temperature 0, which is the error bar this metric actually has.
+
+Two changes. The pattern now tolerates a repeated number, still anchored on
+the first one so a verdict cannot be attached to the wrong item. And a batch
+that does not produce a verdict for every item is retried twice and then
+**raises** — a missing verdict is never scored as wrong again, because a
+silently failed batch and a system that got twenty answers wrong look
+identical in the output, and that is precisely how a measurement lies.
+
+**Consequences for everything above.** Any comparison decided on forty
+questions here is inside a ±25-point failure mode and cannot be trusted; that
+includes the answerer table and the recall-window table. Comparisons that
+survive are the ones measured on 199 questions *and* corroborated by token-F1,
+which needs no judge at all: the supersede fix, the date format, evidence
+depth, and the D2 revert. They are marked as such where they appear.
+
 ## The judge was chosen by inertia, and it was inflating the score
 
 Every judged figure here rested on one model's opinion, and that model became

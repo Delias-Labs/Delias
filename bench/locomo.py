@@ -324,15 +324,46 @@ def judge(items):
             f"{i}. QUESTION: {q}\n   REFERENCE: {r}\n   GIVEN: {g}"
             for i, (q, r, g) in enumerate(chunk, 1)
         )
-        reply = chat([{"role": "user", "content": JUDGE_PROMPT.format(items=body)}], model=JUDGE_MODEL)
+        # Retried rather than accepted short, because the failure is a reply
+        # that parses to nothing at all: this judge sometimes answers
+        # "1. 1. CORRECT", doubling the number, and every line misses. Before
+        # this was caught, one lost batch marked twenty answers wrong and
+        # moved a forty-question score by fifty points — which is what the
+        # "run-to-run noise" in this directory turned out to be.
         seen = {}
-        for line in reply.splitlines():
-            m = re.match(r"\s*(\d+)\s*[.)]?\s*(CORRECT|WRONG)", line.strip(), re.I)
-            if m:
-                seen[int(m.group(1))] = m.group(2).upper() == "CORRECT"
-        # A missing verdict counts as wrong rather than silently dropping the
-        # question: an unparseable reply must not flatter the score.
-        verdicts.extend(seen.get(i, False) for i in range(1, len(chunk) + 1))
+        for attempt in range(3):
+            reply = chat(
+                [{"role": "user", "content": JUDGE_PROMPT.format(items=body)}],
+                model=JUDGE_MODEL,
+                # A judge that has just failed to follow the format is not
+                # helped by being asked again identically.
+                temperature=0.0 if attempt == 0 else 0.3,
+            )
+            seen = {}
+            for line in reply.splitlines():
+                # Tolerates "3. CORRECT", "3) CORRECT" and the doubled
+                # "3. 3. CORRECT"; anchored on the first number so a verdict
+                # can never be attached to the wrong item.
+                m = re.match(
+                    r"\s*(\d+)\s*[.)]?\s*(?:\d+\s*[.)]?\s*)?(CORRECT|WRONG)",
+                    line.strip(),
+                    re.I,
+                )
+                if m:
+                    seen[int(m.group(1))] = m.group(2).upper() == "CORRECT"
+            if len(seen) >= len(chunk):
+                break
+            print(f"      judge returned {len(seen)}/{len(chunk)} verdicts, retrying", flush=True)
+        # Loudly, and never as a default of "wrong". A batch silently graded
+        # false is indistinguishable from a system that got twenty answers
+        # wrong, and that is exactly how a measurement lies.
+        missing = [i for i in range(1, len(chunk) + 1) if i not in seen]
+        if missing:
+            raise RuntimeError(
+                f"judge {JUDGE_MODEL} gave no verdict for {len(missing)} of {len(chunk)} "
+                f"items after 3 attempts; refusing to score them as wrong"
+            )
+        verdicts.extend(seen[i] for i in range(1, len(chunk) + 1))
     return verdicts
 
 
@@ -340,9 +371,14 @@ def answer_one(q, project):
     question = q["question"]
     # No limit: the product's own default is what gets measured. Passing one
     # here would tune the benchmark instead of the thing being benchmarked.
-    hits = api("/api/search?" + urllib.parse.urlencode({"q": question, "project": project}))[
-        "memories"
-    ]
+    # No limit by default: the product's own default is what gets measured,
+    # and passing one here would tune the benchmark instead of the thing being
+    # benchmarked. BENCH_RECALL exists only to measure what that default
+    # should be, by holding everything else still.
+    params = {"q": question, "project": project}
+    if os.environ.get("BENCH_RECALL"):
+        params["limit"] = os.environ["BENCH_RECALL"]
+    hits = api("/api/search?" + urllib.parse.urlencode(params))["memories"]
     context = "\n".join(f"- {m['content']}" for m in hits) or "(nothing remembered)"
 
     # Each memory knows the stretch of conversation it came from. Extraction
