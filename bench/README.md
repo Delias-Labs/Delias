@@ -217,6 +217,29 @@ Settling it costs a 199-question A/B at each window scored by token-F1, so no
 judge is involved. Until that is run the default stays at 30, where it was
 last measured to work. `BENCH_RECALL` overrides it in the harness.
 
+**Reach, answered.** The arithmetic said a window of 80 with six sources
+reaches 85–93% of the answers against 76–79% for the default. Whether the
+answerer can *use* that reach is the question the grader bug destroyed the
+first time. Measured again, properly: all questions of both conversations,
+same store, same answerer, same judge, token-F1 alongside.
+
+| | conv-26 F1 | conv-26 judge | conv-30 F1 | conv-30 judge | tokens in / question |
+|---|---|---|---|---|---|
+| window 30, 4 sources (default) | 54.1% | 71.1% | 54.6% | 60.5% | 3.2k |
+| window 80, 6 sources | 55.4% | 72.4% | 56.1% | 64.2% | 6.1k |
+
+Ten points of reach became one and a half points of score, on both
+conversations, at twice the context. Multi-hop gained (+5 to +7 F1: more
+sources, better lists); temporal and open-domain on conv-26 lost (−5: a
+flash-class model finding less in twice the text). The defaults stay at
+30 and 4. `BENCH_RECALL=80 BENCH_EVIDENCE_DEPTH=6` reproduces the wide run.
+
+This is the finding the whole day was circling. The answerer was handed
+everything the store could reach and converted a tenth of the extra. Reach
+is no longer the wall; the model reading it is. Both levers on reach — the
+window and the transcript index — hit the same wall, which is why the index
+went and the window stayed where it was.
+
 **A transcript index, built, measured, and removed.** The remaining unreachable
 answers are the ones no note points near, so the obvious move was a second
 tier: the transcript stretches extraction already reads, indexed with FTS and
