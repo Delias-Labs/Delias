@@ -259,7 +259,7 @@ def drain(timeout=900):
 # because three put 18k characters in front of the model for one question —
 # the wall of text this product exists to avoid, and slow enough that a run
 # would have taken five hours.
-EVIDENCE_DEPTH = 2
+EVIDENCE_DEPTH = int(os.environ.get("BENCH_EVIDENCE_DEPTH", "2"))
 
 ANSWER_PROMPT = """You answer strictly from the notes below, which are all you \
 remember of a long conversation. Answer in as few words as possible — a date, a \
