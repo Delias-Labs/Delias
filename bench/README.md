@@ -449,5 +449,8 @@ HOME=/tmp/bench NOESIS_HOME=/tmp/bench/.noesis \
 python3 bench/locomo.py --home /tmp/bench --conversations 1
 ```
 
-The free Gemini tier rate-limits by the minute, so the harness runs serially
-and backs off past the window. One conversation takes about fifteen minutes.
+Answers are written to `<out>.<conversation>.partial` as they land and a rerun
+with the same `--out` resumes from them — which is right after a quota kills a
+run and wrong after the store changes. A fresh run after re-extracting starts
+with deleting those files. `BENCH_WORKERS` sets how many questions are in
+flight (default 6; use 1 on a free tier that limits by the minute).
