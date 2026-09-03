@@ -306,6 +306,44 @@ fn run_job(
     Ok(stored)
 }
 
+/// Index the transcript stretches of every extraction that already ran.
+///
+/// A store from before passages existed has notes with pointers but nothing
+/// under them. The finished jobs still carry each stretch's path and byte
+/// range, which is all indexing needs — no model, no network, just reading
+/// files that are still there. Returns (indexed now, already there, gone).
+pub fn backfill_passages(store: &Arc<Mutex<Store>>) -> Result<(usize, usize, usize)> {
+    let jobs = store.lock().unwrap().jobs(Some("done"), 1_000_000)?;
+    let (mut indexed, mut present, mut gone) = (0, 0, 0);
+    for job in jobs.iter().filter(|j| j.kind == "extract") {
+        let Some(path) = job.payload.get("path").and_then(|p| p.as_str()) else {
+            continue;
+        };
+        let start = job
+            .payload
+            .get("start")
+            .and_then(|s| s.as_u64())
+            .unwrap_or(0);
+        if store.lock().unwrap().has_passages(path, start)? {
+            present += 1;
+            continue;
+        }
+        let Ok(text) = conversation_for(&job.payload) else {
+            // The transcript has been deleted or rotated: nothing to index,
+            // and the notes it produced still stand on their own.
+            gone += 1;
+            continue;
+        };
+        let project = job.payload.get("project").and_then(|p| p.as_str());
+        store
+            .lock()
+            .unwrap()
+            .index_passages(path, start, project, &text)?;
+        indexed += 1;
+    }
+    Ok((indexed, present, gone))
+}
+
 /// Drain the extraction queue for as long as the daemon lives.
 pub fn spawn(store: Arc<Mutex<Store>>, compute: crate::llm::Compute) {
     std::thread::spawn(move || {

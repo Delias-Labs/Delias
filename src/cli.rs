@@ -532,6 +532,25 @@ pub fn doctor(config: &Config) -> Result<()> {
         println!("· semantic       {line}");
     }
 
+    // The second tier: transcript stretches under the notes. Doctor fills it
+    // in for extractions that ran before it existed, so the line says what
+    // it just did rather than what is missing.
+    let pas = &report["passages"];
+    if let (Some(now), Some(already)) = (pas["indexed_now"].as_i64(), pas["already"].as_i64()) {
+        let gone = pas["transcript_gone"].as_i64().unwrap_or(0);
+        let line = match (now, already, gone) {
+            (0, 0, 0) => "nothing extracted yet".to_string(),
+            (0, a, 0) => format!("all {a} transcript stretches indexed"),
+            (n, a, 0) => format!("indexed {n} transcript stretches, {a} were already there"),
+            (n, a, g) => {
+                format!("indexed {n} transcript stretches, {a} already there, {g} transcripts gone")
+            }
+        };
+        println!("· sources        {line}");
+    } else if let Some(e) = pas["error"].as_str() {
+        println!("· sources        could not index: {e}");
+    }
+
     let cur = &report["cursors"];
     let (followed, missing, ahead) = (
         cur["followed"].as_i64().unwrap_or(0),
