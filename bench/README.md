@@ -196,6 +196,27 @@ answers' words somewhere in the notes. What changed was how the notes were
 so is the idea that an extraction change can be accepted on coverage alone —
 it has to be answered from, on the same questions, before and after.
 
+**The recall window: an open question, not a finding.** Where the answer to
+each question can be reached from — the recalled notes, or the source
+conversations behind the top four of them — by window size. No model in this
+at all; it is a count over the store.
+
+| window | conv-26 in notes | + 4 sources | conv-30 in notes | + 4 sources | chars of notes |
+|---|---|---|---|---|---|
+| 30 (the default) | 64.5% | 75.7% | 65.4% | 79.0% | 2.4k |
+| 50 | 73.0% | 80.9% | 76.5% | 88.9% | 4.3k |
+| 80 | 80.9% | 85.5% | 84.0% | 91.4% | 7.5k |
+
+Between "the fact is in the store" and "the fact reached the answerer", a
+window of 30 loses about twelve points. Widening the default to 50 was tried
+and reverted the same evening: the arithmetic above is real, but the D2 entry
+below is the standing proof that reachable is not the same as answerable, and
+the answering test meant to settle it was the one destroyed by the grader bug.
+
+Settling it costs a 199-question A/B at each window scored by token-F1, so no
+judge is involved. Until that is run the default stays at 30, where it was
+last measured to work. `BENCH_RECALL` overrides it in the harness.
+
 **Reading four sources instead of two.** Each memory points back at the
 stretch of conversation it came from, and the answerer reads the sources of
 the top few. Two became four:
