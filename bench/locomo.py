@@ -159,9 +159,21 @@ def chat(messages, temperature=0.0, retries=10, model=None):
                 continue
             raise
         except urllib.error.HTTPError as e:
-            # 429 is the free tier working as intended, not a failure.
+            detail = ""
+            try:
+                detail = e.read().decode(errors="replace")[:200]
+            except Exception:
+                pass
+            # A per-minute limit is the free tier working as intended; a
+            # *daily* one is the run over, and sleeping through ten backoffs
+            # per question only hides that — one such run sat for 42 minutes
+            # with nothing in flight before anyone looked.
+            if e.code == 429 and "daily" in detail.lower():
+                raise RuntimeError(f"daily limit on {model or MODEL}: {detail}") from e
             if e.code in (429, 500, 503) and attempt < retries - 1:
-                time.sleep(BACKOFF[min(attempt, len(BACKOFF) - 1)])
+                wait = BACKOFF[min(attempt, len(BACKOFF) - 1)]
+                print(f"      {e.code} from {model or MODEL}, waiting {wait}s: {detail[:80]}", flush=True)
+                time.sleep(wait)
                 continue
             raise
         except Exception:
