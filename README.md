@@ -59,11 +59,11 @@ Built in milestones. What is actually true today:
 | M2 | MCP server (`remember` / `recall` / `forget` / `list`) | ✅ done |
 | M3 | Passive capture: transcript watcher + hooks | ✅ done |
 | M4 | LLM extraction pipeline (salience → typing → dedup) | ✅ done |
-| M5 | Context injection on session start | ✅ done |
+| M5 | Context injection on session start, and recall on every turn | ✅ done |
 | M6 | Embeddings + hybrid search | ✅ done |
 | M7 | Local dashboard | ✅ done |
-| M8 | JSON-LD export/import, perf gates, cross-builds | ⬜ |
-| M9 | Public release: install script, binaries | ⬜ |
+| M8 | JSON-LD export/import, perf gates, cross-builds | ✅ done |
+| M9 | Public release: install script, binaries | 🔧 in progress |
 
 **The core loop works end to end.** The daemon follows your Claude Code transcripts, keeps
 the ~1% that carries meaning, turns it into typed memories where a changed fact replaces
