@@ -112,13 +112,23 @@ impl LocalEmbedder {
         Ok(model
             .encode(texts)
             .into_iter()
-            .map(|v| normalise(v.into_iter().take(crate::llm::EMBED_DIMS).collect()))
+            .map(|v| normalise(v.into_iter().take(dims()).collect()))
             .collect())
     }
 
     pub fn describe(&self) -> String {
         format!("{} (local)", model())
     }
+}
+
+/// Vector width: the store's, or the width named in the environment when an
+/// alternative table is being measured at its own. Rows and queries always
+/// come from the same table, so they agree with each other either way.
+fn dims() -> usize {
+    std::env::var("NOESIS_EMBED_DIMS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(crate::llm::EMBED_DIMS)
 }
 
 fn model_dir(home: &Path) -> PathBuf {

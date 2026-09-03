@@ -217,6 +217,34 @@ Settling it costs a 199-question A/B at each window scored by token-F1, so no
 judge is involved. Until that is run the default stays at 30, where it was
 last measured to work. `BENCH_RECALL` overrides it in the harness.
 
+## Search, taken apart without a model
+
+The funnel on conv-26: the answer is in the store for 85% of questions, in the
+30 recalled notes for 64.5%, and in those plus four sources for 76%. The
+twenty points between the first two are search's. Measured with no model at
+all — for every question whose answer sits in one note that is also about
+the question, where does that note rank?
+
+| conv-26, 77 such questions | in top 30 | ranked 31–80 |
+|---|---|---|
+| as shipped | 79% | 13% |
+| keyword only, vectors off | 77% | 14% |
+| **stemmed index (v6)** | **83%** | 12% |
+| + potion-base-32M / potion-retrieval-32M at 512 dims | 84–86% | 9% |
+| + vector floor 0.05 instead of 0.20 | 83% | 12% |
+| + bm25 subject weight ×3 / ×6 | 83% | — |
+| + a longer stopword list | 83% | — |
+
+One real fix: the index had no stemmer, so "paint" found two notes and
+"painted" seven. Everything else is noise, and the most telling row is the
+second — turning the vectors off costs two questions. The semantic half of
+the search is doing almost nothing, and a table four times larger does
+almost nothing more, because a static bag-of-words table cannot see that
+"where did she move from" and "she is originally from Sweden" are the same
+question. What is left in the 31–80 band is exactly that kind of pair, and
+it needs a contextual embedder — a small transformer, not a bigger table.
+That is a dependency and a CPU cost, and a decision rather than a tuning.
+
 **A stronger answerer, tried.** The remaining hypothesis was that a flash-class
 model was the wall and a frontier one would convert the reach. `grok-4.6`,
 same store, same 199 questions, same judge, default reach:
