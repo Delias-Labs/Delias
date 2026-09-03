@@ -523,6 +523,7 @@ async fn search(
     State(state): State<AppState>,
     Query(sq): Query<SearchQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    let t_embed = std::time::Instant::now();
     let filter = ListFilter {
         project: sq.project,
         kind: sq.kind,
@@ -558,7 +559,10 @@ async fn search(
         }
     };
 
+    let t_lock = std::time::Instant::now();
     let store = state.store.lock().unwrap();
+    let waited = t_lock.elapsed();
+    let t_search = std::time::Instant::now();
     let hits = store
         .hybrid_search(
             &sq.q,
@@ -566,5 +570,11 @@ async fn search(
             &filter,
         )
         .map_err(db)?;
+    tracing::debug!(
+        "search: embed {:?}, lock wait {waited:?}, hybrid {:?}, {} hits",
+        t_embed.elapsed() - waited - t_search.elapsed(),
+        t_search.elapsed(),
+        hits.len()
+    );
     Ok(Json(serde_json::json!({ "memories": hits })))
 }

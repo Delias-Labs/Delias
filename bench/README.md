@@ -271,6 +271,36 @@ topic word in front of every note makes notes on one topic look alike. Notes
 are embedded from their content alone now, and the vectors' text version is
 part of the model key, so an existing store re-embeds once.
 
+**Where the memory went, and where it goes now.** Loaded the obvious way,
+the model sat at 1,079 MB resident. Measured a stage at a time:
+
+| stage | resident |
+|---|---|
+| `tokenizers` crate, one Unigram tokenizer | **429 MB**, live — a byte trie with a hash map in every node, over 250,000 pieces in a hundred scripts |
+| the same, parsed from 17 MB of JSON | +150 MB left behind in the allocator |
+| the 250,000 × 384 vocabulary table as f32 | 384 MB |
+| the encoder itself | 80 MB |
+
+So the model was the smallest thing in the room. Three changes, each held
+to a measurement: the vocabulary is read from the f16 weights file a row at
+a time (`src/bert.rs`, a fork of candle's BERT for that one purpose); the
+tokenizer is a 200-line Unigram over one hash map (`src/spm.rs`), held to the
+reference by a test that runs both over 2,231 real notes, questions and turns
+and requires identical ids; and notes are embedded eight at a time, because
+twelve layers of padded activations for sixty-four of them was 600 MB held
+for the length of a call.
+
+| | before | after |
+|---|---|---|
+| daemon idle | 12.8 MB | 12.1 MB |
+| model loaded, three queries answered | 1,079 MB | **146 MB** |
+| after re-embedding 272 notes | 1,318 MB | 309 MB |
+| binary | 10.3 MB | **8.2 MB** — the tokenizer crate was 2 MB of it |
+| a query, inside the daemon | 18 ms | 18 ms |
+
+The right note still reaches the top thirty for 69 of conv-26's 77 and 44 of
+conv-30's 57: none of this changed a vector.
+
 **How it is run, decided by measurement too.** Three ways to run a small
 transformer from a Rust binary were tried on the same afternoon:
 

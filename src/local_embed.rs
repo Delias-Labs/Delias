@@ -19,12 +19,11 @@
 //! The cost is real and is paid only by whoever turns it on: a 235 MB download,
 //! ~150 MB resident while loaded, ten to thirty milliseconds a query.
 
+use crate::bert::{BertModel, Config, VocabTable};
 use anyhow::{Context, Result};
 use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
-use candle_transformers::models::bert::{BertModel, Config};
 use std::path::{Path, PathBuf};
-use tokenizers::Tokenizer;
 
 const MODEL: &str = "intfloat/multilingual-e5-small";
 
@@ -64,10 +63,12 @@ const UNLOAD_AFTER: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Longer than this is cut. Notes are a sentence or two; a question is one.
 const MAX_TOKENS: usize = 512;
+/// How many texts go through the model at once. See `embed_with`.
+const LOCAL_BATCH: usize = 8;
 
 struct Loaded {
     model: BertModel,
-    tokenizer: Tokenizer,
+    tokenizer: crate::spm::Spm,
     last: std::time::Instant,
 }
 
@@ -87,6 +88,9 @@ impl LocalEmbedder {
         let dir = model_dir(home);
         if !dir.join("model.safetensors").exists() {
             download(&dir)?;
+        } else if !dir.join("pieces.tsv").exists() {
+            // Downloaded before the compact tokenizer existed.
+            crate::spm::convert(&dir)?;
         }
         Ok(Self {
             dir,
@@ -127,6 +131,19 @@ impl LocalEmbedder {
     }
 
     fn embed_with(&self, prefix: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        // Small batches on purpose. Every tensor in a batch is padded to its
+        // longest text, and twelve layers of 64 × 512 × 1536 floats is
+        // hundreds of megabytes held for the length of one call. Eight keeps
+        // the peak where the idle budget can forgive it, and this model is
+        // fast enough that the extra calls cost nothing anyone notices.
+        let mut out = Vec::with_capacity(texts.len());
+        for chunk in texts.chunks(LOCAL_BATCH) {
+            out.extend(self.embed_chunk(prefix, chunk)?);
+        }
+        Ok(out)
+    }
+
+    fn embed_chunk(&self, prefix: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
@@ -140,19 +157,19 @@ impl LocalEmbedder {
         let device = Device::Cpu;
         let prefixed: Vec<String> = texts.iter().map(|t| format!("{prefix}{t}")).collect();
         let t0 = std::time::Instant::now();
-        let encodings = l
-            .tokenizer
-            .encode_batch(prefixed, true)
-            .map_err(|e| anyhow::anyhow!("tokenising: {e}"))?;
+        let encoded: Vec<Vec<u32>> = prefixed
+            .iter()
+            .map(|t| l.tokenizer.encode(t, MAX_TOKENS))
+            .collect();
         let t_tok = t0.elapsed();
-        let rows = encodings.len();
-        let width = encodings.iter().map(|e| e.len()).max().unwrap_or(0);
+        let rows = encoded.len();
+        let width = encoded.iter().map(Vec::len).max().unwrap_or(0);
         let mut ids = Vec::with_capacity(rows * width);
         let mut mask = Vec::with_capacity(rows * width);
-        for e in &encodings {
-            ids.extend(e.get_ids().iter().copied());
+        for e in &encoded {
+            ids.extend_from_slice(e);
             ids.extend(std::iter::repeat_n(0u32, width - e.len()));
-            mask.extend(e.get_attention_mask().iter().copied());
+            mask.extend(std::iter::repeat_n(1u32, e.len()));
             mask.extend(std::iter::repeat_n(0u32, width - e.len()));
         }
         let ids = Tensor::from_vec(ids, (rows, width), &device)?;
@@ -192,15 +209,7 @@ fn load_model(dir: &Path) -> Result<Loaded> {
         &std::fs::read_to_string(dir.join("config.json")).context("reading config.json")?,
     )
     .context("parsing config.json")?;
-    let tokenizer = Tokenizer::from_file(dir.join("tokenizer.json"))
-        .map_err(|e| anyhow::anyhow!("loading tokenizer.json: {e}"))?;
-    let mut tokenizer = tokenizer;
-    tokenizer
-        .with_truncation(Some(tokenizers::TruncationParams {
-            max_length: MAX_TOKENS,
-            ..Default::default()
-        }))
-        .map_err(|e| anyhow::anyhow!("tokenizer truncation: {e}"))?;
+    let tokenizer = crate::spm::Spm::load(dir).context("loading the tokenizer")?;
     // Safe: the file is ours, written whole and renamed into place, and
     // nothing rewrites it while the daemon runs.
     let vb = unsafe {
@@ -210,7 +219,8 @@ fn load_model(dir: &Path) -> Result<Loaded> {
             &Device::Cpu,
         )?
     };
-    let model = BertModel::load(vb, &config).context("loading the model")?;
+    let vocab = VocabTable::open(&dir.join("model.safetensors"))?;
+    let model = BertModel::load(vb, &config, vocab).context("loading the model")?;
     tracing::debug!(
         "loaded the local embedding model in {:?}",
         started.elapsed()
@@ -222,7 +232,7 @@ fn load_model(dir: &Path) -> Result<Loaded> {
     })
 }
 
-fn model_dir(home: &Path) -> PathBuf {
+pub(crate) fn model_dir(home: &Path) -> PathBuf {
     let name = model().rsplit('/').next().unwrap_or("model").to_lowercase();
     home.join("models").join(name)
 }
@@ -271,6 +281,9 @@ fn download(dir: &Path) -> Result<()> {
     candle_core::safetensors::save(&halved, &tmp)?;
     std::fs::rename(&tmp, dir.join("model.safetensors"))?;
     std::fs::remove_file(&f32_path)?;
+    // And the tokenizer's compact form, for the same reason as the f16 weights:
+    // what is loaded every day should be the small thing.
+    crate::spm::convert(dir)?;
     Ok(())
 }
 
