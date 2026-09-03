@@ -217,6 +217,33 @@ Settling it costs a 199-question A/B at each window scored by token-F1, so no
 judge is involved. Until that is run the default stays at 30, where it was
 last measured to work. `BENCH_RECALL` overrides it in the harness.
 
+**A transcript index, built, measured, and removed.** The remaining unreachable
+answers are the ones no note points near, so the obvious move was a second
+tier: the transcript stretches extraction already reads, indexed with FTS and
+vectors and searched directly. Built in a day (33df57f), measured with no
+model at all — reachability by count over the store — and taken out again
+(the revert follows it in the history).
+
+| conv-26, what the answerer sees | answer reachable |
+|---|---|
+| 30 notes | 66.4% |
+| + 4 sources (the default) | 76.3% |
+| + 6 sources | 77.0% |
+| + 6 sources + 6 passages of 2,500 chars | 86.2% |
+| + 6 sources + 6 passages of 800 chars | 83.6% |
+| + 6 sources + 6 passages of 400 chars | 80.3% |
+| **window 80 + 6 sources, no index at all** | **85.5%** |
+
+The index at its best grain adds nine points of reach — and widening the
+recall window to 80 adds the same nine with no table, no vectors, no second
+embedding path, and none of the eight things it would have needed before
+shipping: deletion cascades, an embedding-cost guard, an MCP tool, retention,
+a contentless index, a drift check, a perf gate. Finer passages were worse,
+not better: a 2,500-character stretch is dense enough to match and long
+enough to answer; a 400-character one is neither.
+
+It stays out. The finding it leaves behind is the useful one: the reach that
+is missing is not missing from the transcript, it is missing from the window.
 **Reading four sources instead of two.** Each memory points back at the
 stretch of conversation it came from, and the answerer reads the sources of
 the top few. Two became four:
