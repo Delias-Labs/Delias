@@ -4,7 +4,31 @@ use anyhow::{Context, Result};
 
 pub struct ApiClient {
     base: String,
+    log: std::path::PathBuf,
     agent: ureq::Agent,
+}
+
+/// A background daemon's log is truncated by rotation at this size: the
+/// previous file is kept once, so the last few megabytes always survive.
+const LOG_ROTATE_AT: u64 = 5 * 1024 * 1024;
+
+/// Open the daemon's log for appending, rotating it first if it has grown
+/// past the limit. One previous file is kept as `.1`.
+///
+/// Rotation happens here, at spawn, rather than in the daemon: a process
+/// cannot easily swap its own stderr, and a daemon that runs for weeks
+/// restarts often enough for this to keep the file bounded in practice.
+pub fn open_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    if std::fs::metadata(path)
+        .map(|m| m.len() > LOG_ROTATE_AT)
+        .unwrap_or(false)
+    {
+        std::fs::rename(path, path.with_extension("log.1"))?;
+    }
+    std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(path)
 }
 
 impl ApiClient {
@@ -17,6 +41,7 @@ impl ApiClient {
             .into();
         Self {
             base: config.base_url(),
+            log: config.log_path(),
             agent,
         }
     }
@@ -87,11 +112,15 @@ impl ApiClient {
             return Ok(());
         }
         let exe = std::env::current_exe()?;
+        // Everything the daemon logs goes to a file next to the database.
+        // It used to go to /dev/null, which meant a daemon that failed after
+        // starting left nothing behind to read.
+        let log = open_log(&self.log).with_context(|| format!("opening {}", self.log.display()))?;
         std::process::Command::new(exe)
             .args(["daemon", "run"])
             .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log)
             .spawn()
             .context("spawning daemon")?;
         for _ in 0..50 {
@@ -101,5 +130,42 @@ impl ApiClient {
             }
         }
         anyhow::bail!("daemon did not come up on {}", self.base)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_log_is_rotated_once_and_a_small_one_is_kept() {
+        let dir = std::env::temp_dir().join(format!("noesis-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("noesisd.log");
+
+        std::fs::write(&path, "small\n").unwrap();
+        drop(open_log(&path).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "small\n",
+            "a small log is appended to, not replaced"
+        );
+        assert!(!path.with_extension("log.1").exists());
+
+        std::fs::write(&path, vec![b'x'; LOG_ROTATE_AT as usize + 1]).unwrap();
+        drop(open_log(&path).unwrap());
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            0,
+            "rotated: a fresh file"
+        );
+        assert_eq!(
+            std::fs::metadata(path.with_extension("log.1"))
+                .unwrap()
+                .len(),
+            LOG_ROTATE_AT + 1,
+            "and the old one kept once"
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 }

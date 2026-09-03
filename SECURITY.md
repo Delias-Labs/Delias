@@ -17,6 +17,10 @@ tell us when it gets something wrong.
   reported on stderr and in `noesis doctor`, not by stopping you.
 - **Export always works.** `noesis export` reads the database directly; it
   does not need the daemon, a key, or an account.
+- **The log holds status, not memory.** A background daemon writes to
+  `~/.noesis/noesisd.log`: counts, timings, provider errors, what the doctor
+  would want to see. No memory content is ever logged, and `noesis doctor`
+  shows the last warnings so the file rarely needs opening.
 
 ## Reporting a vulnerability
 

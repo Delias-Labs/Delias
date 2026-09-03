@@ -148,6 +148,9 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or(tracing::Level::INFO);
     tracing_subscriber::fmt()
         .with_max_level(level)
+        // Colour on a terminal, plain in the log file a background daemon
+        // writes: escape codes in a file are noise the doctor would show.
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_target(false)
         // stderr, always: stdout is the MCP stdio transport and a stray log
         // line there corrupts the protocol.

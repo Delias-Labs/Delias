@@ -559,6 +559,31 @@ pub fn doctor(config: &Config) -> Result<()> {
         }
     }
 
+    // What the daemon has been complaining about, if anything. The file is
+    // where its stderr goes; the last warnings are the part worth a glance.
+    let log = config.log_path();
+    if let Ok(text) = std::fs::read_to_string(&log) {
+        let complaints: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("WARN") || l.contains("ERROR"))
+            .collect();
+        match complaints.len() {
+            0 => println!("· log            {} — no warnings", log.display()),
+            n => {
+                println!(
+                    "· log            {} — {n} warning(s), the last:",
+                    log.display()
+                );
+                for line in complaints.iter().rev().take(3).rev() {
+                    println!(
+                        "                 {}",
+                        line.trim().chars().take(110).collect::<String>()
+                    );
+                }
+            }
+        }
+    }
+
     println!();
     match (problems, fixed) {
         (0, _) => println!("Everything checks out."),

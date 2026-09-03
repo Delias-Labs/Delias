@@ -24,6 +24,11 @@ impl Config {
         self.home.join("noesis.db")
     }
 
+    /// Where a background daemon writes what it would have said on stderr.
+    pub fn log_path(&self) -> PathBuf {
+        self.home.join("noesisd.log")
+    }
+
     pub fn config_path(&self) -> PathBuf {
         self.home.join("config.json")
     }
