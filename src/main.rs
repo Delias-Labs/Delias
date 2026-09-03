@@ -77,6 +77,14 @@ enum Command {
         #[arg(long, value_name = "ID")]
         supersedes: Option<String>,
     },
+    /// Write every memory to a JSON-LD file (works with the daemon stopped)
+    Export {
+        /// Where to write; stdout if omitted
+        #[arg(short, long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Read memories back from an export; rows already present are skipped
+    Import { file: std::path::PathBuf },
     /// List stored memories
     List {
         #[arg(short, long)]
@@ -196,6 +204,8 @@ fn main() -> anyhow::Result<()> {
             project,
             supersedes,
         } => cli::remember(&config, content, r#type, subject, project, supersedes),
+        Command::Export { out } => cli::export(&config, out),
+        Command::Import { file } => cli::import(&config, file),
         Command::List {
             project,
             r#type,

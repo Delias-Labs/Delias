@@ -632,6 +632,72 @@ impl Store {
         Ok(out)
     }
 
+    /// Every row, every status, oldest first. Vectors are not included: they
+    /// belong to one embedding model, and the importing side re-embeds.
+    pub fn export_all(&self) -> rusqlite::Result<Vec<Memory>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {COLS} FROM memories ORDER BY created_at, id"
+        ))?;
+        let rows = st.query_map([], Memory::from_row)?;
+        rows.collect()
+    }
+
+    /// Bring rows in as they were — ids, versions, status, supersede links —
+    /// skipping any id already here, so importing twice changes nothing.
+    /// Returns how many were added.
+    ///
+    /// Goes through the same choke point as every other write: a row lands in
+    /// the search index exactly when it is active, and never otherwise.
+    pub fn import(&mut self, rows: &[Memory]) -> rusqlite::Result<usize> {
+        let tx = self.conn.transaction()?;
+        // A supersede link points at a *later* row; whichever order the file
+        // is in, some link is checked before its target exists.
+        tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+        let mut added = 0;
+        for m in rows {
+            if get_tx(&tx, &m.id)?.is_some() {
+                continue;
+            }
+            tx.execute(
+                &format!(
+                    "INSERT INTO memories ({COLS}) VALUES \
+                     (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)"
+                ),
+                params![
+                    m.id,
+                    m.kind,
+                    m.content,
+                    m.subject,
+                    m.project,
+                    m.agent,
+                    m.session_id,
+                    m.source,
+                    m.source_ref,
+                    m.confidence,
+                    m.status,
+                    m.superseded_by,
+                    m.version,
+                    m.event_at,
+                    m.created_at,
+                    m.updated_at,
+                    0, // re-embedded here, by this store's own model
+                    m.corroborations
+                ],
+            )?;
+            if m.status == "active" {
+                fts_add(
+                    &tx,
+                    tx.last_insert_rowid(),
+                    &m.content,
+                    m.subject.as_deref(),
+                )?;
+            }
+            added += 1;
+        }
+        tx.commit()?;
+        Ok(added)
+    }
+
     /// How much of the store is searchable by meaning.
     pub fn embedding_coverage(&self) -> rusqlite::Result<(i64, i64)> {
         let total = self.conn.query_row(
@@ -1687,6 +1753,55 @@ mod tests {
         n.confidence = conf;
         n.source = "extraction".into();
         s.insert(n).unwrap()
+    }
+
+    #[test]
+    fn export_then_import_into_an_empty_store_recalls_the_same() {
+        let mut a = store();
+        let first = a
+            .insert(NewMemory::new("deploys go through GitHub Actions"))
+            .unwrap();
+        a.insert(NewMemory::new("the standup is at 10:15")).unwrap();
+        let newer = a
+            .supersede(
+                &first.id,
+                NewMemory::new("deploys go through GitHub Actions, never CircleCI"),
+            )
+            .unwrap()
+            .unwrap();
+        let gone = a.insert(NewMemory::new("an old note about redis")).unwrap();
+        a.forget(&gone.id, false).unwrap();
+
+        let dump = a.export_all().unwrap();
+        assert_eq!(dump.len(), 4, "every row, every status");
+
+        let mut b = store();
+        assert_eq!(b.import(&dump).unwrap(), 4);
+        assert_eq!(
+            b.import(&dump).unwrap(),
+            0,
+            "a second import changes nothing"
+        );
+
+        // The same rows, byte for byte, apart from the vectors.
+        let again = b.export_all().unwrap();
+        assert_eq!(
+            serde_json::to_string(&dump).unwrap(),
+            serde_json::to_string(&again).unwrap()
+        );
+        // And the same recall: the live version is found, the superseded and
+        // forgotten ones are not.
+        let ids = |st: &Store, q: &str| -> Vec<String> {
+            st.search(q, &ListFilter::default())
+                .unwrap()
+                .into_iter()
+                .map(|h| h.memory.id)
+                .collect()
+        };
+        assert_eq!(ids(&b, "deploys"), vec![newer.id.clone()]);
+        assert_eq!(ids(&a, "deploys"), ids(&b, "deploys"));
+        assert!(ids(&b, "redis").is_empty());
+        assert_eq!(ids(&b, "standup").len(), 1);
     }
 
     #[test]

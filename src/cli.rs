@@ -875,6 +875,62 @@ pub fn status(config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// The whole store as one JSON-LD document, to stdout or a file.
+///
+/// Reads the database directly rather than asking the daemon, on purpose:
+/// this has to work with the daemon stopped, the account lapsed, the key
+/// gone. The memory is the user's, and getting it out must never depend on
+/// anything that can be switched off.
+pub fn export(config: &Config, out: Option<std::path::PathBuf>) -> Result<()> {
+    let store = crate::store::Store::open(&config.db_path())?;
+    let rows = store.export_all()?;
+    let doc = json!({
+        "@context": {
+            "@vocab": "https://noesis.dev/vocab#",
+            "memories": { "@container": "@list" },
+        },
+        "@type": "Export",
+        "version": 1,
+        "exported_at": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        "memories": rows,
+    });
+    let text = serde_json::to_string_pretty(&doc)?;
+    match out {
+        Some(path) => {
+            std::fs::write(&path, text)?;
+            println!("· {} memories written to {}", rows.len(), path.display());
+        }
+        None => println!("{text}"),
+    }
+    Ok(())
+}
+
+/// Bring an export back. Rows already present are skipped, so this is safe
+/// to run twice, and safe to run over a store that has since moved on.
+pub fn import(config: &Config, file: std::path::PathBuf) -> Result<()> {
+    let text =
+        std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+    let doc: serde_json::Value = serde_json::from_str(&text)?;
+    // The envelope, or a bare array of memories: both are accepted, because
+    // the envelope is there to describe the file, not to gate it.
+    let rows: Vec<crate::store::Memory> =
+        serde_json::from_value(doc.get("memories").cloned().unwrap_or(doc))
+            .context("this is not a Noesis export")?;
+    let mut store = crate::store::Store::open(&config.db_path())?;
+    let added = store.import(&rows)?;
+    println!(
+        "· {added} memories imported, {} already here",
+        rows.len() - added
+    );
+    if added > 0 {
+        println!("  vectors are made in the background once the daemon is running");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
