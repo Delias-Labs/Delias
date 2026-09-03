@@ -65,6 +65,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/jobs/{id}/retry", post(retry_job))
         .route("/", get(dashboard))
         .route("/api/search", get(search))
+        .route("/api/passages", get(passages))
         .route("/api/memories", get(list).post(create))
         .route("/api/memories/{id}", get(show))
         .route("/api/memories/{id}/evidence", get(evidence))
@@ -517,6 +518,54 @@ struct SearchQuery {
     #[serde(rename = "type")]
     kind: Option<String>,
     limit: Option<i64>,
+}
+
+/// The transcript itself, searched directly.
+///
+/// Not what session start injects and not what the per-turn hook speaks:
+/// this is the receipt behind the notes, for an agent that asks for the
+/// source of something specific. Same fusion as `search`, over passages.
+async fn passages(
+    State(state): State<AppState>,
+    Query(sq): Query<SearchQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let vector = embed_query(&state, &sq.q).await;
+    let limit = sq.limit.unwrap_or(6).clamp(1, 50) as usize;
+    let store = state.store.lock().unwrap();
+    let hits = store
+        .search_passages(
+            &sq.q,
+            vector.as_ref().map(|(v, floor)| (v.as_slice(), *floor)),
+            sq.project.as_deref(),
+            limit,
+        )
+        .map_err(db)?;
+    Ok(Json(serde_json::json!({ "passages": hits })))
+}
+
+/// Embed a query off the async executor, or not at all: keyword search alone
+/// still answers, so a missing or failing embedder is not the caller's
+/// problem. The floor travels with the vector because the two backends do
+/// not share a similarity scale.
+async fn embed_query(state: &AppState, q: &str) -> Option<(Vec<f32>, f32)> {
+    state.embedder.as_ref().as_ref()?;
+    let embedder = state.embedder.clone();
+    let q = q.to_string();
+    tokio::task::spawn_blocking(move || {
+        embedder
+            .as_ref()
+            .as_ref()
+            .and_then(|e| match e.embed(&[q]) {
+                Ok(mut v) if !v.is_empty() => Some((v.remove(0), e.floor())),
+                Ok(_) => None,
+                Err(e) => {
+                    tracing::warn!("could not embed the query, falling back to keywords: {e}");
+                    None
+                }
+            })
+    })
+    .await
+    .unwrap_or(None)
 }
 
 async fn search(

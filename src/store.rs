@@ -91,6 +91,31 @@ const MIGRATIONS: &[&str] = &[
     // that never looks at it, and listings are the hot path. It is fetched
     // only by the one query that compares vectors.
     "ALTER TABLE memories ADD COLUMN embedding BLOB;",
+    // v6: the transcript itself, in stretches, under the notes.
+    //
+    // A note is a pointer into the conversation it came from, and a fact with
+    // no note near it is unreachable however deep the reader follows the
+    // pointers. These are the same stretches extraction already reads, kept
+    // so that recall can reach the source directly. Rebuildable from the
+    // transcripts, so not exported; private spans are stripped before they
+    // get here, the same as for extraction.
+    "
+    CREATE TABLE passages (
+      id          INTEGER PRIMARY KEY,
+      path        TEXT NOT NULL,
+      chunk_start INTEGER NOT NULL,
+      seq         INTEGER NOT NULL,
+      project     TEXT,
+      text        TEXT NOT NULL,
+      embedding   BLOB,
+      created_at  INTEGER NOT NULL,
+      UNIQUE (path, chunk_start, seq)
+    );
+    CREATE INDEX idx_passages_project ON passages(project);
+    CREATE VIRTUAL TABLE passages_fts USING fts5(
+      text, content='passages', content_rowid='id', tokenize='porter unicode61'
+    );
+    ",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
@@ -257,6 +282,44 @@ pub struct Job {
     pub attempts: i64,
     pub last_error: Option<String>,
     pub created_at: i64,
+}
+
+/// A stretch of transcript, findable on its own.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Passage {
+    pub id: i64,
+    pub path: String,
+    pub chunk_start: i64,
+    pub seq: i64,
+    pub text: String,
+    pub score: f64,
+}
+
+/// The grain of a passage: the same as the evidence a note hands back, so a
+/// hit in either reads the same to whoever is answering.
+pub const PASSAGE_CHARS: usize = 2_500;
+
+/// Cut a rendered conversation into passages at turn boundaries.
+///
+/// A turn longer than PASSAGE_CHARS on its own is kept whole rather than cut
+/// mid-sentence: a passage is for reading, and a sentence sliced in half is
+/// worse than a passage that runs long.
+pub fn split_passages(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for turn in text.split("\n\n") {
+        if !cur.is_empty() && cur.chars().count() + turn.chars().count() > PASSAGE_CHARS {
+            out.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push_str("\n\n");
+        }
+        cur.push_str(turn);
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur);
+    }
+    out
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -698,6 +761,168 @@ impl Store {
         Ok(added)
     }
 
+    /// Index one extraction chunk of a transcript as passages.
+    ///
+    /// The chunk is split at turn boundaries into pieces of about
+    /// PASSAGE_CHARS — the same grain as the evidence a note points at, so a
+    /// hit here reads like a hit there. Re-indexing a chunk replaces its
+    /// pieces, which keeps a re-ingested transcript from doubling.
+    pub fn index_passages(
+        &mut self,
+        path: &str,
+        chunk_start: u64,
+        project: Option<&str>,
+        text: &str,
+    ) -> rusqlite::Result<usize> {
+        let tx = self.conn.transaction()?;
+        // Old pieces leave the search index before the rows go, or FTS keeps
+        // pointing at rowids that no longer exist.
+        {
+            let mut old =
+                tx.prepare("SELECT id, text FROM passages WHERE path=?1 AND chunk_start=?2")?;
+            let rows: Vec<(i64, String)> = old
+                .query_map(params![path, chunk_start as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            for (id, t) in rows {
+                tx.execute(
+                    "INSERT INTO passages_fts(passages_fts, rowid, text) VALUES ('delete', ?1, ?2)",
+                    params![id, t],
+                )?;
+            }
+        }
+        tx.execute(
+            "DELETE FROM passages WHERE path=?1 AND chunk_start=?2",
+            params![path, chunk_start as i64],
+        )?;
+        let ts = now();
+        let mut n = 0;
+        for (seq, piece) in split_passages(text).into_iter().enumerate() {
+            tx.execute(
+                "INSERT INTO passages (path, chunk_start, seq, project, text, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![path, chunk_start as i64, seq as i64, project, piece, ts],
+            )?;
+            tx.execute(
+                "INSERT INTO passages_fts(rowid, text) VALUES (?1, ?2)",
+                params![tx.last_insert_rowid(), piece],
+            )?;
+            n += 1;
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    pub fn unembedded_passages(&self, limit: i64) -> rusqlite::Result<Vec<(i64, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, text FROM passages WHERE embedding IS NULL ORDER BY id LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    pub fn set_passage_embedding(&self, id: i64, vector: &[f32]) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE passages SET embedding = ?2 WHERE id = ?1",
+            params![id, encode_vector(vector)],
+        )?;
+        Ok(())
+    }
+
+    /// Passages nearest the question, by words and by meaning, fused the same
+    /// way memories are. A floor on the vector side for the same reason as
+    /// there: nearest is not the same as related.
+    pub fn search_passages(
+        &self,
+        query: &str,
+        vector: Option<(&[f32], f32)>,
+        project: Option<&str>,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<Passage>> {
+        const K: f64 = 60.0;
+        let wide = (limit * 3) as i64;
+
+        let mut keyword: Vec<i64> = Vec::new();
+        if let Some(q) = fts_query(query) {
+            let mut sql = String::from(
+                "SELECT p.id FROM passages_fts f JOIN passages p ON p.id = f.rowid \
+                 WHERE passages_fts MATCH ?1",
+            );
+            let mut args: Vec<Value> = vec![Value::Text(q)];
+            if let Some(pr) = project {
+                sql.push_str(" AND (p.project = ?2 OR p.project IS NULL)");
+                args.push(Value::Text(pr.into()));
+            }
+            sql.push_str(" ORDER BY bm25(passages_fts) LIMIT ");
+            sql.push_str(&wide.to_string());
+            let mut stmt = self.conn.prepare(&sql)?;
+            keyword = stmt
+                .query_map(params_from_iter(args.iter()), |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+        }
+
+        let mut semantic: Vec<i64> = Vec::new();
+        if let Some((v, floor)) = vector {
+            let mut sql =
+                String::from("SELECT id, embedding FROM passages WHERE embedding IS NOT NULL");
+            let mut args: Vec<Value> = Vec::new();
+            if let Some(pr) = project {
+                sql.push_str(" AND (project = ? OR project IS NULL)");
+                args.push(Value::Text(pr.into()));
+            }
+            let mut stmt = self.conn.prepare(&sql)?;
+            let floor = floor_override().unwrap_or(floor);
+            let mut scored: Vec<(i64, f32)> = stmt
+                .query_map(params_from_iter(args.iter()), |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+                })?
+                .filter_map(|row| {
+                    let (id, blob) = row.ok()?;
+                    let score = dot(v, &decode_vector(&blob));
+                    (score >= floor).then_some((id, score))
+                })
+                .collect();
+            scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            semantic = scored
+                .into_iter()
+                .take(wide as usize)
+                .map(|(id, _)| id)
+                .collect();
+        }
+
+        let mut fused: std::collections::HashMap<i64, f64> = std::collections::HashMap::new();
+        for (rank, id) in keyword.iter().enumerate() {
+            *fused.entry(*id).or_default() += 1.0 / (K + rank as f64 + 1.0);
+        }
+        for (rank, id) in semantic.iter().enumerate() {
+            *fused.entry(*id).or_default() += 1.0 / (K + rank as f64 + 1.0);
+        }
+        let mut ranked: Vec<(i64, f64)> = fused.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        ranked.truncate(limit);
+
+        let mut out = Vec::with_capacity(ranked.len());
+        for (id, score) in ranked {
+            let row = self.conn.query_row(
+                "SELECT id, path, chunk_start, seq, text FROM passages WHERE id=?1",
+                [id],
+                |r| {
+                    Ok(Passage {
+                        id: r.get(0)?,
+                        path: r.get(1)?,
+                        chunk_start: r.get(2)?,
+                        seq: r.get(3)?,
+                        text: r.get(4)?,
+                        score,
+                    })
+                },
+            )?;
+            out.push(row);
+        }
+        Ok(out)
+    }
+
     /// How much of the store is searchable by meaning.
     pub fn embedding_coverage(&self) -> rusqlite::Result<(i64, i64)> {
         let total = self.conn.query_row(
@@ -735,6 +960,8 @@ impl Store {
     /// Drop every vector, for when the embedding model changes and the old
     /// ones stop being comparable to the new ones.
     pub fn clear_embeddings(&self) -> rusqlite::Result<usize> {
+        self.conn
+            .execute("UPDATE passages SET embedding = NULL", [])?;
         self.conn
             .execute("UPDATE memories SET embedding = NULL, embedded = 0", [])
     }
@@ -1753,6 +1980,54 @@ mod tests {
         n.confidence = conf;
         n.source = "extraction".into();
         s.insert(n).unwrap()
+    }
+
+    #[test]
+    fn passages_make_a_fact_reachable_that_no_note_points_at() {
+        let mut s = store();
+        let convo = "[2023-05-07] user: Caroline: I was born in Sweden, moved here four years ago.\n\n\
+                     [2023-05-07] assistant: Melanie: Oh nice! We went camping at the beach.\n\n\
+                     [2023-05-07] user: Caroline: My grandmother gave me a necklace there.";
+        assert_eq!(
+            s.index_passages("/t/a.jsonl", 0, Some("/p"), convo)
+                .unwrap(),
+            1
+        );
+        // Re-indexing the same chunk replaces rather than doubles.
+        assert_eq!(
+            s.index_passages("/t/a.jsonl", 0, Some("/p"), convo)
+                .unwrap(),
+            1
+        );
+        let n: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM passages", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+
+        // No note mentions Sweden; the passage is still found by its words.
+        let hits = s
+            .search_passages("where was Caroline born", None, Some("/p"), 5)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].text.contains("Sweden"));
+        // Another project sees nothing.
+        assert!(
+            s.search_passages("Sweden", None, Some("/q"), 5)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn passages_split_at_turns_and_never_mid_sentence() {
+        let long = "x".repeat(PASSAGE_CHARS + 10);
+        let text = format!("a\n\nb\n\n{long}\n\nc");
+        let pieces = split_passages(&text);
+        assert_eq!(
+            pieces,
+            vec!["a\n\nb".to_string(), long.clone(), "c".to_string()]
+        );
     }
 
     #[test]

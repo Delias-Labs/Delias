@@ -79,16 +79,27 @@ fn reset_if_model_changed(store: &Arc<Mutex<Store>>, embedder: &AnyEmbedder) -> 
 
 fn drain_once(store: &Arc<Mutex<Store>>, embedder: &AnyEmbedder) -> anyhow::Result<usize> {
     let batch = store.lock().unwrap().unembedded(BATCH)?;
+    if !batch.is_empty() {
+        let texts: Vec<String> = batch.iter().map(|(_, text)| text.clone()).collect();
+        let vectors = embedder.embed(&texts)?;
+        let store = store.lock().unwrap();
+        for ((id, _), vector) in batch.iter().zip(vectors) {
+            store.set_embedding(id, &vector)?;
+        }
+        return Ok(batch.len());
+    }
+
+    // Memories first, always: they are what recall injects. Passages are the
+    // second tier and get vectors when nothing more important is waiting.
+    let batch = store.lock().unwrap().unembedded_passages(BATCH)?;
     if batch.is_empty() {
         return Ok(0);
     }
-
     let texts: Vec<String> = batch.iter().map(|(_, text)| text.clone()).collect();
     let vectors = embedder.embed(&texts)?;
-
     let store = store.lock().unwrap();
     for ((id, _), vector) in batch.iter().zip(vectors) {
-        store.set_embedding(id, &vector)?;
+        store.set_passage_embedding(*id, &vector)?;
     }
     Ok(batch.len())
 }
