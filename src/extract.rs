@@ -256,6 +256,8 @@ fn run_job(
     if conversation.trim().is_empty() {
         return Ok(0);
     }
+    let found = llm.extract(&conversation)?;
+
     let project = job.payload.get("project").and_then(|p| p.as_str());
     let session = job.payload.get("session_id").and_then(|s| s.as_str());
     let path = job
@@ -268,19 +270,6 @@ fn run_job(
         .get("start")
         .and_then(|s| s.as_u64())
         .unwrap_or(0);
-
-    // The stretch goes under the notes before the model sees it, so it is
-    // reachable even if extraction fails or keeps nothing from it. Private
-    // spans are already gone: conversation_for renders what parse_chunk kept.
-    if let Err(e) = store
-        .lock()
-        .unwrap()
-        .index_passages(path, start, project, &conversation)
-    {
-        tracing::warn!("could not index the transcript stretch: {e}");
-    }
-
-    let found = llm.extract(&conversation)?;
 
     let mut stored = 0;
     let mut store = store.lock().unwrap();

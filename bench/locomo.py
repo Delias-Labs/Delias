@@ -396,21 +396,6 @@ def answer_one(q, project):
             continue
         if text.strip():
             evidence.append(text.strip())
-    # The second tier: stretches of the transcript found directly, for the
-    # facts no note points near. Off by default so the two tiers can be
-    # measured apart; `BENCH_PASSAGES=n` reads the top n.
-    if os.environ.get("BENCH_PASSAGES"):
-        try:
-            found = api("/api/passages?" + urllib.parse.urlencode(
-                {"q": question, "project": project, "limit": os.environ["BENCH_PASSAGES"]}))["passages"]
-        except Exception:
-            found = []
-        for p in found:
-            text = p["text"].strip()
-            # Skip what the notes' own sources already brought in.
-            if text and not any(text[:200] in e for e in evidence):
-                evidence.append(text)
-
     evidence = (
         "\nThe conversations those notes came from:\n\n" + "\n---\n".join(evidence) + "\n"
         if evidence
