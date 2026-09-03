@@ -9,9 +9,10 @@ both from the same results file, because they answer different questions:
 - **F1** is arithmetic. A one-point move is a move. It is what the benchmark's
   published baselines use, so it is the number that compares to the paper.
 - **judge** is what the memory products in this space publish, so it is the
-  number that compares to their tables — and it is not deterministic at
-  temperature 0. The same answer, byte for byte, has been graded both ways in
-  two runs here.
+  number that compares to their tables — and it is the softer of the two in
+  every sense. It is not deterministic at temperature 0, and it depends on
+  *which* judge as much as on the answer: see below, where three judges came
+  out seventeen points apart on identical text.
 
 Reporting only the judge is how a project convinces itself it is improving. Of
 the four changes below, the judge called every one an improvement; F1 disagreed
@@ -21,6 +22,40 @@ about one of them, and F1 was right — see the dates entry.
 python3 bench/score.py bench/results-locomo-conv26-ox.json
 ```
 
+
+## The judge was chosen by inertia, and it was inflating the score
+
+Every judged figure here rested on one model's opinion, and that model became
+the judge because it was the one that happened to finish a stalled grading
+run. Asked why, there was no answer. So it was measured: the same 136 graded
+answers from conv-26, re-judged by three models from different families.
+
+| judge | passes | conv-26 overall |
+|---|---|---|
+| gemini-3.7-flash (the incumbent) | 83.8% | 77.4% |
+| **gpt-4o-mini** | 69.1% | **72.9%** |
+| claude-haiku-4-5 | 66.2% | 65.8% |
+| majority of the three | — | 72.9% |
+
+Seventeen points between judges on text that did not change, and pairwise
+agreement of about 81%. The incumbent was the most lenient of the three and
+was inflating by roughly four and a half points.
+
+`gpt-4o-mini` is now the default. Two reasons, and the second matters more
+than the first: it landed on the majority verdict of the three to the decimal,
+and it is the judge the published comparisons use — so a number judged by it
+is comparable to theirs by construction rather than by hope.
+
+What they disagree about is almost entirely list questions where the answer
+contains every reference item and several more ("painting, pottery, camping,
+hiking, running, reading, swimming" against a reference of "pottery, camping,
+painting, swimming"), and hedges ("Likely single" against "Single"). Those are
+genuinely arguable, which is the honest reason a judged number carries a wider
+error bar than it looks like it does. `bench/judges.py` re-runs the whole
+comparison.
+
+**Every judged figure below this line was regraded with `gpt-4o-mini`.** Where
+an older figure survives, it is marked.
 
 ## The model matters more than anything else measured here
 
@@ -86,7 +121,7 @@ can be a fit to it:
 | | conv-26 F1 | conv-26 judge | conv-30 F1 | conv-30 judge |
 |---|---|---|---|---|
 | before | 49.4% | 66.4% | 51.8% | 64.2% |
-| after | **50.4%** | **71.1%** | **53.1%** | **65.4%** |
+| after | **50.4%** | 71.1%* | **53.1%** | 65.4%* |
 | open-domain | 10.5 → 22.1 | 38.5 → 53.8 | — | — |
 | adversarial | — | 80.9 → 87.2 | — | 83.3 → 75.0 |
 
@@ -153,11 +188,13 @@ the top few. Two became four:
 
 | | conv-26 F1 | conv-26 judge | conv-30 F1 | conv-30 judge | tokens in / question |
 |---|---|---|---|---|---|
-| depth 2 | 50.4% | 71.1% | 53.1% | 65.4% | 1,806 |
-| depth 4 | **54.1%** | **75.0%** | **54.6%** | **69.1%** | 3,221 |
+| depth 2 | 50.4% | 71.1%* | 53.1% | 65.4%* | 1,806 |
+| depth 4 | **54.1%** | **71.1%** | **54.6%** | **60.5%** | 3,221 |
 
 The largest single move of the day, on both conversations, and its price is
-in the last column: 1.8× the input per question. Single-hop gained the most
+in the last column: 1.8× the input per question. The depth-4 row is judged by
+`gpt-4o-mini`; rows marked * are the older, softer judge and are worth about
+four points less than they read. Single-hop gained the most
 (+7 and +9 judge), which is the category where the note is a pointer to a
 detail extraction rightly did not keep. Adversarial fell three questions on
 one conversation and rose one on the other — noise, not a cost.

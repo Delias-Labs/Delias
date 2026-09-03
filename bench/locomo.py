@@ -30,7 +30,14 @@ from concurrent.futures import ThreadPoolExecutor
 BASE = os.environ.get("BENCH_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai")
 MODEL = os.environ.get("BENCH_MODEL", "gemini-3.5-flash-lite")
 # The judge can be a different, stronger model than the answerer.
-JUDGE_MODEL = os.environ.get("BENCH_JUDGE_MODEL", MODEL)
+# Judging is a measurement, so the judge is chosen by measurement. On 136
+# graded answers three judges passed 83.8% (gemini-3.7-flash), 69.1%
+# (gpt-4o-mini) and 66.2% (claude-haiku-4-5) — seventeen points apart on
+# identical text, with pairwise agreement around 81%. gpt-4o-mini landed on
+# the majority verdict of the three to the decimal, and it is what the
+# published comparisons use, so a figure judged by it is comparable to theirs
+# by construction rather than by hope. `bench/judges.py` re-runs this.
+JUDGE_MODEL = os.environ.get("BENCH_JUDGE_MODEL", "gpt-4o-mini")
 NOESIS = os.environ.get("NOESIS_URL", "http://127.0.0.1:5757")
 
 # Category 5 is adversarial: the question presupposes something never said, and
