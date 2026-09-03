@@ -140,8 +140,14 @@ enum DaemonAction {
 }
 
 fn main() -> anyhow::Result<()> {
+    // `NOESIS_LOG=debug` for the timings and decisions the daemon otherwise
+    // keeps to itself; anything unparseable means INFO.
+    let level = std::env::var("NOESIS_LOG")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(tracing::Level::INFO);
     tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
+        .with_max_level(level)
         .with_target(false)
         // stderr, always: stdout is the MCP stdio transport and a stray log
         // line there corrupts the protocol.

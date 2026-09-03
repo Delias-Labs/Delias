@@ -62,7 +62,9 @@ pub fn spawn(store: Arc<Mutex<Store>>, embedder: Option<AnyEmbedder>) {
 
 fn reset_if_model_changed(store: &Arc<Mutex<Store>>, embedder: &AnyEmbedder) -> anyhow::Result<()> {
     let store = store.lock().unwrap();
-    let current = embedder.describe();
+    // The text a vector was made from is part of what it is: change how
+    // notes are rendered for the model and every stored vector is stale.
+    let current = format!("{} / content-only", embedder.describe());
     match store.meta_get(MODEL_KEY)? {
         Some(prev) if prev == current => {}
         Some(prev) => {

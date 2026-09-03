@@ -735,7 +735,11 @@ impl Store {
     /// order it arrived.
     pub fn unembedded(&self, limit: i64) -> rusqlite::Result<Vec<(String, String)>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, COALESCE(subject || '. ', '') || content FROM memories \
+            // Content alone. The subject used to be prepended as context, and
+            // measured with e5 it costs five points of "right note in the top
+            // thirty": a topic word in front of every note makes notes on
+            // one topic look alike to the model.
+            "SELECT id, content FROM memories \
              WHERE embedding IS NULL AND status != 'forgotten' ORDER BY created_at LIMIT ?1",
         )?;
         let rows = stmt.query_map([limit], |r| Ok((r.get(0)?, r.get(1)?)))?;

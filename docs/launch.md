@@ -28,7 +28,7 @@ What it is not: a service. Single static binary, SQLite file under
 `~/.noesis`, daemon bound to localhost. Extraction needs a model — any
 OpenAI-shaped key, a free Gemini key, or Ollama on the same machine — and
 that request is the only thing that leaves. Embeddings can be fully local
-(a 30 MB static table, no inference). `<private>…</private>` in a prompt is
+(a 235 MB multilingual model on the CPU). `<private>…</private>` in a prompt is
 stripped before anything is stored or sent. `noesis export` works with the
 daemon stopped and no key at all, because getting your memory out must never
 depend on anything that can be switched off.

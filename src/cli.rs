@@ -578,8 +578,9 @@ pub fn local_embeddings(config: &Config) -> Result<()> {
     config.ensure_home()?;
     println!("Local embeddings let recall find a memory that shares no words with");
     println!("your question, without sending anything anywhere.\n");
-    println!("  model   potion-base-8M, a static table — no inference, no GPU");
-    println!("  size    ~30 MB, downloaded once from huggingface.co");
+    println!("  model   multilingual-e5-small — a small transformer, a hundred languages");
+    println!("  size    471 MB downloaded once from huggingface.co, kept as 235 MB");
+    println!("  cost    ~150 MB of memory while in use, freed after ten idle minutes");
     println!("  after   nothing leaves this machine\n");
 
     if std::io::stdin().is_terminal() && !confirm("  Download it now?")? {

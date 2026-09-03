@@ -238,7 +238,7 @@ impl Compute {
 /// read, and the alternative is a vector index — a C extension, a build
 /// dependency and a second thing to keep consistent — bought before there is
 /// any evidence of needing it.
-pub const EMBED_DIMS: usize = 256;
+pub const EMBED_DIMS: usize = 384;
 
 /// Turns text into a vector using whatever compute is already connected.
 ///
@@ -332,6 +332,15 @@ impl AnyEmbedder {
         }
     }
 
+    /// A question is embedded differently from a memory by the local model
+    /// (e5 is trained with a prefix for each); an API embedder does not care.
+    pub fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        match self {
+            Self::Api(e) => Ok(e.embed(&[text.to_string()])?.remove(0)),
+            Self::Local(e) => e.embed_query(text),
+        }
+    }
+
     pub fn describe(&self) -> String {
         match self {
             Self::Api(e) => e.describe(),
@@ -373,7 +382,7 @@ impl Compute {
     ///
     /// The provider's own endpoint when it has one, since it is better and
     /// costs nothing extra. Otherwise the local table, but only once it has
-    /// been downloaded — 30 MB is not something to fetch behind someone's
+    /// been downloaded — 235 MB is not something to fetch behind someone's
     /// back, so `noesis setup --local-embeddings` is what puts it there.
     pub fn any_embedder(&self, home: &std::path::Path) -> Option<AnyEmbedder> {
         if let Some(api) = self.embedder() {

@@ -253,6 +253,40 @@ embed in 0.6 s on a laptop CPU. A contextual model is a dependency, a
 download and a resident cost; this is what it buys, measured before a line
 of Rust was written for it.
 
+**In the daemon, it reproduces.** Same store, same measures, the model
+running inside the daemon through candle rather than in Python:
+
+| | shipped table | e5 in the daemon |
+|---|---|---|
+| right note in top 30, conv-26 / conv-30 | 83% / 72% | **90% / 77%** |
+| answer words in the 30 recalled, conv-26 / conv-30 | 66% / 65% | **73% / 72%** |
+
+It did not reproduce at first, and both reasons are worth keeping. Computed
+in f16 on the CPU, candle 0.9 produced NaN for every vector, which the store
+saved and the search silently scored as "below the floor" — the numbers read
+as keyword-only and nobody would have known without comparing a stored vector
+to a reference. Computed in f32 they were finite but five points short: the
+embedding worker had always fed the model `subject. content`, and to e5 a
+topic word in front of every note makes notes on one topic look alike. Notes
+are embedded from their content alone now, and the vectors' text version is
+part of the model key, so an existing store re-embeds once.
+
+**How it is run, decided by measurement too.** Three ways to run a small
+transformer from a Rust binary were tried on the same afternoon:
+
+| runtime | verdict |
+|---|---|
+| candle 0.11 | does not compile on the pinned stable toolchain: its arm64 f16 path uses an unstable intrinsic (rust-lang #136306), gated on the target, not on a feature |
+| candle 0.9.2 | compiles on stable; with the BERT path linked the binary is 10.32 MB against 9.41 — **+0.9 MB for everyone**, opt-in for the model itself |
+| tract 0.23.6 (pure Rust ONNX) | 17.4 MB on its own, so only as a second binary; and it could not load the int8 graph — a symbolic-shape conflict the exporter left behind |
+| ort (ONNX Runtime) | a C++ library; breaks the one-static-binary build on four targets |
+
+So: candle 0.9, in the main binary, the model an opt-in download. The
+published weights are f32 and 471 MB, nearly all of it a 250,000-word
+vocabulary table; `noesis setup --local-embeddings` converts them to f16 once
+and keeps 235 MB. Computed in f16 on arm64, where the CPU does it natively,
+and in f32 on x86, where it would be emulated.
+
 One real fix: the index had no stemmer, so "paint" found two notes and
 "painted" seven. Everything else is noise, and the most telling row is the
 second — turning the vectors off costs two questions. The semantic half of

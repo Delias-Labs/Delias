@@ -541,11 +541,10 @@ async fn search(
                 embedder
                     .as_ref()
                     .as_ref()
-                    .and_then(|e| match e.embed(&[q]) {
+                    .and_then(|e| match e.embed_query(&q) {
                         // The floor travels with the vector: the two backends
                         // do not share a similarity scale.
-                        Ok(mut v) if !v.is_empty() => Some((v.remove(0), e.floor())),
-                        Ok(_) => None,
+                        Ok(v) => Some((v, e.floor())),
                         Err(e) => {
                             tracing::warn!(
                                 "could not embed the query, falling back to keywords: {e}"

@@ -108,7 +108,7 @@ the same reason the rest of the page has no dependencies.
 
 **Semantic recall with no provider at all.** If your setup has no embeddings API —
 an Anthropic key, or a Claude subscription with no key — `noesis setup
---local-embeddings` downloads a 30 MB static table that does the job on your machine.
+--local-embeddings` downloads a small multilingual transformer (235 MB) that does the job on your machine.
 It is a lookup and an average, not a neural network: no GPU, no model server, and
 nothing leaves the machine.
 
