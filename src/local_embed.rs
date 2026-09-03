@@ -26,6 +26,13 @@ use std::path::{Path, PathBuf};
 /// are truncated to that width anyway, and a model change invalidates every
 /// stored vector regardless.
 const MODEL: &str = "minishlab/potion-base-8M";
+
+/// The table actually in use: the default, or one named in the environment
+/// to measure an alternative against it. Not a setting — a changed model
+/// invalidates every stored vector, and that is a decision, not a knob.
+fn model() -> String {
+    std::env::var("NOESIS_LOCAL_EMBED_MODEL").unwrap_or_else(|_| MODEL.to_string())
+}
 const FILES: [&str; 3] = ["model.safetensors", "tokenizer.json", "config.json"];
 
 /// Cosine floor for this backend, and deliberately not the one used for API
@@ -110,12 +117,13 @@ impl LocalEmbedder {
     }
 
     pub fn describe(&self) -> String {
-        format!("{MODEL} (local)")
+        format!("{} (local)", model())
     }
 }
 
 fn model_dir(home: &Path) -> PathBuf {
-    home.join("models").join("potion-base-8m")
+    let name = model().rsplit('/').next().unwrap_or("model").to_lowercase();
+    home.join("models").join(name)
 }
 
 /// Fetch the three files the model needs.
@@ -131,7 +139,7 @@ fn download(dir: &Path) -> Result<()> {
         .into();
 
     for name in FILES {
-        let url = format!("https://huggingface.co/{MODEL}/resolve/main/{name}");
+        let url = format!("https://huggingface.co/{}/resolve/main/{name}", model());
         tracing::info!("downloading {name} for local embeddings");
         let mut resp = agent
             .get(&url)

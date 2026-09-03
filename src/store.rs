@@ -91,6 +91,24 @@ const MIGRATIONS: &[&str] = &[
     // that never looks at it, and listings are the hot path. It is fetched
     // only by the one query that compares vectors.
     "ALTER TABLE memories ADD COLUMN embedding BLOB;",
+    // v6: stem the search index.
+    //
+    // The index was built with the default tokenizer, which matches words
+    // exactly: "paint" found two notes and "painted" found seven, and a
+    // question about what someone painted saw two. Porter stemming folds
+    // them. Rebuilt from active rows only, the way the mirror is kept —
+    // a plain 'rebuild' would index superseded and forgotten rows too.
+    "
+    DROP TABLE fts_vocab;
+    DROP TABLE memories_fts;
+    CREATE VIRTUAL TABLE memories_fts USING fts5(
+      content, subject, content='memories', content_rowid='rowid',
+      tokenize='porter unicode61'
+    );
+    CREATE VIRTUAL TABLE fts_vocab USING fts5vocab('memories_fts', 'instance');
+    INSERT INTO memories_fts(rowid, content, subject)
+      SELECT rowid, content, subject FROM memories WHERE status = 'active';
+    ",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
@@ -1753,6 +1771,28 @@ mod tests {
         n.confidence = conf;
         n.source = "extraction".into();
         s.insert(n).unwrap()
+    }
+
+    #[test]
+    fn search_folds_word_forms() {
+        let mut s = store();
+        s.insert(NewMemory::new("Melanie painted a sunset with a palm tree"))
+            .unwrap();
+        s.insert(NewMemory::new("Caroline is researching adoption agencies"))
+            .unwrap();
+        s.insert(NewMemory::new("the standup moved to 10:15"))
+            .unwrap();
+        assert_eq!(
+            hits(&s, "what did Melanie paint").len(),
+            1,
+            "paint finds painted"
+        );
+        assert_eq!(
+            hits(&s, "what did Caroline research").len(),
+            1,
+            "research finds researching"
+        );
+        assert!(hits(&s, "painting").iter().all(|c| c.contains("painted")));
     }
 
     #[test]
