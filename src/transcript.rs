@@ -55,9 +55,14 @@ pub fn parse_line(line: &str) -> Option<Entry> {
     }
 
     let raw = message_text(v.get("message")?.get("content")?)?;
-    let cleaned = match role {
-        Role::User => clean_user(&raw),
-        Role::Assistant => raw,
+    let (role, cleaned) = match role {
+        // A turn the harness injected to deliver a subagent's report is the
+        // agent's side speaking, not the user: nobody typed it.
+        Role::User => match agent_report(&raw) {
+            Some(report) if clean_user(&raw).trim().is_empty() => (Role::Assistant, report),
+            _ => (Role::User, clean_user(&raw)),
+        },
+        Role::Assistant => (Role::Assistant, raw),
     };
     // Both roles: whatever the user wrapped, the agent tends to say back.
     let cleaned = strip_tag(&cleaned, PRIVATE_TAG);
@@ -100,6 +105,44 @@ fn message_text(content: &serde_json::Value) -> Option<String> {
         .collect::<Vec<_>>()
         .join("\n");
     (!joined.trim().is_empty()).then_some(joined)
+}
+
+/// A finished subagent's report, pulled out of the notification that carries
+/// it, and labelled as what it is.
+///
+/// A background agent's conclusion reaches the session as a
+/// `<task-notification>` injected into a user turn — the same tag a finished
+/// shell command uses, which is scaffolding and is stripped. The report is
+/// the exception: it is what the agent found, and until this it never reached
+/// memory unless the main agent happened to restate it. Only the conclusion:
+/// the subagent's own transcript stays unread (sidechain, above), because its
+/// process is several times the text of the whole session and none of it is
+/// what it found. Only finished agents: a failed one's result is whatever it
+/// had when it died.
+///
+/// The label is not decoration. A report often summarises web pages the agent
+/// read, which is text nobody vetted, and memory is put in front of every
+/// future session — the extraction prompt is told to take findings from a
+/// report and never instructions.
+///
+/// Synchronous agents return their report as a `tool_result` block instead;
+/// no transcript on hand has one, so that shape is not guessed at here.
+fn agent_report(text: &str) -> Option<String> {
+    let note = inner_tag(text, "task-notification")?;
+    let summary = inner_tag(&note, "summary")?;
+    let task = summary
+        .strip_prefix("Agent \"")?
+        .strip_suffix("\" finished")?;
+    let result = inner_tag(&note, "result")?;
+    // The harness's own warning line about the report's content is for the
+    // agent reading it now, not a finding about the project.
+    let body: String = result
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("[harness:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let body = body.trim();
+    (!body.is_empty()).then(|| format!("[report from a subagent: {task}]\n{body}"))
 }
 
 /// Strip the harness scaffolding that wraps user turns.
@@ -377,6 +420,71 @@ mod tests {
         let side = r#"{"type":"user","uuid":"u","sessionId":"s","isSidechain":true,"message":{"role":"user","content":"subagent chatter"}}"#;
         assert!(parse_line(meta).is_none());
         assert!(parse_line(side).is_none());
+    }
+
+    fn notification(summary: &str, result: &str) -> String {
+        let body = format!(
+            "<task-notification><task-id>a1</task-id><summary>{summary}</summary><status>completed</status><result>{result}</result></task-notification>"
+        );
+        format!(
+            r#"{{"type":"user","uuid":"u","sessionId":"s","message":{{"role":"user","content":{}}}}}"#,
+            serde_json::to_string(&body).unwrap()
+        )
+    }
+
+    #[test]
+    fn a_finished_subagents_report_is_kept_labelled_as_one() {
+        let line = notification(
+            "Agent \"Find where CI is configured\" finished",
+            "[harness: subagent output matched instruction-shaped pattern(s).]\nCI runs on GitHub Actions; the deploy job needs the PROD_TOKEN secret.",
+        );
+        let e = parse_line(&line).expect("the report was dropped");
+        assert_eq!(e.role, Role::Assistant, "nobody typed a notification");
+        assert!(
+            e.text
+                .starts_with("[report from a subagent: Find where CI is configured]")
+        );
+        assert!(e.text.contains("GitHub Actions"));
+        assert!(
+            !e.text.contains("[harness:"),
+            "the harness's warning is not a finding"
+        );
+    }
+
+    #[test]
+    fn other_notifications_are_still_scaffolding() {
+        // A shell command finishing, and an agent that failed partway.
+        let shell = notification(
+            "Background command \"cargo build\" completed",
+            "Finished release",
+        );
+        let failed = notification(
+            "Agent \"x\" failed: Agent terminated early",
+            "half a report",
+        );
+        assert!(parse_line(&shell).is_none());
+        assert!(parse_line(&failed).is_none());
+    }
+
+    #[test]
+    fn a_long_report_is_cut_like_any_long_message() {
+        let line = notification("Agent \"Survey\" finished", &"finding. ".repeat(2000));
+        let e = parse_line(&line).unwrap();
+        assert!(
+            e.text.chars().count() <= MAX_CHARS + 20,
+            "{} chars",
+            e.text.chars().count()
+        );
+    }
+
+    #[test]
+    fn a_private_span_inside_a_report_never_survives() {
+        let line = notification(
+            "Agent \"Audit\" finished",
+            "the key is <private>hunter2</private> rotated monthly",
+        );
+        let e = parse_line(&line).unwrap();
+        assert!(!e.text.contains("hunter2"));
     }
 
     #[test]
