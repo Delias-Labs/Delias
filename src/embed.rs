@@ -20,8 +20,8 @@ const MODEL_KEY: &str = "embed_model";
 /// Nothing to do most of the time; this is the interval between looks.
 const IDLE: Duration = Duration::from_secs(20);
 
-pub fn spawn(store: Arc<Mutex<Store>>, embedder: Option<AnyEmbedder>) {
-    let Some(embedder) = embedder else {
+pub fn spawn(store: Arc<Mutex<Store>>, shared: Arc<Option<AnyEmbedder>>) {
+    if shared.is_none() {
         tracing::info!(
             "semantic recall is off: this provider has no embeddings API and no local \
              model is downloaded. Recall stays keyword-only, which works — it just \
@@ -29,19 +29,20 @@ pub fn spawn(store: Arc<Mutex<Store>>, embedder: Option<AnyEmbedder>) {
              `noesis setup --local-embeddings` fixes that without any provider."
         );
         return;
-    };
+    }
 
     std::thread::spawn(move || {
+        let embedder = shared.as_ref().as_ref().expect("checked above");
         tracing::info!("embedding via {}", embedder.describe());
 
         // Vectors from one model cannot be compared with vectors from another,
         // so a change of model invalidates everything rather than mixing.
-        if let Err(e) = reset_if_model_changed(&store, &embedder) {
+        if let Err(e) = reset_if_model_changed(&store, embedder) {
             tracing::warn!("could not check the embedding model: {e}");
         }
 
         loop {
-            match drain_once(&store, &embedder) {
+            match drain_once(&store, embedder) {
                 Ok(0) => {
                     // Nothing to embed: a good moment to let a cold model go.
                     embedder.unload_if_cold();

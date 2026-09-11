@@ -38,6 +38,9 @@ enum Command {
     /// Run the MCP server over stdio (used by agents, not by humans)
     #[command(hide = true)]
     Mcp,
+    /// The local embedding model, run as a child of the daemon (not for humans)
+    #[command(hide = true)]
+    EmbedWorker { dir: std::path::PathBuf },
     /// Claude Code hook entrypoint (not for humans)
     #[command(hide = true)]
     Hook {
@@ -199,6 +202,7 @@ fn main() -> anyhow::Result<()> {
         Command::Pause => cli::capture(&config, true),
         Command::Resume => cli::capture(&config, false),
         Command::Mcp => mcp::serve_stdio(&config),
+        Command::EmbedWorker { dir } => noesis::local_embed::serve_worker(&dir),
         // Always succeeds: a failing hook would break the user's agent.
         Command::Hook { event } => {
             hook::run(&event, &config);

@@ -301,6 +301,34 @@ for the length of a call.
 The right note still reaches the top thirty for 69 of conv-26's 77 and 44 of
 conv-30's 57: none of this changed a vector.
 
+**And then it had to leave the process.** Dropping the model inside the
+daemon gave back 4 MB of 150. `vmmap` showed why: 83 MB of `MALLOC_LARGE
+(empty)` and 34 MB of `MALLOC_SMALL (empty)` — the freed encoder weights and
+activations, held in the system allocator's own cache, and not returned even
+by an explicit `malloc_zone_pressure_relief`, which reported 0 bytes. The same
+look found a second problem: the search and the background embedding worker
+each built their own embedder, so with both active there were two models, and
+the ~300 MB measured earlier was that.
+
+The model now runs in a child process — the same binary, `noesis
+embed-worker`, one per daemon, shared by search and worker — started on the
+first query and ended after ten idle minutes. When a process ends the system
+takes back everything it had, on every platform, whatever the allocator
+thought.
+
+| | model in the daemon | model in a worker |
+|---|---|---|
+| daemon, idle | 12 MB | **11 MB** |
+| daemon, while embedding | 146 MB, ~300 with both users | **13–14 MB** |
+| worker, after queries / after re-embedding 272 notes | — | 141 / 188 MB, one of it |
+| after unloading | 148 MB still resident | **the worker is gone** |
+| a query | 40 ms | 40 ms |
+
+A worker killed with `-9` in the middle of a session costs the next query a
+restart — 123 ms, one warning in the log. Stopping the daemon ends the worker:
+it exits when its stdin closes, so there is nothing to orphan. And no vector
+changed: 69 of 77 and 44 of 57, as before.
+
 **How it is run, decided by measurement too.** Three ways to run a small
 transformer from a Rust binary were tried on the same afternoon:
 

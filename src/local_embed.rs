@@ -18,6 +18,15 @@
 //!
 //! The cost is real and is paid only by whoever turns it on: a 235 MB download,
 //! ~150 MB resident while loaded, ten to thirty milliseconds a query.
+//!
+//! The model runs in a child process — the same binary, `noesis embed-worker`
+//! — started on the first query and ended after ten idle minutes. Not for
+//! isolation's sake, though it gives that too: because dropping the model
+//! inside the daemon gave back 4 MB of 150. The system allocator keeps freed
+//! weights in its own cache and would not return them on request; the
+//! operating system takes back everything a process had when it exits, on
+//! every platform. So the daemon stays at 12 MB whether local embeddings are
+//! on or not, and the price is a pipe: about a millisecond a call.
 
 use crate::bert::{BertModel, Config, VocabTable};
 use anyhow::{Context, Result};
@@ -53,12 +62,11 @@ pub const FLOOR: f32 = 0.74;
 /// How long the model stays in memory after the last use.
 ///
 /// ~150 MB resident against a 30 MB idle budget this project treats as a
-/// product requirement, so it cannot stay forever; and loading takes the
-/// better part of a second, which a recall on every turn would feel after
-/// every pause. Ten minutes covers a working session's gaps.
-///
-/// ponytail: the daemon knows when sessions start and end, and "loaded while
-/// a session is live" is the right rule. Ten minutes stands in for it.
+/// product requirement, so it cannot stay forever; and starting it takes a
+/// fifth of a second, which a recall on every turn would feel after every
+/// pause. The per-turn hook queries on every prompt, so during a session the
+/// clock is reset each time the user speaks: ten minutes of silence is a
+/// session that has stopped, not a pause inside one.
 const UNLOAD_AFTER: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Longer than this is cut. Notes are a sentence or two; a question is one.
@@ -69,21 +77,97 @@ const LOCAL_BATCH: usize = 8;
 struct Loaded {
     model: BertModel,
     tokenizer: crate::spm::Spm,
-    last: std::time::Instant,
 }
 
 pub struct LocalEmbedder {
     dir: PathBuf,
-    /// Loaded on demand and dropped when it goes cold. A Mutex rather than a
+    /// The child process, when one is running. A Mutex rather than a
     /// OnceCell precisely because it has to be able to become empty again.
-    loaded: std::sync::Mutex<Option<Loaded>>,
+    worker: std::sync::Mutex<Option<Worker>>,
+}
+
+struct Worker {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+    last: std::time::Instant,
+}
+
+impl Worker {
+    fn start(dir: &Path) -> Result<Self> {
+        let exe = worker_exe()?;
+        let mut child = std::process::Command::new(&exe)
+            .arg("embed-worker")
+            .arg(dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            // The daemon's own stderr, which is its log file.
+            .stderr(std::process::Stdio::inherit())
+            .spawn()
+            .with_context(|| format!("starting {} embed-worker", exe.display()))?;
+        let stdin = child.stdin.take().context("worker has no stdin")?;
+        let stdout = std::io::BufReader::new(child.stdout.take().context("worker has no stdout")?);
+        Ok(Self {
+            child,
+            stdin,
+            stdout,
+            last: std::time::Instant::now(),
+        })
+    }
+
+    fn exchange(&mut self, query: bool, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        use std::io::{BufRead, Write};
+        let mut line =
+            serde_json::to_string(&serde_json::json!({ "query": query, "texts": texts }))?;
+        line.push('\n');
+        self.stdin.write_all(line.as_bytes())?;
+        self.stdin.flush()?;
+        let mut reply = String::new();
+        if self.stdout.read_line(&mut reply)? == 0 {
+            anyhow::bail!("the embedding worker exited");
+        }
+        let reply: WorkerReply =
+            serde_json::from_str(&reply).context("reading the worker's reply")?;
+        match reply {
+            WorkerReply {
+                vectors: Some(v), ..
+            } => Ok(v),
+            WorkerReply { error: Some(e), .. } => anyhow::bail!("embedding worker: {e}"),
+            _ => anyhow::bail!("embedding worker sent neither vectors nor an error"),
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // Closing stdin is the signal: the worker's loop sees end of input
+        // and exits, and everything it held goes back to the system. The
+        // kill is for a worker stuck mid-call, which a reader then reaps.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct WorkerReply {
+    vectors: Option<Vec<Vec<f32>>>,
+    error: Option<String>,
+}
+
+/// The binary to run as the worker: this one, unless a test says otherwise
+/// (a test binary is not `noesis`).
+fn worker_exe() -> Result<PathBuf> {
+    match std::env::var_os("NOESIS_WORKER_EXE") {
+        Some(p) => Ok(PathBuf::from(p)),
+        None => Ok(std::env::current_exe()?),
+    }
 }
 
 impl LocalEmbedder {
     /// Prepare the embedder, downloading the model once if it is not here yet.
     ///
-    /// Does not load it: that happens on first use, so a daemon that never
-    /// searches never pays for it.
+    /// Does not start the worker: that happens on first use, so a daemon that
+    /// never searches never pays for it.
     pub fn load(home: &Path) -> Result<Self> {
         let dir = model_dir(home);
         if !dir.join("model.safetensors").exists() {
@@ -94,18 +178,18 @@ impl LocalEmbedder {
         }
         Ok(Self {
             dir,
-            loaded: std::sync::Mutex::new(None),
+            worker: std::sync::Mutex::new(None),
         })
     }
 
-    /// Drop the model if nothing has used it for a while. Called from the
+    /// End the worker if nothing has used it for a while. Called from the
     /// embedding worker's idle tick, which is already running.
     pub fn unload_if_cold(&self) -> bool {
-        let mut slot = self.loaded.lock().unwrap();
+        let mut slot = self.worker.lock().unwrap();
         match slot.as_ref() {
-            Some(l) if l.last.elapsed() > UNLOAD_AFTER => {
+            Some(w) if w.last.elapsed() > UNLOAD_AFTER => {
                 *slot = None;
-                tracing::debug!("unloaded the local embedding model after {UNLOAD_AFTER:?} idle");
+                tracing::debug!("ended the local embedding worker after {UNLOAD_AFTER:?} idle");
                 true
             }
             _ => false,
@@ -120,17 +204,94 @@ impl LocalEmbedder {
 
     /// Vectors for memories — what gets stored.
     pub fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        self.embed_with(PASSAGE_PREFIX, texts)
+        self.call(false, texts)
     }
 
     /// The vector for a question — what gets compared against them.
     pub fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
-        Ok(self
-            .embed_with(QUERY_PREFIX, &[text.to_string()])?
-            .remove(0))
+        Ok(self.call(true, &[text.to_string()])?.remove(0))
     }
 
-    fn embed_with(&self, prefix: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+    fn call(&self, query: bool, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut slot = self.worker.lock().unwrap();
+        // One retry with a fresh worker: the usual failure is a worker that
+        // died between calls, and the question should not pay for that.
+        for attempt in 0..2 {
+            if slot.is_none() {
+                *slot = Some(Worker::start(&self.dir)?);
+            }
+            let w = slot.as_mut().expect("just started");
+            w.last = std::time::Instant::now();
+            match w.exchange(query, texts) {
+                Ok(v) => return Ok(v),
+                Err(e) => {
+                    *slot = None;
+                    if attempt == 1 {
+                        return Err(e);
+                    }
+                    tracing::warn!("embedding worker failed, starting another: {e}");
+                }
+            }
+        }
+        unreachable!("the loop returns on its second attempt")
+    }
+
+    pub fn describe(&self) -> String {
+        format!("{} (local)", model())
+    }
+}
+
+/// The worker's side: load the model, then answer one request per line until
+/// the daemon closes the pipe. `noesis embed-worker <model dir>`.
+pub fn serve_worker(dir: &Path) -> Result<()> {
+    use std::io::{BufRead, Write};
+    let mut engine = Engine::new(dir)?;
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let line = line?;
+        #[derive(serde::Deserialize)]
+        struct Request {
+            query: bool,
+            texts: Vec<String>,
+        }
+        let reply = match serde_json::from_str::<Request>(&line) {
+            Ok(r) => {
+                let prefix = if r.query {
+                    QUERY_PREFIX
+                } else {
+                    PASSAGE_PREFIX
+                };
+                match engine.embed(prefix, &r.texts) {
+                    Ok(v) => serde_json::json!({ "vectors": v }),
+                    Err(e) => serde_json::json!({ "error": format!("{e:#}") }),
+                }
+            }
+            Err(e) => serde_json::json!({ "error": format!("bad request: {e}") }),
+        };
+        serde_json::to_writer(&mut stdout, &reply)?;
+        stdout.write_all(b"\n")?;
+        stdout.flush()?;
+    }
+    Ok(())
+}
+
+/// The model itself, in whichever process runs it.
+pub(crate) struct Engine {
+    loaded: Loaded,
+}
+
+impl Engine {
+    pub(crate) fn new(dir: &Path) -> Result<Self> {
+        Ok(Self {
+            loaded: load_model(dir)?,
+        })
+    }
+
+    pub(crate) fn embed(&mut self, prefix: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         // Small batches on purpose. Every tensor in a batch is padded to its
         // longest text, and twelve layers of 64 × 512 × 1536 floats is
         // hundreds of megabytes held for the length of one call. Eight keeps
@@ -143,16 +304,11 @@ impl LocalEmbedder {
         Ok(out)
     }
 
-    fn embed_chunk(&self, prefix: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+    fn embed_chunk(&mut self, prefix: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
-        let mut slot = self.loaded.lock().unwrap();
-        if slot.is_none() {
-            *slot = Some(load_model(&self.dir)?);
-        }
-        let l = slot.as_mut().expect("just loaded");
-        l.last = std::time::Instant::now();
+        let l = &mut self.loaded;
 
         let device = Device::Cpu;
         let prefixed: Vec<String> = texts.iter().map(|t| format!("{prefix}{t}")).collect();
@@ -191,14 +347,11 @@ impl LocalEmbedder {
         );
         Ok(out.into_iter().map(normalise).collect())
     }
-
-    pub fn describe(&self) -> String {
-        format!("{} (local)", model())
-    }
 }
 
-/// Weights in f16 on disk; computed in f16 where the CPU does it natively and
-/// in f32 where it would be emulated and slow.
+/// Weights are f16 on disk and computed in f32 everywhere: candle 0.9's f16
+/// path on the CPU returns NaN for every vector, which the store would save
+/// and the search would silently score as below the floor.
 fn compute_dtype() -> DType {
     DType::F32
 }
@@ -225,11 +378,7 @@ fn load_model(dir: &Path) -> Result<Loaded> {
         "loaded the local embedding model in {:?}",
         started.elapsed()
     );
-    Ok(Loaded {
-        model,
-        tokenizer,
-        last: std::time::Instant::now(),
-    })
+    Ok(Loaded { model, tokenizer })
 }
 
 pub(crate) fn model_dir(home: &Path) -> PathBuf {
@@ -308,7 +457,7 @@ mod tests {
     #[ignore]
     fn ranks_a_paraphrase_above_an_unrelated_memory() {
         let home = crate::config::Config::load().home;
-        let e = LocalEmbedder::load(&home).expect("model not downloaded yet");
+        let mut e = Engine::new(&model_dir(&home)).expect("model not downloaded yet");
 
         let notes: Vec<String> = [
             "Caroline is originally from Sweden",
@@ -317,8 +466,11 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let v = e.embed(&notes).unwrap();
-        let q = e.embed_query("where did Caroline move from?").unwrap();
+        let v = e.embed(PASSAGE_PREFIX, &notes).unwrap();
+        let q = e
+            .embed(QUERY_PREFIX, &["where did Caroline move from?".to_string()])
+            .unwrap()
+            .remove(0);
         let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
         let (sweden, standup) = (dot(&q, &v[0]), dot(&q, &v[1]));
 

@@ -78,7 +78,9 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     // while it was down; extraction drains the queue behind it.
     crate::watcher::spawn(state.store.clone());
     crate::extract::spawn(state.store.clone(), compute.clone());
-    crate::embed::spawn(state.store.clone(), compute.any_embedder(&config.home));
+    // The same embedder the search uses, not a second one: with the local
+    // model that was two workers and twice the memory.
+    crate::embed::spawn(state.store.clone(), state.embedder.clone());
 
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.port));
     let listener = tokio::net::TcpListener::bind(addr).await?;

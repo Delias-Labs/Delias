@@ -249,11 +249,12 @@ your machine next to your editor:
 | Local recall (p95) | < 30 ms | 15 ms by keyword, 18 ms by meaning |
 | MCP tool call (p95) | < 50 ms | 5.3 ms |
 
-Idle means idle, including with local embeddings installed: the model costs ~146 MB
-while it is loaded and is dropped ten minutes after the last query, so a daemon that
-is not being asked anything holds 12 MB. Right after re-embedding a large backlog the
-figure is ~310 MB until the allocator settles, which is the honest number for that
-moment. How the model came down from a gigabyte to that is in `bench/README.md`.
+Idle means idle, including with local embeddings installed. The model runs in a
+child process that starts on the first query and ends ten minutes after the last
+one; while it lives it costs ~140 MB (~190 MB right after re-embedding a large
+backlog), and when it ends the system takes all of it back. The daemon itself stays
+at 11–14 MB throughout. How the model came down from a gigabyte, and why it had to
+leave the daemon's process to give its memory back, is in `bench/README.md`.
 
 Measured on 50,000 memories, which is roughly a heavy year of use, on an M-series
 laptop. Recall is the slowest realistic query — two words against the full-text
