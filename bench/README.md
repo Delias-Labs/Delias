@@ -329,6 +329,17 @@ restart — 123 ms, one warning in the log. Stopping the daemon ends the worker:
 it exits when its stdin closes, so there is nothing to orphan. And no vector
 changed: 69 of 77 and 44 of 57, as before.
 
+**Where it has been checked to run.** On x86_64, under Rosetta on the same
+laptop — a pessimistic stand-in, translated and without AVX-512: a query's
+forward pass 27 ms against 17 ms native, 50 ms end to end, a 9.5 MB binary.
+For Linux, `aarch64-unknown-linux-musl` built natively in an Alpine
+container: statically linked, 9.1 MB, `ldd` finds nothing to load, and it
+runs in a bare busybox with no libc at all. x86_64 Linux is built by CI on
+every push. The worker's ten-minute timer checked in real time: eleven
+minutes after the last query there is no worker and the daemon is at 7.5 MB;
+the next query starts one in 236 ms. On disk, 232 MB — the 17 MB
+`tokenizer.json` is removed once its compact form is written.
+
 **How it is run, decided by measurement too.** Three ways to run a small
 transformer from a Rust binary were tried on the same afternoon:
 

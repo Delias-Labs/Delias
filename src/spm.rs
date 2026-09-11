@@ -225,6 +225,9 @@ pub fn convert(dir: &Path) -> Result<()> {
         .context("charsmap is not base64")?;
     std::fs::write(dir.join("pieces.tsv"), tsv)?;
     std::fs::write(dir.join("charsmap.bin"), charsmap)?;
+    // 17 MB nothing reads again. The parity test below wants it, and fetches
+    // its own copy rather than making every install keep one.
+    std::fs::remove_file(dir.join("tokenizer.json"))?;
     Ok(())
 }
 
@@ -241,7 +244,18 @@ mod tests {
     fn matches_the_reference_tokenizer_exactly() {
         let dir = crate::local_embed::model_dir(&crate::config::Config::load().home);
         let ours = Spm::load(&dir).unwrap();
-        let mut theirs = tokenizers::Tokenizer::from_file(dir.join("tokenizer.json")).unwrap();
+        // An install keeps only the compact form, so the reference is fetched.
+        let reference = std::env::temp_dir().join("noesis-parity-tokenizer.json");
+        if !reference.exists() {
+            let url =
+                "https://huggingface.co/intfloat/multilingual-e5-small/resolve/main/tokenizer.json";
+            let mut resp = ureq::get(url)
+                .call()
+                .expect("fetching the reference tokenizer");
+            let mut file = std::fs::File::create(&reference).unwrap();
+            std::io::copy(&mut resp.body_mut().as_reader(), &mut file).unwrap();
+        }
+        let mut theirs = tokenizers::Tokenizer::from_file(&reference).unwrap();
         theirs
             .with_truncation(Some(tokenizers::TruncationParams {
                 max_length: 512,
