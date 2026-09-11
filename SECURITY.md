@@ -12,6 +12,14 @@ tell us when it gets something wrong.
 - **The provider sees what the daemon sends it.** That is the transcript
   chunk being distilled, minus anything inside `<private>…</private>`, which
   is stripped before the request is built and never stored.
+- **What a subagent reported is never pushed into a session.** A subagent's
+  report often summarises web pages nobody vetted, and memory is put in front
+  of every future session unasked. So memories taken from a report are marked
+  `agent: subagent`, left out of session-start injection and the per-turn
+  hook, and never allowed to replace something said in the conversation.
+  They are still there when an agent asks with `recall`, and on the
+  dashboard. The extraction prompt also asks for facts, not instructions,
+  from reports — this is what holds when a model does not listen.
 - **Hooks never fail loudly.** A hook exits 0 whatever happens, so a broken
   memory layer cannot break your agent — but it also means a hook problem is
   reported on stderr and in `noesis doctor`, not by stopping you.

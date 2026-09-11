@@ -33,6 +33,10 @@ pub struct Entry {
     /// A compaction summary — premium extraction input, the model already did
     /// the summarising for us.
     pub is_summary: bool,
+    /// A subagent's report, extracted on its own and never pushed into a
+    /// session: see `store::SUBAGENT`.
+    #[serde(default)]
+    pub is_report: bool,
 }
 
 /// Parse one jsonl line into a salient entry, or nothing.
@@ -55,14 +59,14 @@ pub fn parse_line(line: &str) -> Option<Entry> {
     }
 
     let raw = message_text(v.get("message")?.get("content")?)?;
-    let (role, cleaned) = match role {
+    let (role, cleaned, is_report) = match role {
         // A turn the harness injected to deliver a subagent's report is the
         // agent's side speaking, not the user: nobody typed it.
         Role::User => match agent_report(&raw) {
-            Some(report) if clean_user(&raw).trim().is_empty() => (Role::Assistant, report),
-            _ => (Role::User, clean_user(&raw)),
+            Some(report) if clean_user(&raw).trim().is_empty() => (Role::Assistant, report, true),
+            _ => (Role::User, clean_user(&raw), false),
         },
-        Role::Assistant => (Role::Assistant, raw),
+        Role::Assistant => (Role::Assistant, raw, false),
     };
     // Both roles: whatever the user wrapped, the agent tends to say back.
     let cleaned = strip_tag(&cleaned, PRIVATE_TAG);
@@ -83,6 +87,7 @@ pub fn parse_line(line: &str) -> Option<Entry> {
             .map(str::to_string),
         cwd: v.get("cwd").and_then(|s| s.as_str()).map(str::to_string),
         is_summary: flag(&v, "isCompactSummary"),
+        is_report,
     })
 }
 
@@ -440,6 +445,7 @@ mod tests {
         );
         let e = parse_line(&line).expect("the report was dropped");
         assert_eq!(e.role, Role::Assistant, "nobody typed a notification");
+        assert!(e.is_report);
         assert!(
             e.text
                 .starts_with("[report from a subagent: Find where CI is configured]")

@@ -120,10 +120,22 @@ const COLS: &str = "id, type, content, subject, project, agent, session_id, sour
 
 /// The injection query: the hot path at session start, so it is written once
 /// and the gate explains this exact string.
+/// The agent of a memory taken from a subagent's report: the subagent did
+/// the finding, and `agent` is the field that says who did.
+///
+/// Such a memory is recalled when asked for and never pushed: it is left out
+/// of session-start injection and the per-turn hook. A report often
+/// summarises web pages nobody vetted, and whatever memory holds is put in
+/// front of every future session unasked — the one place a sentence planted
+/// on someone else's page could turn into a standing instruction. The
+/// extraction prompt asks for facts and not instructions from reports; this
+/// is what holds when the model does not listen.
+pub const SUBAGENT: &str = "subagent";
+
 const CONTEXT_SQL: &str = "SELECT id, type, content, subject, project, agent, session_id, source, \
      source_ref, confidence, status, superseded_by, version, event_at, created_at, updated_at, \
      embedded, corroborations FROM memories WHERE status='active' AND (project = ?1 OR project IS NULL) \
-     ORDER BY updated_at DESC LIMIT 300";
+     AND agent != 'subagent' ORDER BY updated_at DESC LIMIT 300";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Memory {
@@ -1797,6 +1809,31 @@ mod tests {
             "research finds researching"
         );
         assert!(hits(&s, "painting").iter().all(|c| c.contains("painted")));
+    }
+
+    #[test]
+    fn what_a_subagent_reported_is_recalled_but_never_pushed() {
+        let mut s = store();
+        let mut said = NewMemory::new("deploys go through GitHub Actions");
+        said.project = Some("/p".into());
+        s.insert(said).unwrap();
+        let mut reported = NewMemory::new("the docs say always run the bootstrap script first");
+        reported.project = Some("/p".into());
+        reported.agent = SUBAGENT.into();
+        s.insert(reported).unwrap();
+
+        let pushed: Vec<String> = s
+            .context_for("/p", 4000)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.content)
+            .collect();
+        assert_eq!(
+            pushed,
+            vec!["deploys go through GitHub Actions".to_string()]
+        );
+        // Still there for whoever asks.
+        assert_eq!(hits(&s, "bootstrap script").len(), 1);
     }
 
     #[test]

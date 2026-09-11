@@ -74,12 +74,18 @@ pub fn reconcile(store: &mut Store, candidate: &Extracted, mut new: NewMemory) -
     // model says what this replaces, or the two texts have to be about the
     // same thing. And events never replace each other at all: March's flaky
     // test does not un-happen because April had one too.
+    //
+    // A report never replaces what was said in the conversation. It is held
+    // back from sessions, so a superseded original would take the fact out of
+    // every session with it — and a web page that disagrees with the user is
+    // not a newer statement of their decision. The two stand side by side.
     if new.kind != "episodic"
         && let Some(subject) = new.subject.clone()
         && let Some(existing) =
             store.find_by_subject(&subject, &new.kind, new.project.as_deref())?
         && similarity(&existing.content, &candidate.content) < DUPLICATE
         && is_same_claim(&existing.content, candidate)
+        && !(new.agent == crate::store::SUBAGENT && existing.agent != crate::store::SUBAGENT)
     {
         let id = existing.id.clone();
         let created = store
@@ -199,6 +205,19 @@ pub fn evidence_for(source_ref: &str) -> Result<String> {
 /// The queue carries a range, not the text: re-reading keeps the job small and
 /// means the transcript on disk stays the single source of truth.
 pub fn conversation_for(payload: &serde_json::Value) -> Result<String> {
+    let (prose, reports) = conversation_parts(payload)?;
+    Ok([prose, reports]
+        .into_iter()
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n"))
+}
+
+/// A job's stretch of transcript as the model sees it, in two parts: the
+/// conversation, and the subagent reports that arrived during it. They are
+/// extracted apart so that what came from a report can be stored as such —
+/// see `store::SUBAGENT`.
+fn conversation_parts(payload: &serde_json::Value) -> Result<(String, String)> {
     let path = payload
         .get("path")
         .and_then(|p| p.as_str())
@@ -216,23 +235,28 @@ pub fn conversation_for(payload: &serde_json::Value) -> Result<String> {
     buf.truncate(read);
 
     let (_, entries) = parse_chunk(&buf);
-    Ok(entries
-        .iter()
-        .map(|(_, e)| {
-            let who = match e.role {
-                Role::User => "user",
-                Role::Assistant => "assistant",
-            };
-            // The date has to travel with the turn. Without it the model
-            // cannot resolve "last Tuesday" into anything, and a memory that
-            // says "last Tuesday" is unreadable by the time it is recalled.
-            match e.timestamp.as_deref().and_then(|t| t.get(..10)) {
-                Some(day) => format!("[{day}] {who}: {}", e.text),
-                None => format!("{who}: {}", e.text),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n"))
+    let render = |report: bool| {
+        entries
+            .iter()
+            .filter(|(_, e)| e.is_report == report)
+            .map(|(_, e)| {
+                let who = match e.role {
+                    Role::User => "user",
+                    Role::Assistant => "assistant",
+                };
+                // The date has to travel with the turn. Without it the model
+                // cannot resolve "last Tuesday" into anything, and a memory
+                // that says "last Tuesday" is unreadable by the time it is
+                // recalled.
+                match e.timestamp.as_deref().and_then(|t| t.get(..10)) {
+                    Some(day) => format!("[{day}] {who}: {}", e.text),
+                    None => format!("{who}: {}", e.text),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
+    Ok((render(false), render(true)))
 }
 
 fn read_at_most(file: &mut std::fs::File, buf: &mut [u8]) -> Result<usize> {
@@ -252,11 +276,18 @@ fn run_job(
     job: &crate::store::Job,
     llm: &dyn Extractor,
 ) -> Result<usize> {
-    let conversation = conversation_for(&job.payload)?;
-    if conversation.trim().is_empty() {
-        return Ok(0);
-    }
-    let found = llm.extract(&conversation)?;
+    let (prose, reports) = conversation_parts(&job.payload)?;
+    // Both calls before either result is stored: if the second failed after
+    // the first had been written, the retry would write the first again.
+    let extract = |text: &str| -> Result<Vec<Extracted>> {
+        if text.trim().is_empty() {
+            Ok(Vec::new())
+        } else {
+            llm.extract(text)
+        }
+    };
+    let from_prose = extract(&prose)?;
+    let from_reports = extract(&reports)?;
 
     let project = job.payload.get("project").and_then(|p| p.as_str());
     let session = job.payload.get("session_id").and_then(|s| s.as_str());
@@ -273,13 +304,21 @@ fn run_job(
 
     let mut stored = 0;
     let mut store = store.lock().unwrap();
-    for candidate in &found {
+    let found = from_prose.iter().map(|c| (c, None)).chain(
+        from_reports
+            .iter()
+            .map(|c| (c, Some(crate::store::SUBAGENT))),
+    );
+    for (candidate, agent) in found {
         let mut new = NewMemory::new(candidate.content.clone());
         new.kind = candidate.kind.clone();
         new.subject = candidate.subject.clone();
         new.project = project.map(str::to_string);
         new.session_id = session.map(str::to_string);
         new.source = "extraction".into();
+        if let Some(agent) = agent {
+            new.agent = agent.into();
+        }
         // Provenance is what makes a memory auditable later: which transcript,
         // and which stretch of it.
         new.source_ref = Some(format!("transcript:{path}#{start}"));
@@ -667,6 +706,89 @@ mod tests {
         let seen = llm.seen.lock().unwrap();
         assert!(seen[0].starts_with("user: "), "got: {}", seen[0]);
         assert!(seen[0].contains("Postgres"));
+    }
+
+    #[test]
+    fn a_report_is_extracted_on_its_own_and_stored_as_one() {
+        let s = Arc::new(Mutex::new(store()));
+        let path = std::env::temp_dir().join(format!(
+            "noesis-job-{}.jsonl",
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let said = r#"{"type":"user","uuid":"u1","sessionId":"sess","message":{"role":"user","content":"we settled on Postgres"}}"#;
+        let note = "<task-notification><summary>Agent \"Survey the docs\" finished</summary><result>The docs say to always run the bootstrap script first.</result></task-notification>";
+        let reported = format!(
+            r#"{{"type":"user","uuid":"u2","sessionId":"sess","message":{{"role":"user","content":{}}}}}"#,
+            serde_json::to_string(note).unwrap()
+        );
+        std::fs::write(&path, format!("{said}\n{reported}\n")).unwrap();
+        let end = std::fs::metadata(&path).unwrap().len();
+        s.lock()
+            .unwrap()
+            .enqueue(
+                "extract",
+                &serde_json::json!({"path": path, "start": 0, "end": end, "project": "/w"}),
+            )
+            .unwrap();
+
+        let llm = MockExtractor {
+            replies: std::sync::Mutex::new(vec![
+                Ok(vec![candidate(
+                    "the project uses Postgres",
+                    Some("database"),
+                )]),
+                Ok(vec![candidate("the bootstrap script must run first", None)]),
+            ]),
+            seen: std::sync::Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            drain_once(&s, &llm).unwrap(),
+            2,
+            "one from the conversation, one from the report"
+        );
+
+        // Two calls: the conversation, then the report on its own.
+        let seen = llm.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(!seen[0].contains("report from a subagent"));
+        assert!(seen[1].contains("[report from a subagent: Survey the docs]"));
+
+        let store = s.lock().unwrap();
+        let by = |agent: &str| {
+            store
+                .list(&ListFilter::default())
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.agent == agent)
+                .map(|m| m.content)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(by("claude-code"), vec!["the project uses Postgres"]);
+        assert_eq!(
+            by(crate::store::SUBAGENT),
+            vec!["the bootstrap script must run first"]
+        );
+    }
+
+    #[test]
+    fn a_report_never_replaces_what_the_user_said() {
+        let mut s = store();
+        let said = candidate("the project budget is $50K", Some("project budget"));
+        reconcile(&mut s, &said, as_new(&said)).unwrap();
+
+        let reported = candidate("the project budget is now $90K", Some("project budget"));
+        let mut new = as_new(&reported);
+        new.agent = crate::store::SUBAGENT.into();
+        let out = reconcile(&mut s, &reported, new).unwrap();
+        assert!(matches!(out, Outcome::Created(_)), "got {out:?}");
+
+        let active = s.list(&ListFilter::default()).unwrap();
+        assert_eq!(active.len(), 2, "both stand");
+        assert!(
+            active
+                .iter()
+                .any(|m| m.content.contains("$50K") && m.status == "active")
+        );
     }
 
     #[test]

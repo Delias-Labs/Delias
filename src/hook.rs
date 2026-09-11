@@ -141,6 +141,8 @@ fn agreed(hits: &[crate::store::Hit]) -> Vec<&crate::store::Hit> {
     const ONE_RANKER: f64 = 1.0 / 61.0;
     hits.iter()
         .filter(|h| h.score > ONE_RANKER + 1e-9 && h.score < 1.0)
+        // Recalled when asked, never pushed: see store::SUBAGENT.
+        .filter(|h| h.memory.agent != crate::store::SUBAGENT)
         .take(RECALL_SPEAK)
         .collect()
 }
@@ -247,6 +249,13 @@ mod tests {
         ];
         let spoken: Vec<f64> = agreed(&hits).iter().map(|h| h.score).collect();
         assert_eq!(spoken, vec![2.0 / 61.0, 1.0 / 61.0 + 0.01]);
+    }
+
+    #[test]
+    fn a_reported_memory_is_never_spoken_unasked() {
+        let mut reported = hit(2.0 / 61.0);
+        reported.memory.agent = crate::store::SUBAGENT.into();
+        assert!(agreed(&[reported]).is_empty());
     }
 
     #[test]
