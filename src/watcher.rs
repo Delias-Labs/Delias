@@ -22,9 +22,20 @@ const DEBOUNCE: Duration = Duration::from_secs(2);
 const BATCH_CHARS: usize = 24_000;
 /// A session that has been silent this long is flushed even if small.
 const IDLE_FLUSH: i64 = 300;
-/// How often idle sessions are checked. Event-driven capture is the norm; this
-/// is only the safety net for a session that ended without a hook firing.
+/// How often quiet transcripts are checked for bytes nobody has read.
+///
+/// Event-driven capture is the norm, and this is the net under it. It walks
+/// the files, not the cursors — which is the difference that matters: a
+/// short session never fills a batch, so it never gets a cursor, and a net
+/// made of cursors never saw it. With no SessionEnd hook to flush it (another
+/// agent, a hook not installed, a killed process) such a session was simply
+/// never remembered. Filesystem events are lossy too — FSEvents coalesces and
+/// drops them under load, inotify overflows — and a transcript whose events
+/// were lost is caught here the same way, once it goes quiet. One stat per
+/// transcript a minute; only files with unread bytes are opened.
 const IDLE_TICK: Duration = Duration::from_secs(60);
+/// How long to wait before starting a watcher that failed.
+const WATCH_RETRY: Duration = Duration::from_secs(30);
 
 /// Whether transcripts that existed before Noesis did should be read.
 ///
@@ -331,25 +342,33 @@ fn transcripts(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Flush sessions that have gone quiet, so a session that ended without its
-/// hook firing still reaches the queue.
-fn flush_idle(store: &Arc<Mutex<Store>>) -> anyhow::Result<()> {
-    let now = crate::store::now();
-    let stale: Vec<String> = {
-        let s = store.lock().unwrap();
-        s.cursors()?
-            .into_iter()
-            .filter(|(_, _, updated)| now - updated > IDLE_FLUSH)
-            .map(|(path, _, _)| path)
-            .collect()
-    };
-    for path in stale {
-        let p = PathBuf::from(&path);
-        if p.exists() {
-            ingest_file(store, &p, true)?;
+/// Flush every transcript that has gone quiet with bytes still unread, so a
+/// session that ended without its hook firing still reaches the queue.
+fn flush_idle(store: &Arc<Mutex<Store>>, root: &Path) -> anyhow::Result<usize> {
+    let mut flushed = 0;
+    for path in transcripts(root) {
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        let quiet = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.elapsed().ok())
+            .is_some_and(|age| age.as_secs() as i64 > IDLE_FLUSH);
+        if !quiet {
+            // Still being written: its events, or the next flush, will do.
+            continue;
+        }
+        let read_to = store
+            .lock()
+            .unwrap()
+            .cursor(&path.to_string_lossy())?
+            .map_or(0, |c| c.offset);
+        if meta.len() > read_to {
+            flushed += ingest_file(store, &path, true)?;
         }
     }
-    Ok(())
+    Ok(flushed)
 }
 
 /// Watch `~/.claude/projects` for the rest of the process's life.
@@ -359,13 +378,52 @@ fn flush_idle(store: &Arc<Mutex<Store>>) -> anyhow::Result<()> {
 /// an async executor.
 pub fn spawn(store: Arc<Mutex<Store>>) {
     std::thread::spawn(move || {
-        if let Err(e) = reconcile(&store) {
-            tracing::warn!("startup reconciliation failed: {e}");
-        }
-        if let Err(e) = watch_loop(&store) {
-            tracing::error!("watcher stopped: {e}");
+        loop {
+            // On start and after every failure: whatever was written while
+            // nothing was watching is read before watching resumes.
+            if let Err(e) = reconcile(&store) {
+                tracing::warn!("reconciliation failed: {e}");
+            }
+            match watch_loop(&store) {
+                Ok(()) => return,
+                // A watcher that stops used to stay stopped, and capture with
+                // it, until the daemon restarted. It comes back instead.
+                Err(e) => {
+                    tracing::error!("watcher stopped: {e}; starting it again in {WATCH_RETRY:?}");
+                    std::thread::sleep(WATCH_RETRY);
+                }
+            }
         }
     });
+}
+
+/// The periodic work between events.
+struct Chores {
+    root: PathBuf,
+    last: std::time::Instant,
+    every: Duration,
+}
+
+impl Chores {
+    fn new(root: PathBuf, every: Duration) -> Self {
+        Self {
+            root,
+            last: std::time::Instant::now(),
+            every,
+        }
+    }
+
+    fn run_due(&mut self, store: &Arc<Mutex<Store>>) {
+        if self.last.elapsed() < self.every {
+            return;
+        }
+        self.last = std::time::Instant::now();
+        match flush_idle(store, &self.root) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("flushed {n} entries from sessions that went quiet"),
+            Err(e) => tracing::warn!("idle flush failed: {e}"),
+        }
+    }
 }
 
 fn watch_loop(store: &Arc<Mutex<Store>>) -> anyhow::Result<()> {
@@ -380,7 +438,7 @@ fn watch_loop(store: &Arc<Mutex<Store>>) -> anyhow::Result<()> {
     watcher.watch(&root, RecursiveMode::Recursive)?;
     tracing::info!("watching {}", root.display());
 
-    let mut last_idle_check = std::time::Instant::now();
+    let mut chores = Chores::new(root, IDLE_TICK);
     loop {
         // Block until something happens, then keep draining until the writes
         // stop for DEBOUNCE — one pass per burst instead of one per append.
@@ -405,12 +463,7 @@ fn watch_loop(store: &Arc<Mutex<Store>>) -> anyhow::Result<()> {
             }
         }
 
-        if last_idle_check.elapsed() >= IDLE_TICK {
-            last_idle_check = std::time::Instant::now();
-            if let Err(e) = flush_idle(store) {
-                tracing::warn!("idle flush failed: {e}");
-            }
-        }
+        chores.run_due(store);
     }
 }
 
@@ -751,6 +804,55 @@ mod tests {
             .unwrap();
         assert_eq!(f.ingest(true), 0);
         assert_eq!(f.queued().len(), 0);
+    }
+
+    #[test]
+    fn a_short_session_nobody_flushed_is_remembered_once_it_goes_quiet() {
+        // One short session, no hook, and no event the watcher kept: it never
+        // fills a batch, so it never gets a cursor.
+        let root = std::env::temp_dir().join(format!(
+            "noesis-chores-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let file = root.join("-home-dev-project").join("short-session.jsonl");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let store = Arc::new(Mutex::new(Store::open(&root.join("t.db")).unwrap()));
+        // The test backdates the file, which would make it look older than
+        // the install, and history is read only with consent — given here.
+        store
+            .lock()
+            .unwrap()
+            .meta_set(HISTORY_KEY, HISTORY_DISTIL)
+            .unwrap();
+        let line = r#"{"type":"user","uuid":"x","sessionId":"s9","cwd":"/tmp/p","message":{"role":"user","content":"we deploy through GitHub Actions and never CircleCI"}}"#;
+        std::fs::write(&file, format!("{line}\n")).unwrap();
+        let queued =
+            |s: &Arc<Mutex<Store>>| s.lock().unwrap().jobs(Some("queued"), 10).unwrap().len();
+        let age = |secs: u64| {
+            let t = std::time::SystemTime::now() - Duration::from_secs(secs);
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        };
+
+        // Written a minute ago: still a live session, left alone.
+        age(60);
+        Chores::new(root.clone(), Duration::ZERO).run_due(&store);
+        assert_eq!(queued(&store), 0, "a live session was flushed");
+
+        // Quiet for ten minutes: flushed, small as it is.
+        age(600);
+        Chores::new(root.clone(), Duration::ZERO).run_due(&store);
+        assert_eq!(queued(&store), 1, "a quiet short session was never flushed");
+
+        // Read to the end now, so the next pass does not flush it again.
+        Chores::new(root.clone(), Duration::ZERO).run_due(&store);
+        assert_eq!(queued(&store), 1);
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
