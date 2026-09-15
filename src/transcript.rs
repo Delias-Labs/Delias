@@ -104,15 +104,41 @@ pub fn parse_line(line: &str) -> Option<Entry> {
 /// file's first line and are filled in by the watcher.
 fn codex_line(v: &serde_json::Value) -> Option<Entry> {
     let payload = v.get("payload")?;
-    let role = match payload.get("type")?.as_str()? {
-        "user_message" => Role::User,
-        "agent_message" => Role::Assistant,
+    let (role, raw) = match payload.get("type")?.as_str()? {
+        "user_message" => (Role::User, payload.get("message")?.as_str()?.to_string()),
+        "agent_message" => (
+            Role::Assistant,
+            payload.get("message")?.as_str()?.to_string(),
+        ),
+        // Codex 0.153 records the same turns as completed items, with the
+        // text in content blocks. Found by running a real session: parsing
+        // only the older shape read nothing from it at all.
+        "item_completed" => {
+            let item = payload.get("item")?;
+            let role = match item.get("type")?.as_str()? {
+                "UserMessage" => Role::User,
+                "AgentMessage" => Role::Assistant,
+                _ => return None,
+            };
+            let text = item
+                .get("content")?
+                .as_array()?
+                .iter()
+                .filter(|b| {
+                    b.get("type")
+                        .and_then(|t| t.as_str())
+                        .is_some_and(|t| t.eq_ignore_ascii_case("text"))
+                })
+                .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (role, text)
+        }
         _ => return None,
     };
-    let raw = payload.get("message")?.as_str()?;
     let cleaned = match role {
-        Role::User => clean_user(raw),
-        Role::Assistant => raw.to_string(),
+        Role::User => clean_user(&raw),
+        Role::Assistant => raw,
     };
     let text = salience(&strip_tag(&cleaned, PRIVATE_TAG), role)?;
     Some(Entry {
@@ -565,6 +591,22 @@ mod tests {
         ] {
             assert!(parse_line(line).is_none(), "should skip: {line}");
         }
+    }
+
+    #[test]
+    fn codex_0_153_turns_are_read_from_completed_items() {
+        // Lines as Codex 0.153.4 wrote them in a real session.
+        let user = r#"{"timestamp":"2026-09-15T14:04:10.000Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"t","turn_id":"u","item":{"type":"UserMessage","id":"i1","content":[{"type":"text","text":"What is the release codename of this project?"}]}}}"#;
+        let agent = r#"{"timestamp":"2026-09-15T14:04:14.000Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"t","turn_id":"u","item":{"type":"AgentMessage","id":"i2","content":[{"type":"Text","text":"The release codename is PERSIMMON-42, set when the branch was cut."}],"phase":"final_answer"}}}"#;
+        let e = parse_line(user).unwrap();
+        assert_eq!(
+            (e.role, e.text.as_str()),
+            (Role::User, "What is the release codename of this project?")
+        );
+        assert_eq!(parse_line(agent).unwrap().role, Role::Assistant);
+        // Other completed items are process.
+        let tool = r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","content":[{"type":"text","text":"ls"}]}}}"#;
+        assert!(parse_line(tool).is_none());
     }
 
     #[test]

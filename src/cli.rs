@@ -795,9 +795,11 @@ fn register_codex_mcp(path: &std::path::Path, exe: &str) -> Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.into()),
     };
-    // A JSON string is a valid TOML basic string.
+    // A JSON string is a valid TOML basic string. `writes`: recall and list
+    // are marked read-only and run without a prompt — reading your own local
+    // memory is the point — while remember and forget still ask.
     let block = format!(
-        "[mcp_servers.noesis]\ncommand = {}\nargs = [\"mcp\"]\n",
+        "[mcp_servers.noesis]\ncommand = {}\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n",
         serde_json::to_string(exe)?
     );
     if text.contains(&block) {
@@ -1090,7 +1092,7 @@ mod tests {
         assert!(!after.contains("/old/noesis") && !after.contains("X = \"1\""));
         assert_eq!(after.matches("[mcp_servers.noesis]").count(), 1);
         assert!(after.ends_with(
-            "[mcp_servers.noesis]\ncommand = \"/usr/local/bin/noesis\"\nargs = [\"mcp\"]\n"
+            "[mcp_servers.noesis]\ncommand = \"/usr/local/bin/noesis\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n"
         ));
 
         assert!(

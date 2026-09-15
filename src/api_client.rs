@@ -19,6 +19,12 @@ const LOG_ROTATE_AT: u64 = 5 * 1024 * 1024;
 /// cannot easily swap its own stderr, and a daemon that runs for weeks
 /// restarts often enough for this to keep the file bounded in practice.
 pub fn open_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    // On a machine that has never run Noesis the directory does not exist yet:
+    // the first thing that starts the daemon is often `install`, before
+    // anything else has created it. The daemon narrows its permissions.
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     if std::fs::metadata(path)
         .map(|m| m.len() > LOG_ROTATE_AT)
         .unwrap_or(false)
@@ -136,6 +142,15 @@ impl ApiClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_start_on_a_fresh_machine_has_somewhere_to_log() {
+        let path = std::env::temp_dir()
+            .join(format!("noesis-fresh-{}", std::process::id()))
+            .join("never-created/noesisd.log");
+        assert!(open_log(&path).is_ok());
+        std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).ok();
+    }
 
     #[test]
     fn a_large_log_is_rotated_once_and_a_small_one_is_kept() {

@@ -220,7 +220,10 @@ impl NoesisMcp {
         description = "Search the user's persistent memory for facts, decisions, preferences \
                        and earlier context. Call this before assuming you lack context about \
                        the user or this project — this memory survives session restarts and \
-                       context compaction, so it usually knows things this conversation does not."
+                       context compaction, so it usually knows things this conversation does not.",
+        // Marked so an agent can let it run unprompted: an approval dialog on
+        // every read of your own local memory is how memory stops being used.
+        annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn recall(
         &self,
@@ -252,7 +255,12 @@ impl NoesisMcp {
         description = "Store something worth knowing in future sessions: a decision, a stated \
                        preference, a constraint, or a rule about how the user works. Prefer a \
                        few high-value memories over many — do not store transient chatter about \
-                       the current task. When a fact replaces an older one, reuse its subject."
+                       the current task. When a fact replaces an older one, reuse its subject.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn remember(
         &self,
@@ -278,7 +286,14 @@ impl NoesisMcp {
         })
     }
 
-    #[tool(description = "Delete a memory that is wrong or obsolete, by its id.")]
+    #[tool(
+        description = "Delete a memory that is wrong or obsolete, by its id.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn forget(
         &self,
         Parameters(p): Parameters<ForgetParams>,
@@ -294,7 +309,10 @@ impl NoesisMcp {
         })
     }
 
-    #[tool(description = "Browse stored memories without a search query.")]
+    #[tool(
+        description = "Browse stored memories without a search query.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
     async fn list(
         &self,
         Parameters(p): Parameters<ListParams>,
