@@ -1,4 +1,5 @@
-//! Claude Code hook entrypoints.
+//! Hook entrypoints, for Claude Code and Codex alike: both send the same JSON
+//! on stdin and take plain stdout as context.
 //!
 //! Hooks are nudges, not capture: the watcher already sees every byte the agent
 //! writes. What a hook buys is *timing* — PreCompact fires in the moment before

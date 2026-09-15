@@ -1,5 +1,5 @@
-//! Passive capture: follow Claude Code's transcript files and queue what is
-//! worth extracting.
+//! Passive capture: follow the agents' transcript files — Claude Code's and
+//! Codex's — and queue what is worth extracting.
 //!
 //! This is the deterministic floor of the product — it needs no cooperation
 //! from the model and cannot be turned off by a vendor. Its one hard rule is
@@ -90,7 +90,7 @@ fn predates_install(store: &Store, meta: &std::fs::Metadata) -> bool {
 /// What a fresh install would be looking at: how many past sessions, and how
 /// many bytes. Metadata only — nothing is read or parsed.
 pub fn history_size() -> (usize, u64) {
-    let files = transcripts(&projects_dir());
+    let files = transcripts(&sources());
     let bytes = files
         .iter()
         .filter_map(|p| std::fs::metadata(p).ok())
@@ -105,6 +105,83 @@ pub fn projects_dir() -> PathBuf {
         .join(".claude/projects")
 }
 
+/// Where Codex keeps its rollouts, one file per session under `YYYY/MM/DD/`.
+pub fn codex_sessions_dir() -> PathBuf {
+    crate::config::Config::codex_home().join("sessions")
+}
+
+/// Every directory transcripts are followed in, with how deep below it a
+/// transcript sits. The depth is exact on purpose: Claude Code keeps its
+/// subagents' own transcripts two levels further down, and those are process
+/// the user never saw.
+pub fn sources() -> Vec<(PathBuf, usize)> {
+    vec![(projects_dir(), 2), (codex_sessions_dir(), 4)]
+}
+
+/// Whether a path handed in from outside — a hook's stdin, a stored job — is
+/// inside a directory Noesis follows. Both sides are resolved first: on macOS
+/// /var is a symlink to /private/var, and comparing a resolved path with a raw
+/// root rejects perfectly legitimate transcripts.
+pub fn is_followed(path: &Path) -> bool {
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    sources().iter().any(|(root, _)| {
+        let root = root.canonicalize().unwrap_or_else(|_| root.clone());
+        path.starts_with(root)
+    })
+}
+
+/// What a Codex rollout says about itself in its first line.
+struct CodexSession {
+    id: String,
+    cwd: Option<String>,
+    /// A thread a Codex agent spawned: like Claude Code's sidechains, process
+    /// rather than conversation.
+    subagent: bool,
+}
+
+/// The header of a Codex rollout, or `None` for any other transcript.
+///
+/// A rollout's lines carry neither the session nor the working directory, so
+/// a stretch read from the middle of the file cannot say which project it
+/// belongs to. The first line says, for the whole file.
+fn codex_session(path: &Path) -> Option<CodexSession> {
+    use std::io::BufRead;
+    let mut first = String::new();
+    std::io::BufReader::new(std::fs::File::open(path).ok()?)
+        .read_line(&mut first)
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_str(&first).ok()?;
+    if v.get("type")?.as_str()? != "session_meta" {
+        return None;
+    }
+    let p = v.get("payload")?;
+    Some(CodexSession {
+        id: p.get("id")?.as_str()?.to_string(),
+        cwd: p.get("cwd").and_then(|c| c.as_str()).map(str::to_string),
+        subagent: p.get("source").is_some_and(|s| s.get("subagent").is_some()),
+    })
+}
+
+/// How many leading bytes of a rollout are sessions Codex imported from
+/// another agent.
+///
+/// Those turns were captured where they happened; reading them again here
+/// would remember one conversation twice. They open the file, and each of
+/// their lines is marked by its turn id, so everything up to the last marked
+/// line is skipped. What the user says after continuing such a session in
+/// Codex is new, and is read.
+fn imported_prefix(buf: &[u8]) -> usize {
+    const MARK: &str = r#""turn_id":"external-import-turn-"#;
+    let (mut pos, mut end) = (0, 0);
+    for line in buf.split_inclusive(|b| *b == b'\n') {
+        pos += line.len();
+        if line.ends_with(b"\n") && String::from_utf8_lossy(line).contains(MARK) {
+            end = pos;
+        }
+    }
+    end
+}
+
 /// Read everything new in one transcript and queue it for extraction.
 ///
 /// `force` flushes whatever is pending regardless of size — that is what the
@@ -116,8 +193,20 @@ pub fn ingest_file(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> anyho
     };
     let inode = file_id(&meta);
     let size = meta.len();
+    let codex = codex_session(path);
 
     let prior = store.lock().unwrap().cursor(&path.to_string_lossy())?;
+    if codex.as_ref().is_some_and(|c| c.subagent) {
+        store.lock().unwrap().set_cursor(
+            &path.to_string_lossy(),
+            &Cursor {
+                inode,
+                offset: size,
+                session_id: None,
+            },
+        )?;
+        return Ok(0);
+    }
     let mut start = prior.as_ref().map(|c| c.offset).unwrap_or(0);
     // Rotated or truncated: the old offset now points at unrelated bytes.
     if let Some(c) = &prior
@@ -170,13 +259,39 @@ pub fn ingest_file(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> anyho
     file.seek(SeekFrom::Start(start))?;
     let mut buf = Vec::new();
     file.read_to_end(&mut buf)?;
-    let (consumed, entries) = parse_chunk(&buf);
+    let path_str = path.to_string_lossy().to_string();
+
+    if start == 0 && codex.is_some() {
+        let skip = imported_prefix(&buf);
+        if skip > 0 {
+            buf.drain(..skip);
+            start = skip as u64;
+            // Recorded now, so a rollout that is nothing but an import is
+            // not read in full again every time it is looked at.
+            store.lock().unwrap().set_cursor(
+                &path_str,
+                &Cursor {
+                    inode,
+                    offset: start,
+                    session_id: codex.as_ref().map(|c| c.id.clone()),
+                },
+            )?;
+        }
+    }
+
+    let (consumed, mut entries) = parse_chunk(&buf);
     if consumed == 0 {
         return Ok(0);
     }
+    if let Some(c) = &codex {
+        for (_, e) in &mut entries {
+            e.session_id = c.id.clone();
+            e.cwd = c.cwd.clone();
+        }
+    }
+    let agent = codex.as_ref().map(|_| "codex");
 
     let end = start + consumed as u64;
-    let path_str = path.to_string_lossy().to_string();
     let session = entries
         .iter()
         .map(|(_, e)| e.session_id.clone())
@@ -216,7 +331,9 @@ pub fn ingest_file(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> anyho
         let batch: Vec<&Entry> = entries[batch_from..=i].iter().map(|(_, e)| e).collect();
         store.enqueue(
             "extract",
-            &job_payload(&path_str, &session, cursor_at, batch_end, &batch, force),
+            &job_payload(
+                &path_str, &session, agent, cursor_at, batch_end, &batch, force,
+            ),
         )?;
         queued += batch.len();
         cursor_at = batch_end;
@@ -230,7 +347,7 @@ pub fn ingest_file(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> anyho
             // A hook fired: flush what is there regardless of size.
             store.enqueue(
                 "extract",
-                &job_payload(&path_str, &session, cursor_at, end, &leftover, true),
+                &job_payload(&path_str, &session, agent, cursor_at, end, &leftover, true),
             )?;
             queued += leftover.len();
             cursor_at = end;
@@ -258,6 +375,7 @@ pub fn ingest_file(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> anyho
 fn job_payload(
     path: &str,
     session: &Option<String>,
+    agent: Option<&str>,
     start: u64,
     end: u64,
     entries: &[&Entry],
@@ -266,6 +384,8 @@ fn job_payload(
     serde_json::json!({
         "path": path,
         "session_id": session,
+        // Which agent's session this was; absent means Claude Code.
+        "agent": agent,
         // The byte range is the contract: the extraction job re-reads it rather
         // than trusting text carried through the queue.
         "start": start,
@@ -300,7 +420,7 @@ fn file_id(_meta: &std::fs::Metadata) -> Option<i64> {
 /// daemon for a week and nothing written in the meantime is lost.
 pub fn reconcile(store: &Arc<Mutex<Store>>) -> anyhow::Result<usize> {
     let mut caught = 0;
-    for path in transcripts(&projects_dir()) {
+    for path in transcripts(&sources()) {
         caught += ingest_file(store, &path, false)?;
     }
     if caught > 0 {
@@ -317,36 +437,39 @@ pub fn reconcile(store: &Arc<Mutex<Store>>) -> anyhow::Result<usize> {
 /// from March, so waiting for a full batch means never distilling its tail.
 pub fn distil_history(store: &Arc<Mutex<Store>>) -> anyhow::Result<usize> {
     let mut queued = 0;
-    for path in transcripts(&projects_dir()) {
+    for path in transcripts(&sources()) {
         queued += ingest_file(store, &path, true)?;
     }
     Ok(queued)
 }
 
-fn transcripts(root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let Ok(dirs) = std::fs::read_dir(root) else {
-        return out;
-    };
-    for dir in dirs.flatten() {
-        let Ok(files) = std::fs::read_dir(dir.path()) else {
-            continue;
+/// Every transcript file exactly `depth` directories below each root.
+fn transcripts(sources: &[(PathBuf, usize)]) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let Ok(items) = std::fs::read_dir(dir) else {
+            return;
         };
-        for f in files.flatten() {
-            let p = f.path();
-            if p.extension().is_some_and(|e| e == "jsonl") {
+        for item in items.flatten() {
+            let p = item.path();
+            if depth > 1 {
+                walk(&p, depth - 1, out);
+            } else if p.extension().is_some_and(|e| e == "jsonl") {
                 out.push(p);
             }
         }
+    }
+    let mut out = Vec::new();
+    for (root, depth) in sources {
+        walk(root, *depth, &mut out);
     }
     out
 }
 
 /// Flush every transcript that has gone quiet with bytes still unread, so a
 /// session that ended without its hook firing still reaches the queue.
-fn flush_idle(store: &Arc<Mutex<Store>>, root: &Path) -> anyhow::Result<usize> {
+fn flush_idle(store: &Arc<Mutex<Store>>, sources: &[(PathBuf, usize)]) -> anyhow::Result<usize> {
     let mut flushed = 0;
-    for path in transcripts(root) {
+    for path in transcripts(sources) {
         let Ok(meta) = std::fs::metadata(&path) else {
             continue;
         };
@@ -399,15 +522,15 @@ pub fn spawn(store: Arc<Mutex<Store>>) {
 
 /// The periodic work between events.
 struct Chores {
-    root: PathBuf,
+    sources: Vec<(PathBuf, usize)>,
     last: std::time::Instant,
     every: Duration,
 }
 
 impl Chores {
-    fn new(root: PathBuf, every: Duration) -> Self {
+    fn new(sources: Vec<(PathBuf, usize)>, every: Duration) -> Self {
         Self {
-            root,
+            sources,
             last: std::time::Instant::now(),
             every,
         }
@@ -418,7 +541,7 @@ impl Chores {
             return;
         }
         self.last = std::time::Instant::now();
-        match flush_idle(store, &self.root) {
+        match flush_idle(store, &self.sources) {
             Ok(0) => {}
             Ok(n) => tracing::info!("flushed {n} entries from sessions that went quiet"),
             Err(e) => tracing::warn!("idle flush failed: {e}"),
@@ -429,16 +552,23 @@ impl Chores {
 fn watch_loop(store: &Arc<Mutex<Store>>) -> anyhow::Result<()> {
     use notify::{RecursiveMode, Watcher};
 
-    let root = projects_dir();
-    std::fs::create_dir_all(&root).ok();
+    std::fs::create_dir_all(projects_dir()).ok();
     let (tx, rx) = std::sync::mpsc::channel();
     let mut watcher = notify::recommended_watcher(move |res| {
         let _ = tx.send(res);
     })?;
-    watcher.watch(&root, RecursiveMode::Recursive)?;
-    tracing::info!("watching {}", root.display());
+    // Only directories that exist: Noesis does not create an agent's home
+    // for an agent that is not installed.
+    // ponytail: a Codex installed while the daemon runs is not watched until
+    // restart; the idle flush still walks it, so its sessions arrive once quiet.
+    for (root, _) in sources() {
+        if root.is_dir() {
+            watcher.watch(&root, RecursiveMode::Recursive)?;
+            tracing::info!("watching {}", root.display());
+        }
+    }
 
-    let mut chores = Chores::new(root, IDLE_TICK);
+    let mut chores = Chores::new(sources(), IDLE_TICK);
     loop {
         // Block until something happens, then keep draining until the writes
         // stop for DEBOUNCE — one pass per burst instead of one per append.
@@ -841,17 +971,119 @@ mod tests {
 
         // Written a minute ago: still a live session, left alone.
         age(60);
-        Chores::new(root.clone(), Duration::ZERO).run_due(&store);
+        Chores::new(vec![(root.clone(), 2)], Duration::ZERO).run_due(&store);
         assert_eq!(queued(&store), 0, "a live session was flushed");
 
         // Quiet for ten minutes: flushed, small as it is.
         age(600);
-        Chores::new(root.clone(), Duration::ZERO).run_due(&store);
+        Chores::new(vec![(root.clone(), 2)], Duration::ZERO).run_due(&store);
         assert_eq!(queued(&store), 1, "a quiet short session was never flushed");
 
         // Read to the end now, so the next pass does not flush it again.
-        Chores::new(root.clone(), Duration::ZERO).run_due(&store);
+        Chores::new(vec![(root.clone(), 2)], Duration::ZERO).run_due(&store);
         assert_eq!(queued(&store), 1);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    const CODEX_META: &str = r#"{"timestamp":"2026-09-15T10:00:00.000Z","type":"session_meta","payload":{"id":"019e-codex","cwd":"/tmp/codex-project","originator":"codex-tui","source":"cli"}}"#;
+
+    fn codex(kind: &str, message: &str) -> String {
+        format!(
+            "{{\"timestamp\":\"2026-09-15T10:00:01.000Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"{kind}\",\"message\":{}}}}}\n",
+            serde_json::to_string(message).unwrap()
+        )
+    }
+
+    #[test]
+    fn a_codex_session_is_captured_with_its_project_and_agent() {
+        let f = Fixture::new();
+        f.append_raw(&format!("{CODEX_META}\n"));
+        f.append_raw(&codex("user_message", "we deploy through GitHub Actions"));
+        f.append_raw(r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"we deploy through GitHub Actions"}]}}"#);
+        f.append_raw("\n");
+        f.append_raw(&codex(
+            "agent_message",
+            "Noted: the deploy job lives in .github/workflows/deploy.yml.",
+        ));
+        assert_eq!(f.ingest(true), 2, "one entry per turn, not per record");
+
+        let job = &f.queued()[0];
+        assert_eq!(job["session_id"], "019e-codex");
+        assert_eq!(job["project"], "/tmp/codex-project");
+        assert_eq!(job["agent"], "codex");
+        let text = crate::extract::conversation_for(job).unwrap();
+        assert!(text.contains("user: we deploy through GitHub Actions"));
+        assert_eq!(text.matches("GitHub Actions").count(), 1);
+    }
+
+    #[test]
+    fn sessions_codex_imported_from_another_agent_are_not_remembered_twice() {
+        let f = Fixture::new();
+        f.append_raw(&format!("{CODEX_META}\n"));
+        f.append_raw(r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"external-import-turn-1"}}"#);
+        f.append_raw("\n");
+        f.append_raw(&codex(
+            "user_message",
+            "said in the other agent, captured there",
+        ));
+        f.append_raw(r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"external-import-turn-1"}}"#);
+        f.append_raw("\n");
+        let imported = f.size();
+
+        assert_eq!(f.ingest(true), 0, "an import alone is nothing new");
+        assert_eq!(f.cursor().unwrap().offset, imported);
+
+        f.append_raw(&codex(
+            "user_message",
+            "continued here: switch the cache to redis",
+        ));
+        assert_eq!(f.ingest(true), 1);
+        let text = crate::extract::conversation_for(&f.queued()[0]).unwrap();
+        assert!(text.contains("redis") && !text.contains("other agent"));
+    }
+
+    #[test]
+    fn a_thread_a_codex_agent_spawned_is_not_read() {
+        let f = Fixture::new();
+        f.append_raw(r#"{"type":"session_meta","payload":{"id":"sub","cwd":"/tmp/p","source":{"subagent":{"thread_spawn":{"depth":1}}}}}"#);
+        f.append_raw("\n");
+        f.append_raw(&codex(
+            "user_message",
+            "explore the repository and report back",
+        ));
+        assert_eq!(f.ingest(true), 0);
+        assert_eq!(f.cursor().unwrap().offset, f.size());
+    }
+
+    #[test]
+    fn transcripts_are_found_at_their_depth_and_no_deeper() {
+        let root = std::env::temp_dir().join(format!(
+            "noesis-depth-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        for p in [
+            "claude/-home-dev-p/session.jsonl",
+            "claude/-home-dev-p/session/subagents/agent-1.jsonl",
+            "codex/2026/09/15/rollout-1.jsonl",
+        ] {
+            let p = root.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+        }
+        let mut found: Vec<String> =
+            transcripts(&[(root.join("claude"), 2), (root.join("codex"), 4)])
+                .iter()
+                .map(|p| p.strip_prefix(&root).unwrap().display().to_string())
+                .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "claude/-home-dev-p/session.jsonl",
+                "codex/2026/09/15/rollout-1.jsonl"
+            ]
+        );
         std::fs::remove_dir_all(root).ok();
     }
 

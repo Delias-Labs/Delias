@@ -29,6 +29,7 @@ impl Daemon {
             // Point capture at an empty tree so the test never reads the
             // developer's own transcripts.
             .env("HOME", &home)
+            .env_remove("CODEX_HOME")
             // Deterministic regardless of whose machine runs the suite: tests
             // must never spend a real key, and the keyless path is the one
             // most users are on anyway.
@@ -280,6 +281,7 @@ impl Daemon {
             .env("NOESIS_HOME", &self.home)
             .env("NOESIS_PORT", self.port.to_string())
             .env("HOME", &self.home)
+            .env_remove("CODEX_HOME")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -386,6 +388,7 @@ impl Daemon {
             .env("NOESIS_HOME", &self.home)
             .env("NOESIS_PORT", self.port.to_string())
             .env("HOME", &self.home)
+            .env_remove("CODEX_HOME")
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("OPENAI_API_KEY")
             .env_remove("GEMINI_API_KEY")
@@ -667,6 +670,7 @@ fn memory_survives_a_daemon_restart() {
             .env("NOESIS_HOME", &home)
             .env("NOESIS_PORT", port.to_string())
             .env("HOME", &home)
+            .env_remove("CODEX_HOME")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()

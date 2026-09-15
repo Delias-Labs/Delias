@@ -87,6 +87,15 @@ impl Config {
             .join(".claude.json")
     }
 
+    /// Codex's home: `$CODEX_HOME`, or `~/.codex`. It holds the MCP servers
+    /// (`config.toml`), the hooks (`hooks.json`) and the sessions.
+    pub fn codex_home() -> PathBuf {
+        std::env::var_os("CODEX_HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dirs::home_dir().expect("no home directory").join(".codex"))
+    }
+
     /// Ensure ~/.noesis exists with owner-only permissions.
     pub fn ensure_home(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.home)?;

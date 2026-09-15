@@ -65,7 +65,7 @@ Built in milestones. What is actually true today:
 | M8 | JSON-LD export/import, perf gates, cross-builds | ✅ done |
 | M9 | Public release: install script, binaries | 🔧 in progress |
 
-**The core loop works end to end.** The daemon follows your Claude Code transcripts, keeps
+**The core loop works end to end.** The daemon follows your Claude Code and Codex transcripts, keeps
 the ~1% that carries meaning, turns it into typed memories where a changed fact replaces
 the old one instead of contradicting it — and hands the relevant ones back at the start of
 every new session, before you type anything. Your agent can also reach the store directly
@@ -200,16 +200,18 @@ Or build it yourself — requires Rust 1.92+:
 git clone https://github.com/lexaisnotdead/Noesis.git
 cd Noesis
 cargo build --release
-./target/release/noesis install     # registers the MCP server, starts the daemon
+./target/release/noesis install     # registers with Claude Code and Codex, starts the daemon
 ```
 
-Restart Claude Code and your agent gains four tools: `recall`, `remember`, `forget`,
-`list`. Ask it to remember something, start a fresh session, and ask it to recall.
+Restart Claude Code or Codex and your agent gains four tools: `recall`, `remember`, `forget`,
+`list`. In Codex, approve the hooks once with `/hooks`. Both agents share one memory: what
+you settled in one is known in the other. Ask it to remember something, start a fresh session, and ask it to recall.
 
 The daemon also serves MCP over Streamable HTTP at `http://127.0.0.1:5757/mcp` for any
 other MCP-capable client.
 
-To undo: `claude mcp remove noesis` and delete `~/.noesis`.
+To undo: `claude mcp remove noesis`, remove `[mcp_servers.noesis]` from `~/.codex/config.toml`,
+and delete `~/.noesis`.
 
 ### By hand
 

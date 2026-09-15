@@ -1,4 +1,4 @@
-//! Claude Code transcript parsing and the salience filter.
+//! Transcript parsing (Claude Code and Codex) and the salience filter.
 //!
 //! The jsonl format is undocumented and shifts between versions, so parsing is
 //! deliberately lenient: anything unrecognised is skipped, never fatal. On a
@@ -50,6 +50,7 @@ pub fn parse_line(line: &str) -> Option<Entry> {
     let role = match v.get("type")?.as_str()? {
         "user" => Role::User,
         "assistant" => Role::Assistant,
+        "event_msg" => return codex_line(&v),
         _ => return None,
     };
     // Meta entries are harness bookkeeping; sidechains are subagent traffic the
@@ -88,6 +89,44 @@ pub fn parse_line(line: &str) -> Option<Entry> {
         cwd: v.get("cwd").and_then(|s| s.as_str()).map(str::to_string),
         is_summary: flag(&v, "isCompactSummary"),
         is_report,
+    })
+}
+
+/// One line of a Codex rollout (`~/.codex/sessions/**/rollout-*.jsonl`).
+///
+/// A rollout records every turn twice: once as the model saw it
+/// (`response_item`, with the instructions and environment Codex prepends to
+/// the user's turn) and once as the conversation happened (`event_msg`). Only
+/// the second is read — it is what the person typed and what the agent said
+/// back, and reading both would extract every turn twice.
+///
+/// A rollout line carries no session or working directory; those live in the
+/// file's first line and are filled in by the watcher.
+fn codex_line(v: &serde_json::Value) -> Option<Entry> {
+    let payload = v.get("payload")?;
+    let role = match payload.get("type")?.as_str()? {
+        "user_message" => Role::User,
+        "agent_message" => Role::Assistant,
+        _ => return None,
+    };
+    let raw = payload.get("message")?.as_str()?;
+    let cleaned = match role {
+        Role::User => clean_user(raw),
+        Role::Assistant => raw.to_string(),
+    };
+    let text = salience(&strip_tag(&cleaned, PRIVATE_TAG), role)?;
+    Some(Entry {
+        uuid: String::new(),
+        session_id: String::new(),
+        role,
+        text,
+        timestamp: v
+            .get("timestamp")
+            .and_then(|s| s.as_str())
+            .map(str::to_string),
+        cwd: None,
+        is_summary: false,
+        is_report: false,
     })
 }
 
@@ -490,6 +529,51 @@ mod tests {
             "the key is <private>hunter2</private> rotated monthly",
         );
         let e = parse_line(&line).unwrap();
+        assert!(!e.text.contains("hunter2"));
+    }
+
+    fn codex(kind: &str, message: &str) -> String {
+        format!(
+            r#"{{"timestamp":"2026-09-15T10:00:00.000Z","type":"event_msg","payload":{{"type":"{kind}","message":{}}}}}"#,
+            serde_json::to_string(message).unwrap()
+        )
+    }
+
+    #[test]
+    fn a_codex_conversation_is_read_once_per_turn() {
+        let said = parse_line(&codex("user_message", "use pnpm, not npm")).unwrap();
+        assert_eq!(
+            (said.role, said.text.as_str()),
+            (Role::User, "use pnpm, not npm")
+        );
+        assert_eq!(said.timestamp.as_deref(), Some("2026-09-15T10:00:00.000Z"));
+        let answer = parse_line(&codex(
+            "agent_message",
+            "Switched the workspace to pnpm; the lockfile is regenerated.",
+        ))
+        .unwrap();
+        assert_eq!(answer.role, Role::Assistant);
+
+        // The same turns as the model saw them, the session header, tool
+        // traffic and bookkeeping: none of it is conversation.
+        for line in [
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>..."}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Switched the workspace to pnpm"}]}}"#,
+            r#"{"type":"session_meta","payload":{"id":"s","cwd":"/work"}}"#,
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":null}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{}"}}"#,
+        ] {
+            assert!(parse_line(line).is_none(), "should skip: {line}");
+        }
+    }
+
+    #[test]
+    fn a_private_span_in_codex_never_survives() {
+        let e = parse_line(&codex(
+            "user_message",
+            "deploy with <private>hunter2</private> today",
+        ))
+        .unwrap();
         assert!(!e.text.contains("hunter2"));
     }
 

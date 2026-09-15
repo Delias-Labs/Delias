@@ -164,13 +164,11 @@ pub fn evidence_for(source_ref: &str) -> Result<String> {
 
     // The same confinement as the ingest endpoint: a stored path is data, and
     // data decides which file gets read.
-    let root = crate::watcher::projects_dir();
-    let root = root.canonicalize().unwrap_or(root);
     let resolved = std::path::Path::new(path);
     let resolved = resolved
         .canonicalize()
         .unwrap_or_else(|_| resolved.to_path_buf());
-    if !resolved.starts_with(&root) {
+    if !crate::watcher::is_followed(&resolved) {
         anyhow::bail!("that transcript is outside the transcript directory");
     }
 
@@ -291,6 +289,7 @@ fn run_job(
 
     let project = job.payload.get("project").and_then(|p| p.as_str());
     let session = job.payload.get("session_id").and_then(|s| s.as_str());
+    let harness = job.payload.get("agent").and_then(|a| a.as_str());
     let path = job
         .payload
         .get("path")
@@ -316,6 +315,9 @@ fn run_job(
         new.project = project.map(str::to_string);
         new.session_id = session.map(str::to_string);
         new.source = "extraction".into();
+        if let Some(harness) = harness {
+            new.agent = harness.into();
+        }
         if let Some(agent) = agent {
             new.agent = agent.into();
         }

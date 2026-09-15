@@ -356,10 +356,8 @@ async fn ingest(
     // Both sides are resolved before comparing: on macOS /var is a symlink to
     // /private/var, so comparing a canonicalised path against a raw root
     // rejects perfectly legitimate transcripts.
-    let root = crate::watcher::projects_dir();
-    let root = root.canonicalize().unwrap_or(root);
     let resolved = path.canonicalize().unwrap_or(path);
-    if !resolved.starts_with(&root) {
+    if !crate::watcher::is_followed(&resolved) {
         return Err(err(
             StatusCode::BAD_REQUEST,
             "path is outside the transcript directory",

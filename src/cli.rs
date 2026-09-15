@@ -264,10 +264,14 @@ pub fn install(config: &Config) -> Result<()> {
         0 => println!("· hooks already registered"),
         n => println!("· registered {n} hooks in {}", hooks.display()),
     }
+    let codex = install_codex(&exe)?;
 
     ApiClient::new(config).ensure_daemon()?;
     println!("· daemon running on {}", config.base_url());
-    println!("\nRestart Claude Code — the agent can then call remember / recall / forget / list,");
+    if codex {
+        println!("\nIn Codex, approve Noesis's hooks once with /hooks.");
+    }
+    println!("\nRestart your agent — it can then call remember / recall / forget / list,");
     println!("and your sessions are captured automatically from now on.\n");
 
     // The last thing installation says, because it is the step that decides
@@ -334,10 +338,7 @@ pub fn history(config: &Config, forward: bool) -> Result<()> {
     }
     let (sessions, bytes) = crate::watcher::history_size();
     if sessions == 0 {
-        println!(
-            "no earlier sessions found in {}",
-            crate::watcher::projects_dir().display()
-        );
+        println!("no earlier sessions found");
         return Ok(());
     }
     println!("· {sessions} earlier session(s), {}", human_size(bytes));
@@ -483,6 +484,18 @@ pub fn doctor(config: &Config) -> Result<()> {
             problems += 1;
             fixed += 1;
             println!("· hooks          {n} were missing — re-registered");
+        }
+    }
+    let codex = Config::codex_home();
+    if codex.is_dir() {
+        let repaired = register_codex_mcp(&codex.join("config.toml"), &exe)?
+            | (install_hooks(&codex.join("hooks.json"), &exe)? > 0);
+        if repaired {
+            problems += 1;
+            fixed += 1;
+            println!("· codex          was missing or stale — re-registered (approve with /hooks)");
+        } else {
+            println!("· codex          registered");
         }
     }
 
@@ -702,11 +715,15 @@ fn is_ours(hook: &serde_json::Value, subcommand: &str) -> bool {
 /// Write beside the target and rename: a crash mid-write must not eat a config
 /// file the user depends on.
 fn write_atomic(path: &std::path::Path, value: &serde_json::Value) -> Result<()> {
+    write_text_atomic(path, &serde_json::to_string_pretty(value)?)
+}
+
+fn write_text_atomic(path: &std::path::Path, text: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("noesis-tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(value)?)?;
+    std::fs::write(&tmp, text)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -744,6 +761,66 @@ fn register_via_cli(exe: &str) -> bool {
     // replaces the path instead of failing on a duplicate name.
     run(&["mcp", "remove", "--scope", "user", "noesis"]);
     run(&["mcp", "add", "--scope", "user", "noesis", "--", exe, "mcp"])
+}
+
+/// Register with Codex, when Codex is on this machine: the same MCP server,
+/// and the same hooks — its `hooks.json` takes Claude Code's shape and events.
+/// Returns whether Codex was found.
+fn install_codex(exe: &str) -> Result<bool> {
+    let home = Config::codex_home();
+    if !home.is_dir() {
+        return Ok(false);
+    }
+    let toml = home.join("config.toml");
+    match register_codex_mcp(&toml, exe)? {
+        true => println!("· registered MCP server in {}", toml.display()),
+        false => println!("· Codex MCP server already registered"),
+    }
+    let hooks = home.join("hooks.json");
+    match install_hooks(&hooks, exe)? {
+        0 => println!("· Codex hooks already registered"),
+        n => println!("· registered {n} hooks in {}", hooks.display()),
+    }
+    Ok(true)
+}
+
+/// Point Codex's `[mcp_servers.noesis]` at this binary, leaving every other
+/// table in `config.toml` as it was. Returns whether anything changed.
+///
+/// Edited as text, not parsed and written back: a TOML round trip reorders
+/// and reformats a file people maintain by hand, comments included.
+fn register_codex_mcp(path: &std::path::Path, exe: &str) -> Result<bool> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    // A JSON string is a valid TOML basic string.
+    let block = format!(
+        "[mcp_servers.noesis]\ncommand = {}\nargs = [\"mcp\"]\n",
+        serde_json::to_string(exe)?
+    );
+    if text.contains(&block) {
+        return Ok(false);
+    }
+    let mut kept = String::new();
+    let mut ours = false;
+    for line in text.split_inclusive('\n') {
+        let t = line.trim();
+        if t.starts_with('[') && !t.starts_with("[[") {
+            ours = t == "[mcp_servers.noesis]" || t.starts_with("[mcp_servers.noesis.");
+        }
+        if !ours {
+            kept.push_str(line);
+        }
+    }
+    let mut out = kept.trim_end().to_string();
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    out.push_str(&block);
+    write_text_atomic(path, &out)?;
+    Ok(true)
 }
 
 fn register_via_json(path: &std::path::Path, exe: &str) -> Result<()> {
@@ -994,6 +1071,33 @@ mod tests {
             "/usr/local/bin/noesis"
         );
         assert_eq!(root["mcpServers"]["noesis"]["args"][0], "mcp");
+    }
+
+    #[test]
+    fn codex_registration_keeps_the_rest_of_its_config() {
+        let path = tmp_config("").with_file_name("config.toml");
+        let before = "model = \"gpt-5\"\n\n# my servers\n[mcp_servers.figma]\nurl = \"https://x\"\n\n\
+                      [mcp_servers.noesis]\ncommand = \"/old/noesis\"\nargs = [\"mcp\"]\n\n\
+                      [mcp_servers.noesis.env]\nX = \"1\"\n\n[features]\nhooks = true\n";
+        std::fs::write(&path, before).unwrap();
+
+        assert!(register_codex_mcp(&path, "/usr/local/bin/noesis").unwrap());
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(after.starts_with(
+            "model = \"gpt-5\"\n\n# my servers\n[mcp_servers.figma]\nurl = \"https://x\"\n"
+        ));
+        assert!(after.contains("[features]\nhooks = true\n"));
+        assert!(!after.contains("/old/noesis") && !after.contains("X = \"1\""));
+        assert_eq!(after.matches("[mcp_servers.noesis]").count(), 1);
+        assert!(after.ends_with(
+            "[mcp_servers.noesis]\ncommand = \"/usr/local/bin/noesis\"\nargs = [\"mcp\"]\n"
+        ));
+
+        assert!(
+            !register_codex_mcp(&path, "/usr/local/bin/noesis").unwrap(),
+            "second run changes nothing"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
     }
 
     #[test]
