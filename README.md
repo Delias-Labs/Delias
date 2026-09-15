@@ -194,6 +194,15 @@ on first use:
 /plugin install noesis@noesis
 ```
 
+In Codex, the same plugin:
+
+```sh
+codex plugin marketplace add lexaisnotdead/Noesis
+codex plugin add noesis@noesis
+```
+
+then approve its hook once with `/hooks`.
+
 Or build it yourself — requires Rust 1.92+:
 
 ```sh

@@ -1,0 +1,23 @@
+{
+  "name": "noesis",
+  "version": "0.1.0",
+  "description": "Memory that survives compaction. Captures what your sessions establish, hands it back at the start of the next one.",
+  "author": {
+    "name": "Noesis",
+    "url": "https://github.com/lexaisnotdead/Noesis"
+  },
+  "homepage": "https://github.com/lexaisnotdead/Noesis",
+  "repository": "https://github.com/lexaisnotdead/Noesis",
+  "license": "Apache-2.0",
+  "keywords": ["memory", "context", "mcp", "local-first"],
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "Noesis",
+    "shortDescription": "Local-first memory shared by your agents",
+    "longDescription": "One static binary and one SQLite file on your machine. Captures what your sessions establish, in Codex and Claude Code alike, and hands it back at the start of the next one.",
+    "developerName": "Noesis",
+    "category": "Productivity",
+    "capabilities": ["Lifecycle hooks"],
+    "websiteURL": "https://github.com/lexaisnotdead/Noesis"
+  }
+}

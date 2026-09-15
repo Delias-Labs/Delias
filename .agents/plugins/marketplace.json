@@ -1,0 +1,20 @@
+{
+  "name": "noesis",
+  "interface": {
+    "displayName": "Noesis"
+  },
+  "plugins": [
+    {
+      "name": "noesis",
+      "source": {
+        "source": "local",
+        "path": "./plugins/noesis"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
