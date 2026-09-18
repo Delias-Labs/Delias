@@ -250,6 +250,26 @@ needs a model that reads the values, i.e. a classifier call per gray-zone pair.
 Candidates: the extraction model itself, shown the nearest stored memories, or
 a dedicated small classifier. Either is measured on this same file first.
 
+The extraction model was measured first (`gray_zone_llm.py`): the same 48 pairs,
+one question per pair (same / update / other / unsure), `deepseek-v4.1-flash`
+at low reasoning.
+
+| | right | wrong supersedes | tokens per call |
+|---|---|---|---|
+| deepseek-v4.1-flash | 47 / 48 | 0 | ~270 in, ~110 out |
+
+The one miss is on the safe side: "Caroline is a painter" vs "Caroline paints
+for a living" answered *other*, which inserts a copy rather than hiding a fact.
+Every update was caught, including the non-numeric ones and "Caroline's sister",
+which no threshold on words or vectors could separate. A first run scored 48/48
+with a prompt that gave "a person vs. that person's relative" as an example of
+*other*; that example was a hint at a pair in the set and was removed.
+
+Caveat: these pairs are hand-written and clean. Real extracted memories are
+longer and vaguer, so this says the question is answerable by the model a user
+already has, not how often it will be right in production. A pair set drawn
+from real stores is the next measurement.
+
 ## Search, taken apart without a model
 
 The funnel on conv-26: the answer is in the store for 85% of questions, in the
