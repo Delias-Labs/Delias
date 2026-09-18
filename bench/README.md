@@ -217,6 +217,39 @@ Settling it costs a 199-question A/B at each window scored by token-F1, so no
 judge is involved. Until that is run the default stays at 30, where it was
 last measured to work. `BENCH_RECALL` overrides it in the harness.
 
+## Telling a repeat from an update
+
+When a new memory resembles a stored one, reconcile must decide: the same fact
+said again (corroborate), the same claim with a new value (supersede), or a
+different fact (keep both). It decides by word overlap, and the gray zone falls
+through to insert. The local embedder looked like the obvious upgrade, so it was
+measured first: 48 hand-labelled pairs in `gray-zone-pairs.tsv`, 16 per class,
+English and Russian, run through `gray_zone_calibration` in `src/extract.rs`.
+
+| multilingual-e5-small cosine | min | median | max |
+|---|---|---|---|
+| same fact, other words | 0.865 | 0.954 | 0.972 |
+| same claim, new value | 0.857 | 0.918 | **0.985** |
+| different fact | 0.815 | 0.861 | 0.959 |
+
+The embedder separates *different facts* from *the same topic* reasonably, and
+cannot separate a paraphrase from a changed value at all: "the MSRV is 1.75" vs
+"1.92" scores 0.985, above every paraphrase; "Caroline lives in Boston" vs
+"Caroline's sister lives in Boston" scores 0.959. A vector encodes what a
+sentence is about, not which value it states. Merging on cosine would silently
+drop new values — the worst failure this store can have — so it was not used.
+
+The measurement did find a bug in the rule that was kept. Word overlap ignores
+short tokens, numbers included, so the MSRV pair and "24,000 → 32,000
+characters" overlapped 100% and the new value was filed as a repeat of the old.
+A duplicate now also has to state the same numbers.
+
+What remains unsolved is the non-numeric update ("Tuesdays" → "Thursdays",
+"tabs" → "spaces") and the near-miss ("Caroline's sister"): telling them apart
+needs a model that reads the values, i.e. a classifier call per gray-zone pair.
+Candidates: the extraction model itself, shown the nearest stored memories, or
+a dedicated small classifier. Either is measured on this same file first.
+
 ## Search, taken apart without a model
 
 The funnel on conv-26: the answer is in the store for 85% of questions, in the

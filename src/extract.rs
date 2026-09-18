@@ -57,7 +57,7 @@ pub fn reconcile(store: &mut Store, candidate: &Extracted, mut new: NewMemory) -
     // said again is the evidence that a single extraction cannot provide, so
     // it is recorded against the memory that already holds the claim.
     for hit in store.search(&candidate.content, &filter)? {
-        if similarity(&hit.memory.content, &candidate.content) >= DUPLICATE {
+        if is_duplicate(&hit.memory.content, &candidate.content) {
             store.corroborate(&hit.memory.id, candidate.confidence)?;
             return Ok(Outcome::Duplicate(hit.memory.id));
         }
@@ -83,7 +83,7 @@ pub fn reconcile(store: &mut Store, candidate: &Extracted, mut new: NewMemory) -
         && let Some(subject) = new.subject.clone()
         && let Some(existing) =
             store.find_by_subject(&subject, &new.kind, new.project.as_deref())?
-        && similarity(&existing.content, &candidate.content) < DUPLICATE
+        && !is_duplicate(&existing.content, &candidate.content)
         && is_same_claim(&existing.content, candidate)
         && !(new.agent == crate::store::SUBAGENT && existing.agent != crate::store::SUBAGENT)
     {
@@ -115,9 +115,32 @@ fn is_same_claim(existing: &str, candidate: &Extracted) -> bool {
     similarity(existing, &candidate.content) >= RELATED
 }
 
+/// The same fact said again, as opposed to the same fact with a new value.
+///
+/// Word overlap alone cannot tell those apart where the value is a number:
+/// short tokens are dropped, so "the MSRV is 1.75" and "the MSRV is 1.92"
+/// overlapped completely, and the new value was filed as a repeat of the old
+/// one — which stayed. Whatever else two texts share, different numbers make
+/// them different claims.
+///
+/// Embeddings were measured for this and rejected (bench/README.md, "Telling a
+/// repeat from an update"): they place a changed value closer to the original
+/// than most paraphrases are.
+fn is_duplicate(a: &str, b: &str) -> bool {
+    similarity(a, b) >= DUPLICATE && numbers(a) == numbers(b)
+}
+
+fn numbers(s: &str) -> Vec<&str> {
+    let mut n: Vec<&str> = s
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|d| !d.is_empty())
+        .collect();
+    n.sort_unstable();
+    n
+}
+
 /// Word-level Jaccard overlap: cheap, language-agnostic, and good enough to
-/// catch a restatement. Real semantic matching arrives with embeddings (M6);
-/// until then the gray zone deliberately falls through to "insert".
+/// catch a restatement. The gray zone deliberately falls through to "insert".
 pub fn similarity(a: &str, b: &str) -> f64 {
     let (a, b) = (words(a), words(b));
     if a.is_empty() || b.is_empty() {
@@ -484,6 +507,32 @@ mod tests {
         assert!(hits[0].memory.content.contains("$70K"));
     }
 
+    /// Word overlap drops short tokens, numbers included: these read as the
+    /// same sentence to it, and the new value was once filed as a repeat.
+    #[test]
+    fn a_changed_number_is_an_update_not_a_repeat() {
+        for (was, now) in [
+            (
+                "The minimum supported Rust version is 1.75.",
+                "The minimum supported Rust version is 1.92.",
+            ),
+            (
+                "The maximum batch size is 24,000 characters.",
+                "The maximum batch size is 32,000 characters.",
+            ),
+        ] {
+            let mut s = store();
+            let first = candidate(was, Some("limit"));
+            reconcile(&mut s, &first, as_new(&first)).unwrap();
+            let second = candidate(now, Some("limit"));
+            let out = reconcile(&mut s, &second, as_new(&second)).unwrap();
+            let Outcome::Superseded { old, .. } = out else {
+                panic!("{now}: filed as {out:?}");
+            };
+            assert_eq!(s.get(&old).unwrap().unwrap().status, "superseded");
+        }
+    }
+
     #[test]
     fn restating_a_known_fact_does_not_duplicate_it() {
         let mut s = store();
@@ -806,5 +855,79 @@ mod tests {
         let llm = MockExtractor::returning(vec![]);
         assert_eq!(drain_once(&s, &llm).unwrap(), 0);
         assert_eq!(s.lock().unwrap().jobs(None, 10).unwrap()[0].attempts, 1);
+    }
+}
+
+#[cfg(test)]
+mod gray_zone {
+    use super::similarity;
+
+    fn cosine(a: &[f32], b: &[f32]) -> f64 {
+        let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+        let n = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        (dot / (n(a) * n(b))) as f64
+    }
+
+    /// Word overlap against the local embedder on hand-labelled pairs, to set
+    /// the thresholds by measurement rather than by eye. Needs the model:
+    /// `NOESIS_CALIBRATE_HOME=<home with models/> NOESIS_WORKER_EXE=target/release/noesis
+    ///  cargo test --lib -- --ignored --nocapture gray_zone_calibration`
+    #[test]
+    #[ignore]
+    fn gray_zone_calibration() {
+        let Some(home) = std::env::var_os("NOESIS_CALIBRATE_HOME") else {
+            return;
+        };
+        let e = crate::local_embed::LocalEmbedder::load(std::path::Path::new(&home)).unwrap();
+        let tsv = include_str!("../bench/gray-zone-pairs.tsv");
+        let pairs: Vec<(&str, &str, &str)> = tsv
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .map(|l| {
+                let mut f = l.split('\t');
+                (f.next().unwrap(), f.next().unwrap(), f.next().unwrap())
+            })
+            .collect();
+        let texts: Vec<String> = pairs
+            .iter()
+            .flat_map(|(_, a, b)| [a.to_string(), b.to_string()])
+            .collect();
+        let v = e.embed(&texts).unwrap();
+        let rows: Vec<(&str, f64, f64, &str, &str)> = pairs
+            .iter()
+            .enumerate()
+            .map(|(i, (label, a, b))| {
+                (
+                    *label,
+                    similarity(a, b),
+                    cosine(&v[2 * i], &v[2 * i + 1]),
+                    *a,
+                    *b,
+                )
+            })
+            .collect();
+        for (label, j, c, a, b) in &rows {
+            println!("{label:5} words {j:.2} cos {c:.3}  {a}  |  {b}");
+        }
+        for label in ["same", "new", "other"] {
+            let mut cs: Vec<f64> = rows.iter().filter(|r| r.0 == label).map(|r| r.2).collect();
+            cs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            println!(
+                "{label:5} cos min {:.3} median {:.3} max {:.3}",
+                cs[0],
+                cs[cs.len() / 2],
+                cs[cs.len() - 1]
+            );
+        }
+        println!("threshold | same>=t  new>=t  other>=t");
+        for t in (80..=98).map(|t| t as f64 / 100.0) {
+            let n = |l: &str| rows.iter().filter(|r| r.0 == l && r.2 >= t).count();
+            println!(
+                "   {t:.2}   |   {:2}      {:2}      {:2}",
+                n("same"),
+                n("new"),
+                n("other")
+            );
+        }
     }
 }

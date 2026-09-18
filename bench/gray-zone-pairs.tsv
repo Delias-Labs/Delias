@@ -1,0 +1,53 @@
+# Pairs of memories as reconcile meets them: what is stored, what was just extracted.
+# same  = one fact said again in other words: corroborate, do not insert a copy
+# new   = the same claim with a changed value: the newer one replaces the older
+# other = a different fact about the same thing: both stay
+# Used by the gray_zone_calibration test in src/extract.rs.
+same	The project uses pnpm as its package manager.	pnpm is the package manager for this repo.
+same	CI runs on GitHub Actions.	Continuous integration is done with GitHub Actions.
+same	The user prefers tabs over spaces for indentation.	Indentation should use tabs, not spaces, per the user.
+same	Deploys to production go through a manual approval step.	Production deployments require manual approval.
+same	The database is PostgreSQL 16.	Postgres 16 is the project's database.
+same	Tests must pass before merging to main.	Nothing is merged to main unless the test suite is green.
+same	The API server listens on port 8080.	Port 8080 is where the API server runs.
+same	The user wants commit messages in English.	Commit messages should be written in English.
+same	Пользователь предпочитает ответы на русском.	Отвечать пользователю нужно по-русски.
+same	Бюджет проекта — 50 тысяч долларов.	На проект выделено 50 тысяч долларов.
+same	The frontend is built with React and Vite.	React with Vite is the frontend stack.
+same	Secrets are stored in 1Password, never in the repo.	The repo never holds secrets; they live in 1Password.
+same	The user dislikes long explanations.	Keep explanations short; the user does not like long ones.
+same	Staging is deployed from the develop branch.	The develop branch deploys to staging.
+same	Caroline is a painter.	Caroline paints for a living.
+same	Logs are kept for 30 days.	Log retention is 30 days.
+new	The project budget is $50K.	The project budget is now $70K.
+new	The project uses npm as its package manager.	The project switched its package manager to pnpm.
+new	CI runs on CircleCI.	CI now runs on GitHub Actions.
+new	The API server listens on port 8080.	The API server listens on port 3000.
+new	The database is PostgreSQL 14.	The database was upgraded to PostgreSQL 16.
+new	Releases ship on Tuesdays.	Releases ship on Thursdays.
+new	Logs are kept for 30 days.	Log retention was cut to 7 days.
+new	The minimum supported Rust version is 1.75.	The minimum supported Rust version is 1.92.
+new	Бюджет проекта — 50 тысяч долларов.	Бюджет проекта увеличили до 70 тысяч долларов.
+new	The team meeting is at 10am on Mondays.	The team meeting moved to 2pm on Mondays.
+new	Staging is deployed from the develop branch.	Staging is now deployed from the main branch.
+new	The user prefers tabs for indentation.	The user now prefers spaces for indentation.
+new	The launch date is March 3.	The launch date slipped to April 14.
+new	Caroline lives in Boston.	Caroline moved to Denver.
+new	The default extraction model is gemini-3.5-flash-lite.	The default extraction model is deepseek-v4-flash.
+new	The maximum batch size is 24,000 characters.	The maximum batch size is 32,000 characters.
+other	The project budget is $50K.	The project budget is reviewed every quarter.
+other	The project uses pnpm as its package manager.	The project pins Node 22 in .nvmrc.
+other	CI runs on GitHub Actions.	CI caches the cargo registry between runs.
+other	The API server listens on port 8080.	The API server logs to stdout as JSON.
+other	The database is PostgreSQL 16.	Database migrations are written by hand in SQL.
+other	Caroline is a painter.	Caroline wants to adopt a child.
+other	Releases ship on Thursdays.	Release notes are written by the on-call engineer.
+other	The user prefers tabs for indentation.	The user prefers small, focused commits.
+other	Бюджет проекта — 50 тысяч долларов.	Бюджет утверждает финансовый директор.
+other	Staging is deployed from the develop branch.	Staging uses a copy of last week's production data.
+other	Secrets are stored in 1Password.	The CI token is rotated every 90 days.
+other	Logs are kept for 30 days.	Logs are shipped to Grafana Loki.
+other	The frontend is built with React.	The frontend has no server-side rendering.
+other	Tests must pass before merging to main.	Main is protected against force pushes.
+other	The user wants commit messages in English.	The user wants replies in Russian.
+other	Caroline lives in Boston.	Caroline's sister lives in Boston.
