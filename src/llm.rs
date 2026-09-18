@@ -82,9 +82,70 @@ fn half() -> f64 {
     0.5
 }
 
+/// How a just-extracted memory relates to a stored one it resembles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Relation {
+    // Ordered by how much an answer settles: one "same" among a memory's
+    // pairs decides it, "other" only counts if every pair said so.
+    Other,
+    Unsure,
+    Update,
+    Same,
+}
+
+/// The gray-zone question, asked of every pair in one call.
+///
+/// Measured before it shipped: on 48 labelled pairs a cheap model answered
+/// 47 right with no wrong "update" (bench/README.md, "Telling a repeat from an
+/// update") — the distinctions word overlap and vectors could not make.
+const RELATE_PROMPT: &str = "\
+You compare memories an assistant keeps about a user and their project. Each numbered pair \
+has STORED, already in memory, and NEW, just learned. For each pair choose one relation:
+- \"same\": NEW states the same fact as STORED, with the same values, in other words.
+- \"update\": NEW is about the same subject and the same attribute as STORED, but gives a new \
+or changed value, so STORED is no longer true and NEW replaces it.
+- \"other\": NEW is a different fact: a different attribute, a different person or thing, or \
+something that can be true alongside STORED.
+- \"unsure\": you cannot tell.
+Reply with a single JSON object and nothing else: {\"relations\": [\"<relation of pair 0>\", \
+\"<relation of pair 1>\", ...]}, one entry per pair, in order.";
+
+fn relate_input(pairs: &[(String, String)]) -> String {
+    pairs
+        .iter()
+        .enumerate()
+        .map(|(i, (stored, new))| format!("#{i}\nSTORED: {stored}\nNEW: {new}"))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn parse_relations(v: &serde_json::Value, n: usize) -> Result<Vec<Relation>> {
+    let list = v
+        .get("relations")
+        .and_then(|r| r.as_array())
+        .context("no relations in the reply")?;
+    if list.len() != n {
+        anyhow::bail!("{} relations for {n} pairs", list.len());
+    }
+    Ok(list
+        .iter()
+        .map(|r| match r.as_str().unwrap_or("") {
+            "same" => Relation::Same,
+            "update" => Relation::Update,
+            "other" => Relation::Other,
+            _ => Relation::Unsure,
+        })
+        .collect())
+}
+
 /// One extraction pass. The only thing the pipeline needs from an LLM.
 pub trait Extractor: Send + Sync {
     fn extract(&self, conversation: &str) -> Result<Vec<Extracted>>;
+    /// Classify (stored, new) pairs. An empty answer means "not asked", and
+    /// reconcile falls back to its rules.
+    fn relate(&self, _pairs: &[(String, String)]) -> Result<Vec<Relation>> {
+        Ok(Vec::new())
+    }
     /// Shown in `noesis status` so a user can see whose key is being spent.
     fn describe(&self) -> String;
 }
@@ -579,15 +640,15 @@ impl Anthropic {
     }
 }
 
-impl Extractor for Anthropic {
-    fn extract(&self, conversation: &str) -> Result<Vec<Extracted>> {
+impl Anthropic {
+    fn post(&self, body: serde_json::Value) -> Result<serde_json::Value> {
         let mut resp = self
             .agent
             .post(API_URL)
             .header("x-api-key", &self.key)
             .header("anthropic-version", API_VERSION)
             .header("content-type", "application/json")
-            .send_json(self.request_body(conversation))
+            .send_json(body)
             .context("calling the Anthropic API")?;
 
         let status = resp.status();
@@ -601,7 +662,33 @@ impl Extractor for Anthropic {
             // the runner reads this to decide whether to back off or park.
             anyhow::bail!("anthropic api {status}: {detail}");
         }
-        parse_response(&body)
+        Ok(body)
+    }
+}
+
+impl Extractor for Anthropic {
+    fn extract(&self, conversation: &str) -> Result<Vec<Extracted>> {
+        parse_response(&self.post(self.request_body(conversation))?)
+    }
+
+    fn relate(&self, pairs: &[(String, String)]) -> Result<Vec<Relation>> {
+        let body = self.post(serde_json::json!({
+            "model": self.model,
+            "max_tokens": 1024,
+            "system": RELATE_PROMPT,
+            "messages": [{ "role": "user", "content": relate_input(pairs) }],
+        }))?;
+        let text: String = body["content"]
+            .as_array()
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("")
+            })
+            .unwrap_or_default();
+        parse_relations(&decode_leniently(&text)?, pairs.len())
     }
 
     fn describe(&self) -> String {
@@ -667,8 +754,8 @@ impl OpenAiCompatible {
     }
 }
 
-impl Extractor for OpenAiCompatible {
-    fn extract(&self, conversation: &str) -> Result<Vec<Extracted>> {
+impl OpenAiCompatible {
+    fn post(&self, body: serde_json::Value) -> Result<serde_json::Value> {
         let mut req = self
             .agent
             .post(format!("{}/chat/completions", self.base_url))
@@ -677,7 +764,7 @@ impl Extractor for OpenAiCompatible {
             req = req.header("authorization", format!("Bearer {}", self.key));
         }
         let mut resp = req
-            .send_json(self.request_body(conversation))
+            .send_json(body)
             .with_context(|| format!("calling {}", self.label))?;
 
         let status = resp.status();
@@ -689,7 +776,31 @@ impl Extractor for OpenAiCompatible {
             let detail = error_detail(&body);
             anyhow::bail!("{} api {status}: {detail}", self.label);
         }
+        Ok(body)
+    }
+}
 
+impl Extractor for OpenAiCompatible {
+    fn relate(&self, pairs: &[(String, String)]) -> Result<Vec<Relation>> {
+        let body = self.post(serde_json::json!({
+            "model": self.model,
+            "max_completion_tokens": 1024,
+            "reasoning_effort": "low",
+            "response_format": { "type": "json_object" },
+            "messages": [
+                { "role": "system", "content": RELATE_PROMPT },
+                { "role": "user", "content": relate_input(pairs) },
+            ],
+        }))?;
+        let content = body
+            .pointer("/choices/0/message/content")
+            .and_then(|c| c.as_str())
+            .unwrap_or("");
+        parse_relations(&decode_leniently(content)?, pairs.len())
+    }
+
+    fn extract(&self, conversation: &str) -> Result<Vec<Extracted>> {
+        let body = self.post(self.request_body(conversation))?;
         let content = body
             .pointer("/choices/0/message/content")
             .and_then(|c| c.as_str())
@@ -939,6 +1050,8 @@ pub mod mock {
     pub struct MockExtractor {
         pub replies: Mutex<Vec<Result<Vec<Extracted>, String>>>,
         pub seen: Mutex<Vec<String>>,
+        /// What `relate` answers; empty means "not asked".
+        pub relations: Mutex<Vec<crate::llm::Relation>>,
     }
 
     impl MockExtractor {
@@ -946,6 +1059,7 @@ pub mod mock {
             Self {
                 replies: Mutex::new(vec![Ok(memories)]),
                 seen: Mutex::new(Vec::new()),
+                relations: Mutex::new(Vec::new()),
             }
         }
 
@@ -953,6 +1067,7 @@ pub mod mock {
             Self {
                 replies: Mutex::new(vec![Err(message.to_string())]),
                 seen: Mutex::new(Vec::new()),
+                relations: Mutex::new(Vec::new()),
             }
         }
     }
@@ -969,6 +1084,10 @@ pub mod mock {
                 Ok(v) => Ok(v),
                 Err(e) => anyhow::bail!("{e}"),
             }
+        }
+
+        fn relate(&self, _pairs: &[(String, String)]) -> Result<Vec<crate::llm::Relation>> {
+            Ok(self.relations.lock().unwrap().clone())
         }
 
         fn describe(&self) -> String {

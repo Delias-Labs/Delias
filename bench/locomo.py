@@ -103,7 +103,7 @@ def with_deadline(fn, seconds):
     thread — which is what kept the whole run serial. A watchdog works
     anywhere.
 
-    ponytail: an abandoned call keeps its thread until the process ends. That
+    Known limit: an abandoned call keeps its thread until the process ends. That
     is fine while hangs are rare, and if they ever stop being rare the fix is
     a session with a connection pool that can actually be closed, not a
     bigger hammer here.

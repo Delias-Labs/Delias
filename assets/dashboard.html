@@ -476,7 +476,7 @@ async function loadMemories() {
 // Grouped in the browser from the rows the list already fetches. A second
 // endpoint returning the same data in another shape is a second thing to keep
 // correct, and this store holds hundreds of memories, not millions.
-// ponytail: aggregate server-side if this ever has to draw more than ~2k nodes.
+// Known limit: aggregate server-side if this ever has to draw more than ~2k nodes.
 function bySubject(memories) {
   const groups = new Map();
   for (const m of memories) {

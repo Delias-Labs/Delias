@@ -270,6 +270,13 @@ longer and vaguer, so this says the question is answerable by the model a user
 already has, not how often it will be right in production. A pair set drawn
 from real stores is the next measurement.
 
+Shipped: `reconcile` now asks the user's extraction model about every candidate
+that has a stored neighbour the rules cannot settle — one batched call per job,
+same question. Re-measured through the shipped code path, batched as in
+production (`gray_zone_with_the_model` in `src/extract.rs`): 48/48, no wrong
+supersede. A failed call, a malformed answer or "unsure" leaves the rules to
+decide, as before.
+
 ## Search, taken apart without a model
 
 The funnel on conv-26: the answer is in the store for 85% of questions, in the

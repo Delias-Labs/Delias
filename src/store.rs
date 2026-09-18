@@ -782,7 +782,7 @@ impl Store {
     /// index, which means a dependency and a second structure to keep
     /// consistent with the rows.
     ///
-    /// ponytail: revisit at ~100k memories, where the scan stops being free.
+    /// Known limit: revisit at ~100k memories, where the scan stops being free.
     /// The answer then is probably `turbovec` (Rust, MIT, TurboQuant
     /// quantisation, brute force over compressed vectors) rather than
     /// sqlite-vec: it is a plain crate instead of a C extension, so it

@@ -559,7 +559,7 @@ fn watch_loop(store: &Arc<Mutex<Store>>) -> anyhow::Result<()> {
     })?;
     // Only directories that exist: Noesis does not create an agent's home
     // for an agent that is not installed.
-    // ponytail: a Codex installed while the daemon runs is not watched until
+    // Known limit: a Codex installed while the daemon runs is not watched until
     // restart; the idle flush still walks it, so its sessions arrive once quiet.
     for (root, _) in sources() {
         if root.is_dir() {
