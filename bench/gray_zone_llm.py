@@ -10,7 +10,7 @@ reaching for a dedicated classifier.
 """
 import concurrent.futures, json, os, re, sys, urllib.request
 
-MODEL = sys.argv[1] if len(sys.argv) > 1 else "deepseek-v4-flash"
+MODEL = sys.argv[1] if len(sys.argv) > 1 else "deepseek-v4.1-flash"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 SYSTEM = """You compare two memories an assistant keeps about a user and their project.
