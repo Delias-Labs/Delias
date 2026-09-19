@@ -354,6 +354,9 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        // An import or a CLI command can open the database while the daemon
+        // writes: wait for the lock instead of failing on the first try.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let mut store = Self { conn };
         store.migrate()?;
         // The moment this store came into being. Transcripts older than it are
@@ -1072,6 +1075,16 @@ impl Store {
             .optional()
     }
 
+    /// Forget finished jobs after `older_than` seconds: a job's range is
+    /// kept on the memories it produced, and a queue that only grows makes
+    /// every claim slower.
+    pub fn prune_done_jobs(&self, older_than: i64) -> rusqlite::Result<usize> {
+        self.conn.execute(
+            "DELETE FROM jobs WHERE status='done' AND updated_at < ?1",
+            [now() - older_than],
+        )
+    }
+
     /// Put back every job a previous process was in the middle of.
     ///
     /// A job is marked running when claimed. A daemon stopped mid-call — the
@@ -1201,17 +1214,18 @@ impl Store {
         for m in candidates {
             // A handful of recent episodes is orientation; a wall of them is
             // noise competing with the facts that stay true.
-            if m.kind == "episodic" {
-                episodic += 1;
-                if episodic > 3 {
-                    continue;
-                }
+            if m.kind == "episodic" && episodic >= 3 {
+                continue;
             }
             let cost = m.content.chars().count() + 8;
             if used + cost > budget_chars {
                 // Skip it, do not stop: one oversized memory at the top used
                 // to leave the whole session with no context at all.
                 continue;
+            }
+            // Counted only once taken: a skipped episode is not one of the three.
+            if m.kind == "episodic" {
+                episodic += 1;
             }
             used += cost;
             out.push(m);

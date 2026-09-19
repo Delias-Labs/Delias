@@ -213,6 +213,9 @@ fn report_claude_dir(config: &Config) {
     let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) else {
         return;
     };
+    // Resolved here: a relative path means this process's directory, not the
+    // daemon's.
+    let dir = std::path::absolute(&dir).unwrap_or_else(|_| dir.into());
     let client = ApiClient::new(config);
     if client.healthy() {
         client

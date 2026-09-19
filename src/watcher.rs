@@ -335,7 +335,7 @@ fn import_end(file: &mut std::fs::File) -> std::io::Result<u64> {
         if text.contains(MARK) {
             end = pos;
             open = text.contains(r#""type":"task_started""#);
-        } else if open {
+        } else if open && !text.contains(r#""type":"task_started""#) {
             end = pos;
         } else if !first {
             // The first line past the import that is not part of it.
@@ -1902,6 +1902,23 @@ mod tests {
         f.append_raw("\n");
         let imported = f.size();
         f.append_raw(&codex("user_message", "continued here: pin tokio to 1.40"));
+        assert_eq!(f.ingest(true), 1);
+        assert_eq!(f.queued()[0]["start"].as_u64().unwrap(), imported);
+    }
+
+    /// An imported turn that never closed ends where the next turn starts,
+    /// or everything the user said afterwards would count as imported.
+    #[test]
+    fn an_unclosed_import_ends_at_the_next_turn() {
+        let f = Fixture::new();
+        f.append_raw(&format!("{CODEX_META}\n"));
+        f.append_raw(r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"external-import-turn-1"}}"#);
+        f.append_raw("\n");
+        f.append_raw(&codex("user_message", "said in the other agent"));
+        let imported = f.size();
+        f.append_raw(r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-9"}}"#);
+        f.append_raw("\n");
+        f.append_raw(&codex("user_message", "said here: pin tokio to 1.40"));
         assert_eq!(f.ingest(true), 1);
         assert_eq!(f.queued()[0]["start"].as_u64().unwrap(), imported);
     }

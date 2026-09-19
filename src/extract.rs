@@ -721,6 +721,7 @@ pub fn spawn(store: Arc<Mutex<Store>>, compute: crate::llm::Compute) {
                 Ok(n) => tracing::info!("put back {n} extraction job(s) left by a stopped daemon"),
                 Err(e) => tracing::warn!("could not put back interrupted jobs: {e}"),
             }
+            store.lock().unwrap().prune_done_jobs(30 * 24 * 3600).ok();
             // Without a key there is nothing to do but keep capturing. The
             // queue is the buffer, and it waits.
             if let Some(llm) = &extractor {

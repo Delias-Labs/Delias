@@ -258,18 +258,22 @@ pub fn strip_private(text: &str) -> String {
 
 /// Remove every `<tag>…</tag>` span, content included.
 fn strip_tag(text: &str, tag: &str) -> String {
+    let tag = tag.to_ascii_lowercase();
     let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+    // Any case: `<Private>` is as private as `<private>`. ASCII lowering keeps
+    // every byte offset, so positions found in it slice the original.
+    let lower = text.to_ascii_lowercase();
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find(&open) {
-        out.push_str(&rest[..start]);
-        rest = match rest[start..].find(&close) {
-            Some(end) => &rest[start + end + close.len()..],
+    let mut at = 0;
+    while let Some(start) = lower[at..].find(&open).map(|i| at + i) {
+        out.push_str(&text[at..start]);
+        at = match lower[start..].find(&close) {
+            Some(end) => start + end + close.len(),
             // Unterminated tag: drop the remainder rather than keep half of it.
-            None => "",
+            None => text.len(),
         };
     }
-    out.push_str(rest);
+    out.push_str(&text[at..]);
     out
 }
 
@@ -410,6 +414,11 @@ mod tests {
         format!(
             r#"{{"type":"assistant","uuid":"a1","sessionId":"s1","message":{{"role":"assistant","content":{blocks}}}}}"#
         )
+    }
+
+    #[test]
+    fn a_private_tag_in_any_case_is_private() {
+        assert_eq!(strip_private("a <PRIVATE>s3cr3t</Private> b"), "a  b");
     }
 
     #[test]

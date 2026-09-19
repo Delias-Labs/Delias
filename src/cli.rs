@@ -684,6 +684,15 @@ fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> {
     }
     let mut added = 0;
 
+    for (event, _) in crate::hook::EVENTS {
+        let v = &root["hooks"][event];
+        if !v.is_null() && !v.is_array() {
+            anyhow::bail!(
+                "\"hooks.{event}\" in {} is not a list; left as it is",
+                path.display()
+            );
+        }
+    }
     for (event, subcommand) in crate::hook::EVENTS {
         let command = format!("{exe} hook {subcommand}");
         let groups = root["hooks"][event].as_array().cloned().unwrap_or_default();
@@ -857,6 +866,8 @@ fn toml_header(line: &str) -> Option<(bool, Vec<String>)> {
         let c = rest.next()?;
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
+            // A basic string's escape: the next character is the key's own.
+            (Some('"'), '\\') => key.push(rest.next()?),
             (Some(_), c) => key.push(c),
             (None, '"' | '\'') => quote = Some(c),
             (None, '.') => keys.push(std::mem::take(&mut key)),
@@ -1052,7 +1063,16 @@ pub fn export(config: &Config, out: Option<std::path::PathBuf>) -> Result<()> {
     let text = serde_json::to_string_pretty(&doc)?;
     match out {
         Some(path) => {
-            std::fs::write(&path, text)?;
+            // Everything the agent knows about the user: owner-only, like the store.
+            let mut f = std::fs::OpenOptions::new();
+            f.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut f, 0o600);
+            let mut file = f.open(&path)?;
+            // `mode` only applies to a new file; an older export keeps its own.
+            #[cfg(unix)]
+            file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+            std::io::Write::write_all(&mut file, text.as_bytes())?;
             println!("· {} memories written to {}", rows.len(), path.display());
         }
         None => println!("{text}"),
@@ -1151,6 +1171,15 @@ mod tests {
     }
 
     #[test]
+    fn an_event_that_is_not_a_list_is_left_alone() {
+        let path = tmp_config("").with_file_name("settings.json");
+        let raw = r#"{"hooks":{"SessionStart":{"hooks":[{"command":"my-script"}]}}}"#;
+        std::fs::write(&path, raw).unwrap();
+        assert!(install_hooks(&path, "/n").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    }
+
+    #[test]
     fn hooks_that_are_not_an_object_are_left_alone() {
         let path = tmp_config("").with_file_name("settings.json");
         std::fs::write(&path, r#"{"hooks":[1,2]}"#).unwrap();
@@ -1194,6 +1223,10 @@ mod tests {
             Some((false, "mcp_servers|a#b".into()))
         );
         assert_eq!(keys("[[profiles]]"), Some((true, "profiles".into())));
+        assert_eq!(
+            keys(r#"[projects."/a\"b"]"#),
+            Some((false, "projects|/a\"b".into()))
+        );
         assert_eq!(keys("args = [\"mcp\"]"), None);
         assert_eq!(keys("[a] b"), None);
     }

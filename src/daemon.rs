@@ -623,6 +623,19 @@ async fn edit(
     if body.content.as_ref().is_some_and(|c| c.trim().is_empty()) {
         return Err(err(StatusCode::BAD_REQUEST, "content must not be empty"));
     }
+    if body
+        .content
+        .as_ref()
+        .is_some_and(|c| c.chars().count() > crate::store::MAX_CONTENT_CHARS)
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "content is longer than {} characters; save the fact, not the document",
+                crate::store::MAX_CONTENT_CHARS
+            ),
+        ));
+    }
     let mut store = state.store.lock().unwrap();
     store
         .edit(&id, body.content, body.subject)
