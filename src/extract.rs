@@ -469,7 +469,16 @@ fn conversation_parts(payload: &serde_json::Value) -> Result<(String, String)> {
 
     let mut file = std::fs::File::open(path).with_context(|| format!("opening {path}"))?;
     file.seek(SeekFrom::Start(start))?;
-    let mut buf = vec![0u8; (end - start) as usize];
+    // A job names at most one read window; an older or damaged one that
+    // names more is read as far as that, never allocated whole.
+    let len = end.saturating_sub(start).min(crate::watcher::READ_CAP);
+    if len < end.saturating_sub(start) {
+        tracing::warn!(
+            "job over {path} names {} bytes; reading the first {len}",
+            end - start
+        );
+    }
+    let mut buf = vec![0u8; len as usize];
     let read = read_at_most(&mut file, &mut buf)?;
     buf.truncate(read);
 

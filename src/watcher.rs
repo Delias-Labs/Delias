@@ -20,6 +20,22 @@ use std::time::Duration;
 const DEBOUNCE: Duration = Duration::from_secs(2);
 /// Enqueue once a session has this much salient text waiting.
 const BATCH_CHARS: usize = 24_000;
+/// The most read from a transcript in one pass, and so the largest byte
+/// range a job can name. A transcript is read in windows of this size: a
+/// first pass over a gigabyte of history never holds more than one of them.
+/// A single line longer than this is skipped unread. (Known limit: a message
+/// that long, pasted images and all, is not remembered.)
+#[cfg(not(test))]
+pub(crate) const READ_CAP: u64 = 16 << 20;
+#[cfg(test)]
+pub(crate) const READ_CAP: u64 = 64 << 10;
+/// A part-batch is queued anyway once this many bytes are waiting behind it.
+/// Otherwise a session busy with tools and short on words re-reads a growing
+/// tail of tool output on every write until it finally says enough.
+#[cfg(not(test))]
+const MAX_PENDING_BYTES: u64 = 2 << 20;
+#[cfg(test)]
+const MAX_PENDING_BYTES: u64 = 32 << 10;
 /// A session that has been silent this long is flushed even if small.
 const IDLE_FLUSH: i64 = 300;
 /// How often quiet transcripts are checked for bytes nobody has read.
@@ -280,16 +296,53 @@ fn codex_session(path: &Path) -> Option<CodexSession> {
 /// their lines is marked by its turn id, so everything up to the last marked
 /// line is skipped. What the user says after continuing such a session in
 /// Codex is new, and is read.
-fn imported_prefix(buf: &[u8]) -> usize {
+///
+/// Only a turn's opening and closing lines carry the mark, so the lines
+/// between are imported too. Found in one streaming pass from the top of the
+/// file, keeping only the head of each line: an import can be longer than any
+/// window, and one of its turns can be too.
+fn import_end(file: &mut std::fs::File) -> std::io::Result<u64> {
+    use std::io::BufRead;
     const MARK: &str = r#""turn_id":"external-import-turn-"#;
-    let (mut pos, mut end) = (0, 0);
-    for line in buf.split_inclusive(|b| *b == b'\n') {
-        pos += line.len();
-        if line.ends_with(b"\n") && String::from_utf8_lossy(line).contains(MARK) {
-            end = pos;
+    const HEAD: usize = 512;
+    file.seek(SeekFrom::Start(0))?;
+    let mut r = std::io::BufReader::new(file);
+    let (mut pos, mut end, mut open, mut first) = (0u64, 0u64, false, true);
+    loop {
+        let (mut head, mut whole) = (Vec::new(), false);
+        loop {
+            let buf = r.fill_buf()?;
+            if buf.is_empty() {
+                break;
+            }
+            let (take, done) = match buf.iter().position(|b| *b == b'\n') {
+                Some(i) => (i + 1, true),
+                None => (buf.len(), false),
+            };
+            let room = HEAD.saturating_sub(head.len()).min(take);
+            head.extend_from_slice(&buf[..room]);
+            pos += take as u64;
+            r.consume(take);
+            if done {
+                whole = true;
+                break;
+            }
         }
+        if !whole {
+            return Ok(end);
+        }
+        let text = String::from_utf8_lossy(&head);
+        if text.contains(MARK) {
+            end = pos;
+            open = text.contains(r#""type":"task_started""#);
+        } else if open {
+            end = pos;
+        } else if !first {
+            // The first line past the import that is not part of it.
+            return Ok(end);
+        }
+        first = false; // the session's own first line opens every rollout
     }
-    end
 }
 
 static INGEST: Mutex<()> = Mutex::new(());
@@ -308,6 +361,24 @@ pub fn ingest_file(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> anyho
     // distillation could read the same cursor, queue the same range twice,
     // and leave the cursor wherever the slower one wrote it — backwards.
     let _one_at_a_time = INGEST.lock().unwrap_or_else(|e| e.into_inner());
+    let mut queued = 0;
+    loop {
+        let (n, more) = ingest_window(store, path, force)?;
+        queued += n;
+        if !more {
+            return Ok(queued);
+        }
+    }
+}
+
+/// One window of `ingest_file`: at most `READ_CAP` bytes from the cursor.
+/// Returns what was queued, and whether the cursor moved with more unread
+/// behind it.
+fn ingest_window(
+    store: &Arc<Mutex<Store>>,
+    path: &Path,
+    force: bool,
+) -> anyhow::Result<(usize, bool)> {
     // One file, one cursor: the watcher sees a path through ~/.claude as it
     // is spelled, a hook through whatever it was given; a symlink between
     // them made two cursors, and every byte was extracted twice.
@@ -315,7 +386,7 @@ pub fn ingest_file(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> anyho
     let path = &canonical(path);
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
-        Err(_) => return Ok(0), // vanished between event and read
+        Err(_) => return Ok((0, false)), // vanished between event and read
     };
     let inode = file_id(&meta);
     let size = meta.len();
@@ -340,7 +411,7 @@ pub fn ingest_file(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> anyho
                 session_id: None,
             },
         )?;
-        return Ok(0);
+        return Ok((0, false));
     }
     let mut start = prior.as_ref().map(|c| c.offset).unwrap_or(0);
     // Rotated or truncated: the old offset now points at unrelated bytes.
@@ -380,41 +451,62 @@ pub fn ingest_file(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> anyho
             } else {
                 s.park_cursor(&path.to_string_lossy(), &c)?;
             }
-            return Ok(0);
+            return Ok((0, false));
         }
     }
 
     if size == start && !force {
-        return Ok(0);
+        return Ok((0, false));
     }
 
     let mut file = std::fs::File::open(path)?;
     file.seek(SeekFrom::Start(start))?;
     let mut buf = Vec::new();
-    file.read_to_end(&mut buf)?;
+    (&mut file).take(READ_CAP).read_to_end(&mut buf)?;
+    let capped = start + (buf.len() as u64) < size;
     let path_str = path.to_string_lossy().to_string();
 
+    // Imported turns only ever open a file: stepped over once, from the top.
     if start == 0 && codex.is_some() {
-        let skip = imported_prefix(&buf);
+        let skip = import_end(&mut file)?;
         if skip > 0 {
-            buf.drain(..skip);
-            start = skip as u64;
             // Recorded now, so a rollout that is nothing but an import is
             // not read in full again every time it is looked at.
             store.lock().unwrap().set_cursor(
                 &path_str,
                 &Cursor {
                     inode,
-                    offset: start,
+                    offset: skip,
                     session_id: codex.as_ref().map(|c| c.id.clone()),
                 },
             )?;
+            return Ok((0, skip < size));
         }
     }
 
     let (consumed, mut entries) = parse_chunk(&buf);
     if consumed == 0 {
-        return Ok(0);
+        if !capped {
+            return Ok((0, false)); // a line still being written
+        }
+        // One line fills the whole window: step over it.
+        let Some(past) = past_line(&mut file, start + buf.len() as u64)? else {
+            return Ok((0, false));
+        };
+        tracing::warn!(
+            "skipped a line over {} MB in {}",
+            READ_CAP >> 20,
+            path.display()
+        );
+        store.lock().unwrap().set_cursor(
+            &path_str,
+            &Cursor {
+                inode,
+                offset: past,
+                session_id: prior.as_ref().and_then(|c| c.session_id.clone()),
+            },
+        )?;
+        return Ok((0, true));
     }
     if let Some(c) = &codex {
         for (_, e) in &mut entries {
@@ -452,7 +544,9 @@ pub fn ingest_file(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> anyho
                 enqueue_outside_pause(&s, &path_str, &session, agent, start, entries, &flags)?;
             // While paused, the file's tail is being written during the
             // pause: skip to its end. Otherwise, to what was parsed.
-            let offset = if paused_now {
+            // Only from the last window: the ones before it may still hold
+            // lines from before the pause.
+            let offset = if paused_now && !capped {
                 size
             } else {
                 start + consumed as u64
@@ -465,7 +559,7 @@ pub fn ingest_file(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> anyho
                     session_id: session,
                 },
             )?;
-            return Ok(queued);
+            return Ok((queued, capped));
         }
     }
 
@@ -489,11 +583,20 @@ pub fn ingest_file(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> anyho
                 session_id: session,
             },
         )?;
-        return Ok(0);
+        return Ok((0, capped));
     }
 
+    // A full window is queued whole, part-batch and all, so the next one
+    // starts past it: waiting for more words would read the same window again.
     let (queued, cursor_at) = enqueue_batches(
-        &store, &path_str, &session, agent, start, &entries, end, force,
+        &store,
+        &path_str,
+        &session,
+        agent,
+        start,
+        &entries,
+        end,
+        force || capped,
     )?;
     if cursor_at > start {
         store.set_cursor(
@@ -505,7 +608,25 @@ pub fn ingest_file(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> anyho
             },
         )?;
     }
-    Ok(queued)
+    Ok((queued, capped && cursor_at > start))
+}
+
+/// The offset just past the first newline at or after `from`, or `None` if
+/// the line has not been finished yet.
+fn past_line(file: &mut std::fs::File, from: u64) -> std::io::Result<Option<u64>> {
+    file.seek(SeekFrom::Start(from))?;
+    let mut chunk = vec![0u8; 64 << 10];
+    let mut at = from;
+    loop {
+        let n = file.read(&mut chunk)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if let Some(i) = chunk[..n].iter().position(|b| *b == b'\n') {
+            return Ok(Some(at + i as u64 + 1));
+        }
+        at += n as u64;
+    }
 }
 
 /// Queue the entries not muted by a pause, each unbroken run of them as its
@@ -592,7 +713,7 @@ fn enqueue_batches(
 
     let leftover: Vec<&Entry> = entries[batch_from..].iter().map(|(_, e)| e).collect();
     if !leftover.is_empty() {
-        if force {
+        if force || end - cursor_at > MAX_PENDING_BYTES {
             store.enqueue(
                 "extract",
                 &job_payload(path_str, session, agent, cursor_at, end, &leftover, true),
@@ -722,56 +843,85 @@ pub fn distil_parked(store: &Arc<Mutex<Store>>) -> anyhow::Result<usize> {
             store.lock().unwrap().clear_history_end(&path_str)?;
             continue;
         };
-        let mut buf = Vec::new();
-        file.take(history_end).read_to_end(&mut buf)?;
         let codex = codex_session(path);
-        let mut start = 0u64;
-        if codex.is_some() {
-            let skip = imported_prefix(&buf);
-            buf.drain(..skip);
-            start = skip as u64;
-        }
-        let (consumed, mut entries) = parse_chunk(&buf);
-        if let Some(c) = &codex {
-            for (_, e) in &mut entries {
-                e.session_id = c.id.clone();
-                e.cwd = c.cwd.clone();
-            }
-        }
-        let session = entries
-            .iter()
-            .map(|(_, e)| e.session_id.clone())
-            .find(|s| !s.is_empty());
-        let s = store.lock().unwrap();
-        let agent = codex.as_ref().map(|_| "codex");
-        // A pause during the history's last moments — the file resumed after
-        // the install — is honoured here as on every other read.
-        let n = match pause_window(&s) {
-            Some((from, until)) => {
-                let flags: Vec<bool> = entries
-                    .iter()
-                    .map(|(_, e)| muted(e.timestamp.as_deref(), &from, until.as_deref()))
-                    .collect();
-                enqueue_outside_pause(&s, &path_str, &session, agent, start, entries, &flags)?
-            }
-            None => {
-                enqueue_batches(
-                    &s,
-                    &path_str,
-                    &session,
-                    agent,
-                    start,
-                    &entries,
-                    start + consumed as u64,
-                    true,
-                )?
-                .0
-            }
+        let mut file = file;
+        let mut pos = match codex {
+            Some(_) => import_end(&mut file)?.min(history_end),
+            None => 0,
         };
-        s.clear_history_end(&path_str)?;
-        queued += n;
+        while pos < history_end {
+            queued += distil_window(store, &path_str, &mut file, &codex, &mut pos, history_end)?;
+        }
+        store.lock().unwrap().clear_history_end(&path_str)?;
     }
     Ok(queued)
+}
+
+/// Queue one window of parked history, from `pos` towards `history_end`, and
+/// move `pos` past what it read.
+fn distil_window(
+    store: &Arc<Mutex<Store>>,
+    path_str: &str,
+    file: &mut std::fs::File,
+    codex: &Option<CodexSession>,
+    pos: &mut u64,
+    history_end: u64,
+) -> anyhow::Result<usize> {
+    file.seek(SeekFrom::Start(*pos))?;
+    let want = (history_end - *pos).min(READ_CAP);
+    let mut buf = Vec::new();
+    (&mut *file).take(want).read_to_end(&mut buf)?;
+    let start = *pos;
+    let (consumed, mut entries) = parse_chunk(&buf);
+    if consumed == 0 {
+        // A line longer than a window, or cut off at the mark: step over it.
+        *pos = match (buf.len() as u64 == READ_CAP)
+            .then(|| past_line(file, start + buf.len() as u64))
+            .transpose()?
+            .flatten()
+        {
+            Some(past) => past.min(history_end),
+            None => history_end,
+        };
+        return Ok(0);
+    }
+    *pos = start + consumed as u64;
+    if let Some(c) = codex {
+        for (_, e) in &mut entries {
+            e.session_id = c.id.clone();
+            e.cwd = c.cwd.clone();
+        }
+    }
+    let session = entries
+        .iter()
+        .map(|(_, e)| e.session_id.clone())
+        .find(|s| !s.is_empty());
+    let s = store.lock().unwrap();
+    let agent = codex.as_ref().map(|_| "codex");
+    // A pause during the history's last moments — the file resumed after
+    // the install — is honoured here as on every other read.
+    Ok(match pause_window(&s) {
+        Some((from, until)) => {
+            let flags: Vec<bool> = entries
+                .iter()
+                .map(|(_, e)| muted(e.timestamp.as_deref(), &from, until.as_deref()))
+                .collect();
+            enqueue_outside_pause(&s, path_str, &session, agent, start, entries, &flags)?
+        }
+        None => {
+            enqueue_batches(
+                &s,
+                path_str,
+                &session,
+                agent,
+                start,
+                &entries,
+                start + consumed as u64,
+                true,
+            )?
+            .0
+        }
+    })
 }
 
 /// Queue everything unread in every transcript now, whatever its size.
@@ -1217,6 +1367,64 @@ mod tests {
         );
     }
 
+    /// However long the backlog, one pass holds one window of it, and no
+    /// job names more than a window.
+    #[test]
+    fn a_huge_transcript_is_read_a_window_at_a_time() {
+        let f = Fixture::new();
+        let line = "y".repeat(1000);
+        f.append_raw("");
+        while f.size() < READ_CAP * 3 {
+            f.append(&line);
+            f.append_raw(&format!(
+                "{{\"type\":\"user\",\"uuid\":\"t\",\"sessionId\":\"s1\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"tool_result\",\"content\":\"{}\"}}]}}}}\n",
+                "n".repeat(4000)
+            ));
+        }
+        f.ingest(false);
+        let jobs = f.queued();
+        assert!(jobs.len() >= 3, "{}", jobs.len());
+        for j in &jobs {
+            let (a, b) = (j["start"].as_u64().unwrap(), j["end"].as_u64().unwrap());
+            assert!(b - a <= READ_CAP, "a job names {} bytes", b - a);
+        }
+        for pair in jobs.windows(2) {
+            assert_eq!(pair[0]["end"], pair[1]["start"]);
+        }
+        f.ingest(true);
+        assert_eq!(f.cursor().unwrap().offset, f.size(), "nothing left unread");
+    }
+
+    /// A line bigger than a window cannot be parsed in one: it is stepped
+    /// over, and what follows it is still read.
+    #[test]
+    fn a_line_longer_than_a_window_is_stepped_over() {
+        let f = Fixture::new();
+        f.append(&"z".repeat(READ_CAP as usize + 10));
+        f.append("the staging database is restored every night at two");
+        f.ingest(true);
+        let jobs = f.queued();
+        assert_eq!(jobs.len(), 1, "{jobs:?}");
+        assert!(jobs[0]["start"].as_u64().unwrap() > READ_CAP);
+        assert_eq!(f.cursor().unwrap().offset, f.size());
+    }
+
+    #[test]
+    fn history_longer_than_a_window_is_distilled_in_windows() {
+        let f = Fixture::with_prior_history();
+        while f.size() < READ_CAP * 2 {
+            f.append(&"h".repeat(1500));
+        }
+        f.ingest(true);
+        assert!(f.allow_history() > 0);
+        let jobs = f.queued();
+        for j in &jobs {
+            let (a, b) = (j["start"].as_u64().unwrap(), j["end"].as_u64().unwrap());
+            assert!(b - a <= READ_CAP);
+        }
+        assert_eq!(jobs.last().unwrap()["end"].as_u64().unwrap(), f.size());
+    }
+
     #[test]
     fn a_missing_file_is_not_an_error() {
         let f = Fixture::new();
@@ -1391,6 +1599,46 @@ mod tests {
             "{text}"
         );
         assert_eq!(f.cursor().unwrap().offset, f.size(), "the rest is skipped");
+    }
+
+    /// A backlog longer than a window, met while paused: every window is
+    /// checked line by line, not only the first.
+    #[test]
+    fn a_pause_keeps_what_came_before_it_across_windows() {
+        let f = Fixture::new();
+        let line = |when: &str, text: &str| {
+            format!(
+                "{{\"type\":\"user\",\"uuid\":\"u{}\",\"sessionId\":\"s1\",\"timestamp\":\"{when}\",\"message\":{{\"role\":\"user\",\"content\":{}}}}}\n",
+                N.fetch_add(1, Ordering::SeqCst),
+                serde_json::to_string(text).unwrap()
+            )
+        };
+        f.append_raw("");
+        while f.size() < READ_CAP * 2 {
+            f.append_raw(&line("2026-09-19T10:00:00.000Z", &"b".repeat(1500)));
+        }
+        f.append_raw(&line(
+            "2026-09-19T10:00:30.000Z",
+            "the last thing said before the pause",
+        ));
+        f.append_raw(&line(
+            "2026-09-19T10:05:00.000Z",
+            "the prod password is hunter2",
+        ));
+        {
+            let s = f.store.lock().unwrap();
+            s.meta_set(PAUSED_AT_KEY, "2026-09-19T10:01:00Z").unwrap();
+            s.meta_set(CAPTURE_KEY, "paused").unwrap();
+        }
+        f.ingest(false);
+        let text: String = f
+            .queued()
+            .iter()
+            .map(|j| crate::extract::conversation_for(j).unwrap())
+            .collect();
+        assert!(text.contains("the last thing said before the pause"));
+        assert!(!text.contains("hunter2"));
+        assert_eq!(f.cursor().unwrap().offset, f.size());
     }
 
     /// A pause that ended before the watcher looked still hides its minute:
@@ -1617,6 +1865,45 @@ mod tests {
         assert_eq!(f.ingest(true), 1);
         let text = crate::extract::conversation_for(&f.queued()[0]).unwrap();
         assert!(text.contains("redis") && !text.contains("other agent"));
+    }
+
+    /// An import longer than a read window is skipped across windows, and
+    /// the cursor only ever moves forward through it.
+    #[test]
+    fn an_import_longer_than_a_window_is_skipped_whole() {
+        let f = Fixture::new();
+        f.append_raw(&format!("{CODEX_META}\n"));
+        let long = "i".repeat(3000);
+        while f.size() < READ_CAP * 3 {
+            f.append_raw(r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"external-import-turn-1"}}"#);
+            f.append_raw("\n");
+            f.append_raw(&codex("user_message", &long));
+            f.append_raw(r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"external-import-turn-1"}}"#);
+            f.append_raw("\n");
+        }
+        let imported = f.size();
+        f.append_raw(&codex("user_message", "continued here: pin tokio to 1.40"));
+        assert_eq!(f.ingest(true), 1);
+        let job = &f.queued()[0];
+        assert_eq!(job["start"].as_u64().unwrap(), imported);
+        assert_eq!(f.cursor().unwrap().offset, f.size());
+    }
+
+    #[test]
+    fn one_imported_turn_longer_than_a_window_is_skipped_whole() {
+        let f = Fixture::new();
+        f.append_raw(&format!("{CODEX_META}\n"));
+        f.append_raw(r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"external-import-turn-1"}}"#);
+        f.append_raw("\n");
+        while f.size() < READ_CAP * 3 {
+            f.append_raw(&codex("agent_message", &"o".repeat(3000)));
+        }
+        f.append_raw(r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"external-import-turn-1"}}"#);
+        f.append_raw("\n");
+        let imported = f.size();
+        f.append_raw(&codex("user_message", "continued here: pin tokio to 1.40"));
+        assert_eq!(f.ingest(true), 1);
+        assert_eq!(f.queued()[0]["start"].as_u64().unwrap(), imported);
     }
 
     #[test]
