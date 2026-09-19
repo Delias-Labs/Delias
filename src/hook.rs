@@ -19,10 +19,29 @@ pub const EVENTS: &[(&str, &str)] = &[
     ("UserPromptSubmit", "prompt"),
     ("PreCompact", "pre-compact"),
     ("SessionEnd", "session-end"),
+    ("Stop", "stop"),
 ];
 
+/// What the agent is asked when a portion of the session is due, in the
+/// agent-writes mode: the extraction prompt's rules, told to the agent that
+/// was there. Without the extraction prompt's "few beat many" and "nothing is
+/// a correct answer": an agent takes those literally, and kept two or three
+/// notes a session while the specifics later asked about were gone.
+pub const SAVE_REQUEST: &str = "\
+Noesis: before you finish, save what in this part of the session will still matter weeks \
+from now. Save it only with the `remember` tool of the noesis MCP server — not in a file, and \
+not in any other memory — calling it once for each: a decision and the reason for it, a \
+preference or constraint the user stated, a fact about the user, their stack or their \
+project, a rule learned from a mistake. Keep the specifics — versions, names, paths, \
+commands, numbers — rather than a summary of them. Leave out anything the user wrapped in \
+<private> tags, and the process of the work itself: files read, commands run, errors \
+retried. Write each as one self-contained sentence in the third person, with actual dates \
+rather than 'yesterday', and give a subject to anything that can change later. Skip what is \
+already saved. Then end with one short line saying how many memories you saved.";
+
 pub fn run(event: &str, config: &Config) {
-    if event != "prompt" {
+    // Not on the per-turn events: this is a startup chore.
+    if event != "prompt" && event != "stop" {
         report_claude_dir(config);
     }
     let result = match event {
@@ -31,6 +50,7 @@ pub fn run(event: &str, config: &Config) {
         // turn it was relevant to.
         "session-start" => inject(config),
         "prompt" => recall(config),
+        "stop" => ask_to_save(config),
         _ => nudge(event, config),
     };
     if let Err(e) = result {
@@ -225,6 +245,38 @@ fn report_claude_dir(config: &Config) {
             )
             .ok();
     }
+}
+
+/// In the agent-writes mode, keep the agent from stopping once per portion
+/// of the session and ask it to save what matters. Both agents read a
+/// `block` decision on stdout as "continue, with this as the instruction".
+fn ask_to_save(config: &Config) -> anyhow::Result<()> {
+    let mut raw = String::new();
+    std::io::stdin().read_to_string(&mut raw)?;
+    let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    // Already continuing because of a Stop hook: never ask twice in a row.
+    if payload["stop_hook_active"].as_bool() == Some(true) {
+        return Ok(());
+    }
+    let transcript = payload
+        .get("transcript_path")
+        .and_then(|p| p.as_str())
+        .ok_or_else(|| anyhow::anyhow!("no transcript_path in hook input"))?;
+    let client = ApiClient::new(config);
+    if !client.healthy() {
+        anyhow::bail!("daemon not running");
+    }
+    let body = client.post(
+        "/api/stop",
+        &serde_json::json!({ "path": transcript, "cwd": payload.get("cwd") }),
+    )?;
+    if body["save"].as_bool() == Some(true) {
+        println!(
+            "{}",
+            serde_json::json!({ "decision": "block", "reason": SAVE_REQUEST })
+        );
+    }
+    Ok(())
 }
 
 fn nudge(event: &str, config: &Config) -> anyhow::Result<()> {

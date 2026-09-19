@@ -34,6 +34,11 @@ enum Command {
         /// a provider that offers embeddings
         #[arg(long)]
         local_embeddings: bool,
+        /// With no extraction model: let the agent you already use save its
+        /// own memories, asked once per portion of a session (`false` turns
+        /// it off)
+        #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+        agent_writes: Option<bool>,
     },
     /// Run the MCP server over stdio (used by agents, not by humans)
     #[command(hide = true)]
@@ -200,7 +205,8 @@ fn main() -> anyhow::Result<()> {
             key,
             model,
             local_embeddings,
-        } => cli::setup(&config, key, model, local_embeddings),
+            agent_writes,
+        } => cli::setup(&config, key, model, local_embeddings, agent_writes),
         Command::History { forward } => cli::history(&config, forward),
         Command::Doctor => cli::doctor(&config),
         Command::Pause => cli::capture(&config, true),

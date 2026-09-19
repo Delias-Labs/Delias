@@ -106,6 +106,164 @@ pub fn history_allowed(store: &Store) -> bool {
         .is_some_and(|v| v == HISTORY_DISTIL)
 }
 
+/// Meta flag: with no extraction model, the agent saves its own memories
+/// when the Stop hook asks it to.
+pub const AGENT_WRITES_KEY: &str = "agent_writes";
+/// Per transcript: how far its agent has already been asked to save.
+pub const AGENT_MARK: &str = "agent_mark:";
+/// Per project: the stretch of transcript its agent was last asked about,
+/// so what it saves in answer can point back to it.
+const AGENT_ASK: &str = "agent_ask:";
+/// How long after a request what the agent saves is taken as its answer.
+const AGENT_ASK_TTL: i64 = 10 * 60;
+/// How much salient text gathers before the agent is asked: about one
+/// request per five of its replies in real coding sessions. Smaller than an
+/// extraction batch because a session's end is not an event a hook can hold
+/// the agent at: whatever follows the last request is never saved, and most
+/// sessions are short — two in three here ran under 24k characters, and at
+/// that size would never have been asked at all.
+const AGENT_BATCH_CHARS: usize = 2_000;
+
+/// Note that the agent working in `project` was just asked about the
+/// stretch `source_ref`.
+pub fn record_agent_ask(store: &Store, project: &str, source_ref: &str) -> rusqlite::Result<()> {
+    store.meta_set(
+        &format!("{AGENT_ASK}{project}"),
+        &serde_json::json!({ "ref": source_ref, "at": crate::store::now() }).to_string(),
+    )
+}
+
+/// The stretch the agent in `project` was asked about, if that was recent
+/// enough for what it saves now to be its answer.
+pub fn agent_ask_ref(store: &Store, project: &str) -> Option<String> {
+    let v: serde_json::Value =
+        serde_json::from_str(&store.meta_get(&format!("{AGENT_ASK}{project}")).ok()??).ok()?;
+    (crate::store::now() - v["at"].as_i64()? <= AGENT_ASK_TTL)
+        .then(|| v["ref"].as_str().map(str::to_string))?
+}
+
+pub fn agent_writes(store: &Store) -> bool {
+    store
+        .meta_get(AGENT_WRITES_KEY)
+        .ok()
+        .flatten()
+        .is_some_and(|v| v == "on")
+}
+
+/// When the mode was last turned on: a session begun before it is history,
+/// and the mode does not read history.
+pub const AGENT_WRITES_AT_KEY: &str = "agent_writes_at";
+
+/// Whether the agent writing `path` should be asked, now, to save what was
+/// said since it was last asked: once a batch's worth of salient text has
+/// gathered — the same portion an extraction job takes. Asking every turn
+/// would be noise and a cost on the user's subscription; asking once per
+/// portion is the same rhythm extraction has. The mark keeps a running count,
+/// so each turn reads only what is new, and it restarts when this says yes:
+/// a portion is asked about once, whatever the agent then does.
+///
+/// Returns where the portion began, when it is due.
+pub fn agent_save_due(store: &Arc<Mutex<Store>>, path: &Path) -> anyhow::Result<Option<u64>> {
+    let path = canonical(path);
+    let key = format!("{AGENT_MARK}{}", path.display());
+    let (mark, window) = {
+        let s = store.lock().unwrap();
+        if !agent_writes(&s) || capture_paused(&s) {
+            return Ok(None);
+        }
+        (s.meta_get(&key)?, pause_window(&s))
+    };
+    let codex = codex_session(&path);
+    if codex.as_ref().is_some_and(|c| c.subagent) {
+        return Ok(None);
+    }
+    let mut file = std::fs::File::open(&path)?;
+    let meta = file.metadata()?;
+    let size = meta.len();
+    // "offset chars hidden start": where counting reached, what it has
+    // counted, whether a paused line is among it, and where this portion
+    // began.
+    let mark = mark.and_then(|m| {
+        let mut p = m.split(' ');
+        let offset = p.next()?.parse::<u64>().ok()?;
+        let chars = p.next()?.parse::<usize>().ok()?;
+        let hidden = p.next()? == "1";
+        let start = p
+            .next()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(offset);
+        Some((offset, chars, hidden, start))
+    });
+    let (from, mut chars, mut hidden, start) = match mark {
+        Some((offset, chars, hidden, start)) if offset <= size && start <= offset => {
+            (offset, chars, hidden, start)
+        }
+        // New to us, or replaced or cut short since. A session begun before
+        // the mode was turned on is followed from here: its earlier part is
+        // history, which this mode never reads.
+        _ if created_before(&store.lock().unwrap(), &meta, AGENT_WRITES_AT_KEY) => {
+            (size, 0, false, size)
+        }
+        // What another agent said, imported into this session, is not this
+        // agent's to save again.
+        _ if codex.is_some() => {
+            let end = import_end(&mut file)?;
+            (end, 0, false, end)
+        }
+        _ => (0, 0, false, 0),
+    };
+    let (more, reached, paused) = salient_since(&mut file, from, window.as_ref())?;
+    chars += more;
+    hidden |= paused;
+    let due = chars >= AGENT_BATCH_CHARS;
+    let mark = if due {
+        format!("{reached} 0 {} {reached}", hidden as u8)
+    } else {
+        format!("{reached} {chars} {} {start}", hidden as u8)
+    };
+    store.lock().unwrap().meta_set(&key, &mark)?;
+    // Once a paused line is in a session, its agent is not asked again. It
+    // still has the line in view, for the rest of the session, and cannot be
+    // told which of its lines the pause covered — any request to save would
+    // reach them. (Known limit: a compaction that drops the line does not lift
+    // this; the session's remaining portions go unsaved.)
+    Ok((due && !hidden).then_some(start))
+}
+
+/// Salient characters in whole lines from `from` on, read a window at a
+/// time; the offset they reach; and whether any line fell in the pause.
+fn salient_since(
+    file: &mut std::fs::File,
+    from: u64,
+    window: Option<&(String, Option<String>)>,
+) -> std::io::Result<(usize, u64, bool)> {
+    let (mut pos, mut chars, mut paused) = (from, 0, false);
+    loop {
+        file.seek(SeekFrom::Start(pos))?;
+        let mut buf = Vec::new();
+        (&mut *file).take(READ_CAP).read_to_end(&mut buf)?;
+        let full = buf.len() as u64 == READ_CAP;
+        let (consumed, entries) = parse_chunk(&buf);
+        for (_, e) in &entries {
+            chars += e.text.chars().count();
+            if let Some((from, until)) = window {
+                paused |= muted(e.timestamp.as_deref(), from, until.as_deref());
+            }
+        }
+        if consumed > 0 {
+            pos += consumed as u64;
+        } else if full {
+            match past_line(file, pos + READ_CAP)? {
+                Some(past) => pos = past,
+                None => return Ok((chars, pos, paused)),
+            }
+        }
+        if !full {
+            return Ok((chars, pos, paused));
+        }
+    }
+}
+
 pub fn capture_paused(store: &Store) -> bool {
     store
         .meta_get(CAPTURE_KEY)
@@ -121,6 +279,11 @@ pub fn capture_paused(store: &Store) -> bool {
 /// When the filesystem cannot say when a file was created, the answer is yes —
 /// erring toward not reading is the only safe direction here.
 fn predates_install(store: &Store, meta: &std::fs::Metadata) -> bool {
+    created_before(store, meta, "history_at")
+}
+
+/// Was this file made strictly before the moment kept under `key`?
+fn created_before(store: &Store, meta: &std::fs::Metadata, key: &str) -> bool {
     // Known limit: a filesystem that keeps no birth time (some NFS,
     // overlayfs) makes every new file look like history, and a session's
     // opening turns before its first cursor are not read. The last write is
@@ -133,7 +296,7 @@ fn predates_install(store: &Store, meta: &std::fs::Metadata) -> bool {
         return true;
     };
     let cutoff = store
-        .meta_get("history_at")
+        .meta_get(key)
         .ok()
         .flatten()
         .and_then(|v| v.parse::<u64>().ok())
@@ -1423,6 +1586,71 @@ mod tests {
             assert!(b - a <= READ_CAP);
         }
         assert_eq!(jobs.last().unwrap()["end"].as_u64().unwrap(), f.size());
+    }
+
+    /// Asked once per portion, never below it, and not at all unless the
+    /// user turned the mode on.
+    #[test]
+    fn the_agent_is_asked_to_save_once_per_portion() {
+        let f = Fixture::new();
+        let due = |f: &Fixture| agent_save_due(&f.store, &f.path).unwrap().is_some();
+        for _ in 0..(AGENT_BATCH_CHARS / 1900 + 1) {
+            f.append(&"w".repeat(1900));
+        }
+        assert!(!due(&f), "off unless turned on");
+        f.store
+            .lock()
+            .unwrap()
+            .meta_set(AGENT_WRITES_KEY, "on")
+            .unwrap();
+        assert!(due(&f));
+        assert!(!due(&f), "the same portion is not asked about twice");
+        f.append("a short reply");
+        assert!(!due(&f), "less than a portion since");
+        f.store
+            .lock()
+            .unwrap()
+            .meta_set(CAPTURE_KEY, "paused")
+            .unwrap();
+        for _ in 0..(AGENT_BATCH_CHARS / 1900 + 1) {
+            f.append(&"w".repeat(1900));
+        }
+        assert!(!due(&f), "never while paused");
+    }
+
+    /// A session that holds a line from a pause is never asked about again,
+    /// even once the pause is over: the agent would still have the line in view.
+    #[test]
+    fn a_portion_with_a_paused_stretch_is_not_asked_about() {
+        let f = Fixture::new();
+        let line = |when: &str, text: &str| {
+            format!(
+                "{{\"type\":\"user\",\"uuid\":\"u{}\",\"sessionId\":\"s1\",\"timestamp\":\"{when}\",\"message\":{{\"role\":\"user\",\"content\":{}}}}}\n",
+                N.fetch_add(1, Ordering::SeqCst),
+                serde_json::to_string(text).unwrap()
+            )
+        };
+        {
+            let s = f.store.lock().unwrap();
+            s.meta_set(AGENT_WRITES_KEY, "on").unwrap();
+            s.meta_set(PAUSED_AT_KEY, "2026-09-19T10:01:00Z").unwrap();
+            s.meta_set(RESUMED_AT_KEY, "2026-09-19T10:02:00Z").unwrap();
+        }
+        f.append_raw(&line(
+            "2026-09-19T10:01:30.000Z",
+            "the prod password is hunter2",
+        ));
+        for _ in 0..(AGENT_BATCH_CHARS / 1900 + 1) {
+            f.append_raw(&line("2026-09-19T10:05:00.000Z", &"w".repeat(1900)));
+        }
+        assert!(agent_save_due(&f.store, &f.path).unwrap().is_none());
+        for _ in 0..(AGENT_BATCH_CHARS / 1900 + 1) {
+            f.append_raw(&line("2026-09-19T10:06:00.000Z", &"w".repeat(1900)));
+        }
+        assert!(
+            agent_save_due(&f.store, &f.path).unwrap().is_none(),
+            "nor any later one: the agent still has the paused line in view"
+        );
     }
 
     #[test]

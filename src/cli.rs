@@ -264,9 +264,12 @@ pub fn install(config: &Config) -> Result<()> {
         0 => println!("· hooks already registered"),
         n => println!("· registered {n} hooks in {}", hooks.display()),
     }
-    let codex = install_codex(&exe)?;
-
-    ApiClient::new(config).ensure_daemon()?;
+    // The daemon first: it knows whether the agent-writes mode is on, which
+    // decides how Codex is registered. Codex is registered even if it failed
+    // to start — with the mode unknown, its remember table left as it is.
+    let daemon = ApiClient::new(config).ensure_daemon();
+    let codex = install_codex(&exe, agent_writes_on(config))?;
+    daemon?;
     println!("· daemon running on {}", config.base_url());
     if codex {
         println!("\nIn Codex, approve Noesis's hooks once with /hooks.");
@@ -488,8 +491,9 @@ pub fn doctor(config: &Config) -> Result<()> {
     }
     let codex = Config::codex_home();
     if codex.is_dir() {
-        let repaired = register_codex_mcp(&codex.join("config.toml"), &exe)?
-            | (install_hooks(&codex.join("hooks.json"), &exe)? > 0);
+        let repaired =
+            register_codex_mcp(&codex.join("config.toml"), &exe, agent_writes_on(config))?
+                | (install_hooks(&codex.join("hooks.json"), &exe)? > 0);
         if repaired {
             problems += 1;
             fixed += 1;
@@ -793,13 +797,26 @@ fn register_via_cli(exe: &str) -> bool {
 /// Register with Codex, when Codex is on this machine: the same MCP server,
 /// and the same hooks — its `hooks.json` takes Claude Code's shape and events.
 /// Returns whether Codex was found.
-fn install_codex(exe: &str) -> Result<bool> {
+/// Whether the agent-writes mode is on, as a running daemon says; `None`
+/// when there is none to ask.
+fn agent_writes_on(config: &Config) -> Option<bool> {
+    let client = ApiClient::new(config);
+    if !client.healthy() {
+        return None;
+    }
+    client
+        .get("/api/status")
+        .ok()
+        .and_then(|s| s["agent_writes"].as_bool())
+}
+
+fn install_codex(exe: &str, agent_writes: Option<bool>) -> Result<bool> {
     let home = Config::codex_home();
     if !home.is_dir() {
         return Ok(false);
     }
     let toml = home.join("config.toml");
-    match register_codex_mcp(&toml, exe)? {
+    match register_codex_mcp(&toml, exe, agent_writes)? {
         true => println!("· registered MCP server in {}", toml.display()),
         false => println!("· Codex MCP server already registered"),
     }
@@ -816,41 +833,96 @@ fn install_codex(exe: &str) -> Result<bool> {
 ///
 /// Edited as text, not parsed and written back: a TOML round trip reorders
 /// and reformats a file people maintain by hand, comments included.
-fn register_codex_mcp(path: &std::path::Path, exe: &str) -> Result<bool> {
-    let text = match std::fs::read_to_string(path) {
+fn register_codex_mcp(
+    path: &std::path::Path,
+    exe: &str,
+    agent_writes: Option<bool>,
+) -> Result<bool> {
+    let mut text = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.into()),
     };
     // A JSON string is a valid TOML basic string. `writes`: recall and list
     // are marked read-only and run without a prompt — reading your own local
-    // memory is the point — while remember and forget still ask.
+    // memory is the point — while remember and forget ask.
     let block = format!(
         "[mcp_servers.noesis]\ncommand = {}\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n",
         serde_json::to_string(exe)?
     );
-    if text.contains(&block) {
-        return Ok(false);
+    // In the agent-writes mode remember does not ask: the agent is told to
+    // save unprompted, and a question before each note is a string of
+    // interruptions. Only there: elsewhere the question is what stands
+    // between an instruction planted in something the agent read and a note
+    // fed into every later session. With the mode unknown (the daemon is
+    // down), the table stays as it is.
+    let remember = ["mcp_servers", "noesis", "tools", "remember"];
+    let has = |text: &str| {
+        text.lines()
+            .any(|l| toml_header(l).is_some_and(|(a, k)| !a && k == remember))
+    };
+    let want = agent_writes.unwrap_or_else(|| has(&text));
+    let mut changed = false;
+    if !text.contains(&block) {
+        // Missing or stale: every table of ours goes, and ours is written
+        // anew.
+        let mut out = without_tables(&text, |k| k.len() >= 2 && k[..2] == remember[..2]);
+        out = out.trim_end().to_string();
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(&block);
+        text = out;
+        changed = true;
     }
+    if want && !has(&text) {
+        text = text.trim_end().to_string();
+        text.push_str("\n\n[mcp_servers.noesis.tools.remember]\napproval_mode = \"approve\"\n");
+        changed = true;
+    } else if !want && has(&text) && ours_only(&text, &remember) {
+        // That table alone, and only as we wrote it: one the user wrote
+        // themselves — say, to let `codex exec` save — is theirs to keep.
+        text = without_tables(&text, |k| k == remember);
+        changed = true;
+    }
+    if changed {
+        write_text_atomic(path, &text)?;
+    }
+    Ok(changed)
+}
+
+/// Does the table `keys` hold only what Noesis writes into it?
+fn ours_only(text: &str, keys: &[&str]) -> bool {
+    let mut inside = false;
+    let mut body = Vec::new();
+    for line in text.lines() {
+        if let Some((array, k)) = toml_header(line) {
+            inside = !array && k == keys;
+            continue;
+        }
+        let line = line.split('#').next().unwrap_or("").trim();
+        if inside && !line.is_empty() {
+            body.push(line.replace(' ', ""));
+        }
+    }
+    body == ["approval_mode=\"approve\""]
+}
+
+/// `text` without the tables whose keys `drop` picks. Every header ends the
+/// table before it — `[[...]]` too, or an array of tables after one of those
+/// would be taken out with it.
+fn without_tables(text: &str, drop: impl Fn(&[String]) -> bool) -> String {
     let mut kept = String::new();
-    let mut ours = false;
+    let mut dropping = false;
     for line in text.split_inclusive('\n') {
         if let Some((array, keys)) = toml_header(line) {
-            // Every header ends the section before it — `[[...]]` too, or an
-            // array of tables after ours would be taken out with it.
-            ours = !array && keys.len() >= 2 && keys[0] == "mcp_servers" && keys[1] == "noesis";
+            dropping = !array && drop(&keys);
         }
-        if !ours {
+        if !dropping {
             kept.push_str(line);
         }
     }
-    let mut out = kept.trim_end().to_string();
-    if !out.is_empty() {
-        out.push_str("\n\n");
-    }
-    out.push_str(&block);
-    write_text_atomic(path, &out)?;
-    Ok(true)
+    kept
 }
 
 /// The keys of the table a TOML header line opens, and whether it is an
@@ -906,9 +978,18 @@ pub fn setup(
     key: Option<String>,
     model: Option<String>,
     local_embeddings: bool,
+    agent_writes: Option<bool>,
 ) -> Result<()> {
     if local_embeddings {
         return self::local_embeddings(config);
+    }
+    if let Some(on) = agent_writes {
+        if key.is_some() || model.is_some() {
+            anyhow::bail!(
+                "--agent-writes is set on its own: run setup once for it, once for the key"
+            );
+        }
+        return self::agent_writes(config, on);
     }
     use crate::llm::{Compute, PROVIDERS};
 
@@ -950,6 +1031,41 @@ pub fn setup(
     }
 }
 
+fn agent_writes(config: &Config, on: bool) -> Result<()> {
+    let body = client(config)?.post("/api/agent-writes", &json!({ "on": on }))?;
+    // Codex asks before each remember unless told otherwise, and is told so
+    // only while this mode is on.
+    let codex = Config::codex_home();
+    if codex.is_dir() {
+        // The path install writes, or the two would keep rewriting each other.
+        let exe = std::env::current_exe()?;
+        let exe = exe
+            .canonicalize()
+            .unwrap_or(exe)
+            .to_string_lossy()
+            .to_string();
+        if register_codex_mcp(&codex.join("config.toml"), &exe, Some(on))? {
+            println!(
+                "· Codex: remember {} without asking",
+                if on { "now runs" } else { "no longer runs" }
+            );
+        }
+    }
+    if !on {
+        println!("· the agent is no longer asked to save its own memories");
+        return Ok(());
+    }
+    println!("· your agent will save its own memories: once per portion of a session,");
+    println!("  after a reply, it is asked to call `remember` for what is worth keeping.");
+    println!("  That turn runs on your agent's model and counts against its limits.");
+    if body["extraction"].as_bool() == Some(true) {
+        println!("· an extraction model is connected, so it does this work instead and the");
+        println!("  agent is not asked; this takes effect if you disconnect it");
+    }
+    println!("· run `noesis install` if you have not since updating, to add the Stop hook");
+    Ok(())
+}
+
 /// Keys are recognisable by prefix; this saves asking "which provider?".
 pub(crate) fn guess_provider(key: &str) -> Option<&'static str> {
     let k = key.trim();
@@ -973,6 +1089,10 @@ pub(crate) fn guess_provider(key: &str) -> Option<&'static str> {
 fn print_choices() {
     println!("Noesis is already capturing your sessions — nothing is being lost.");
     println!("To turn them into memory it needs a model. Pick whichever fits:\n");
+    println!("  0. The agent you already use — no key, no second model");
+    println!("     it saves its own memories as it works, on your subscription's limits;");
+    println!("     past sessions are not read this way");
+    println!("     noesis setup --agent-writes\n");
     println!("  1. Free Google key — 2 minutes, no card required");
     println!("     https://aistudio.google.com/apikey");
     println!("     then: noesis setup --key <KEY>\n");
@@ -1200,11 +1320,74 @@ mod tests {
             "[ mcp_servers.\"noesis\" ] # added by noesis\ncommand = \"/old\"\nargs = [\"mcp\"]\n\n[[profiles]]\nname = \"work\"\n",
         )
         .unwrap();
-        assert!(register_codex_mcp(&path, "/usr/local/bin/noesis").unwrap());
+        assert!(register_codex_mcp(&path, "/usr/local/bin/noesis", Some(false)).unwrap());
         let after = std::fs::read_to_string(&path).unwrap();
         assert!(after.contains("[[profiles]]\nname = \"work\""), "{after}");
         assert!(!after.contains("/old"), "{after}");
-        assert_eq!(after.matches("mcp_servers").count(), 1, "{after}");
+        assert_eq!(after.matches("[mcp_servers.noesis]").count(), 1, "{after}");
+    }
+
+    /// remember runs unasked in Codex only while the agent-writes mode is on,
+    /// and the question comes back when it is turned off.
+    #[test]
+    fn codex_asks_before_remember_unless_the_agent_writes() {
+        let path = tmp_config("").with_file_name("config.toml");
+        let table = "[mcp_servers.noesis.tools.remember]";
+        assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
+        assert!(!std::fs::read_to_string(&path).unwrap().contains(table));
+        assert!(register_codex_mcp(&path, "/n", Some(true)).unwrap());
+        assert!(std::fs::read_to_string(&path).unwrap().contains(table));
+        assert!(
+            !register_codex_mcp(&path, "/n", Some(true)).unwrap(),
+            "unchanged"
+        );
+        assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(!after.contains(table), "{after}");
+        assert!(
+            !register_codex_mcp(&path, "/n", Some(false)).unwrap(),
+            "unchanged"
+        );
+    }
+
+    /// A remember table the user wrote, with more in it than ours, stays
+    /// when the mode is off.
+    #[test]
+    fn a_remember_table_the_user_wrote_is_kept() {
+        let path = tmp_config("").with_file_name("config.toml");
+        let mine =
+            "[mcp_servers.noesis.tools.remember]\napproval_mode = \"approve\"\nnote = \"mine\"\n";
+        register_codex_mcp(&path, "/n", Some(false)).unwrap();
+        let with_mine = format!("{}\n{mine}", std::fs::read_to_string(&path).unwrap());
+        std::fs::write(&path, &with_mine).unwrap();
+        assert!(!register_codex_mcp(&path, "/n", Some(false)).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), with_mine);
+    }
+
+    /// Turning the question on or off touches that one table: what else the
+    /// user keeps under ours, and what follows it, stays.
+    #[test]
+    fn switching_remember_approval_keeps_the_rest_of_ours() {
+        let path = tmp_config("").with_file_name("config.toml");
+        std::fs::write(
+            &path,
+            "[mcp_servers.noesis]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\n\
+             [mcp_servers.noesis.env]\nNOESIS_PORT = \"5800\"\n\n# my servers\n[mcp_servers.figma]\nurl = \"x\"\n",
+        )
+        .unwrap();
+        assert!(register_codex_mcp(&path, "/n", Some(true)).unwrap());
+        assert!(
+            !register_codex_mcp(&path, "/n", None).unwrap(),
+            "unknown keeps it"
+        );
+        assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(after.contains("NOESIS_PORT = \"5800\""), "{after}");
+        assert!(
+            after.contains("# my servers\n[mcp_servers.figma]"),
+            "{after}"
+        );
+        assert!(!after.contains("tools.remember"), "{after}");
     }
 
     #[test]
@@ -1249,7 +1432,7 @@ mod tests {
                       [mcp_servers.noesis.env]\nX = \"1\"\n\n[features]\nhooks = true\n";
         std::fs::write(&path, before).unwrap();
 
-        assert!(register_codex_mcp(&path, "/usr/local/bin/noesis").unwrap());
+        assert!(register_codex_mcp(&path, "/usr/local/bin/noesis", Some(false)).unwrap());
         let after = std::fs::read_to_string(&path).unwrap();
         assert!(after.starts_with(
             "model = \"gpt-5\"\n\n# my servers\n[mcp_servers.figma]\nurl = \"https://x\"\n"
@@ -1262,7 +1445,7 @@ mod tests {
         ));
 
         assert!(
-            !register_codex_mcp(&path, "/usr/local/bin/noesis").unwrap(),
+            !register_codex_mcp(&path, "/usr/local/bin/noesis", Some(false)).unwrap(),
             "second run changes nothing"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), after);

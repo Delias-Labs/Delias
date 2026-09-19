@@ -783,3 +783,90 @@ fn a_write_from_another_site_is_refused() {
     assert_eq!(status, 403);
     assert_eq!(d.get("/api/health")["ok"], true, "the daemon is still up");
 }
+
+/// The agent-writes mode end to end, through the real hook: once a portion
+/// of the session has gathered, the Stop hook keeps the agent from stopping
+/// and asks it to save; never twice in a row, and never unless turned on.
+#[test]
+fn the_stop_hook_asks_the_agent_to_save_once_per_portion() {
+    let d = Daemon::start();
+    let long = "the deploy pipeline builds on every push to main ".repeat(40);
+    let messages: Vec<&str> = std::iter::repeat_n(long.as_str(), 20).collect();
+    // Written before the mode is on: history, never asked about.
+    let old = d.write_transcript("sess-before", &messages);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let (out, ok) = d.hook(
+        "stop",
+        serde_json::json!({"transcript_path": old, "stop_hook_active": false}),
+    );
+    assert!(ok && out.is_empty(), "off by default, got: {out}");
+
+    d.post("/api/agent-writes", serde_json::json!({"on": true}));
+    let path = d.write_transcript("sess-agent", &messages);
+    let input = |active: bool| {
+        serde_json::json!({
+            "session_id": "sess-agent",
+            "transcript_path": path,
+            "hook_event_name": "Stop",
+            "stop_hook_active": active,
+        })
+    };
+    let (out, _) = d.hook(
+        "stop",
+        serde_json::json!({"transcript_path": old, "stop_hook_active": false}),
+    );
+    assert!(out.is_empty(), "a session begun before the mode is history");
+    let (out, ok) = d.hook("stop", input(true));
+    assert!(
+        ok && out.is_empty(),
+        "a forced continuation is never blocked again"
+    );
+    let (out, ok) = d.hook("stop", input(false));
+    assert!(ok);
+    let decision: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(decision["decision"], "block");
+    assert!(decision["reason"].as_str().unwrap().contains("remember"));
+    let (out, _) = d.hook("stop", input(false));
+    assert!(
+        out.is_empty(),
+        "the same portion is asked about once, got: {out}"
+    );
+}
+
+/// What the agent saves in answer to a request points back to the stretch
+/// of transcript it was asked about, so the conversation can be read again
+/// behind the note — as it can behind an extracted one.
+#[test]
+fn what_the_agent_saves_when_asked_points_to_the_stretch() {
+    let d = Daemon::start();
+    d.post("/api/agent-writes", serde_json::json!({"on": true}));
+    let long = "the deploy pipeline builds on every push to main ".repeat(40);
+    let path = d.write_transcript("sess-ref", &[long.as_str(), long.as_str()]);
+    let asked = d.post(
+        "/api/stop",
+        serde_json::json!({"path": path, "cwd": "/test/project"}),
+    );
+    assert_eq!(asked["save"], true);
+    let saved = d.post(
+        "/api/memories",
+        serde_json::json!({
+            "content": "Deploys run on every push to main.",
+            "source": "mcp",
+            "project": "/test/project",
+        }),
+    );
+    let reference = saved["source_ref"].as_str().unwrap_or_default();
+    assert!(
+        reference.starts_with("transcript:") && reference.ends_with("#0"),
+        "{saved}"
+    );
+    let id = saved["id"].as_str().unwrap();
+    let evidence = d.get(&format!("/api/memories/{id}/evidence"));
+    assert!(
+        evidence["text"]
+            .as_str()
+            .unwrap()
+            .contains("deploy pipeline"),
+        "{evidence}"
+    );
+}

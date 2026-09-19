@@ -943,6 +943,14 @@ impl Store {
             .optional()
     }
 
+    /// Drop every meta key that starts with `prefix`.
+    pub fn meta_clear_prefix(&self, prefix: &str) -> rusqlite::Result<usize> {
+        self.conn.execute(
+            "DELETE FROM meta WHERE substr(key, 1, length(?1)) = ?1",
+            [prefix],
+        )
+    }
+
     pub fn meta_set(&self, key: &str, value: &str) -> rusqlite::Result<()> {
         self.conn.execute(
             "INSERT INTO meta (key, value) VALUES (?1, ?2)

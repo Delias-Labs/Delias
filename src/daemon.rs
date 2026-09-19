@@ -62,6 +62,8 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/cursors", get(cursors))
         .route("/api/history", post(history))
         .route("/api/capture", post(capture))
+        .route("/api/stop", post(stop))
+        .route("/api/agent-writes", post(agent_writes))
         .route("/api/claude-dir", post(claude_dir))
         .route("/api/doctor", post(doctor))
         .route("/api/jobs/{id}/retry", post(retry_job))
@@ -167,6 +169,10 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
     counts["history"] = {
         let store = state.store.lock().unwrap();
         serde_json::json!(crate::watcher::history_allowed(&store))
+    };
+    counts["agent_writes"] = {
+        let store = state.store.lock().unwrap();
+        serde_json::json!(crate::watcher::agent_writes(&store))
     };
     counts["capture_paused"] = {
         let store = state.store.lock().unwrap();
@@ -309,6 +315,88 @@ async fn doctor(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
     .map_err(db)?;
 
     Ok(Json(report))
+}
+
+#[derive(Deserialize)]
+struct StopBody {
+    path: String,
+    /// The session's working directory: what the agent saves in answer is
+    /// stored under that project, and pointed back at the stretch it was
+    /// asked about.
+    #[serde(default)]
+    cwd: Option<String>,
+}
+
+/// The Stop hook asks: should this agent save what it said before it stops?
+/// Only in the agent-writes mode, and only with no extraction model — where
+/// one runs, it reads the transcript itself and asking the agent would do the
+/// work twice.
+async fn stop(
+    State(state): State<AppState>,
+    Json(body): Json<StopBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !matches!(state.compute, crate::llm::Compute::None) {
+        return Ok(Json(serde_json::json!({ "save": false })));
+    }
+    let path = std::path::PathBuf::from(&body.path);
+    let resolved = path.canonicalize().unwrap_or(path);
+    if !crate::watcher::is_followed(&resolved) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "path is outside the transcript directory",
+        ));
+    }
+    let store = state.store.clone();
+    let path = resolved.clone();
+    let start = tokio::task::spawn_blocking(move || crate::watcher::agent_save_due(&store, &path))
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if let (Some(start), Some(cwd)) = (start, body.cwd.as_deref()) {
+        crate::watcher::record_agent_ask(
+            &state.store.lock().unwrap(),
+            &crate::project::resolve_str(cwd),
+            &format!("transcript:{}#{start}", resolved.display()),
+        )
+        .map_err(db)?;
+    }
+    Ok(Json(serde_json::json!({ "save": start.is_some() })))
+}
+
+#[derive(Deserialize)]
+struct AgentWritesBody {
+    on: bool,
+}
+
+async fn agent_writes(
+    State(state): State<AppState>,
+    Json(body): Json<AgentWritesBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let store = state.store.lock().unwrap();
+    if body.on && !crate::watcher::agent_writes(&store) {
+        // Marks left from an earlier spell would count what was said while
+        // the mode was off, and ask the agent to save it.
+        store
+            .meta_clear_prefix(crate::watcher::AGENT_MARK)
+            .map_err(db)?;
+        store.meta_clear_prefix("agent_ask:").map_err(db)?;
+        store
+            .meta_set(
+                crate::watcher::AGENT_WRITES_AT_KEY,
+                &crate::store::now().to_string(),
+            )
+            .map_err(db)?;
+    }
+    store
+        .meta_set(
+            crate::watcher::AGENT_WRITES_KEY,
+            if body.on { "on" } else { "off" },
+        )
+        .map_err(db)?;
+    let extraction = !matches!(state.compute, crate::llm::Compute::None);
+    Ok(Json(
+        serde_json::json!({ "on": body.on, "extraction": extraction }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -548,7 +636,7 @@ async fn create(
     State(state): State<AppState>,
     Json(body): Json<CreateBody>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
-    let new = body.new;
+    let mut new = body.new;
     new.validate()
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     let answer = match (body.relation.as_deref(), body.relates_to.as_deref()) {
@@ -570,6 +658,14 @@ async fn create(
             StatusCode::CREATED,
             Json(serde_json::to_value(m).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?),
         ));
+    }
+    // Saved in answer to a Stop hook's request: it points back to the
+    // stretch of transcript that was asked about, as an extracted memory
+    // points to its batch — the conversation can be read again behind it.
+    if new.source_ref.is_none()
+        && let Some(project) = new.project.as_deref()
+    {
+        new.source_ref = crate::watcher::agent_ask_ref(&store, project);
     }
     // What an agent saves meets the same rules as what is extracted: the
     // reply is the memory that now holds the claim, and what became of it.
