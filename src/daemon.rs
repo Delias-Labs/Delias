@@ -162,6 +162,13 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
     {
         let store = state.store.lock().unwrap();
         counts["projects"] = serde_json::json!(store.projects().map_err(db)?);
+        // How much of the store can be found by meaning yet. A count, not a
+        // page of memories: whoever waits for the vectors to be in needs the
+        // whole store, and reading it through `doctor` would repair the
+        // search index on the way past.
+        let (embedded, total) = store.embedding_coverage().map_err(db)?;
+        counts["memories"]["embedded"] = serde_json::json!(embedded);
+        counts["memories"]["searchable"] = serde_json::json!(total);
     }
     // A cursor parked at the end of a file looks identical to one that read
     // the whole file. On a page whose job is to show what was taken, that

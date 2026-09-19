@@ -11,3 +11,6 @@ __pycache__/
 
 # Private notes for coding agents working on this repo.
 AGENTS.md
+
+# Questions written from the private notes: they quote them.
+bench/real-questions.json

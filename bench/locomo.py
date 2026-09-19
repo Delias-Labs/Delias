@@ -243,13 +243,18 @@ def write_transcript(home, project, session_id, speaker_a, turns, when):
     return path
 
 
-def drain(timeout=900):
+# Above STALE_RUN in src/extract.rs: a job left running by a killed daemon is
+# only put back after that, and until then it is counted as work in flight.
+def drain(timeout=1800):
     """Wait for the extraction queue to empty."""
     start = time.time()
     last = None
     while time.time() - start < timeout:
         s = api("/api/status")
-        queued, errors = s["jobs"]["queued"], s["jobs"]["error"]
+        # Running as well as queued: a batch claimed between two polls has no
+        # memories yet, and answering then measures a store still being built.
+        running = len(api("/api/jobs?status=running")["jobs"])
+        queued, errors = s["jobs"]["queued"] + running, s["jobs"]["error"]
         if queued != last:
             print(f"    queue {queued}, parked {errors}, memories {s['memories']['total']}")
             last = queued
@@ -258,16 +263,21 @@ def drain(timeout=900):
         time.sleep(5)
     else:
         raise TimeoutError("extraction did not finish")
+    # Its own window: extraction may have spent this one waiting out a job
+    # left running by a daemon that was killed.
+    return wait_for_vectors(time.time(), 900, s)
 
+
+def wait_for_vectors(start, timeout, s):
     # Vectors are made in the background after extraction, and answering
     # before they exist would measure keyword search while claiming hybrid.
     while time.time() - start < timeout:
-        # Every conversation lands in the same store, so this has to be
-        # wider than one conversation's worth or the check silently passes on
-        # a page rather than on everything.
-        rows = api("/api/memories?limit=20000")
-        missing = sum(1 for m in rows if not m["embedded"])
-        if missing == 0:
+        # The store's own counts, not a page of memories: `list` caps at a
+        # thousand rows, and a check that looks at a page passes while the
+        # rest of the store is still unembedded.
+        counts = api("/api/status")["memories"]
+        missing = counts["searchable"] - counts["embedded"]
+        if missing <= 0:
             return s
         print(f"    waiting for {missing} vectors")
         time.sleep(5)
@@ -455,7 +465,18 @@ def main():
     ap.add_argument("--questions", type=int, default=0, help="0 = all")
     ap.add_argument("--home", required=True, help="the HOME the daemon runs with")
     ap.add_argument("--out", default="locomo-results.json")
+    ap.add_argument("--no-ingest", action="store_true",
+                    help="answer from the store as it is — one built by agent_writes.py")
     args = ap.parse_args()
+    if args.no_ingest and args.out == "locomo-results.json":
+        # Its own file: the default is the extraction arm's, and this run
+        # would overwrite the very results it is compared against.
+        raise SystemExit("--no-ingest needs its own --out")
+    if args.no_ingest and not args.only:
+        # The store was built for one conversation; answering the first in the
+        # file instead would search a project that holds nothing and report
+        # the miss as a score.
+        raise SystemExit("--no-ingest needs --only <sample id>")
 
     data = json.load(open(args.data))
     data = [s for s in data if s["sample_id"] == args.only] if args.only else data[: args.conversations]
@@ -471,20 +492,41 @@ def main():
         )
         print(f"\n[{n + 1}/{len(data)}] {sample['sample_id']}: {len(sessions)} sessions")
 
-        for s in sessions:
-            path = write_transcript(
-                args.home, project, f"{sample['sample_id']}-{s}",
-                speaker_a, conv[s], conv.get(f"{s}_date_time", ""),
-            )
-            api("/api/ingest", {"path": path})
-        status = drain()
+        if args.no_ingest:
+            # A page, since `list` caps at a thousand: enough to tell whose
+            # store this is, which is what the check is for.
+            held = api("/api/memories?status=all&limit=1000&project="
+                       + urllib.parse.quote(f"/bench/{project}"))
+            if not held:
+                raise SystemExit(f"/bench/{project} holds no memories in this store: "
+                                 "the wrong daemon, or the arm never ran")
+            # The agent saves through MCP; extraction does not. A store full
+            # of extracted memories answered here would report one arm's work
+            # as the other's.
+            if any(m["source"] != "mcp" for m in held):
+                raise SystemExit(f"/bench/{project} holds extracted memories: this is not "
+                                 "the agent-writes store")
+            status = wait_for_vectors(time.time(), 900, api("/api/status"))
+        else:
+            for s in sessions:
+                path = write_transcript(
+                    args.home, project, f"{sample['sample_id']}-{s}",
+                    speaker_a, conv[s], conv.get(f"{s}_date_time", ""),
+                )
+                api("/api/ingest", {"path": path})
+            status = drain()
         print(f"    extracted {status['memories']['total']} memories")
 
         qa = sample["qa"][: args.questions] if args.questions else sample["qa"]
         print(f"    answering {len(qa)} questions", flush=True)
         # Written to disk as it goes, because a quota two hundred questions in
         # should cost the next question rather than the previous two hundred.
-        partial = f"{args.out}.{sample['sample_id']}.partial"
+        # Its own file when the store was built elsewhere, and never resumed
+        # from: those answers came from whatever store the last run had, and
+        # would otherwise be reported as this one's.
+        partial = f"{args.out}.{sample['sample_id']}" + (".answered" if args.no_ingest else "") + ".partial"
+        # Keyed to this arm by the suffix above, so resuming cannot take the
+        # other arm's answers.
         done = {r["question"]: r for r in json.load(open(partial))} if os.path.exists(partial) else {}
         if done:
             print(f"    resuming, {len(done)} already answered", flush=True)

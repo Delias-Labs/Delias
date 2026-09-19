@@ -831,3 +831,63 @@ with the same `--out` resumes from them — which is right after a quota kills a
 run and wrong after the store changes. A fresh run after re-extracting starts
 with deleting those files. `BENCH_WORKERS` sets how many questions are in
 flight (default 6; use 1 on a free tier that limits by the minute).
+
+## Replaying a session as the agent-writes mode lives it
+
+Two harnesses, for the mode where the agent saves its own memories instead of
+an extraction model reading the transcript afterwards.
+
+`agent_writes.py` replays a LoCoMo conversation: each session's turns become
+the agent's own history, the portion arithmetic follows `AGENT_BATCH_CHARS`,
+and the agent saves through `remember` over HTTP — reconcile, gray-zone
+questions and all. `--every end` asks once at the end of every session: a
+ceiling the product cannot reach, since a session's end is not an event a
+hook can hold the agent at.
+
+`agent_real.py` replays a stretch of a real Claude Code session, and gives the
+decisions to the daemon rather than to the script: the transcript is written
+line by line into a test daemon's watch directory and `POST /api/stop` is
+asked after every reply, so the portions, the mark, the pause rules and the
+link back to the stretch are the product's. The agent is `claude -p` on the
+user's own subscription, which is what the mode uses in the product — a
+third-party tool may not use that login, but the user scripting their own CLI
+may (`code.claude.com/docs/en/headless`).
+
+`extract_real.py` is the arm it is compared with: the same stretch, read by
+the product's extraction, with `claude_shim.py` — an OpenAI-shaped endpoint
+backed by the same `claude -p` — standing in for a provider. Same model, same
+session; only the route differs. Both arms answer the same questions through
+`answer_real.py`, one call per question, scored by token F1 against answers
+written from the project's own notes before anything was saved
+(`real-questions.json`).
+
+Costs are the subscription's, not a key's: one request is one extra agent
+turn, and the extraction arm is one call per 24k-character batch.
+
+### Measured: one real session, both routes (2026-09-20)
+
+A 65k-character stretch of a real Claude Code session on this project —
+Codex adapter, the gray-zone classifier, the OpenAI terms, the first review
+rounds — replayed through both routes with `claude -p` (sonnet) doing the
+reading in each, and answered by the same 24 questions written from the
+project's own notes before either store existed.
+
+| | memories | F1 | "I don't know" |
+|---|---|---|---|
+| the agent saving as it worked | 93 | **33.6%** | 5 of 24 |
+| extraction reading the transcript afterwards | 19 | 23.8% | 8 of 24 |
+
+The opposite of the LoCoMo result, and for a reason the benchmark cannot
+show: a coding session is mostly process, and the extraction prompt is built
+to throw process away — it kept 19 notes from 79 turns. The agent was there,
+so it knows which of that process was a decision. It was asked 22 times over
+the stretch and saved 93.
+
+Where each wins is the same story: the agent keeps the specifics it acted on
+(`CLAUDE_PLUGIN_ROOT`, which relations `remember` accepts, what the provider
+retired), extraction keeps what a summary would keep (the file hooks live
+in). Token F1 is harsh on both — a correct answer phrased at length scores
+low — so read the gap, not the level.
+
+Cost, per save request, on the subscription: ~27k new input tokens, ~169k
+read from cache, ~4.8k out. Extraction paid three calls for the same stretch.
