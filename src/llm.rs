@@ -192,9 +192,9 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         label: "openai",
         env_keys: &["OPENAI_API_KEY"],
         base_url: "https://api.openai.com/v1",
-        // Cheaper options exist (gpt-5-nano); "mini" is the steadiest name
-        // across generations, and the model is overridable anyway.
-        default_model: "gpt-5-mini",
+        // The current fast, low-cost generation; gpt-5-mini had fallen far
+        // behind. Overridable with `noesis setup --model` either way.
+        default_model: "gpt-5.6-luna",
         signup: "https://platform.openai.com/api-keys",
         embed_model: "text-embedding-3-small",
     },
