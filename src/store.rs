@@ -109,6 +109,11 @@ const MIGRATIONS: &[&str] = &[
     INSERT INTO memories_fts(rowid, content, subject)
       SELECT rowid, content, subject FROM memories WHERE status = 'active';
     ",
+    // v7: how often a job was put back through no fault of its own — the
+    // network down, the provider overloaded, the daemon stopped mid-call.
+    // Counted apart from attempts so those never park a job early, and
+    // capped so a failure that repeats forever still ends.
+    "ALTER TABLE jobs ADD COLUMN deferrals INTEGER NOT NULL DEFAULT 0;",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
@@ -945,6 +950,60 @@ impl Store {
             .optional()
     }
 
+    /// Put back every job a previous process was in the middle of.
+    ///
+    /// A job is marked running when claimed. A daemon stopped mid-call — the
+    /// restart after `noesis setup`, a reboot, a crash — left it running for
+    /// good, and since its cursor had already moved on, that stretch of the
+    /// conversation was never extracted. The interruption is the daemon's,
+    /// not the job's, so it gives the attempt back: a restart that fixes a
+    /// key must not park the job it should rescue. It counts as a deferral,
+    /// so a job that takes the daemon down every time still ends parked.
+    pub fn requeue_interrupted(
+        &self,
+        max_deferrals: i64,
+        stale_after: i64,
+    ) -> rusqlite::Result<usize> {
+        self.conn.execute(
+            "UPDATE jobs SET \
+               status = CASE WHEN deferrals + 1 >= ?2 THEN 'error' ELSE 'queued' END, \
+               last_error = CASE WHEN deferrals + 1 >= ?2 \
+                 THEN 'stopped by a daemon shutdown ' || (deferrals + 1) || ' times; parked' \
+                 ELSE last_error END, \
+               attempts = MAX(attempts - 1, 0), deferrals = deferrals + 1, updated_at = ?1 \
+             WHERE status='running' AND updated_at <= ?1 - ?3",
+            params![now(), max_deferrals, stale_after],
+        )
+    }
+
+    /// Put a job back without spending an attempt: the network or the
+    /// provider was down, which says nothing about the job itself. The wait
+    /// doubles from five minutes to 80, and after `max_deferrals` — about a
+    /// day of trying — the job is parked with the last error, so a failure
+    /// that will repeat forever (a local server that runs out of memory on
+    /// this batch) ends where the user can see it.
+    pub fn defer_job(&self, id: i64, error: &str, max_deferrals: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE jobs SET \
+               status = CASE WHEN deferrals + 1 >= ?4 THEN 'error' ELSE 'queued' END, \
+               last_error = CASE WHEN deferrals + 1 >= ?4 \
+                 THEN 'gave up after ' || (deferrals + 1) || ' tries over about a day: ' || ?2 \
+                 ELSE ?2 END, \
+               attempts = MAX(attempts - 1, 0), deferrals = deferrals + 1, \
+               run_after = ?3 + 300 * (1 << MIN(deferrals, 4)), updated_at = ?3 \
+             WHERE id=?1",
+            params![id, error, now(), max_deferrals],
+        )?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn make_jobs_due(&self) {
+        self.conn
+            .execute("UPDATE jobs SET run_after=NULL", [])
+            .unwrap();
+    }
+
     pub fn finish_job(&self, id: i64, error: Option<&str>) -> rusqlite::Result<()> {
         self.conn.execute(
             "UPDATE jobs SET status='done', last_error=?2, updated_at=?3 WHERE id=?1",
@@ -1049,7 +1108,7 @@ impl Store {
     /// Put a parked job back in the queue, clearing its backoff.
     pub fn retry_job(&self, id: i64) -> rusqlite::Result<bool> {
         let n = self.conn.execute(
-            "UPDATE jobs SET status='queued', attempts=0, run_after=NULL, updated_at=?2 \
+            "UPDATE jobs SET status='queued', attempts=0, deferrals=0, run_after=NULL, updated_at=?2 \
              WHERE id=?1 AND status='error'",
             params![id, now()],
         )?;

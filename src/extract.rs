@@ -24,7 +24,7 @@ const DUPLICATE: f64 = 0.9;
 /// wants to adopt" measures 0.40.
 const RELATED: f64 = 0.5;
 /// Give up on a job after this many tries and leave it visible as an error.
-const MAX_ATTEMPTS: i64 = 5;
+pub const MAX_ATTEMPTS: i64 = 5;
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
@@ -653,6 +653,20 @@ pub fn spawn(store: Arc<Mutex<Store>>, compute: crate::llm::Compute) {
             ),
         }
         loop {
+            // A job left running by a process that stopped mid-call goes
+            // back in the queue — once it has been running for longer than
+            // any job can. Doing this at startup, for every running job, put
+            // back one a shutting-down daemon was still finishing, and it ran
+            // twice.
+            match store
+                .lock()
+                .unwrap()
+                .requeue_interrupted(MAX_DEFERRALS, STALE_RUN)
+            {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("put back {n} extraction job(s) left by a stopped daemon"),
+                Err(e) => tracing::warn!("could not put back interrupted jobs: {e}"),
+            }
             // Without a key there is nothing to do but keep capturing. The
             // queue is the buffer, and it waits.
             if let Some(llm) = &extractor {
@@ -665,6 +679,46 @@ pub fn spawn(store: Arc<Mutex<Store>>, compute: crate::llm::Compute) {
             std::thread::sleep(std::time::Duration::from_secs(20));
         }
     });
+}
+
+/// Longer than any job runs: each model call gives up after three minutes,
+/// and a job makes a few. A job still "running" after this was left by a
+/// process that is gone.
+const STALE_RUN: i64 = 20 * 60;
+
+/// How many times a job may be put back through no fault of its own before
+/// it is parked: with the wait doubling to 80 minutes, about a day.
+pub const MAX_DEFERRALS: i64 = 24;
+
+/// A failure that says nothing about the job: no connection, the provider
+/// overloaded or down. An hour offline used to park every job queued in it,
+/// and nothing brought them back; these are put back without spending an
+/// attempt (see `Store::defer_job`). A timeout while waiting for the answer
+/// is not among them: the provider may have done — and billed — the work,
+/// and a batch too big to answer in time will be too big every time.
+fn transient(e: &anyhow::Error) -> bool {
+    let text = format!("{e:#}");
+    let status = text
+        .split(" api ")
+        .nth(1)
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|d| d.parse::<u16>().ok());
+    match status {
+        Some(code) => code == 408 || code == 429 || code >= 500,
+        // No HTTP status: the request never got an answer, or the answer
+        // was cut off while it was being read.
+        None => {
+            let lower = text.to_lowercase();
+            (lower.contains("calling ") || lower.contains("reading the response"))
+                // The work may be done and billed; it will time out again.
+                && !lower.contains("timed out")
+                && !lower.contains("timeout")
+                // Settings, not an outage: retrying for a day only hides them.
+                && !["certificate", "tls", "invalid uri", "https only", "proxy"]
+                    .iter()
+                    .any(|w| lower.contains(w))
+        }
+    }
 }
 
 /// Claim and run every job that is due. Returns how many memories were stored.
@@ -682,10 +736,19 @@ pub fn drain_once(store: &Arc<Mutex<Store>>, llm: &dyn Extractor) -> Result<usiz
                 stored += n;
                 store.lock().unwrap().finish_job(job.id, None)?;
             }
+            Err(e) if transient(&e) => {
+                store
+                    .lock()
+                    .unwrap()
+                    .defer_job(job.id, &e.to_string(), MAX_DEFERRALS)?;
+                tracing::warn!("extraction job {} deferred, will retry: {e}", job.id);
+                break;
+            }
             Err(e) => {
                 // Keep the message: a parked job with "401 unauthorized" tells
-                // the user exactly what to fix.
-                let give_up = job.attempts + 1 >= MAX_ATTEMPTS;
+                // the user exactly what to fix. `attempts` already counts this
+                // one — it was claimed with it.
+                let give_up = job.attempts >= MAX_ATTEMPTS;
                 store
                     .lock()
                     .unwrap()
@@ -1213,6 +1276,174 @@ mod tests {
         assert_eq!(jobs[0].attempts, 1);
         assert_eq!(jobs[0].status, "queued", "retried later, not lost");
         assert!(jobs[0].last_error.as_ref().unwrap().contains("401"));
+    }
+
+    fn queued_job(s: &Arc<Mutex<Store>>) {
+        let path = std::env::temp_dir().join(format!(
+            "noesis-fail-{}-{}.jsonl",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::write(
+            &path,
+            "{\"type\":\"user\",\"uuid\":\"u\",\"sessionId\":\"s\",\"message\":{\"role\":\"user\",\"content\":\"we use Postgres\"}}\n",
+        )
+        .unwrap();
+        let end = std::fs::metadata(&path).unwrap().len();
+        s.lock()
+            .unwrap()
+            .enqueue(
+                "extract",
+                &serde_json::json!({"path": path, "start": 0, "end": end}),
+            )
+            .unwrap();
+    }
+
+    /// An hour offline, or the provider down, must not cost the job: it is
+    /// put back without spending an attempt, however often it happens.
+    #[test]
+    fn an_outage_never_parks_a_job() {
+        for error in [
+            "anthropic api 503 Service Unavailable: overloaded",
+            "anthropic api 502 Bad Gateway: <html><body>cloudflare</body></html>",
+            "reading the response: connection reset by peer",
+            "openai api 429 Too Many Requests: slow down",
+            "calling the Anthropic API: connection refused",
+        ] {
+            let s = Arc::new(Mutex::new(store()));
+            queued_job(&s);
+            let llm = MockExtractor::failing(error);
+            for _ in 0..MAX_ATTEMPTS + 2 {
+                s.lock().unwrap().make_jobs_due();
+                drain_once(&s, &llm).unwrap();
+            }
+            let job = &s.lock().unwrap().jobs(None, 10).unwrap()[0];
+            assert_eq!(
+                (job.status.as_str(), job.attempts),
+                ("queued", 0),
+                "{error}"
+            );
+        }
+    }
+
+    /// An outage that never ends still ends: after MAX_DEFERRALS the job is
+    /// parked where the user can see it, instead of costing forever.
+    #[test]
+    fn a_failure_that_repeats_forever_is_parked_in_the_end() {
+        let s = Arc::new(Mutex::new(store()));
+        queued_job(&s);
+        let llm = MockExtractor::failing("ollama api 500 Internal Server Error: out of memory");
+        for _ in 0..MAX_DEFERRALS {
+            s.lock().unwrap().make_jobs_due();
+            drain_once(&s, &llm).unwrap();
+        }
+        let job = &s.lock().unwrap().jobs(None, 10).unwrap()[0];
+        assert_eq!(job.status, "error");
+        assert!(job.last_error.as_ref().unwrap().contains("out of memory"));
+    }
+
+    /// A timeout waiting for the answer spends an attempt: the work may have
+    /// been done and billed, and it will time out the same way next time.
+    #[test]
+    fn a_timeout_waiting_for_the_answer_counts() {
+        let s = Arc::new(Mutex::new(store()));
+        queued_job(&s);
+        let llm = MockExtractor::failing("calling the Anthropic API: timed out reading response");
+        drain_once(&s, &llm).unwrap();
+        assert_eq!(s.lock().unwrap().jobs(None, 10).unwrap()[0].attempts, 1);
+    }
+
+    /// A wrong setting is not an outage: a bad certificate counts at once.
+    #[test]
+    fn a_tls_failure_counts() {
+        let s = Arc::new(Mutex::new(store()));
+        queued_job(&s);
+        let llm = MockExtractor::failing("calling custom: invalid peer certificate: UnknownIssuer");
+        drain_once(&s, &llm).unwrap();
+        assert_eq!(s.lock().unwrap().jobs(None, 10).unwrap()[0].attempts, 1);
+    }
+
+    /// A job running for less than any job takes is someone's live work — a
+    /// daemon still finishing as it shuts down — and is left alone.
+    #[test]
+    fn a_job_still_being_worked_is_not_put_back() {
+        let s = Arc::new(Mutex::new(store()));
+        queued_job(&s);
+        s.lock().unwrap().claim_job("extract").unwrap().unwrap();
+        assert_eq!(
+            s.lock()
+                .unwrap()
+                .requeue_interrupted(MAX_DEFERRALS, STALE_RUN)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            s.lock().unwrap().jobs(None, 10).unwrap()[0].status,
+            "running"
+        );
+    }
+
+    /// A restart does not spend the job's attempt: the one that fixes a key
+    /// must not park the job it was meant to rescue.
+    #[test]
+    fn a_restart_gives_the_attempt_back() {
+        let s = Arc::new(Mutex::new(store()));
+        queued_job(&s);
+        s.lock().unwrap().claim_job("extract").unwrap().unwrap();
+        s.lock()
+            .unwrap()
+            .requeue_interrupted(MAX_DEFERRALS, 0)
+            .unwrap();
+        assert_eq!(s.lock().unwrap().jobs(None, 10).unwrap()[0].attempts, 0);
+    }
+
+    /// What retrying cannot fix is parked after exactly MAX_ATTEMPTS tries.
+    #[test]
+    fn a_bad_key_is_parked_after_max_attempts() {
+        let s = Arc::new(Mutex::new(store()));
+        queued_job(&s);
+        let llm = MockExtractor::failing("anthropic api 401 Unauthorized: invalid key");
+        for _ in 0..MAX_ATTEMPTS {
+            s.lock().unwrap().make_jobs_due();
+            drain_once(&s, &llm).unwrap();
+        }
+        let job = &s.lock().unwrap().jobs(None, 10).unwrap()[0];
+        assert_eq!((job.status.as_str(), job.attempts), ("error", MAX_ATTEMPTS));
+    }
+
+    /// ...unless it has been interrupted MAX_ATTEMPTS times: a job that takes
+    /// the daemon down with it must not do so on every start.
+    #[test]
+    fn a_job_that_keeps_killing_the_daemon_is_parked() {
+        let s = Arc::new(Mutex::new(store()));
+        queued_job(&s);
+        for _ in 0..MAX_DEFERRALS {
+            s.lock().unwrap().make_jobs_due();
+            s.lock().unwrap().claim_job("extract").unwrap().unwrap();
+            s.lock()
+                .unwrap()
+                .requeue_interrupted(MAX_DEFERRALS, 0)
+                .unwrap();
+        }
+        let job = &s.lock().unwrap().jobs(None, 10).unwrap()[0];
+        assert_eq!(job.status, "error");
+    }
+
+    /// A job a stopped daemon was in the middle of goes back in the queue.
+    #[test]
+    fn a_job_interrupted_by_a_restart_is_put_back() {
+        let s = Arc::new(Mutex::new(store()));
+        queued_job(&s);
+        let claimed = s.lock().unwrap().claim_job("extract").unwrap().unwrap();
+        assert_eq!(
+            s.lock()
+                .unwrap()
+                .requeue_interrupted(MAX_DEFERRALS, 0)
+                .unwrap(),
+            1
+        );
+        let job = &s.lock().unwrap().jobs(None, 10).unwrap()[0];
+        assert_eq!((job.id, job.status.as_str()), (claimed.id, "queued"));
     }
 
     #[test]

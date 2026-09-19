@@ -74,6 +74,13 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .layer(axum::middleware::from_fn(check_host))
         .with_state(state.clone());
 
+    // The port first. A second daemon started in a race used to spawn its
+    // workers, claim a job, and only then find the port taken and exit —
+    // leaving that job stranded. (Jobs a stopped daemon left running are put
+    // back by the extraction loop, once they are older than any job runs.)
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.port));
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+
     // Passive capture starts with the daemon and catches up on anything written
     // while it was down; extraction drains the queue behind it.
     crate::watcher::spawn(state.store.clone());
@@ -82,8 +89,6 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     // model that was two workers and twice the memory.
     crate::embed::spawn(state.store.clone(), state.embedder.clone());
 
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.port));
-    let listener = tokio::net::TcpListener::bind(addr).await?;
     std::fs::write(config.pid_path(), std::process::id().to_string())?;
     tracing::info!("noesisd listening on {addr}");
 

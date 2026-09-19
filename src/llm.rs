@@ -642,7 +642,7 @@ impl Anthropic {
 
 impl Anthropic {
     fn post(&self, body: serde_json::Value) -> Result<serde_json::Value> {
-        let mut resp = self
+        let resp = self
             .agent
             .post(API_URL)
             .header("x-api-key", &self.key)
@@ -651,18 +651,10 @@ impl Anthropic {
             .send_json(body)
             .context("calling the Anthropic API")?;
 
-        let status = resp.status();
-        let body: serde_json::Value = resp
-            .body_mut()
-            .read_json()
-            .context("reading the response")?;
-        if !status.is_success() {
-            let detail = error_detail(&body);
-            // 401/403 mean the key is wrong and retrying will never help;
-            // the runner reads this to decide whether to back off or park.
-            anyhow::bail!("anthropic api {status}: {detail}");
-        }
-        Ok(body)
+        // 401/403 mean the key is wrong and retrying will never help; the
+        // runner reads the status in this error to decide whether to wait or
+        // park.
+        read_reply(resp, "anthropic")
     }
 }
 
@@ -763,20 +755,11 @@ impl OpenAiCompatible {
         if !self.key.is_empty() {
             req = req.header("authorization", format!("Bearer {}", self.key));
         }
-        let mut resp = req
+        let resp = req
             .send_json(body)
             .with_context(|| format!("calling {}", self.label))?;
 
-        let status = resp.status();
-        let body: serde_json::Value = resp
-            .body_mut()
-            .read_json()
-            .context("reading the response")?;
-        if !status.is_success() {
-            let detail = error_detail(&body);
-            anyhow::bail!("{} api {status}: {detail}", self.label);
-        }
-        Ok(body)
+        read_reply(resp, &self.label)
     }
 }
 
@@ -847,9 +830,30 @@ fn parse_response(body: &serde_json::Value) -> Result<Vec<Extracted>> {
     collect(input)
 }
 
-/// Validate and clean whatever a model produced, whichever provider it came
-/// from. Every path lands here, so a provider that honours the schema loosely
-/// cannot put junk in the store.
+/// A provider's reply, status first.
+///
+/// Parsing the body before looking at the status turned a gateway's 502 —
+/// Cloudflare and nginx answer with an HTML page — into "not JSON", which
+/// the runner cannot tell from a real fault and counted as a failed try. The
+/// status decides; the body only explains it.
+fn read_reply(
+    mut resp: ureq::http::Response<ureq::Body>,
+    label: &str,
+) -> Result<serde_json::Value> {
+    let status = resp.status();
+    let text = resp
+        .body_mut()
+        .read_to_string()
+        .context("reading the response")?;
+    if !status.is_success() {
+        let detail = serde_json::from_str::<serde_json::Value>(&text)
+            .map(|b| error_detail(&b).to_string())
+            .unwrap_or_else(|_| text.chars().take(200).collect());
+        anyhow::bail!("{label} api {status}: {detail}");
+    }
+    serde_json::from_str(&text).context("the reply is not JSON")
+}
+
 /// The human-readable reason in an error body.
 ///
 /// Providers disagree on the envelope: most send `{"error": {"message": …}}`,
@@ -925,6 +929,9 @@ fn escape_control_chars(json: &str) -> String {
     out
 }
 
+/// Validate and clean whatever a model produced, whichever provider it came
+/// from. Every path lands here, so a provider that honours the schema loosely
+/// cannot put junk in the store.
 fn collect(input: &serde_json::Value) -> Result<Vec<Extracted>> {
     let memories = input
         .get("memories")
