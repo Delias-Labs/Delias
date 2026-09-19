@@ -32,6 +32,7 @@ fn db(e: rusqlite::Error) -> ApiError {
 pub fn run(config: Config) -> anyhow::Result<()> {
     config.ensure_home()?;
     let store = Store::open(&config.db_path())?;
+    crate::watcher::load_claude_dirs(&store);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -61,6 +62,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/cursors", get(cursors))
         .route("/api/history", post(history))
         .route("/api/capture", post(capture))
+        .route("/api/claude-dir", post(claude_dir))
         .route("/api/doctor", post(doctor))
         .route("/api/jobs/{id}/retry", post(retry_job))
         .route("/", get(dashboard))
@@ -297,6 +299,38 @@ async fn capture(
     Json(body): Json<CaptureBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.lock().unwrap();
+    // The moment, so what was said before it is still kept: see the pause in
+    // `watcher::ingest_file`. Only when a pause begins: pausing again must
+    // not move it forward, or what was typed between the two would count as
+    // said before.
+    let was_paused = crate::watcher::capture_paused(&store);
+    if !body.paused && was_paused {
+        // The end of the pause, so a line written during it and not yet read
+        // is still skipped after capture resumes. A pause whose start was
+        // never recorded (begun before the start was kept; no install is
+        // that old) gets no window: guessing its start would either leak or
+        // mute everything before it, history included.
+        if store
+            .meta_get(crate::watcher::PAUSED_AT_KEY)
+            .map_err(db)?
+            .is_some()
+        {
+            store
+                .meta_set(
+                    crate::watcher::RESUMED_AT_KEY,
+                    &crate::store::iso(crate::store::now()),
+                )
+                .map_err(db)?;
+        }
+    }
+    if body.paused && !was_paused {
+        store
+            .meta_set(
+                crate::watcher::PAUSED_AT_KEY,
+                &crate::store::iso(crate::store::now()),
+            )
+            .map_err(db)?;
+    }
     store
         .meta_set(
             crate::watcher::CAPTURE_KEY,
@@ -307,14 +341,59 @@ async fn capture(
 }
 
 #[derive(Deserialize)]
+struct ClaudeDirBody {
+    dir: String,
+}
+
+/// A hook reporting the Claude Code directory it runs under. See
+/// `watcher::CLAUDE_DIRS`.
+async fn claude_dir(
+    State(state): State<AppState>,
+    Json(body): Json<ClaudeDirBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    // Resolved first: `/Users/x/../x`, or a symlink to home, must not slip
+    // past the checks below, and what is kept is the real path.
+    let dir = std::path::PathBuf::from(&body.dir)
+        .canonicalize()
+        .map_err(|_| err(StatusCode::BAD_REQUEST, "not a directory"))?;
+    // A path handed in decides which files are read and sent to a model, so
+    // only what looks like a Claude Code directory is taken — never the root
+    // or a home directory, under which every `projects/` would qualify.
+    let home = dirs::home_dir().map(|h| h.canonicalize().unwrap_or(h));
+    let looks_like_claude = dir.join("projects").is_dir() || dir.join("settings.json").is_file();
+    if !dir.is_absolute()
+        || !dir.is_dir()
+        || dir.parent().is_none()
+        || home.as_deref() == Some(dir.as_path())
+        || !looks_like_claude
+    {
+        return Err(err(StatusCode::BAD_REQUEST, "not a Claude Code directory"));
+    }
+    let added = crate::watcher::follow_claude_dir(dir);
+    if added {
+        let saved = serde_json::to_string(&crate::watcher::reported_claude_dirs())
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        state
+            .store
+            .lock()
+            .unwrap()
+            .meta_set(crate::watcher::CLAUDE_DIRS_KEY, &saved)
+            .map_err(db)?;
+        tracing::info!("following Claude Code sessions in {}", body.dir);
+    }
+    Ok(Json(serde_json::json!({ "added": added })))
+}
+
+#[derive(Deserialize)]
 struct HistoryBody {
     /// true distils transcripts that pre-date the install; false keeps
     /// following them from wherever they are now.
     distil: bool,
 }
 
-/// Answer the one question install asks. Opting in rewinds every cursor, so
-/// transcripts that were skipped get read from the top on the next pass.
+/// Answer the one question install asks. Opting in queues the history parked
+/// in each transcript (see `watcher::distil_parked`) and reads files not yet
+/// seen from the top.
 async fn history(
     State(state): State<AppState>,
     Json(body): Json<HistoryBody>,
@@ -331,9 +410,6 @@ async fn history(
                     "forward"
                 },
             )?;
-            if body.distil {
-                s.rewind_cursors()?;
-            }
         }
         if body.distil {
             crate::watcher::distil_history(&store)
@@ -580,6 +656,12 @@ async fn search(
     Query(sq): Query<SearchQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let t_embed = std::time::Instant::now();
+    // Every caller, not only the hook: a query may be sent to an embedding
+    // provider, and a private span must not travel with it.
+    let sq = SearchQuery {
+        q: crate::transcript::strip_private(&sq.q),
+        ..sq
+    };
     let filter = ListFilter {
         project: sq.project,
         kind: sq.kind,

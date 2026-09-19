@@ -114,6 +114,26 @@ const MIGRATIONS: &[&str] = &[
     // Counted apart from attempts so those never park a job early, and
     // capped so a failure that repeats forever still ends.
     "ALTER TABLE jobs ADD COLUMN deferrals INTEGER NOT NULL DEFAULT 0;",
+    // v8: where the history in a transcript ends, for a file first seen
+    // after the install but written before it. Opting into history queues
+    // exactly [0, history_end) and leaves the live cursor alone: rewinding
+    // cursors re-read what capture had skipped while paused, sent it to a
+    // model, and re-extracted everything already read.
+    //
+    // Cursors parked before v8 carry no mark, and nothing stored can tell
+    // them from a stretch skipped while paused, so none is guessed at: a
+    // wrong guess is a privacy leak, a missed one only history not
+    // distilled. (No install predates v8.)
+    "ALTER TABLE ingest_cursors ADD COLUMN history_end INTEGER;",
+    // v9: when a memory was said, as opposed to when it was stored. Only a
+    // fact said later may replace another: history distilled late, or a
+    // backlog read out of order, must not put March's plan over May's
+    // decision because it happened to be processed after it.
+    //
+    // Memories stored before v9 take the moment they were stored: the best
+    // there is, and without it the rule would skip them altogether.
+    "ALTER TABLE memories ADD COLUMN said_at INTEGER;
+     UPDATE memories SET said_at = created_at WHERE said_at IS NULL;",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
@@ -121,7 +141,7 @@ pub const SOURCES: [&str; 4] = ["extraction", "mcp", "import", "manual"];
 
 const COLS: &str = "id, type, content, subject, project, agent, session_id, source, source_ref, \
                     confidence, status, superseded_by, version, event_at, created_at, updated_at, embedded, \
-                    corroborations";
+                    corroborations, said_at";
 
 /// The injection query: the hot path at session start, so it is written once
 /// and the gate explains this exact string.
@@ -139,7 +159,7 @@ pub const SUBAGENT: &str = "subagent";
 
 const CONTEXT_SQL: &str = "SELECT id, type, content, subject, project, agent, session_id, source, \
      source_ref, confidence, status, superseded_by, version, event_at, created_at, updated_at, \
-     embedded, corroborations FROM memories WHERE status='active' AND (project = ?1 OR project IS NULL) \
+     embedded, corroborations, said_at FROM memories WHERE status='active' AND (project = ?1 OR project IS NULL) \
      AND agent != 'subagent' ORDER BY updated_at DESC LIMIT 300";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -165,6 +185,10 @@ pub struct Memory {
     /// Independent restatements seen since. Zero means "said once".
     #[serde(default)]
     pub corroborations: i64,
+    /// When it was said: the time of the conversation it came from, or when
+    /// it was saved. Absent for memories stored before this was kept.
+    #[serde(default)]
+    pub said_at: Option<i64>,
 }
 
 impl Memory {
@@ -188,6 +212,7 @@ impl Memory {
             updated_at: r.get(15)?,
             embedded: r.get(16)?,
             corroborations: r.get(17)?,
+            said_at: r.get(18)?,
         })
     }
 }
@@ -226,6 +251,13 @@ pub struct NewMemory {
     pub confidence: f64,
     #[serde(default)]
     pub event_at: Option<i64>,
+    /// When it was said; saving it now if not given.
+    #[serde(default)]
+    pub said_at: Option<i64>,
+    /// For a fact from a stretch of conversation: when that stretch began.
+    /// Used to decide what it may replace; not stored.
+    #[serde(skip)]
+    pub said_from: Option<i64>,
 }
 
 impl NewMemory {
@@ -241,6 +273,8 @@ impl NewMemory {
             source_ref: None,
             confidence: default_confidence(),
             event_at: None,
+            said_at: None,
+            said_from: None,
         }
     }
 
@@ -367,6 +401,42 @@ impl Store {
         Ok(Some(m))
     }
 
+    /// Store a memory that is already out of date: said before `by`, which
+    /// holds the claim now. It joins `by`'s version history rather than
+    /// being dropped, and never reaches the search index.
+    pub fn record_superseded(&mut self, new: NewMemory, by: &str) -> rusqlite::Result<Memory> {
+        // The same old wording, told again or re-read by a retried job, is
+        // already in the history; it is not added twice.
+        let known: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM memories WHERE superseded_by=?1 AND content=?2",
+                params![by, new.content],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = known
+            && let Some(m) = self.get(&id)?
+        {
+            return Ok(m);
+        }
+        let tx = self.conn.transaction()?;
+        let m = insert_tx(&tx, new)?;
+        if let Some(row) = indexed_row(&tx, &m.id)? {
+            row.unindex(&tx)?;
+        }
+        tx.execute(
+            "UPDATE memories SET status='superseded', superseded_by=?1 WHERE id=?2",
+            params![by, m.id],
+        )?;
+        tx.commit()?;
+        Ok(Memory {
+            status: "superseded".into(),
+            superseded_by: Some(by.to_string()),
+            ..m
+        })
+    }
+
     /// Soft forget hides the memory; hard forget deletes it and its whole
     /// supersede chain (all versions of the same fact).
     pub fn forget(&mut self, id: &str, hard: bool) -> rusqlite::Result<bool> {
@@ -439,13 +509,17 @@ impl Store {
 
     /// Full supersede chain, oldest version first.
     pub fn chain(&self, id: &str) -> rusqlite::Result<Vec<Memory>> {
-        let ids = chain_rows(&self.conn, id)?;
+        let mut ids = chain_rows(&self.conn, id)?;
+        // Insertion order first, so versions said in the same second stay in
+        // the order they were stored; the stable sort below keeps it.
+        ids.sort_by_key(|r| r.rowid);
         let mut out = Vec::with_capacity(ids.len());
         for r in ids {
             if let Some(m) = get_tx(&self.conn, &r.id)? {
                 out.push(m);
             }
         }
+        out.sort_by_key(|m| (m.said_at.unwrap_or(m.created_at), m.created_at));
         Ok(out)
     }
 
@@ -542,10 +616,14 @@ impl Store {
         args.push(Value::Integer(f.limit.unwrap_or(30).clamp(1, 200)));
 
         let mut stmt = self.conn.prepare(&sql)?;
+        // The score follows the memory's columns. Counted, not written down:
+        // a hard-coded index read the next column added instead, and a NULL
+        // there failed every search.
+        let score_at = COLS.split(',').count();
         let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
             Ok(Hit {
                 memory: Memory::from_row(r)?,
-                score: r.get(18)?,
+                score: r.get(score_at)?,
             })
         })?;
         rows.collect()
@@ -696,7 +774,7 @@ impl Store {
             tx.execute(
                 &format!(
                     "INSERT INTO memories ({COLS}) VALUES \
-                     (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)"
+                     (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)"
                 ),
                 params![
                     m.id,
@@ -716,7 +794,8 @@ impl Store {
                     m.created_at,
                     m.updated_at,
                     0, // re-embedded here, by this store's own model
-                    m.corroborations
+                    m.corroborations,
+                    m.said_at.or(Some(m.created_at))
                 ],
             )?;
             if m.status == "active" {
@@ -857,12 +936,42 @@ impl Store {
         Ok(())
     }
 
-    /// Send every cursor back to the start of its file, so transcripts that
-    /// were skipped get read from the top on the next pass. Used when someone
-    /// opts into distilling history after having declined it.
-    pub fn rewind_cursors(&self) -> rusqlite::Result<usize> {
-        self.conn
-            .execute("UPDATE ingest_cursors SET offset = 0", [])
+    /// Follow a transcript from its end because what is in it is history the
+    /// user has not agreed to share, and remember where that history ends.
+    pub fn park_cursor(&self, path: &str, c: &Cursor) -> rusqlite::Result<()> {
+        self.set_cursor(path, c)?;
+        self.conn.execute(
+            "UPDATE ingest_cursors SET history_end = ?2 WHERE path = ?1",
+            params![path, c.offset as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Transcripts holding history not yet distilled, and where it ends.
+    pub fn parked_history(&self) -> rusqlite::Result<Vec<(String, u64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path, history_end FROM ingest_cursors WHERE history_end IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?;
+        rows.collect()
+    }
+
+    /// The history in this transcript has been queued.
+    pub fn clear_history_end(&self, path: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE ingest_cursors SET history_end = NULL WHERE path = ?1",
+            [path],
+        )?;
+        Ok(())
+    }
+
+    /// Move a cursor to another key: the same file, spelled differently.
+    pub fn rename_cursor(&self, from: &str, to: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE ingest_cursors SET path = ?2 WHERE path = ?1",
+            params![from, to],
+        )?;
+        Ok(())
     }
 
     pub fn cursor(&self, path: &str) -> rusqlite::Result<Option<Cursor>> {
@@ -1256,11 +1365,12 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
         updated_at: ts,
         embedded: 0,
         corroborations: 0,
+        said_at: new.said_at.or(Some(ts)),
     };
     tx.execute(
         &format!(
             "INSERT INTO memories ({COLS}) VALUES \
-             (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)"
+             (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)"
         ),
         params![
             m.id,
@@ -1280,7 +1390,8 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
             m.created_at,
             m.updated_at,
             m.embedded,
-            m.corroborations
+            m.corroborations,
+            m.said_at
         ],
     )?;
     fts_add(tx, tx.last_insert_rowid(), &m.content, m.subject.as_deref())?;
@@ -1298,40 +1409,35 @@ fn get_tx(conn: &Connection, id: &str) -> rusqlite::Result<Option<Memory>> {
 
 /// Every version of one fact, oldest first: walk back to the root, then forward.
 fn chain_rows(conn: &Connection, id: &str) -> rusqlite::Result<Vec<IndexedRow>> {
-    let mut root = id.to_string();
+    // Every version of the fact, however they link: one memory can have
+    // several earlier versions pointing at it — a replaced one, and history
+    // distilled later that joined the chain there. Walking one line of links
+    // missed the others, and a hard forget then left them behind or failed on
+    // the links they still held.
     let mut seen = std::collections::HashSet::new();
-    while seen.insert(root.clone()) {
-        let prev: Option<String> = conn
-            .query_row(
-                "SELECT id FROM memories WHERE superseded_by=?1",
-                [&root],
-                |r| r.get(0),
-            )
-            .optional()?;
-        match prev {
-            Some(p) => root = p,
-            None => break,
-        }
-    }
+    let mut todo = vec![id.to_string()];
     let mut out = Vec::new();
-    let mut cursor = Some(root);
-    let mut walked = std::collections::HashSet::new();
-    while let Some(cur) = cursor {
-        if !walked.insert(cur.clone()) {
-            break;
+    while let Some(cur) = todo.pop() {
+        if !seen.insert(cur.clone()) {
+            continue;
         }
         let Some(row) = indexed_row(conn, &cur)? else {
-            break;
+            continue;
         };
-        cursor = conn
+        out.push(row);
+        let next: Option<String> = conn
             .query_row(
                 "SELECT superseded_by FROM memories WHERE id=?1",
                 [&cur],
-                |r| r.get::<_, Option<String>>(0),
+                |r| r.get(0),
             )
             .optional()?
             .flatten();
-        out.push(row);
+        todo.extend(next);
+        let mut stmt = conn.prepare("SELECT id FROM memories WHERE superseded_by=?1")?;
+        for earlier in stmt.query_map([&cur], |r| r.get::<_, String>(0))? {
+            todo.push(earlier?);
+        }
     }
     Ok(out)
 }
@@ -1521,6 +1627,68 @@ mod tests {
             .into_iter()
             .map(|h| h.memory.content)
             .collect()
+    }
+
+    /// A memory from before `said_at` existed — or imported from an old
+    /// export — has it NULL, and search must still work on it.
+    /// A fact with two earlier versions — one it replaced, one said earlier
+    /// and distilled later — is one history: shown whole, forgotten whole.
+    #[test]
+    fn a_branching_history_is_forgotten_whole() {
+        let mut s = store();
+        let march = s.insert(NewMemory::new("budget is $50K")).unwrap();
+        let may = s
+            .supersede(&march.id, NewMemory::new("budget is now $70K"))
+            .unwrap()
+            .unwrap();
+        let feb = s
+            .record_superseded(NewMemory::new("budget is $40K"), &may.id)
+            .unwrap();
+        let again = s
+            .record_superseded(NewMemory::new("budget is $40K"), &may.id)
+            .unwrap();
+        assert_eq!(feb.id, again.id, "the same old wording is kept once");
+        assert_eq!(s.chain(&may.id).unwrap().len(), 3);
+        assert!(s.forget(&may.id, true).unwrap());
+        for id in [&march.id, &may.id, &feb.id] {
+            assert!(s.get(id).unwrap().is_none(), "{id} survived a hard forget");
+        }
+    }
+
+    #[test]
+    fn search_works_on_memories_without_a_said_at() {
+        let mut s = store();
+        let m = s
+            .insert(NewMemory::new("the deploy runs on GitHub Actions"))
+            .unwrap();
+        s.conn
+            .execute("UPDATE memories SET said_at = NULL WHERE id = ?1", [&m.id])
+            .unwrap();
+        let hits = s.search("deploy", &ListFilter::default()).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(
+            hits[0].score.abs() < 1e6,
+            "score read from the wrong column: {}",
+            hits[0].score
+        );
+    }
+
+    #[test]
+    fn only_history_is_offered_back() {
+        let s = store();
+        let c = Cursor {
+            inode: None,
+            offset: 100,
+            session_id: None,
+        };
+        s.park_cursor("/history.jsonl", &c).unwrap();
+        s.set_cursor("/paused.jsonl", &c).unwrap();
+        assert_eq!(
+            s.parked_history().unwrap(),
+            vec![("/history.jsonl".to_string(), 100)]
+        );
+        s.clear_history_end("/history.jsonl").unwrap();
+        assert!(s.parked_history().unwrap().is_empty());
     }
 
     #[test]

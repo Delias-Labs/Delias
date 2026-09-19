@@ -30,6 +30,7 @@ impl Daemon {
             // developer's own transcripts.
             .env("HOME", &home)
             .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
             // Deterministic regardless of whose machine runs the suite: tests
             // must never spend a real key, and the keyless path is the one
             // most users are on anyway.
@@ -111,6 +112,7 @@ impl Daemon {
                     "uuid": format!("u{i}"),
                     "sessionId": session,
                     "cwd": "/test/project",
+                    "timestamp": "2026-01-01T00:00:00.000Z",
                     "message": { "role": "user", "content": m },
                 })
                 .to_string()
@@ -282,6 +284,7 @@ impl Daemon {
             .env("NOESIS_PORT", self.port.to_string())
             .env("HOME", &self.home)
             .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -389,6 +392,7 @@ impl Daemon {
             .env("NOESIS_PORT", self.port.to_string())
             .env("HOME", &self.home)
             .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("OPENAI_API_KEY")
             .env_remove("GEMINI_API_KEY")
@@ -671,6 +675,7 @@ fn memory_survives_a_daemon_restart() {
             .env("NOESIS_PORT", port.to_string())
             .env("HOME", &home)
             .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -745,4 +750,17 @@ fn an_agent_is_asked_about_a_close_memory_and_its_answer_is_applied() {
     let done = d.post("/api/memories", answer);
     assert_eq!(done["outcome"], "superseded");
     assert_eq!(done["replaced"], first["id"]);
+}
+
+/// Pausing keeps what was said before the pause: prose still waiting to fill
+/// a batch is queued on the next read, not skipped with what comes after.
+#[test]
+fn pausing_keeps_what_was_already_said() {
+    let d = Daemon::start();
+    let path = d.write_transcript("before-pause", &["we deploy through GitHub Actions"]);
+    d.post("/api/capture", serde_json::json!({"paused": true}));
+    // The next read of the file — here a hook's — queues what came before.
+    d.post("/api/ingest", serde_json::json!({"path": path}));
+    let jobs = d.get("/api/jobs");
+    assert_eq!(jobs["jobs"].as_array().unwrap().len(), 1, "{jobs}");
 }

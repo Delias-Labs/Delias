@@ -250,6 +250,12 @@ const INJECTED_TAGS: &[&str] = &[
 /// one in particular.
 pub const PRIVATE_TAG: &str = "private";
 
+/// `text` without its `<private>` spans — for anything that leaves the
+/// parser's path on its way to a model, such as a search query.
+pub fn strip_private(text: &str) -> String {
+    strip_tag(text, PRIVATE_TAG)
+}
+
 /// Remove every `<tag>…</tag>` span, content included.
 fn strip_tag(text: &str, tag: &str) -> String {
     let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
@@ -404,6 +410,14 @@ mod tests {
         format!(
             r#"{{"type":"assistant","uuid":"a1","sessionId":"s1","message":{{"role":"assistant","content":{blocks}}}}}"#
         )
+    }
+
+    #[test]
+    fn strip_private_keeps_the_question_and_drops_the_secret() {
+        assert_eq!(
+            strip_private("what is <private>hunter2</private> used for"),
+            "what is  used for"
+        );
     }
 
     #[test]

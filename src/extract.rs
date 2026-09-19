@@ -30,7 +30,12 @@ pub const MAX_ATTEMPTS: i64 = 5;
 pub enum Outcome {
     Created(String),
     Duplicate(String),
-    Superseded { old: String, new: String },
+    Superseded {
+        old: String,
+        new: String,
+    },
+    /// Stored as history: said before the memory that holds the claim now.
+    Historical(String),
     Rejected(&'static str),
 }
 
@@ -43,6 +48,7 @@ impl Outcome {
             Outcome::Superseded { old, new } => {
                 serde_json::json!({ "id": new, "status": "superseded", "replaced": old })
             }
+            Outcome::Historical(id) => serde_json::json!({ "id": id, "status": "historical" }),
             Outcome::Rejected(why) => anyhow::bail!("not stored: {why}"),
         })
     }
@@ -184,6 +190,24 @@ pub fn reconcile(
     mut new: NewMemory,
     verdicts: &[Verdict],
 ) -> Result<Outcome> {
+    // Only a fact said later replaces another. One said earlier — history
+    // distilled after newer conversation, a backlog read out of order —
+    // is kept as the history of the one that holds the claim now.
+    let said_earlier = |existing: &crate::store::Memory| matches!((new.said_at, existing.said_at), (Some(n), Some(e)) if n < e);
+    // A fact from a stretch of conversation that began before the stored one
+    // was said: which came first is unknown, so neither replaces the other.
+    // Both stay current — a contradiction in plain sight, nothing hidden.
+    // From the same stretch of transcript, though, the order is known: facts
+    // are taken in the order they were said, so a correction later in the
+    // stretch replaces what it corrects.
+    let same_stretch = |existing: &crate::store::Memory| {
+        existing.source_ref.is_some() && existing.source_ref == new.source_ref
+    };
+    let order_unknown = |existing: &crate::store::Memory| {
+        !same_stretch(existing)
+            && matches!((new.said_from, existing.said_at), (Some(f), Some(e)) if f < e)
+    };
+
     if candidate.confidence < MIN_CONFIDENCE {
         return Ok(Outcome::Rejected("below the confidence floor"));
     }
@@ -228,6 +252,13 @@ pub fn reconcile(
             && existing.project == new.project
             && !(new.agent == crate::store::SUBAGENT && existing.agent != crate::store::SUBAGENT)
         {
+            if said_earlier(&existing) {
+                let m = store.record_superseded(new, &existing.id)?;
+                return Ok(Outcome::Historical(m.id));
+            }
+            if order_unknown(&existing) {
+                continue;
+            }
             let created = store
                 .supersede(&existing.id, new)?
                 .ok_or_else(|| anyhow::anyhow!("memory vanished mid-supersede"))?;
@@ -266,14 +297,22 @@ pub fn reconcile(
         && is_same_claim(&existing.content, candidate)
         && !(new.agent == crate::store::SUBAGENT && existing.agent != crate::store::SUBAGENT)
     {
-        let id = existing.id.clone();
-        let created = store
-            .supersede(&id, new)?
-            .ok_or_else(|| anyhow::anyhow!("memory vanished mid-supersede"))?;
-        return Ok(Outcome::Superseded {
-            old: id,
-            new: created.id,
-        });
+        // Earlier, for certain, first: a batch always begins before it ends,
+        // so asking "is the order unknown?" first would shadow this for good.
+        if said_earlier(&existing) {
+            let m = store.record_superseded(new, &existing.id)?;
+            return Ok(Outcome::Historical(m.id));
+        }
+        if !order_unknown(&existing) {
+            let id = existing.id.clone();
+            let created = store
+                .supersede(&id, new)?
+                .ok_or_else(|| anyhow::anyhow!("memory vanished mid-supersede"))?;
+            return Ok(Outcome::Superseded {
+                old: id,
+                new: created.id,
+            });
+        }
     }
 
     new.confidence = candidate.confidence;
@@ -492,6 +531,8 @@ fn run_job(
     let project = job.payload.get("project").and_then(|p| p.as_str());
     let session = job.payload.get("session_id").and_then(|s| s.as_str());
     let harness = job.payload.get("agent").and_then(|a| a.as_str());
+    let said_at = job.payload.get("said_at").and_then(|t| t.as_i64());
+    let said_from = job.payload.get("said_from").and_then(|t| t.as_i64());
     let path = job
         .payload
         .get("path")
@@ -535,9 +576,13 @@ fn run_job(
         new.source_ref = Some(format!("transcript:{path}#{start}"));
         new.confidence = candidate.confidence;
         new.event_at = candidate.event_at();
+        new.said_at = said_at;
+        new.said_from = said_from;
 
         match reconcile(&mut store, candidate, new, &verdicts[i])? {
-            Outcome::Created(_) | Outcome::Superseded { .. } => stored += 1,
+            Outcome::Created(_) | Outcome::Superseded { .. } | Outcome::Historical(_) => {
+                stored += 1
+            }
             Outcome::Duplicate(_) => {}
             Outcome::Rejected(why) => tracing::debug!("dropped a candidate: {why}"),
         }
@@ -1010,6 +1055,99 @@ mod tests {
             panic!("expected a question")
         };
         assert_eq!(asked[0].id, local);
+    }
+
+    /// March's plan, processed after May's decision — history distilled
+    /// late, a backlog read out of order — does not replace it: it joins its
+    /// version history instead.
+    #[test]
+    fn a_fact_said_earlier_never_replaces_one_said_later() {
+        let mut s = store();
+        let said = |c: &Extracted, at: i64| {
+            let mut n = as_new(c);
+            n.said_at = Some(at);
+            n
+        };
+        let may = candidate("the project budget is now $70K", Some("project budget"));
+        let id = created(reconcile(&mut s, &may, said(&may, 2_000), &[]).unwrap());
+        let march = candidate("the project budget is $50K", Some("project budget"));
+        let out = reconcile(&mut s, &march, said(&march, 1_000), &[]).unwrap();
+        let Outcome::Historical(old) = out else {
+            panic!("expected history, got {out:?}");
+        };
+        assert_eq!(s.get(&id).unwrap().unwrap().status, "active");
+        let old = s.get(&old).unwrap().unwrap();
+        assert_eq!(
+            (old.status.as_str(), old.superseded_by.as_deref()),
+            ("superseded", Some(id.as_str()))
+        );
+
+        // Said in order, the later one replaces as always.
+        let mut s = store();
+        let id = created(reconcile(&mut s, &march, said(&march, 1_000), &[]).unwrap());
+        let out = reconcile(&mut s, &may, said(&may, 2_000), &[]).unwrap();
+        assert!(matches!(out, Outcome::Superseded { .. }), "{out:?}");
+        assert_eq!(s.get(&id).unwrap().unwrap().status, "superseded");
+    }
+
+    /// Within one stretch of transcript the order is known: "port 3000",
+    /// then "no, make it 8080", and the correction replaces it.
+    #[test]
+    fn a_correction_in_the_same_stretch_replaces_what_it_corrects() {
+        let mut s = store();
+        let from_stretch = |c: &Extracted| {
+            let mut n = as_new(c);
+            n.source_ref = Some("transcript:/p#0".into());
+            n.said_from = Some(1_000);
+            n.said_at = Some(2_000);
+            n
+        };
+        let first = candidate("the dev server runs on port 3000", Some("dev server port"));
+        let id = created(reconcile(&mut s, &first, from_stretch(&first), &[]).unwrap());
+        let fixed = candidate("the dev server runs on port 8080", Some("dev server port"));
+        let out = reconcile(&mut s, &fixed, from_stretch(&fixed), &[]).unwrap();
+        assert!(matches!(out, Outcome::Superseded { .. }), "{out:?}");
+        assert_eq!(s.get(&id).unwrap().unwrap().status, "superseded");
+    }
+
+    /// The subject rule, as a real job sees it — with both ends of its
+    /// batch — keeps an earlier fact as history rather than a second answer.
+    #[test]
+    fn a_batch_said_before_the_fact_becomes_its_history() {
+        let mut s = store();
+        let mut may = as_new(&candidate(
+            "the project budget is now $70K",
+            Some("project budget"),
+        ));
+        may.said_at = Some(2_000);
+        let id = s.insert(may).unwrap().id;
+        let march = candidate("the project budget is $50K", Some("project budget"));
+        let mut n = as_new(&march);
+        n.said_from = Some(900);
+        n.said_at = Some(1_000);
+        let out = reconcile(&mut s, &march, n, &[]).unwrap();
+        assert!(matches!(out, Outcome::Historical(_)), "{out:?}");
+        assert_eq!(s.get(&id).unwrap().unwrap().status, "active");
+    }
+
+    /// A batch that spans the moment another fact was saved cannot say which
+    /// came first: neither replaces the other.
+    #[test]
+    fn a_batch_spanning_the_other_fact_replaces_nothing() {
+        let mut s = store();
+        let mut saved = as_new(&candidate("standup is on Thursdays", Some("standup")));
+        saved.said_at = Some(1_500);
+        let id = s.insert(saved).unwrap().id;
+        let told = candidate("standup is on Tuesdays", Some("standup"));
+        let mut n = as_new(&told);
+        n.said_from = Some(1_000);
+        n.said_at = Some(2_000);
+        let v = Verdict {
+            id: id.clone(),
+            relation: Relation::Update,
+        };
+        created(reconcile(&mut s, &told, n, std::slice::from_ref(&v)).unwrap());
+        assert_eq!(s.get(&id).unwrap().unwrap().status, "active");
     }
 
     /// End to end through the runner: the neighbour is found, the model is

@@ -22,6 +22,9 @@ pub const EVENTS: &[(&str, &str)] = &[
 ];
 
 pub fn run(event: &str, config: &Config) {
+    if event != "prompt" {
+        report_claude_dir(config);
+    }
     let result = match event {
         // The two hooks that write to stdout: whatever they print becomes part
         // of the agent's context — at the start of the session, and on the
@@ -89,7 +92,12 @@ fn recall(config: &Config) -> anyhow::Result<()> {
     let mut raw = String::new();
     std::io::stdin().read_to_string(&mut raw)?;
     let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
-    let prompt = payload.get("prompt").and_then(|p| p.as_str()).unwrap_or("");
+    // What the user wrapped in <private> never reaches a search, and with it
+    // an embedding provider, any more than it reaches extraction.
+    let prompt = crate::transcript::strip_private(
+        payload.get("prompt").and_then(|p| p.as_str()).unwrap_or(""),
+    );
+    let prompt = prompt.as_str();
     // "yes", "continue", "ok do it": nothing to recall against, and a search
     // for it would only find noise.
     if prompt.split_whitespace().count() < MIN_PROMPT_WORDS {
@@ -194,6 +202,26 @@ fn encode(s: &str) -> String {
         }
     }
     out
+}
+
+/// Tell the daemon which Claude Code directory this session lives in, when it
+/// is not the default: the daemon may have been started from a shell that
+/// never set `CLAUDE_CONFIG_DIR`, and would follow the wrong one — capturing
+/// nothing, and refusing this hook's transcript as outside its tree. Best
+/// effort, and not on every prompt.
+fn report_claude_dir(config: &Config) {
+    let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) else {
+        return;
+    };
+    let client = ApiClient::new(config);
+    if client.healthy() {
+        client
+            .post(
+                "/api/claude-dir",
+                &serde_json::json!({ "dir": dir.to_string_lossy() }),
+            )
+            .ok();
+    }
 }
 
 fn nudge(event: &str, config: &Config) -> anyhow::Result<()> {

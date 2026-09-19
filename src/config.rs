@@ -73,18 +73,31 @@ impl Config {
         format!("http://127.0.0.1:{}", self.port)
     }
 
-    /// Claude Code's settings, where hooks are registered.
-    pub fn claude_settings_path() -> PathBuf {
-        dirs::home_dir()
-            .expect("no home directory")
-            .join(".claude/settings.json")
+    /// Claude Code's directory: `$CLAUDE_CONFIG_DIR`, or `~/.claude`.
+    /// Ignoring the variable meant watching a directory Claude Code never
+    /// wrote to, and registering hooks it never read: nothing captured, and
+    /// nothing saying so.
+    pub fn claude_dir() -> PathBuf {
+        std::env::var_os("CLAUDE_CONFIG_DIR")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dirs::home_dir().expect("no home directory").join(".claude"))
     }
 
-    /// Claude Code's user-scope config, where MCP servers are registered.
+    /// Claude Code's settings, where hooks are registered.
+    pub fn claude_settings_path() -> PathBuf {
+        Self::claude_dir().join("settings.json")
+    }
+
+    /// Claude Code's user-scope config, where MCP servers are registered:
+    /// `~/.claude.json`, or inside `$CLAUDE_CONFIG_DIR` when that is set.
     pub fn claude_json_path() -> PathBuf {
-        dirs::home_dir()
-            .expect("no home directory")
-            .join(".claude.json")
+        match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+            Some(dir) => PathBuf::from(dir).join(".claude.json"),
+            None => dirs::home_dir()
+                .expect("no home directory")
+                .join(".claude.json"),
+        }
     }
 
     /// Codex's home: `$CODEX_HOME`, or `~/.codex`. It holds the MCP servers
