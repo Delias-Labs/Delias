@@ -89,7 +89,9 @@ impl Backend {
                 }
                 Ok(json!({ "ok": true }))
             }
-            Self::Remote(api) => api.delete(&format!("/api/memories/{id}")),
+            // Encoded: an id of "x?hard=true" must not turn a forget into a
+            // hard delete of the whole history.
+            Self::Remote(api) => api.delete(&format!("/api/memories/{}", encode(id))),
         }
     }
 
@@ -142,7 +144,8 @@ pub struct RememberParams {
     /// topic can replace this one instead of contradicting it.
     #[serde(default)]
     pub subject: Option<String>,
-    /// Project path this belongs to. Omit for something true everywhere.
+    /// Project path this belongs to. Omitted, it is the current project;
+    /// pass "" for something true in every project (a personal preference).
     #[serde(default)]
     pub project: Option<String>,
     /// Only when a previous remember asked you: how this relates to the stored
@@ -318,7 +321,12 @@ impl NoesisMcp {
         let mut new = NewMemory::new(p.content);
         new.kind = p.kind.unwrap_or_else(|| "semantic".into());
         new.subject = p.subject;
-        new.project = self.project(p.project);
+        // The description promised what this does: omitted, the current
+        // project; "" for everywhere.
+        new.project = match p.project {
+            Some(p) if p.trim().is_empty() => None,
+            given => self.project(given),
+        };
         new.source = "mcp".into();
         // Curated by the agent, so it outranks passively extracted memories.
         new.confidence = 0.95;

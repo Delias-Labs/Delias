@@ -764,3 +764,22 @@ fn pausing_keeps_what_was_already_said() {
     let jobs = d.get("/api/jobs");
     assert_eq!(jobs["jobs"].as_array().unwrap().len(), 1, "{jobs}");
 }
+
+/// A web page on another site cannot write to the daemon: with the Host
+/// check alone, any page could stop it with a no-cors POST.
+#[test]
+fn a_write_from_another_site_is_refused() {
+    let d = Daemon::start();
+    let status = match d
+        .agent
+        .post(d.url("/api/shutdown"))
+        .header("origin", "https://evil.example")
+        .send_json(serde_json::json!({}))
+    {
+        Ok(r) => r.status().as_u16(),
+        Err(ureq::Error::StatusCode(c)) => c,
+        Err(e) => panic!("unexpected transport error: {e}"),
+    };
+    assert_eq!(status, 403);
+    assert_eq!(d.get("/api/health")["ok"], true, "the daemon is still up");
+}

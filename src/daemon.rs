@@ -107,7 +107,21 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Reject non-localhost Host headers (DNS-rebinding guard).
+fn is_local(host: &str) -> bool {
+    let host = host.rsplit_once(':').map_or(host, |(h, port)| {
+        if port.chars().all(|c| c.is_ascii_digit()) {
+            h
+        } else {
+            host
+        }
+    });
+    host == "127.0.0.1" || host == "localhost" || host == "[::1]"
+}
+
+/// Reject non-localhost Host headers (DNS-rebinding guard), and writes from
+/// a web page on another site. The Host check alone let any page POST to
+/// `/api/shutdown` with `mode: "no-cors"` and stop the daemon; a browser
+/// always sends `Origin` with such a request, the CLI and hooks never do.
 async fn check_host(
     headers: HeaderMap,
     req: axum::extract::Request,
@@ -117,12 +131,21 @@ async fn check_host(
         .get("host")
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    let host = host.split(':').next().unwrap_or("");
-    if host == "127.0.0.1" || host == "localhost" || host == "[::1]" {
-        Ok(next.run(req).await)
-    } else {
-        Err(StatusCode::FORBIDDEN)
+    if !is_local(host) {
+        return Err(StatusCode::FORBIDDEN);
     }
+    let writes = !matches!(
+        *req.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    );
+    if writes && let Some(origin) = headers.get("origin") {
+        let origin = origin.to_str().unwrap_or("");
+        let origin_host = origin.split_once("://").map_or("", |(_, h)| h);
+        if !is_local(origin_host) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    Ok(next.run(req).await)
 }
 
 async fn health() -> Json<serde_json::Value> {

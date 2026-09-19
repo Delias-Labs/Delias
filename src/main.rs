@@ -179,8 +179,12 @@ fn main() -> anyhow::Result<()> {
                 let client = api_client::ApiClient::new(&config);
                 if client.post("/api/shutdown", &serde_json::json!({})).is_ok() {
                     println!("daemon stopped");
-                } else if let Ok(pid) = std::fs::read_to_string(config.pid_path()) {
-                    // pidfile fallback for a wedged daemon
+                } else if let Ok(pid) = std::fs::read_to_string(config.pid_path())
+                    && is_noesis(pid.trim())
+                {
+                    // pidfile fallback for a wedged daemon — only if that pid
+                    // is still ours: a pidfile left by a crash can name a
+                    // process that has since reused the number.
                     std::process::Command::new("kill")
                         .arg(pid.trim())
                         .status()?;
@@ -240,4 +244,12 @@ fn main() -> anyhow::Result<()> {
         } => cli::edit(&config, id, content, subject),
         Command::Forget { id, hard } => cli::forget(&config, id, hard),
     }
+}
+
+/// Is `pid` a running noesis process?
+fn is_noesis(pid: &str) -> bool {
+    std::process::Command::new("ps")
+        .args(["-p", pid, "-o", "comm="])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("noesis"))
 }

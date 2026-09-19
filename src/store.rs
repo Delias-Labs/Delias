@@ -137,6 +137,8 @@ const MIGRATIONS: &[&str] = &[
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
+/// The longest a memory may be.
+pub const MAX_CONTENT_CHARS: usize = 2000;
 pub const SOURCES: [&str; 4] = ["extraction", "mcp", "import", "manual"];
 
 const COLS: &str = "id, type, content, subject, project, agent, session_id, source, source_ref, \
@@ -292,6 +294,13 @@ impl NewMemory {
         if !(0.0..=1.0).contains(&self.confidence) {
             return Err("confidence must be within 0.0..=1.0".into());
         }
+        // A memory is a fact, not a document: this is several paragraphs,
+        // and past it a note crowds out every other in the session context.
+        if self.content.chars().count() > MAX_CONTENT_CHARS {
+            return Err(format!(
+                "content is longer than {MAX_CONTENT_CHARS} characters; save the fact, not the document"
+            ));
+        }
         Ok(())
     }
 }
@@ -388,7 +397,10 @@ impl Store {
     /// forever (that is the version history) but leaves the search index.
     pub fn supersede(&mut self, old_id: &str, new: NewMemory) -> rusqlite::Result<Option<Memory>> {
         let tx = self.conn.transaction()?;
-        let Some(old) = indexed_row(&tx, old_id)? else {
+        // Only what is current can be replaced. Superseding an old version
+        // re-pointed its link and left two versions of the fact active;
+        // superseding a forgotten one brought it back.
+        let Some(old) = indexed_row(&tx, old_id)?.filter(|r| r.active) else {
             return Ok(None);
         };
         let m = insert_tx(&tx, new)?;
@@ -488,7 +500,8 @@ impl Store {
             .or_else(|| old.subject.clone())
             .filter(|s| !s.is_empty());
         tx.execute(
-            "UPDATE memories SET content=?1, subject=?2, version=version+1, updated_at=?3, embedded=0 \
+            "UPDATE memories SET content=?1, subject=?2, version=version+1, updated_at=?3, embedded=0, \
+             embedding=NULL \
              WHERE id=?4",
             params![content, subject, now(), id],
         )?;
@@ -1196,7 +1209,9 @@ impl Store {
             }
             let cost = m.content.chars().count() + 8;
             if used + cost > budget_chars {
-                break;
+                // Skip it, do not stop: one oversized memory at the top used
+                // to leave the whole session with no context at all.
+                continue;
             }
             used += cost;
             out.push(m);
@@ -1633,6 +1648,49 @@ mod tests {
     /// export — has it NULL, and search must still work on it.
     /// A fact with two earlier versions — one it replaced, one said earlier
     /// and distilled later — is one history: shown whole, forgotten whole.
+    #[test]
+    fn one_long_memory_does_not_empty_the_context() {
+        let mut s = store();
+        let mut big = NewMemory::new("x".repeat(1_900));
+        big.confidence = 1.0;
+        s.insert(big).unwrap();
+        s.insert(NewMemory::new("the deploy runs on GitHub Actions"))
+            .unwrap();
+        let ctx = s.context_for("/w", 500).unwrap();
+        assert!(ctx.iter().any(|m| m.content.contains("GitHub Actions")));
+    }
+
+    #[test]
+    fn only_a_current_memory_can_be_replaced() {
+        let mut s = store();
+        let a = s.insert(NewMemory::new("budget is $50K")).unwrap();
+        s.supersede(&a.id, NewMemory::new("budget is $70K"))
+            .unwrap()
+            .unwrap();
+        assert!(
+            s.supersede(&a.id, NewMemory::new("budget is $90K"))
+                .unwrap()
+                .is_none()
+        );
+        let f = s.insert(NewMemory::new("uses pnpm")).unwrap();
+        s.forget(&f.id, false).unwrap();
+        assert!(
+            s.supersede(&f.id, NewMemory::new("uses npm"))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_edit_drops_the_old_vector() {
+        let mut s = store();
+        let m = s.insert(NewMemory::new("the database is MySQL")).unwrap();
+        s.set_embedding(&m.id, &[0.1, 0.2]).unwrap();
+        s.edit(&m.id, Some("the database is Postgres".into()), None)
+            .unwrap();
+        assert_eq!(s.embedding_coverage().unwrap().0, 0);
+    }
+
     #[test]
     fn a_branching_history_is_forgotten_whole() {
         let mut s = store();
