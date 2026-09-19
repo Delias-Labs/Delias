@@ -639,6 +639,24 @@ mod tests {
             .unwrap();
         assert_eq!(v["status"], "created");
 
+        // An id it was not shown is not an answer: asked again, nothing
+        // replaced.
+        let backend = Backend::Direct(store());
+        let unrelated = backend
+            .remember(about("the office dog is called Biscuit", "dog"), None)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        backend
+            .remember(about("CI runs on CircleCI", "ci"), None)
+            .unwrap();
+        let v = backend
+            .remember(moved(), Some(("update".into(), unrelated)))
+            .unwrap();
+        assert_eq!(v["status"], "ask", "{v}");
+        assert_eq!(count(&backend), 2);
+
         // A made-up relation is refused, not guessed at.
         assert!(
             backend

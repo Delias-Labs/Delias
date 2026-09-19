@@ -110,7 +110,7 @@ pub fn remember(store: &mut Store, new: NewMemory, answer: Option<Verdict>) -> R
         supersedes_hint: None,
         event_date: None,
     };
-    if answer.is_none() && candidate.confidence >= MIN_CONFIDENCE {
+    if candidate.confidence >= MIN_CONFIDENCE {
         let filter = ListFilter {
             project: new.project.clone(),
             limit: Some(5),
@@ -128,17 +128,35 @@ pub fn remember(store: &mut Store, new: NewMemory, answer: Option<Verdict>) -> R
                         || similarity(&m.content, &candidate.content) >= ASK_FLOOR
                 })
                 .collect();
-            if !near.is_empty() {
-                return Ok(Remembered::Ask(near));
+            // One question, about the memory the rules would act on: the one
+            // the subject rule picks — same subject, same type, this exact
+            // project — else the closest by text. An agent can answer only
+            // one question, so it must be about that memory; a same-subject
+            // hit from search may be global or of another type, and not it.
+            let rule_target = match (&candidate.subject, candidate.kind.as_str()) {
+                (Some(subject), kind) if kind != "episodic" => store
+                    .find_by_subject(subject, kind, new.project.as_deref())?
+                    .filter(|m| !is_duplicate(&m.content, &candidate.content)),
+                _ => None,
+            };
+            let asked = rule_target.or_else(|| near.first().cloned());
+            if let Some(asked) = asked {
+                // An answer counts only for the memory the agent was shown: an
+                // id made up, or carried over from another question, would
+                // otherwise let it replace or absorb any memory at all.
+                return Ok(match answer {
+                    Some(v) if v.id == asked.id => Remembered::Done(reconcile(
+                        store,
+                        &candidate,
+                        new,
+                        std::slice::from_ref(&v),
+                    )?),
+                    _ => Remembered::Ask(vec![asked]),
+                });
             }
         }
     }
-    Ok(Remembered::Done(reconcile(
-        store,
-        &candidate,
-        new,
-        answer.as_ref(),
-    )?))
+    Ok(Remembered::Done(reconcile(store, &candidate, new, &[])?))
 }
 
 /// What the model said about a candidate and the stored memory nearest it.
@@ -154,8 +172,9 @@ pub struct Verdict {
 /// reversible; a wrong supersede quietly hides a fact the user still needs.
 /// When in doubt this inserts.
 ///
-/// Between a clear rule and doubt sits the gray zone, where the model's
-/// `verdict` decides: word overlap cannot tell "Tuesdays" from "Thursdays" as
+/// Between a clear rule and doubt sits the gray zone, where `verdicts` — one
+/// judgment per neighbour, from the extraction model or the saving agent —
+/// decide: word overlap cannot tell "Tuesdays" from "Thursdays" as
 /// a changed value, nor "Caroline" from "Caroline's sister" as a different
 /// person. Without a verdict — no model, a failed call, "unsure" — the rules
 /// stand alone, as before.
@@ -163,7 +182,7 @@ pub fn reconcile(
     store: &mut Store,
     candidate: &Extracted,
     mut new: NewMemory,
-    verdict: Option<&Verdict>,
+    verdicts: &[Verdict],
 ) -> Result<Outcome> {
     if candidate.confidence < MIN_CONFIDENCE {
         return Ok(Outcome::Rejected("below the confidence floor"));
@@ -188,38 +207,36 @@ pub fn reconcile(
         }
     }
 
-    if let Some(v) = verdict
-        && let Some(existing) = store.get(&v.id)?
-        && existing.status == "active"
-    {
-        match v.relation {
-            Relation::Same => {
-                store.corroborate(&existing.id, candidate.confidence)?;
-                return Ok(Outcome::Duplicate(existing.id));
-            }
-            // The same limits as the rule below: events never replace each
-            // other, and a report never replaces what the user said.
-            Relation::Update
-                if new.kind != "episodic"
-                    && existing.kind != "episodic"
-                    && !(new.agent == crate::store::SUBAGENT
-                        && existing.agent != crate::store::SUBAGENT) =>
-            {
-                let created = store
-                    .supersede(&existing.id, new)?
-                    .ok_or_else(|| anyhow::anyhow!("memory vanished mid-supersede"))?;
-                return Ok(Outcome::Superseded {
-                    old: existing.id,
-                    new: created.id,
-                });
-            }
-            _ => {}
+    // One judgment per neighbour asked about. "Same" settles it first; then
+    // an "update" that is allowed to act — never across scopes, never for
+    // events, never a report over what the user said.
+    for v in verdicts.iter().filter(|v| v.relation == Relation::Same) {
+        if let Some(existing) = store.get(&v.id)?
+            && existing.status == "active"
+        {
+            store.corroborate(&existing.id, candidate.confidence)?;
+            return Ok(Outcome::Duplicate(existing.id));
         }
     }
-    // The model looked at the neighbours and called it a different fact: the
-    // subject rule below is exactly what would have erased one of them.
-    let judged_different = verdict.is_some_and(|v| v.relation == Relation::Other);
-
+    for v in verdicts.iter().filter(|v| v.relation == Relation::Update) {
+        if let Some(existing) = store.get(&v.id)?
+            && existing.status == "active"
+            && new.kind != "episodic"
+            && existing.kind != "episodic"
+            // A fact for every project is not replaced by one project's
+            // statement: it would vanish from all the others.
+            && existing.project == new.project
+            && !(new.agent == crate::store::SUBAGENT && existing.agent != crate::store::SUBAGENT)
+        {
+            let created = store
+                .supersede(&existing.id, new)?
+                .ok_or_else(|| anyhow::anyhow!("memory vanished mid-supersede"))?;
+            return Ok(Outcome::Superseded {
+                old: existing.id,
+                new: created.id,
+            });
+        }
+    }
     // Same topic, same type, same project, and the same claim — the newer
     // statement replaces the older one. This is the rule that keeps "budget
     // is $50K" from sitting beside "budget is $70K" forever.
@@ -237,10 +254,14 @@ pub fn reconcile(
     // every session with it — and a web page that disagrees with the user is
     // not a newer statement of their decision. The two stand side by side.
     if new.kind != "episodic"
-        && !judged_different
         && let Some(subject) = new.subject.clone()
         && let Some(existing) =
             store.find_by_subject(&subject, &new.kind, new.project.as_deref())?
+        // Called a different fact by the model or the agent: this rule is
+        // exactly what would have erased one of the two.
+        && !verdicts
+            .iter()
+            .any(|v| v.relation == Relation::Other && v.id == existing.id)
         && !is_duplicate(&existing.content, &candidate.content)
         && is_same_claim(&existing.content, candidate)
         && !(new.agent == crate::store::SUBAGENT && existing.agent != crate::store::SUBAGENT)
@@ -515,7 +536,7 @@ fn run_job(
         new.confidence = candidate.confidence;
         new.event_at = candidate.event_at();
 
-        match reconcile(&mut store, candidate, new, verdicts[i].as_ref())? {
+        match reconcile(&mut store, candidate, new, &verdicts[i])? {
             Outcome::Created(_) | Outcome::Superseded { .. } => stored += 1,
             Outcome::Duplicate(_) => {}
             Outcome::Rejected(why) => tracing::debug!("dropped a candidate: {why}"),
@@ -528,18 +549,6 @@ fn run_job(
 /// most; this only bounds a pathological one.
 const RELATE_BATCH: usize = 40;
 
-/// Ask the model about every candidate that has a stored neighbour the rules
-/// cannot settle — one call per job, not one per memory.
-///
-/// Neighbours are the closest stored memory by text and the one on the same
-/// subject, which are the two the rules in `reconcile` act on. The store is
-/// not locked while the model is being asked. Any failure leaves the rules
-/// alone to decide: the extraction has already been paid for, and a missing
-/// verdict costs a duplicate at worst.
-///
-/// Known limit: candidates in one job are not compared with each other, and a
-/// paraphrase sharing no words with its neighbour is never found. Vector
-/// neighbours would catch the second when an embedder is running.
 /// The stored memories a candidate has to be weighed against: the closest by
 /// text and the one on the same subject — the two the rules in `reconcile`
 /// act on — less any the rules already settle as a plain repeat.
@@ -570,12 +579,24 @@ fn gray_neighbours(
     Ok(near)
 }
 
+/// Ask the model about every candidate that has a stored neighbour the rules
+/// cannot settle — one call per job, not one per memory.
+///
+/// Neighbours are the closest stored memory by text and the one on the same
+/// subject, which are the two the rules in `reconcile` act on. The store is
+/// not locked while the model is being asked. Any failure leaves the rules
+/// alone to decide: the extraction has already been paid for, and a missing
+/// verdict costs a duplicate at worst.
+///
+/// Known limit: candidates in one job are not compared with each other, and a
+/// paraphrase sharing no words with its neighbour is never found. Vector
+/// neighbours would catch the second when an embedder is running.
 fn judge_gray_zone(
     store: &Arc<Mutex<Store>>,
     candidates: &[&Extracted],
     project: Option<&str>,
     llm: &dyn Extractor,
-) -> Result<Vec<Option<Verdict>>> {
+) -> Result<Vec<Vec<Verdict>>> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     let mut asked: Vec<(usize, String)> = Vec::new();
     {
@@ -591,7 +612,7 @@ fn judge_gray_zone(
         }
     }
 
-    let mut verdicts: Vec<Option<Verdict>> = vec![None; candidates.len()];
+    let mut verdicts: Vec<Vec<Verdict>> = vec![Vec::new(); candidates.len()];
     let mut relations = Vec::with_capacity(pairs.len());
     for chunk in pairs.chunks(RELATE_BATCH) {
         match llm.relate(chunk) {
@@ -611,12 +632,10 @@ fn judge_gray_zone(
             }
         }
     }
-    // A memory with two neighbours takes the answer that settles most: one
-    // "same" decides it, "other" only if every neighbour was called other.
+    // Every answer is kept against the memory it was about: "other" for one
+    // neighbour must still protect it when another's "update" cannot act.
     for ((i, id), relation) in asked.into_iter().zip(relations) {
-        if verdicts[i].as_ref().is_none_or(|v| relation > v.relation) {
-            verdicts[i] = Some(Verdict { id, relation });
-        }
+        verdicts[i].push(Verdict { id, relation });
     }
     Ok(verdicts)
 }
@@ -752,11 +771,11 @@ mod tests {
     fn a_changed_fact_replaces_its_predecessor() {
         let mut s = store();
         let first = candidate("the project budget is $50K", Some("project budget"));
-        let out = reconcile(&mut s, &first, as_new(&first), None).unwrap();
+        let out = reconcile(&mut s, &first, as_new(&first), &[]).unwrap();
         assert!(matches!(out, Outcome::Created(_)));
 
         let second = candidate("the project budget is now $70K", Some("project budget"));
-        let out = reconcile(&mut s, &second, as_new(&second), None).unwrap();
+        let out = reconcile(&mut s, &second, as_new(&second), &[]).unwrap();
         let Outcome::Superseded { old, new } = out else {
             panic!("expected a supersede, got {out:?}");
         };
@@ -787,10 +806,10 @@ mod tests {
         // A changed value in other words: the rules keep both as current.
         let mut s = store();
         let was = candidate("CI runs on CircleCI", Some("ci"));
-        let id = created(reconcile(&mut s, &was, as_new(&was), None).unwrap());
+        let id = created(reconcile(&mut s, &was, as_new(&was), &[]).unwrap());
         let now = candidate("Continuous integration moved to GitHub Actions", Some("ci"));
         let v = verdict(&id, Relation::Update);
-        let out = reconcile(&mut s, &now, as_new(&now), Some(&v)).unwrap();
+        let out = reconcile(&mut s, &now, as_new(&now), std::slice::from_ref(&v)).unwrap();
         assert!(matches!(out, Outcome::Superseded { .. }), "{out:?}");
 
         // A different person under the same subject: the rules erase the
@@ -798,36 +817,136 @@ mod tests {
         let lives = candidate("Caroline lives in Boston", Some("Caroline"));
         let sister = candidate("Caroline's sister lives in Boston", Some("Caroline"));
         let mut s = store();
-        created(reconcile(&mut s, &lives, as_new(&lives), None).unwrap());
-        let out = reconcile(&mut s, &sister, as_new(&sister), None).unwrap();
+        created(reconcile(&mut s, &lives, as_new(&lives), &[]).unwrap());
+        let out = reconcile(&mut s, &sister, as_new(&sister), &[]).unwrap();
         assert!(
             matches!(out, Outcome::Superseded { .. }),
             "the rule's mistake: {out:?}"
         );
         let mut s = store();
-        let id = created(reconcile(&mut s, &lives, as_new(&lives), None).unwrap());
+        let id = created(reconcile(&mut s, &lives, as_new(&lives), &[]).unwrap());
         let v = verdict(&id, Relation::Other);
-        created(reconcile(&mut s, &sister, as_new(&sister), Some(&v)).unwrap());
+        created(reconcile(&mut s, &sister, as_new(&sister), std::slice::from_ref(&v)).unwrap());
         assert_eq!(s.get(&id).unwrap().unwrap().status, "active");
 
         // A paraphrase: one memory, better evidenced, not two.
         let mut s = store();
         let kept = candidate("Logs are kept for 30 days", None);
-        let id = created(reconcile(&mut s, &kept, as_new(&kept), None).unwrap());
+        let id = created(reconcile(&mut s, &kept, as_new(&kept), &[]).unwrap());
         let again = candidate("Log retention is 30 days", None);
         let v = verdict(&id, Relation::Same);
-        let out = reconcile(&mut s, &again, as_new(&again), Some(&v)).unwrap();
+        let out = reconcile(&mut s, &again, as_new(&again), std::slice::from_ref(&v)).unwrap();
         assert_eq!(out, Outcome::Duplicate(id));
 
         // And an event is never replaced, whatever the model says.
         let mut s = store();
         let mut flaky = candidate("The deploy failed on March 3", None);
         flaky.kind = "episodic".into();
-        let id = created(reconcile(&mut s, &flaky, as_new(&flaky), None).unwrap());
+        let id = created(reconcile(&mut s, &flaky, as_new(&flaky), &[]).unwrap());
         let mut again = candidate("The deploy failed on April 14", None);
         again.kind = "episodic".into();
         let v = verdict(&id, Relation::Update);
-        created(reconcile(&mut s, &again, as_new(&again), Some(&v)).unwrap());
+        created(reconcile(&mut s, &again, as_new(&again), std::slice::from_ref(&v)).unwrap());
+    }
+
+    /// A fact that holds in every project is not replaced by one project's
+    /// statement: it would silently disappear from all the others.
+    #[test]
+    fn an_update_never_retires_a_fact_from_another_scope() {
+        let mut s = store();
+        let everywhere = candidate("CI runs on CircleCI", Some("ci"));
+        let id = created(reconcile(&mut s, &everywhere, as_new(&everywhere), &[]).unwrap());
+        let here = candidate("CI now runs on GitHub Actions", Some("ci"));
+        let mut new = as_new(&here);
+        new.project = Some("/w".into());
+        let v = Verdict {
+            id: id.clone(),
+            relation: Relation::Update,
+        };
+        created(reconcile(&mut s, &here, new, std::slice::from_ref(&v)).unwrap());
+        assert_eq!(s.get(&id).unwrap().unwrap().status, "active");
+    }
+
+    /// Review finding: an "update" that may not act (here: across scopes)
+    /// must not take away the protection "other" gave another neighbour.
+    #[test]
+    fn a_blocked_update_leaves_the_other_neighbour_protected() {
+        let mut s = store();
+        let global = candidate("The backend CI runs on CircleCI", Some("ci"));
+        let global_id = created(reconcile(&mut s, &global, as_new(&global), &[]).unwrap());
+        let local = candidate("The backend CI runs on Jenkins", Some("ci"));
+        let mut n = as_new(&local);
+        n.project = Some("/w".into());
+        let local_id = created(reconcile(&mut s, &local, n, &[]).unwrap());
+
+        let now = candidate("The backend CI runs on GitHub Actions", Some("ci"));
+        let mut n = as_new(&now);
+        n.project = Some("/w".into());
+        let verdicts = [
+            Verdict {
+                id: global_id.clone(),
+                relation: Relation::Update,
+            },
+            Verdict {
+                id: local_id.clone(),
+                relation: Relation::Other,
+            },
+        ];
+        created(reconcile(&mut s, &now, n, &verdicts).unwrap());
+        assert_eq!(s.get(&global_id).unwrap().unwrap().status, "active");
+        assert_eq!(s.get(&local_id).unwrap().unwrap().status, "active");
+    }
+
+    /// Review finding: the agent can answer one question, so it is asked
+    /// about the memory the subject rule would act on — not any neighbour.
+    #[test]
+    fn the_agent_is_asked_about_the_memory_the_rules_would_touch() {
+        let mut s = store();
+        let about = |text: &str, subject: &str| {
+            let mut m = NewMemory::new(text);
+            m.subject = Some(subject.into());
+            m.source = "mcp".into();
+            m
+        };
+        s.insert(about(
+            "CI runs on CircleCI for nightly builds",
+            "nightly builds",
+        ))
+        .unwrap();
+        let same_subject = s.insert(about("CI runs on CircleCI", "ci")).unwrap().id;
+        let Remembered::Ask(asked) =
+            remember(&mut s, about("CI now runs on GitHub Actions", "ci"), None).unwrap()
+        else {
+            panic!("expected a question")
+        };
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].id, same_subject);
+    }
+
+    /// Review finding: a same-subject memory that is global, or of another
+    /// type, is not the one the subject rule acts on — so it is not the one
+    /// to ask about.
+    #[test]
+    fn the_question_names_the_project_memory_not_a_global_namesake() {
+        let mut s = store();
+        let mem = |text: &str, project: Option<&str>| {
+            let mut m = NewMemory::new(text);
+            m.subject = Some("ci".into());
+            m.project = project.map(str::to_string);
+            m.source = "mcp".into();
+            m
+        };
+        s.insert(mem("CI runs on CircleCI", None)).unwrap();
+        let local = s.insert(mem("CI runs on Jenkins", Some("/w"))).unwrap().id;
+        let Remembered::Ask(asked) = remember(
+            &mut s,
+            mem("CI now runs on GitHub Actions", Some("/w")),
+            None,
+        )
+        .unwrap() else {
+            panic!("expected a question")
+        };
+        assert_eq!(asked[0].id, local);
     }
 
     /// End to end through the runner: the neighbour is found, the model is
@@ -909,9 +1028,9 @@ mod tests {
         ] {
             let mut s = store();
             let first = candidate(was, Some("limit"));
-            reconcile(&mut s, &first, as_new(&first), None).unwrap();
+            reconcile(&mut s, &first, as_new(&first), &[]).unwrap();
             let second = candidate(now, Some("limit"));
-            let out = reconcile(&mut s, &second, as_new(&second), None).unwrap();
+            let out = reconcile(&mut s, &second, as_new(&second), &[]).unwrap();
             let Outcome::Superseded { old, .. } = out else {
                 panic!("{now}: filed as {out:?}");
             };
@@ -923,11 +1042,11 @@ mod tests {
     fn restating_a_known_fact_does_not_duplicate_it() {
         let mut s = store();
         let first = candidate("the user prefers pnpm over npm", Some("package manager"));
-        reconcile(&mut s, &first, as_new(&first), None).unwrap();
+        reconcile(&mut s, &first, as_new(&first), &[]).unwrap();
 
         // Same claim, trivially different wording and no subject this time.
         let again = candidate("the user prefers pnpm over npm", None);
-        let out = reconcile(&mut s, &again, as_new(&again), None).unwrap();
+        let out = reconcile(&mut s, &again, as_new(&again), &[]).unwrap();
         assert!(matches!(out, Outcome::Duplicate(_)), "got {out:?}");
         assert_eq!(s.list(&ListFilter::default()).unwrap().len(), 1);
 
@@ -955,7 +1074,7 @@ mod tests {
             "Caroline is putting together an LGBTQ art show",
         ] {
             let c = candidate(text, Some("Caroline"));
-            let out = reconcile(&mut s, &c, as_new(&c), None).unwrap();
+            let out = reconcile(&mut s, &c, as_new(&c), &[]).unwrap();
             assert!(matches!(out, Outcome::Created(_)), "{text}: {out:?}");
         }
         assert_eq!(s.list(&ListFilter::default()).unwrap().len(), 3);
@@ -977,7 +1096,7 @@ mod tests {
         for c in [&a, &b] {
             let mut n = as_new(c);
             n.kind = "episodic".into();
-            let out = reconcile(&mut s, c, n, None).unwrap();
+            let out = reconcile(&mut s, c, n, &[]).unwrap();
             assert!(matches!(out, Outcome::Created(_)), "{out:?}");
         }
         assert_eq!(s.list(&ListFilter::default()).unwrap().len(), 2);
@@ -989,7 +1108,7 @@ mod tests {
     fn a_supersedes_hint_is_honoured() {
         let mut s = store();
         let first = candidate("the project budget is $50K", Some("project budget"));
-        reconcile(&mut s, &first, as_new(&first), None).unwrap();
+        reconcile(&mut s, &first, as_new(&first), &[]).unwrap();
 
         let mut second = candidate(
             "funding was cut to $70K after the review",
@@ -1000,7 +1119,7 @@ mod tests {
             "wording alone would not match"
         );
         second.supersedes_hint = Some("the project budget is $50K".into());
-        let out = reconcile(&mut s, &second, as_new(&second), None).unwrap();
+        let out = reconcile(&mut s, &second, as_new(&second), &[]).unwrap();
         assert!(matches!(out, Outcome::Superseded { .. }), "{out:?}");
     }
 
@@ -1012,7 +1131,7 @@ mod tests {
             candidate("deploys run on GitHub Actions", Some("ci provider")),
             candidate("the database is Postgres 16", Some("database")),
         ] {
-            reconcile(&mut s, &c, as_new(&c), None).unwrap();
+            reconcile(&mut s, &c, as_new(&c), &[]).unwrap();
         }
         assert_eq!(s.list(&ListFilter::default()).unwrap().len(), 3);
     }
@@ -1024,12 +1143,12 @@ mod tests {
         let a = candidate("the database is Postgres", Some("database"));
         let mut na = as_new(&a);
         na.project = Some("/work/alpha".into());
-        reconcile(&mut s, &a, na, None).unwrap();
+        reconcile(&mut s, &a, na, &[]).unwrap();
 
         let b = candidate("the database is MySQL", Some("database"));
         let mut nb = as_new(&b);
         nb.project = Some("/work/beta".into());
-        let out = reconcile(&mut s, &b, nb, None).unwrap();
+        let out = reconcile(&mut s, &b, nb, &[]).unwrap();
 
         assert!(matches!(out, Outcome::Created(_)), "got {out:?}");
         assert_eq!(s.list(&ListFilter::default()).unwrap().len(), 2);
@@ -1040,7 +1159,7 @@ mod tests {
         let mut s = store();
         let mut weak = candidate("the user might possibly prefer tabs", Some("indentation"));
         weak.confidence = 0.3;
-        let out = reconcile(&mut s, &weak, as_new(&weak), None).unwrap();
+        let out = reconcile(&mut s, &weak, as_new(&weak), &[]).unwrap();
         assert_eq!(out, Outcome::Rejected("below the confidence floor"));
         assert!(s.list(&ListFilter::default()).unwrap().is_empty());
     }
@@ -1050,7 +1169,7 @@ mod tests {
         let mut s = store();
         let c = candidate("the user works in Berlin", Some("location"));
         assert!(matches!(
-            reconcile(&mut s, &c, as_new(&c), None).unwrap(),
+            reconcile(&mut s, &c, as_new(&c), &[]).unwrap(),
             Outcome::Created(_)
         ));
     }
@@ -1212,12 +1331,12 @@ mod tests {
     fn a_report_never_replaces_what_the_user_said() {
         let mut s = store();
         let said = candidate("the project budget is $50K", Some("project budget"));
-        reconcile(&mut s, &said, as_new(&said), None).unwrap();
+        reconcile(&mut s, &said, as_new(&said), &[]).unwrap();
 
         let reported = candidate("the project budget is now $90K", Some("project budget"));
         let mut new = as_new(&reported);
         new.agent = crate::store::SUBAGENT.into();
-        let out = reconcile(&mut s, &reported, new, None).unwrap();
+        let out = reconcile(&mut s, &reported, new, &[]).unwrap();
         assert!(matches!(out, Outcome::Created(_)), "got {out:?}");
 
         let active = s.list(&ListFilter::default()).unwrap();
