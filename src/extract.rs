@@ -34,6 +34,40 @@ pub enum Outcome {
     Rejected(&'static str),
 }
 
+impl Outcome {
+    /// What happened, as the API and the MCP tool report it.
+    pub fn summary(&self) -> Result<serde_json::Value> {
+        Ok(match self {
+            Outcome::Created(id) => serde_json::json!({ "id": id, "status": "created" }),
+            Outcome::Duplicate(id) => serde_json::json!({ "id": id, "status": "duplicate" }),
+            Outcome::Superseded { old, new } => {
+                serde_json::json!({ "id": new, "status": "superseded", "replaced": old })
+            }
+            Outcome::Rejected(why) => anyhow::bail!("not stored: {why}"),
+        })
+    }
+}
+
+/// A memory an agent chose to save, held to the same rules as an extracted
+/// one.
+///
+/// It used to go straight in: said twice, it was stored twice, and a changed
+/// fact sat beside the one it replaced — the landfill reconcile exists to
+/// prevent, entered through the side door. A person saving by hand is not
+/// routed here; they say exactly what to keep, and `--supersedes` for what it
+/// replaces.
+pub fn remember(store: &mut Store, new: NewMemory) -> Result<Outcome> {
+    let candidate = Extracted {
+        content: new.content.clone(),
+        kind: new.kind.clone(),
+        subject: new.subject.clone(),
+        confidence: new.confidence,
+        supersedes_hint: None,
+        event_date: None,
+    };
+    reconcile(store, &candidate, new, None)
+}
+
 /// What the model said about a candidate and the stored memory nearest it.
 #[derive(Debug, Clone)]
 pub struct Verdict {

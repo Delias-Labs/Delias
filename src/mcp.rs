@@ -38,12 +38,11 @@ impl Backend {
         new.validate().map_err(anyhow::Error::msg)?;
         match self {
             Self::Direct(store) => {
-                let m = store.lock().unwrap().insert(new)?;
-                Ok(json!({ "id": m.id, "status": "created" }))
+                crate::extract::remember(&mut store.lock().unwrap(), new)?.summary()
             }
             Self::Remote(api) => {
                 let m = api.post("/api/memories", &serde_json::to_value(&new)?)?;
-                Ok(json!({ "id": m["id"], "status": "created" }))
+                Ok(json!({ "id": m["id"], "status": m["outcome"], "replaced": m["replaced"] }))
             }
         }
     }
@@ -278,10 +277,19 @@ impl NoesisMcp {
             .await
             .map_err(joined)?;
         Ok(match done {
-            Ok(v) => text(format!(
-                "Remembered. id={}",
-                v["id"].as_str().unwrap_or("?")
-            )),
+            Ok(v) => {
+                let id = v["id"].as_str().unwrap_or("?");
+                // Said so the agent does not try again, or think it failed.
+                text(match (v["status"].as_str(), v["replaced"].as_str()) {
+                    (Some("duplicate"), _) => {
+                        format!("Already known; recorded as said again. id={id}")
+                    }
+                    (Some("superseded"), Some(old)) => {
+                        format!("Remembered, replacing the older memory {old}. id={id}")
+                    }
+                    _ => format!("Remembered. id={id}"),
+                })
+            }
             Err(e) => failed(e),
         })
     }
@@ -483,6 +491,37 @@ mod tests {
             "recall carries a score"
         );
         assert!(render(&hits, "EMPTY").contains("budget"));
+    }
+
+    /// What an agent saves meets the rules extraction does: a repeat lands on
+    /// the memory already holding it, a changed fact replaces the old one.
+    #[test]
+    fn remember_does_not_store_a_repeat_or_keep_a_stale_fact() {
+        let backend = Backend::Direct(store());
+        let said = || {
+            let mut m = NewMemory::new("the user prefers pnpm over npm");
+            m.subject = Some("package manager".into());
+            m
+        };
+        assert_eq!(backend.remember(said()).unwrap()["status"], "created");
+        assert_eq!(backend.remember(said()).unwrap()["status"], "duplicate");
+
+        let budget = |text: &str| {
+            let mut m = NewMemory::new(text);
+            m.subject = Some("project budget".into());
+            m
+        };
+        let first = backend
+            .remember(budget("the project budget is $50K"))
+            .unwrap();
+        let second = backend
+            .remember(budget("the project budget is now $70K"))
+            .unwrap();
+        assert_eq!(second["status"], "superseded");
+        assert_eq!(second["replaced"], first["id"]);
+
+        let all = backend.list(ListFilter::default()).unwrap();
+        assert_eq!(all["memories"].as_array().unwrap().len(), 2, "{all}");
     }
 
     #[test]

@@ -431,12 +431,32 @@ async fn list(
 async fn create(
     State(state): State<AppState>,
     Json(new): Json<NewMemory>,
-) -> ApiResult<(StatusCode, Json<Memory>)> {
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     new.validate()
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     let mut store = state.store.lock().unwrap();
-    let m = store.insert(new).map_err(db)?;
-    Ok((StatusCode::CREATED, Json(m)))
+    if new.source != "mcp" {
+        let m = store.insert(new).map_err(db)?;
+        return Ok((
+            StatusCode::CREATED,
+            Json(serde_json::to_value(m).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?),
+        ));
+    }
+    // What an agent saves meets the same rules as what is extracted: the
+    // reply is the memory that now holds the claim, and what became of it.
+    let summary = crate::extract::remember(&mut store, new)
+        .and_then(|o| o.summary())
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    let id = summary["id"].as_str().unwrap_or_default();
+    let m = store
+        .get(id)
+        .map_err(db)?
+        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "memory vanished"))?;
+    let mut body =
+        serde_json::to_value(m).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    body["outcome"] = summary["status"].clone();
+    body["replaced"] = summary["replaced"].clone();
+    Ok((StatusCode::CREATED, Json(body)))
 }
 
 async fn show(

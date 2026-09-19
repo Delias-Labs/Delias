@@ -705,3 +705,23 @@ fn memory_survives_a_daemon_restart() {
         "a fresh process must find what the previous one stored"
     );
 }
+
+/// The path the MCP shim takes: an agent saving the same thing twice leaves
+/// one memory, and says so, instead of two.
+#[test]
+fn an_agent_saving_a_repeat_gets_one_memory_and_is_told_so() {
+    let d = Daemon::start();
+    let body =
+        serde_json::json!({"content": "we deploy on Fridays", "source": "mcp", "project": "/w"});
+    let first = d.post("/api/memories", body.clone());
+    assert_eq!(first["outcome"], "created");
+    let again = d.post("/api/memories", body);
+    assert_eq!(again["outcome"], "duplicate");
+    assert_eq!(again["id"], first["id"]);
+    assert_eq!(d.get("/api/status")["memories"]["total"], 1);
+
+    // A person saving by hand is taken at their word, as before.
+    let manual = serde_json::json!({"content": "we deploy on Fridays", "project": "/w"});
+    assert!(d.post("/api/memories", manual)["outcome"].is_null());
+    assert_eq!(d.get("/api/status")["memories"]["total"], 2);
+}
