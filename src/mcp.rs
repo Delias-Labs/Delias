@@ -34,15 +34,34 @@ pub enum Backend {
 }
 
 impl Backend {
-    pub fn remember(&self, new: NewMemory) -> Result<serde_json::Value> {
+    /// `answer` is the agent's (relation, relates_to) after a remember that
+    /// asked; `None` on a first call.
+    pub fn remember(
+        &self,
+        new: NewMemory,
+        answer: Option<(String, String)>,
+    ) -> Result<serde_json::Value> {
         new.validate().map_err(anyhow::Error::msg)?;
         match self {
             Self::Direct(store) => {
-                crate::extract::remember(&mut store.lock().unwrap(), new)?.summary()
+                let answer = answer
+                    .map(|(r, id)| crate::extract::verdict(&r, &id))
+                    .transpose()?;
+                crate::extract::remember(&mut store.lock().unwrap(), new, answer)?.summary()
             }
             Self::Remote(api) => {
-                let m = api.post("/api/memories", &serde_json::to_value(&new)?)?;
-                Ok(json!({ "id": m["id"], "status": m["outcome"], "replaced": m["replaced"] }))
+                let mut body = serde_json::to_value(&new)?;
+                if let Some((relation, id)) = answer {
+                    body["relation"] = json!(relation);
+                    body["relates_to"] = json!(id);
+                }
+                let m = api.post("/api/memories", &body)?;
+                Ok(match m["outcome"].as_str() {
+                    Some("ask") => json!({ "status": "ask", "neighbours": m["neighbours"] }),
+                    _ => {
+                        json!({ "id": m["id"], "status": m["outcome"], "replaced": m["replaced"] })
+                    }
+                })
             }
         }
     }
@@ -126,6 +145,14 @@ pub struct RememberParams {
     /// Project path this belongs to. Omit for something true everywhere.
     #[serde(default)]
     pub project: Option<String>,
+    /// Only when a previous remember asked you: how this relates to the stored
+    /// memory it named — "same" (already known), "update" (this replaces it),
+    /// or "other" (a different fact; keep both).
+    #[serde(default)]
+    pub relation: Option<String>,
+    /// The id of that stored memory. Give it together with `relation`.
+    #[serde(default)]
+    pub relates_to: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -177,6 +204,28 @@ fn text(body: impl Into<String>) -> CallToolResult {
 /// model can see them and retry (a rejected memory type is model-fixable).
 fn failed(e: impl std::fmt::Display) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(e.to_string())])
+}
+
+/// The question put back to the agent when the rules cannot tell how a new
+/// memory relates to one already stored. It says plainly that nothing was
+/// saved, so the answer is not skipped.
+fn ask_text(neighbours: &serde_json::Value) -> String {
+    let mut out = String::from(
+        "Not saved yet: this is close to what is already stored, and only you can tell how.\n",
+    );
+    for n in neighbours.as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "\n- {}: {}",
+            n["id"].as_str().unwrap_or("?"),
+            n["content"].as_str().unwrap_or("")
+        ));
+    }
+    out.push_str(
+        "\n\nCall remember again with the same content, plus relates_to (one id above) and \
+         relation: \"same\" if it states the same fact, \"update\" if it replaces that memory \
+         because something changed, or \"other\" if it is a different fact and both should stay.",
+    );
+    out
 }
 
 fn joined(e: tokio::task::JoinError) -> ErrorData {
@@ -273,10 +322,16 @@ impl NoesisMcp {
         new.source = "mcp".into();
         // Curated by the agent, so it outranks passively extracted memories.
         new.confidence = 0.95;
-        let done = tokio::task::spawn_blocking(move || backend.remember(new))
+        let answer = match (p.relation, p.relates_to) {
+            (Some(r), Some(id)) => Some((r, id)),
+            (None, None) => None,
+            _ => return Ok(failed("relation and relates_to go together")),
+        };
+        let done = tokio::task::spawn_blocking(move || backend.remember(new, answer))
             .await
             .map_err(joined)?;
         Ok(match done {
+            Ok(v) if v["status"] == "ask" => text(ask_text(&v["neighbours"])),
             Ok(v) => {
                 let id = v["id"].as_str().unwrap_or("?");
                 // Said so the agent does not try again, or think it failed.
@@ -437,7 +492,7 @@ mod tests {
     fn render_takes_either_shape_the_backends_produce() {
         let backend = Backend::Direct(store());
         backend
-            .remember(NewMemory::new("user prefers pnpm"))
+            .remember(NewMemory::new("user prefers pnpm"), None)
             .unwrap();
 
         let wrapped = backend.list(ListFilter::default()).unwrap();
@@ -452,7 +507,7 @@ mod tests {
         let mut new = NewMemory::new("deploys run on GitHub Actions");
         new.subject = Some("CI provider".into());
         new.project = Some("/tmp/p".into());
-        backend.remember(new).unwrap();
+        backend.remember(new, None).unwrap();
 
         let out = render(&backend.list(ListFilter::default()).unwrap(), "EMPTY");
         assert!(out.contains("deploys run on GitHub Actions"));
@@ -483,7 +538,7 @@ mod tests {
     fn render_accepts_scored_hits_too() {
         let backend = Backend::Direct(store());
         backend
-            .remember(NewMemory::new("the budget is fifty thousand"))
+            .remember(NewMemory::new("the budget is fifty thousand"), None)
             .unwrap();
         let hits = backend.recall("budget", ListFilter::default()).unwrap();
         assert!(
@@ -493,35 +548,103 @@ mod tests {
         assert!(render(&hits, "EMPTY").contains("budget"));
     }
 
-    /// What an agent saves meets the rules extraction does: a repeat lands on
-    /// the memory already holding it, a changed fact replaces the old one.
+    fn about(text: &str, subject: &str) -> NewMemory {
+        let mut m = NewMemory::new(text);
+        m.subject = Some(subject.into());
+        m
+    }
+
+    /// A plain repeat is settled by rule, without bothering the agent.
     #[test]
-    fn remember_does_not_store_a_repeat_or_keep_a_stale_fact() {
+    fn remember_does_not_store_a_repeat() {
         let backend = Backend::Direct(store());
-        let said = || {
-            let mut m = NewMemory::new("the user prefers pnpm over npm");
-            m.subject = Some("package manager".into());
-            m
-        };
-        assert_eq!(backend.remember(said()).unwrap()["status"], "created");
-        assert_eq!(backend.remember(said()).unwrap()["status"], "duplicate");
-
-        let budget = |text: &str| {
-            let mut m = NewMemory::new(text);
-            m.subject = Some("project budget".into());
-            m
-        };
-        let first = backend
-            .remember(budget("the project budget is $50K"))
-            .unwrap();
-        let second = backend
-            .remember(budget("the project budget is now $70K"))
-            .unwrap();
-        assert_eq!(second["status"], "superseded");
-        assert_eq!(second["replaced"], first["id"]);
-
+        let said = || about("the user prefers pnpm over npm", "package manager");
+        assert_eq!(backend.remember(said(), None).unwrap()["status"], "created");
+        assert_eq!(
+            backend.remember(said(), None).unwrap()["status"],
+            "duplicate"
+        );
         let all = backend.list(ListFilter::default()).unwrap();
-        assert_eq!(all["memories"].as_array().unwrap().len(), 2, "{all}");
+        assert_eq!(all["memories"].as_array().unwrap().len(), 1, "{all}");
+    }
+
+    /// What words cannot settle, the agent that is saving does: it is asked,
+    /// nothing is stored until it answers, and its answer is what happens.
+    #[test]
+    fn the_agent_settles_what_the_rules_cannot() {
+        let ask = |backend: &Backend, m: NewMemory| {
+            let v = backend.remember(m, None).unwrap();
+            assert_eq!(v["status"], "ask", "{v}");
+            v["neighbours"][0]["id"].as_str().unwrap().to_string()
+        };
+        let count = |backend: &Backend| {
+            backend.list(ListFilter::default()).unwrap()["memories"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+
+        // A changed value: the agent says update, the old fact is replaced.
+        let backend = Backend::Direct(store());
+        backend
+            .remember(about("CI runs on CircleCI", "ci"), None)
+            .unwrap();
+        let moved = || about("CI now runs on GitHub Actions", "ci");
+        let id = ask(&backend, moved());
+        assert_eq!(count(&backend), 1, "nothing is stored before the answer");
+        let v = backend
+            .remember(moved(), Some(("update".into(), id.clone())))
+            .unwrap();
+        assert_eq!(
+            (v["status"].as_str(), v["replaced"].as_str()),
+            (Some("superseded"), Some(id.as_str()))
+        );
+
+        // A different person under the same subject: both stay.
+        let backend = Backend::Direct(store());
+        backend
+            .remember(about("Caroline lives in Boston", "Caroline"), None)
+            .unwrap();
+        let sister = || about("Caroline's sister lives in Boston", "Caroline");
+        let id = ask(&backend, sister());
+        let v = backend
+            .remember(sister(), Some(("other".into(), id)))
+            .unwrap();
+        assert_eq!(v["status"], "created");
+        assert_eq!(count(&backend), 2);
+
+        // A paraphrase: one memory, said again.
+        let backend = Backend::Direct(store());
+        backend
+            .remember(about("Logs are kept for 30 days", "log retention"), None)
+            .unwrap();
+        let again = || about("Log retention is 30 days", "log retention");
+        let id = ask(&backend, again());
+        let v = backend
+            .remember(again(), Some(("same".into(), id.clone())))
+            .unwrap();
+        assert_eq!(
+            (v["status"].as_str(), v["id"].as_str()),
+            (Some("duplicate"), Some(id.as_str()))
+        );
+        assert_eq!(count(&backend), 1);
+
+        // Nothing close: saved at once, no question.
+        let backend = Backend::Direct(store());
+        backend
+            .remember(about("CI runs on CircleCI", "ci"), None)
+            .unwrap();
+        let v = backend
+            .remember(NewMemory::new("the office dog is called Biscuit"), None)
+            .unwrap();
+        assert_eq!(v["status"], "created");
+
+        // A made-up relation is refused, not guessed at.
+        assert!(
+            backend
+                .remember(moved(), Some(("maybe".into(), "x".into())))
+                .is_err()
+        );
     }
 
     #[test]
@@ -529,8 +652,8 @@ mod tests {
         let backend = Backend::Direct(store());
         let mut bad = NewMemory::new("x");
         bad.kind = "vibes".into();
-        assert!(backend.remember(bad).is_err());
-        assert!(backend.remember(NewMemory::new("   ")).is_err());
+        assert!(backend.remember(bad, None).is_err());
+        assert!(backend.remember(NewMemory::new("   "), None).is_err());
     }
 
     #[test]

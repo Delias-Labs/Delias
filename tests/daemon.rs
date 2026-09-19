@@ -725,3 +725,24 @@ fn an_agent_saving_a_repeat_gets_one_memory_and_is_told_so() {
     assert!(d.post("/api/memories", manual)["outcome"].is_null());
     assert_eq!(d.get("/api/status")["memories"]["total"], 2);
 }
+
+/// The same question and answer over HTTP, the way the MCP shim asks it.
+#[test]
+fn an_agent_is_asked_about_a_close_memory_and_its_answer_is_applied() {
+    let d = Daemon::start();
+    let mem = |content: &str| serde_json::json!({"content": content, "subject": "ci", "source": "mcp", "project": "/w"});
+    let first = d.post("/api/memories", mem("CI runs on CircleCI"));
+    assert_eq!(first["outcome"], "created");
+
+    let asked = d.post("/api/memories", mem("CI now runs on GitHub Actions"));
+    assert_eq!(asked["outcome"], "ask", "{asked}");
+    assert_eq!(asked["neighbours"][0]["id"], first["id"]);
+    assert_eq!(d.get("/api/status")["memories"]["total"], 1);
+
+    let mut answer = mem("CI now runs on GitHub Actions");
+    answer["relation"] = "update".into();
+    answer["relates_to"] = first["id"].clone();
+    let done = d.post("/api/memories", answer);
+    assert_eq!(done["outcome"], "superseded");
+    assert_eq!(done["replaced"], first["id"]);
+}

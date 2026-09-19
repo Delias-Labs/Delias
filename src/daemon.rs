@@ -428,12 +428,37 @@ async fn list(
     Ok(Json(store.list(&filter).map_err(db)?))
 }
 
+/// A memory to store, and — when a previous call was answered with a
+/// question — the agent's answer to it.
+#[derive(Deserialize)]
+struct CreateBody {
+    #[serde(flatten)]
+    new: NewMemory,
+    #[serde(default)]
+    relation: Option<String>,
+    #[serde(default)]
+    relates_to: Option<String>,
+}
+
 async fn create(
     State(state): State<AppState>,
-    Json(new): Json<NewMemory>,
+    Json(body): Json<CreateBody>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let new = body.new;
     new.validate()
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    let answer = match (body.relation.as_deref(), body.relates_to.as_deref()) {
+        (Some(r), Some(id)) => {
+            Some(crate::extract::verdict(r, id).map_err(|e| err(StatusCode::BAD_REQUEST, e))?)
+        }
+        (None, None) => None,
+        _ => {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "relation and relates_to go together",
+            ));
+        }
+    };
     let mut store = state.store.lock().unwrap();
     if new.source != "mcp" {
         let m = store.insert(new).map_err(db)?;
@@ -444,9 +469,15 @@ async fn create(
     }
     // What an agent saves meets the same rules as what is extracted: the
     // reply is the memory that now holds the claim, and what became of it.
-    let summary = crate::extract::remember(&mut store, new)
+    let summary = crate::extract::remember(&mut store, new, answer)
         .and_then(|o| o.summary())
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    if summary["status"] == "ask" {
+        return Ok((
+            StatusCode::OK,
+            Json(serde_json::json!({ "outcome": "ask", "neighbours": summary["neighbours"] })),
+        ));
+    }
     let id = summary["id"].as_str().unwrap_or_default();
     let m = store
         .get(id)

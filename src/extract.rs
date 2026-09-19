@@ -48,6 +48,46 @@ impl Outcome {
     }
 }
 
+/// What became of something an agent asked to remember.
+pub enum Remembered {
+    Done(Outcome),
+    /// Not saved yet: it is close to these, and only a judgment can say how.
+    Ask(Vec<crate::store::Memory>),
+}
+
+impl Remembered {
+    pub fn summary(&self) -> Result<serde_json::Value> {
+        match self {
+            Remembered::Done(o) => o.summary(),
+            Remembered::Ask(near) => Ok(serde_json::json!({
+                "status": "ask",
+                "neighbours": near
+                    .iter()
+                    .map(|m| serde_json::json!({ "id": m.id, "content": m.content }))
+                    .collect::<Vec<_>>(),
+            })),
+        }
+    }
+}
+
+/// Below this word overlap a neighbour found only by text is not close
+/// enough to interrupt the agent about; one on the same subject always is.
+const ASK_FLOOR: f64 = 0.3;
+
+/// The agent's answer to an `Ask`, as the tool receives it.
+pub fn verdict(relation: &str, id: &str) -> Result<Verdict> {
+    let relation = match relation {
+        "same" => Relation::Same,
+        "update" => Relation::Update,
+        "other" => Relation::Other,
+        r => anyhow::bail!("relation must be same, update or other, not {r:?}"),
+    };
+    Ok(Verdict {
+        id: id.to_string(),
+        relation,
+    })
+}
+
 /// A memory an agent chose to save, held to the same rules as an extracted
 /// one.
 ///
@@ -56,7 +96,12 @@ impl Outcome {
 /// prevent, entered through the side door. A person saving by hand is not
 /// routed here; they say exactly what to keep, and `--supersedes` for what it
 /// replaces.
-pub fn remember(store: &mut Store, new: NewMemory) -> Result<Outcome> {
+///
+/// Where the rules cannot tell a repeat from an update or a different fact,
+/// the agent that is saving is asked, and its `answer` decides. That is the
+/// model the user is already working with, in their own session — no second
+/// model, and no call anyone else pays for.
+pub fn remember(store: &mut Store, new: NewMemory, answer: Option<Verdict>) -> Result<Remembered> {
     let candidate = Extracted {
         content: new.content.clone(),
         kind: new.kind.clone(),
@@ -65,7 +110,35 @@ pub fn remember(store: &mut Store, new: NewMemory) -> Result<Outcome> {
         supersedes_hint: None,
         event_date: None,
     };
-    reconcile(store, &candidate, new, None)
+    if answer.is_none() && candidate.confidence >= MIN_CONFIDENCE {
+        let filter = ListFilter {
+            project: new.project.clone(),
+            limit: Some(5),
+            ..Default::default()
+        };
+        let already_known = store
+            .search(&candidate.content, &filter)?
+            .iter()
+            .any(|h| is_duplicate(&h.memory.content, &candidate.content));
+        if !already_known {
+            let near: Vec<_> = gray_neighbours(store, &candidate, new.project.as_deref())?
+                .into_iter()
+                .filter(|m| {
+                    (m.subject.is_some() && m.subject == candidate.subject)
+                        || similarity(&m.content, &candidate.content) >= ASK_FLOOR
+                })
+                .collect();
+            if !near.is_empty() {
+                return Ok(Remembered::Ask(near));
+            }
+        }
+    }
+    Ok(Remembered::Done(reconcile(
+        store,
+        &candidate,
+        new,
+        answer.as_ref(),
+    )?))
 }
 
 /// What the model said about a candidate and the stored memory nearest it.
@@ -467,6 +540,36 @@ const RELATE_BATCH: usize = 40;
 /// Known limit: candidates in one job are not compared with each other, and a
 /// paraphrase sharing no words with its neighbour is never found. Vector
 /// neighbours would catch the second when an embedder is running.
+/// The stored memories a candidate has to be weighed against: the closest by
+/// text and the one on the same subject — the two the rules in `reconcile`
+/// act on — less any the rules already settle as a plain repeat.
+fn gray_neighbours(
+    store: &Store,
+    c: &Extracted,
+    project: Option<&str>,
+) -> Result<Vec<crate::store::Memory>> {
+    let filter = ListFilter {
+        project: project.map(str::to_string),
+        limit: Some(1),
+        ..Default::default()
+    };
+    let mut near: Vec<crate::store::Memory> = store
+        .search(&c.content, &filter)?
+        .into_iter()
+        .map(|h| h.memory)
+        .collect();
+    if c.kind != "episodic"
+        && let Some(subject) = &c.subject
+        && let Some(m) = store.find_by_subject(subject, &c.kind, project)?
+        && !near.iter().any(|n| n.id == m.id)
+    {
+        near.push(m);
+    }
+    // Settled by rule already: the same words and the same numbers.
+    near.retain(|m| !is_duplicate(&m.content, &c.content));
+    Ok(near)
+}
+
 fn judge_gray_zone(
     store: &Arc<Mutex<Store>>,
     candidates: &[&Extracted],
@@ -481,29 +584,9 @@ fn judge_gray_zone(
             if c.confidence < MIN_CONFIDENCE {
                 continue;
             }
-            let filter = ListFilter {
-                project: project.map(str::to_string),
-                limit: Some(1),
-                ..Default::default()
-            };
-            let mut near: Vec<crate::store::Memory> = store
-                .search(&c.content, &filter)?
-                .into_iter()
-                .map(|h| h.memory)
-                .collect();
-            if c.kind != "episodic"
-                && let Some(subject) = &c.subject
-                && let Some(m) = store.find_by_subject(subject, &c.kind, project)?
-                && !near.iter().any(|n| n.id == m.id)
-            {
-                near.push(m);
-            }
-            for m in near {
-                // Settled by rule already: the same words and the same numbers.
-                if !is_duplicate(&m.content, &c.content) {
-                    pairs.push((m.content, c.content.clone()));
-                    asked.push((i, m.id));
-                }
+            for m in gray_neighbours(&store, c, project)? {
+                pairs.push((m.content, c.content.clone()));
+                asked.push((i, m.id));
             }
         }
     }
