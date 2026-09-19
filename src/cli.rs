@@ -676,25 +676,43 @@ fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> {
     if !root.is_object() {
         anyhow::bail!("{} is not a JSON object", path.display());
     }
+    if !root["hooks"].is_null() && !root["hooks"].is_object() {
+        anyhow::bail!(
+            "\"hooks\" in {} is not an object; left as it is",
+            path.display()
+        );
+    }
     let mut added = 0;
 
     for (event, subcommand) in crate::hook::EVENTS {
         let command = format!("{exe} hook {subcommand}");
         let groups = root["hooks"][event].as_array().cloned().unwrap_or_default();
-        // Ours is identified by the subcommand, so a moved binary is updated
-        // rather than duplicated.
-        let mine = |g: &serde_json::Value| {
-            g["hooks"]
-                .as_array()
-                .is_some_and(|hs| hs.iter().any(|h| is_ours(h, subcommand)))
-        };
-        if groups
-            .iter()
-            .any(|g| mine(g) && g["hooks"][0]["command"].as_str() == Some(command.as_str()))
-        {
+        let current = groups.iter().any(|g| {
+            g["hooks"].as_array().is_some_and(|hs| {
+                hs.iter()
+                    .any(|h| h["command"].as_str() == Some(command.as_str()))
+            })
+        });
+        if current {
             continue;
         }
-        let mut kept: Vec<serde_json::Value> = groups.into_iter().filter(|g| !mine(g)).collect();
+        // Ours is found by its subcommand, so a moved binary is updated rather
+        // than duplicated — and only our entry is taken out of a group. A user
+        // who put their own hook in the same group keeps it; a group is dropped
+        // only if ours was all it held.
+        let mut kept: Vec<serde_json::Value> = Vec::new();
+        for mut g in groups {
+            // `get_mut`, not indexing: indexing a string or number panics,
+            // and would turn a `null` group into an object.
+            if let Some(hs) = g.get_mut("hooks").and_then(|h| h.as_array_mut()) {
+                let before = hs.len();
+                hs.retain(|h| !is_ours(h, subcommand));
+                if hs.is_empty() && before > 0 {
+                    continue;
+                }
+            }
+            kept.push(g);
+        }
         kept.push(json!({ "hooks": [{ "type": "command", "command": command }] }));
         root["hooks"][event] = json!(kept);
         added += 1;
@@ -808,9 +826,10 @@ fn register_codex_mcp(path: &std::path::Path, exe: &str) -> Result<bool> {
     let mut kept = String::new();
     let mut ours = false;
     for line in text.split_inclusive('\n') {
-        let t = line.trim();
-        if t.starts_with('[') && !t.starts_with("[[") {
-            ours = t == "[mcp_servers.noesis]" || t.starts_with("[mcp_servers.noesis.");
+        if let Some((array, keys)) = toml_header(line) {
+            // Every header ends the section before it — `[[...]]` too, or an
+            // array of tables after ours would be taken out with it.
+            ours = !array && keys.len() >= 2 && keys[0] == "mcp_servers" && keys[1] == "noesis";
         }
         if !ours {
             kept.push_str(line);
@@ -823,6 +842,34 @@ fn register_codex_mcp(path: &std::path::Path, exe: &str) -> Result<bool> {
     out.push_str(&block);
     write_text_atomic(path, &out)?;
     Ok(true)
+}
+
+/// The keys of the table a TOML header line opens, and whether it is an
+/// array of tables: `[ mcp_servers."noesis" ] # note` is `mcp_servers`,
+/// `noesis`. Quotes are honoured, so `"noesis.dev"` is one key and a `#`
+/// inside quotes is not a comment. `None` for any line that is not a header.
+fn toml_header(line: &str) -> Option<(bool, Vec<String>)> {
+    let t = line.trim_start();
+    let array = t.starts_with("[[");
+    let mut rest = t.strip_prefix(if array { "[[" } else { "[" })?.chars();
+    let (mut keys, mut key, mut quote) = (Vec::new(), String::new(), None);
+    loop {
+        let c = rest.next()?;
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => key.push(c),
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '.') => keys.push(std::mem::take(&mut key)),
+            (None, ']') => break,
+            (None, c) if c.is_whitespace() => {}
+            (None, c) => key.push(c),
+        }
+    }
+    keys.push(key);
+    let tail = rest.as_str();
+    let tail = if array { tail.strip_prefix(']')? } else { tail };
+    let tail = tail.trim_start();
+    (tail.is_empty() || tail.starts_with('#')).then_some((array, keys))
 }
 
 fn register_via_json(path: &std::path::Path, exe: &str) -> Result<()> {
@@ -1073,6 +1120,92 @@ mod tests {
             "/usr/local/bin/noesis"
         );
         assert_eq!(root["mcpServers"]["noesis"]["args"][0], "mcp");
+    }
+
+    /// Only our entry leaves a group: a user's own hook in the same group,
+    /// and every other event, stay exactly as they were.
+    #[test]
+    fn installing_hooks_never_removes_someone_elses() {
+        let path = tmp_config("").with_file_name("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"my-logger"},{"type":"command","command":"/old/noesis hook prompt"}]}]}}"#,
+        )
+        .unwrap();
+        install_hooks(&path, "/new/noesis").unwrap();
+        let root = read_json(&path).unwrap();
+        let groups = root["hooks"]["UserPromptSubmit"].as_array().unwrap();
+        let commands: Vec<&str> = groups
+            .iter()
+            .flat_map(|g| g["hooks"].as_array().unwrap())
+            .filter_map(|h| h["command"].as_str())
+            .collect();
+        assert!(commands.contains(&"my-logger"), "{commands:?}");
+        assert!(commands.contains(&"/new/noesis hook prompt"));
+        assert!(!commands.contains(&"/old/noesis hook prompt"));
+        assert_eq!(
+            install_hooks(&path, "/new/noesis").unwrap(),
+            0,
+            "second run changes nothing"
+        );
+    }
+
+    #[test]
+    fn hooks_that_are_not_an_object_are_left_alone() {
+        let path = tmp_config("").with_file_name("settings.json");
+        std::fs::write(&path, r#"{"hooks":[1,2]}"#).unwrap();
+        assert!(install_hooks(&path, "/n").is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"hooks":[1,2]}"#
+        );
+    }
+
+    /// A header spelled differently is still ours, and nothing after our
+    /// section — an array of tables included — goes with it.
+    #[test]
+    fn codex_registration_reads_headers_as_toml_does() {
+        let path = tmp_config("").with_file_name("config.toml");
+        std::fs::write(
+            &path,
+            "[ mcp_servers.\"noesis\" ] # added by noesis\ncommand = \"/old\"\nargs = [\"mcp\"]\n\n[[profiles]]\nname = \"work\"\n",
+        )
+        .unwrap();
+        assert!(register_codex_mcp(&path, "/usr/local/bin/noesis").unwrap());
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(after.contains("[[profiles]]\nname = \"work\""), "{after}");
+        assert!(!after.contains("/old"), "{after}");
+        assert_eq!(after.matches("mcp_servers").count(), 1, "{after}");
+    }
+
+    #[test]
+    fn toml_headers_are_read_with_their_quotes() {
+        let keys = |l: &str| toml_header(l).map(|(a, k)| (a, k.join("|")));
+        assert_eq!(
+            keys("[mcp_servers.'noesis']"),
+            Some((false, "mcp_servers|noesis".into()))
+        );
+        assert_eq!(
+            keys("[mcp_servers.\"noesis.dev\"]"),
+            Some((false, "mcp_servers|noesis.dev".into()))
+        );
+        assert_eq!(
+            keys("[mcp_servers.\"a#b\"] # c"),
+            Some((false, "mcp_servers|a#b".into()))
+        );
+        assert_eq!(keys("[[profiles]]"), Some((true, "profiles".into())));
+        assert_eq!(keys("args = [\"mcp\"]"), None);
+        assert_eq!(keys("[a] b"), None);
+    }
+
+    #[test]
+    fn a_hook_group_of_any_shape_is_kept_as_it_was() {
+        let path = tmp_config("").with_file_name("settings.json");
+        std::fs::write(&path, r#"{"hooks":{"SessionEnd":["echo done",null,3]}}"#).unwrap();
+        install_hooks(&path, "/n").unwrap();
+        let root = read_json(&path).unwrap();
+        let groups = root["hooks"]["SessionEnd"].as_array().unwrap();
+        assert_eq!(&groups[..3], &[json!("echo done"), json!(null), json!(3)]);
     }
 
     #[test]
