@@ -896,3 +896,29 @@ read from cache, ~4.8k out. Extraction paid three calls for the same stretch.
 (24k compiled in). The agent-writes mode asks after 2000, so the two routes
 differ in frequency as well as in who reads; setting this to 2000 measures
 how much of the gap is the size alone.
+
+### How much of that gap was the portion size (2026-09-20)
+
+The same stretch and the same questions again, with extraction cut into the
+portions the agent is asked about rather than its own batches.
+
+| | memories | F1 | "I don't know" | model calls |
+|---|---|---|---|---|
+| the agent, asked every 2k characters | 93 | 33.6% | 5 | 22 |
+| extraction, 24k batches (the default) | 19 | 23.8% | 8 | 3 |
+| extraction, 2k batches | 69 | 27.8% | 7 | 25 |
+
+Twelve times smaller batches took extraction from 19 memories to 69 and
+closed about 40% of the gap — four points of the ten. So the size is worth
+measuring on its own account, and 24k is a poor setting for a working
+session whatever route writes the memory.
+
+The rest is not settled: six points on one session and 24 questions cannot be
+told from noise, and three things still differ — who reads, how much of the
+session they see, and the words they are asked in. The next variable to hold
+still is the wording (`NOESIS_EXTRACT_PROMPT` takes the agent's request).
+
+Where each still wins is the same shape as before: extraction at any size
+missed `CLAUDE_PLUGIN_ROOT`, which the agent had used with its own hands;
+small batches recovered the specifics a summary drops (which model the
+provider retired: 0.74 against 0.22 at 24k).
