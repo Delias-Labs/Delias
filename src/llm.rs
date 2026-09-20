@@ -9,6 +9,16 @@ use serde::{Deserialize, Serialize};
 
 /// Cheapest capable model; extraction is high-volume and low-difficulty.
 /// Overridable because model names move faster than releases do.
+///
+/// Known limit: this model caches nothing we send it. The marked prefix is
+/// 3756 characters as sent — 2195 the system block, 1561 the tools block —
+/// which is roughly
+/// a thousand tokens, and this model does not cache below 4096. The price per
+/// token is low enough that it is still the cheaper choice, but the saving
+/// belongs to someone else: the prefix clears the 512 of Opus 5 and Fable 5.x
+/// comfortably, sits on the line at the 1024 of Sonnet 5 and Opus 4.8, and
+/// reaches neither the 2048 of Opus 4.7 nor the 4096 here. `cache_read` in the
+/// log is what settles it for a given model.
 const DEFAULT_MODEL: &str = "claude-haiku-4-5";
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const API_VERSION: &str = "2023-06-01";
@@ -610,6 +620,15 @@ pub struct Anthropic {
     agent: ureq::Agent,
 }
 
+/// What one extraction call cost, and whether the cache took. `cache_read`
+/// staying zero call after call is the one thing about caching a user cannot
+/// see from their bill: a prefix below the model's minimum is neither
+/// charged for nor refused, it simply never caches. Logged at info for that
+/// reason — a line per portion of a session is worth the room.
+fn note_call(input: u64, cache_write: u64, cache_read: u64, output: u64) {
+    tracing::info!(input, cache_write, cache_read, output, "extraction call");
+}
+
 impl Anthropic {
     pub fn new(key: String, model: String) -> Self {
         let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -626,7 +645,32 @@ impl Anthropic {
         serde_json::json!({
             "model": self.model,
             "max_tokens": MAX_TOKENS,
-            "system": system_prompt(),
+            // Everything before the transcript is the same on every call, and
+            // there are a lot of calls: a portion of a session is 2000
+            // characters, so a working day is hundreds of them, each paying
+            // for these instructions and this schema again. Marked here, the
+            // tools and the system prompt are read from the cache at a tenth
+            // of the price.
+            //
+            // The hour rather than the default five minutes, because what
+            // decides this is the gap between calls and we do not control it:
+            // a queue that is behind drains back to back, but a session being
+            // typed produces a portion every few minutes, and the gap is what
+            // each TTL is exposed to. A five-minute entry that expires between
+            // portions pays 1.25x to write and reads nothing — worse than not
+            // caching at all — while the hour pays 2x once and then a tenth,
+            // breaking even against no cache on the third call and saving
+            // from there. Its loss is bounded: 0.75x of the prefix, once an
+            // hour, on a burst that five minutes would have covered.
+            //
+            // A prefix below the model's minimum is simply not cached — no
+            // error, no charge — so this is never worse than not asking. The
+            // default extraction model is one of those: see DEFAULT_MODEL.
+            "system": [{
+                "type": "text",
+                "text": system_prompt(),
+                "cache_control": { "type": "ephemeral", "ttl": "1h" },
+            }],
             // Forcing the tool is what makes the output a schema, not prose.
             "tool_choice": { "type": "tool", "name": "record_memories" },
             "tools": [{
@@ -660,7 +704,23 @@ impl Anthropic {
 
 impl Extractor for Anthropic {
     fn extract(&self, conversation: &str) -> Result<Vec<Extracted>> {
-        parse_response(&self.post(self.request_body(conversation))?)
+        let body = self.post(self.request_body(conversation))?;
+        // Only here, not in `post`: the gray-zone question sends no marked
+        // prefix, and logging it would report a cache that was never asked for
+        // as one that failed.
+        let u = &body["usage"];
+        let n = |k: &str| u[k].as_u64().unwrap_or(0);
+        // This API always reports usage on a reply it accepted; if that ever
+        // stops being true, silence beats a row of zeros.
+        if u.get("input_tokens").is_some() {
+            note_call(
+                n("input_tokens"),
+                n("cache_creation_input_tokens"),
+                n("cache_read_input_tokens"),
+                n("output_tokens"),
+            );
+        }
+        parse_response(&body)
     }
 
     fn relate(&self, pairs: &[(String, String)]) -> Result<Vec<Relation>> {
@@ -784,6 +844,27 @@ impl Extractor for OpenAiCompatible {
 
     fn extract(&self, conversation: &str) -> Result<Vec<Extracted>> {
         let body = self.post(self.request_body(conversation))?;
+        // The same line as the other client, from the fields this shape uses.
+        // Where caching exists here it is automatic and needs nothing in the
+        // request, so there is no write to report — only whether the prefix
+        // was recognised, under either of the two names providers give it. A
+        // reply with no usage at all says nothing rather than four zeros,
+        // which would read as a call that cost nothing.
+        let n = |p: &str| body.pointer(p).and_then(|v| v.as_u64()).unwrap_or(0);
+        // Named fields, not a non-empty object: a runtime that reports only a
+        // total would otherwise be logged as a call that cost nothing.
+        if body.pointer("/usage/prompt_tokens").is_some()
+            || body.pointer("/usage/completion_tokens").is_some()
+        {
+            let cached = n("/usage/prompt_tokens_details/cached_tokens")
+                .max(n("/usage/prompt_cache_hit_tokens"));
+            note_call(
+                n("/usage/prompt_tokens").saturating_sub(cached),
+                0,
+                cached,
+                n("/usage/completion_tokens"),
+            );
+        }
         let content = body
             .pointer("/choices/0/message/content")
             .and_then(|c| c.as_str())
@@ -1296,6 +1377,26 @@ mod tests {
         );
         assert!(body["tools"][0]["input_schema"]["required"].is_array());
         assert_eq!(body["model"], "claude-haiku-4-5");
+    }
+
+    /// The instructions and the schema are identical on every call, so they
+    /// are marked to be read from the cache rather than sent again. The mark
+    /// goes on the last system block, which is what makes the tools part of
+    /// the cached prefix too.
+    #[test]
+    fn the_instructions_and_the_schema_are_cached() {
+        let a = Anthropic::new("k".into(), "claude-opus-5".into());
+        let body = a.request_body("user: hello");
+        let system = body["system"].as_array().expect("blocks, not a string");
+        let last = system.last().unwrap();
+        assert_eq!(last["type"], "text");
+        assert_eq!(last["text"], system_prompt());
+        assert_eq!(last["cache_control"]["type"], "ephemeral");
+        assert_eq!(last["cache_control"]["ttl"], "1h");
+        // The tools are read before the system blocks, so the schema rides in
+        // front of the mark and is cached with them. Empty it and the mark
+        // would still be here, covering half of what it is for.
+        assert!(body["tools"][0]["input_schema"]["properties"].is_object());
     }
 
     #[test]
