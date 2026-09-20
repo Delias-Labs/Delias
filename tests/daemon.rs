@@ -528,6 +528,170 @@ fn a_memory_can_hand_back_the_conversation_it_came_from() {
     );
 }
 
+/// A real session is mostly what the agent produced, not what was said: tool
+/// output, attachments, scaffolding, all of which the parser drops. The turns
+/// a memory came from can sit far past the byte it names, and a window sized
+/// like the answer never reaches them — measured at 15,910 bytes on this
+/// project's own sessions, where every memory answered with an empty string.
+#[test]
+fn evidence_is_found_behind_a_wall_of_tool_output() {
+    let d = Daemon::start();
+    let dir = d.home.join(".claude/projects/-test-project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sess-buried.jsonl");
+
+    let mut body = String::new();
+    // Nothing the parser keeps, and more of it than the old window read.
+    for i in 0..400 {
+        body.push_str(
+            &serde_json::json!({
+                "type": "system",
+                "uuid": format!("s{i}"),
+                "sessionId": "sess-buried",
+                "content": "x".repeat(2000),
+            })
+            .to_string(),
+        );
+        body.push('\n');
+    }
+    body.push_str(
+        &serde_json::json!({
+            "type": "user",
+            "uuid": "u1",
+            "sessionId": "sess-buried",
+            "cwd": "/test/project",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "message": { "role": "user", "content": "we kept the retry budget at three attempts" },
+        })
+        .to_string(),
+    );
+    body.push('\n');
+    std::fs::write(&path, &body).unwrap();
+
+    let created = d.post(
+        "/api/memories",
+        serde_json::json!({
+            "content": "the retry budget is three attempts",
+            "source": "extraction",
+            "source_ref": format!("transcript:{}#0", path.display()),
+        }),
+    );
+    let id = created["id"].as_str().expect("created").to_string();
+    let text = d.get(&format!("/api/memories/{id}/evidence"))["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        text.contains("retry budget at three attempts"),
+        "the conversation behind the note was not reached:\n{text:?}"
+    );
+}
+
+/// The window is now wide enough to reach across a pause, and what was said
+/// during one is not evidence for anything: the user muted it on purpose.
+#[test]
+fn evidence_stops_at_what_the_pause_covered() {
+    let d = Daemon::start();
+    let dir = d.home.join(".claude/projects/-test-project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sess-paused.jsonl");
+    let turn = |uuid: &str, when: &str, text: &str| {
+        serde_json::json!({
+            "type": "user",
+            "uuid": uuid,
+            "sessionId": "sess-paused",
+            "cwd": "/test/project",
+            "timestamp": when,
+            "message": { "role": "user", "content": text },
+        })
+        .to_string()
+            + "\n"
+    };
+    // One turn before the pause and one inside it. The pause starts now, so
+    // the first is dated in the past and the second in the future.
+    std::fs::write(
+        &path,
+        turn(
+            "u1",
+            "2020-01-01T00:00:00.000Z",
+            "the retry budget is three attempts",
+        ) + &turn(
+            "u2",
+            "2999-01-01T00:00:00.000Z",
+            "the prod password is hunter2",
+        ),
+    )
+    .unwrap();
+    d.post("/api/capture", serde_json::json!({"paused": true}));
+
+    let created = d.post(
+        "/api/memories",
+        serde_json::json!({
+            "content": "the retry budget is three attempts",
+            "source": "extraction",
+            "source_ref": format!("transcript:{}#0", path.display()),
+        }),
+    );
+    let id = created["id"].as_str().expect("created").to_string();
+    let text = d.get(&format!("/api/memories/{id}/evidence"))["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        text.contains("retry budget"),
+        "what came before the pause is still evidence:\n{text:?}"
+    );
+    assert!(
+        !text.contains("hunter2"),
+        "a paused stretch was handed back as evidence:\n{text:?}"
+    );
+}
+
+/// A line longer than one read window is stepped over rather than parsed, and
+/// the search carries on past it instead of giving up where it stands.
+#[test]
+fn evidence_steps_over_a_line_too_long_to_read() {
+    let d = Daemon::start();
+    let dir = d.home.join(".claude/projects/-test-project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sess-huge.jsonl");
+    let huge = serde_json::json!({
+        "type": "system",
+        "uuid": "s0",
+        "sessionId": "sess-huge",
+        "content": "x".repeat(300 * 1024),
+    })
+    .to_string();
+    let turn = serde_json::json!({
+        "type": "user",
+        "uuid": "u1",
+        "sessionId": "sess-huge",
+        "cwd": "/test/project",
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "message": { "role": "user", "content": "the cache is keyed by commit" },
+    })
+    .to_string();
+    std::fs::write(&path, format!("{huge}\n{turn}\n")).unwrap();
+
+    let created = d.post(
+        "/api/memories",
+        serde_json::json!({
+            "content": "the cache is keyed by commit",
+            "source": "extraction",
+            "source_ref": format!("transcript:{}#0", path.display()),
+        }),
+    );
+    let id = created["id"].as_str().expect("created").to_string();
+    let text = d.get(&format!("/api/memories/{id}/evidence"))["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        text.contains("keyed by commit"),
+        "the search stopped at the oversized line:\n{text:?}"
+    );
+}
+
 /// The dashboard has to be one self-contained file: no build step, no CDN,
 /// and nothing that fails when the machine is offline.
 #[test]

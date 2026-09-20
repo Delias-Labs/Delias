@@ -97,9 +97,70 @@ pub const PAUSED_AT_KEY: &str = "paused_at";
 /// When capture was last resumed, as `YYYY-MM-DDTHH:MM:SSZ`.
 pub const RESUMED_AT_KEY: &str = "resumed_at";
 
+/// Every pause that has ended, oldest first, as `from,until` pairs. Capture
+/// only ever needs the last one — it reads forward and has already passed the
+/// others — but evidence is read on demand and reaches backwards, so a
+/// stretch muted in March must still be muted when asked for in May.
+pub const PAUSE_LOG_KEY: &str = "pause_log";
+
+/// How many closed windows to keep. A pause is a deliberate act, so a user
+/// with hundreds has a different problem; the cap is here so one meta row
+/// cannot grow without limit.
+const PAUSE_LOG_MAX: usize = 100;
+
+/// Note a pause that has just ended, so it stays muted for good.
+pub(crate) fn record_pause(store: &Store, from: &str, until: &str) -> rusqlite::Result<()> {
+    let mut log = store.meta_get(PAUSE_LOG_KEY)?.unwrap_or_default();
+    if !log.is_empty() {
+        log.push('\n');
+    }
+    log.push_str(&format!("{from},{until}"));
+    let kept: Vec<&str> = log
+        .lines()
+        .rev()
+        .take(PAUSE_LOG_MAX)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    store.meta_set(PAUSE_LOG_KEY, &kept.join("\n"))
+}
+
+/// Every window a read must stay out of: the ones that have ended, and the
+/// one in progress or just ended that `pause_window` knows about.
+pub(crate) fn pause_windows(store: &Store) -> Vec<(String, Option<String>)> {
+    let mut out: Vec<(String, Option<String>)> = store
+        .meta_get(PAUSE_LOG_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+        .lines()
+        // A row we cannot read mutes everything rather than nothing: the
+        // rest of this path errs that way, and a corrupt window is not a
+        // reason to hand back what it covered.
+        .map(|l| match l.split_once(',') {
+            Some((f, u)) => (f.to_string(), Some(u.to_string())),
+            None => {
+                // Said out loud: this mutes every read, which looks exactly
+                // like the endpoint being broken.
+                tracing::warn!("a pause window could not be read; muting everything: {l:?}");
+                (String::new(), None)
+            }
+        })
+        .collect();
+    if let Some(last) = pause_window(store)
+        && !out.contains(&last)
+    {
+        out.push(last);
+    }
+    out
+}
+
 /// The last pause: from when, and until when — `None` while it lasts. A pause
 /// with no recorded start covers everything: the safe reading of "from
-/// when?" is "from always". Known limit: only the last pause is kept, so a
+/// when?" is "from always". This is what capture needs, which reads forward
+/// and has already passed every earlier pause; a reader that goes back wants
+/// `pause_windows`. Known limit: only the last pause is kept here, so a
 /// line from an earlier one that is still unread when a new one begins is
 /// judged against the new one.
 fn pause_window(store: &Store) -> Option<(String, Option<String>)> {
@@ -114,7 +175,7 @@ fn pause_window(store: &Store) -> Option<(String, Option<String>)> {
 /// Was this line written during the pause? To the second, with both edges
 /// inside: when in doubt, not remembered. A line with no time is inside
 /// while the pause lasts; once it is over there is nothing to place it by.
-fn muted(timestamp: Option<&str>, from: &str, until: Option<&str>) -> bool {
+pub(crate) fn muted(timestamp: Option<&str>, from: &str, until: Option<&str>) -> bool {
     let from = from.get(..19).unwrap_or("");
     match (
         timestamp.and_then(|t| t.get(..19)),
@@ -294,7 +355,7 @@ fn salient_since(
         if consumed > 0 {
             pos += consumed as u64;
         } else if full {
-            match past_line(file, pos + READ_CAP)? {
+            match past_line(file, pos + READ_CAP, u64::MAX)? {
                 Some(past) => pos = past,
                 None => return Ok((chars, pos, paused)),
             }
@@ -699,7 +760,7 @@ fn ingest_window(
             return Ok((0, false)); // a line still being written
         }
         // One line fills the whole window: step over it.
-        let Some(past) = past_line(&mut file, start + buf.len() as u64)? else {
+        let Some(past) = past_line(&mut file, start + buf.len() as u64, u64::MAX)? else {
             return Ok((0, false));
         };
         tracing::warn!(
@@ -822,7 +883,13 @@ fn ingest_window(
 
 /// The offset just past the first newline at or after `from`, or `None` if
 /// the line has not been finished yet.
-fn past_line(file: &mut std::fs::File, from: u64) -> std::io::Result<Option<u64>> {
+/// `within` bounds the search: a caller answering a request cannot afford to
+/// read a gigabyte-long line to its end before saying anything.
+pub(crate) fn past_line(
+    file: &mut std::fs::File,
+    from: u64,
+    within: u64,
+) -> std::io::Result<Option<u64>> {
     file.seek(SeekFrom::Start(from))?;
     let mut chunk = vec![0u8; 64 << 10];
     let mut at = from;
@@ -835,6 +902,9 @@ fn past_line(file: &mut std::fs::File, from: u64) -> std::io::Result<Option<u64>
             return Ok(Some(at + i as u64 + 1));
         }
         at += n as u64;
+        if at - from >= within {
+            return Ok(None);
+        }
     }
 }
 
@@ -1085,7 +1155,7 @@ fn distil_window(
     if consumed == 0 {
         // A line longer than a window, or cut off at the mark: step over it.
         *pos = match (buf.len() as u64 == READ_CAP)
-            .then(|| past_line(file, start + buf.len() as u64))
+            .then(|| past_line(file, start + buf.len() as u64, u64::MAX))
             .transpose()?
             .flatten()
         {
@@ -1694,6 +1764,68 @@ mod tests {
             Some(before),
             "the portion starts where the install found the file"
         );
+    }
+
+    /// A store that paused once before this version knew to keep a log: that
+    /// window has to survive the next pause, which overwrites the only place
+    /// it was kept.
+    #[test]
+    fn a_pause_from_before_the_log_is_carried_into_it() {
+        let dir = std::env::temp_dir().join(format!(
+            "noesis-pauselog-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("t.db");
+        {
+            // As the older version left it: one window, no log.
+            let s = Store::open(&db).unwrap();
+            s.meta_set(PAUSED_AT_KEY, "2026-03-01T10:00:00Z").unwrap();
+            s.meta_set(RESUMED_AT_KEY, "2026-03-01T10:30:00Z").unwrap();
+            s.conn
+                .execute("DELETE FROM meta WHERE key = ?1", [PAUSE_LOG_KEY])
+                .unwrap();
+            s.conn.execute("PRAGMA user_version = 10", []).unwrap();
+        }
+        let s = Store::open(&db).unwrap();
+        // A later pause moves the only keys the old version had.
+        s.meta_set(PAUSED_AT_KEY, "2026-05-02T09:00:00Z").unwrap();
+        s.meta_set(RESUMED_AT_KEY, "2026-05-02T09:05:00Z").unwrap();
+        assert!(
+            pause_windows(&s).iter().any(|(from, until)| muted(
+                Some("2026-03-01T10:15:00Z"),
+                from,
+                until.as_deref()
+            )),
+            "March was lost when May came"
+        );
+    }
+
+    /// Capture only ever needs the last pause: it reads forward and never
+    /// comes back. Evidence does come back, so a window that closed in March
+    /// has to still be a window in May, after later pauses have overwritten
+    /// the one place the last one is kept.
+    #[test]
+    fn every_pause_that_ended_stays_on_the_record() {
+        let f = Fixture::new();
+        let s = f.store.lock().unwrap();
+        record_pause(&s, "2026-03-01T10:00:00Z", "2026-03-01T10:30:00Z").unwrap();
+        record_pause(&s, "2026-05-02T09:00:00Z", "2026-05-02T09:05:00Z").unwrap();
+        // What a later pause leaves behind, as the handler writes it.
+        s.meta_set(PAUSED_AT_KEY, "2026-05-02T09:00:00Z").unwrap();
+        s.meta_set(RESUMED_AT_KEY, "2026-05-02T09:05:00Z").unwrap();
+
+        let windows = pause_windows(&s);
+        assert_eq!(windows.len(), 2, "{windows:?}");
+        let inside = |t: &str| {
+            windows
+                .iter()
+                .any(|(from, until)| muted(Some(t), from, until.as_deref()))
+        };
+        assert!(inside("2026-03-01T10:15:00Z"), "March is still muted");
+        assert!(inside("2026-05-02T09:01:00Z"), "and so is May");
+        assert!(!inside("2026-04-01T12:00:00Z"), "between them is not");
     }
 
     /// A session that holds a line from a pause is never asked about again,

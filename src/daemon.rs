@@ -216,10 +216,14 @@ async fn evidence(
         .clone()
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "this memory has no source"))?;
 
-    let text = tokio::task::spawn_blocking(move || crate::extract::evidence_for(&source_ref))
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
-        .map_err(|e| err(StatusCode::NOT_FOUND, e))?;
+    // Read before the blocking task starts: the pause is a fact about the
+    // store, and the store's lock does not travel.
+    let pauses = crate::watcher::pause_windows(&state.store.lock().unwrap());
+    let text =
+        tokio::task::spawn_blocking(move || crate::extract::evidence_for(&source_ref, &pauses))
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .map_err(|e| err(StatusCode::NOT_FOUND, e))?;
 
     Ok(Json(
         serde_json::json!({ "id": memory.id, "source_ref": memory.source_ref, "text": text }),
@@ -440,12 +444,16 @@ async fn capture(
             .map_err(db)?
             .is_some()
         {
+            let until = crate::store::iso(crate::store::now());
             store
-                .meta_set(
-                    crate::watcher::RESUMED_AT_KEY,
-                    &crate::store::iso(crate::store::now()),
-                )
+                .meta_set(crate::watcher::RESUMED_AT_KEY, &until)
                 .map_err(db)?;
+            // And kept for good: capture reads forward and never returns to
+            // this stretch, but evidence is asked for it long afterwards, and
+            // the next pause would otherwise overwrite the only record of it.
+            if let Some(from) = store.meta_get(crate::watcher::PAUSED_AT_KEY).map_err(db)? {
+                crate::watcher::record_pause(&store, &from, &until).map_err(db)?;
+            }
         }
     }
     if body.paused && !was_paused {

@@ -377,11 +377,35 @@ fn words(s: &str) -> std::collections::HashSet<String> {
 
 /// How much of the original conversation one memory can pull back.
 ///
-/// A batch can be 24k characters, and handing all of that to an agent for one
-/// remembered fact would drown the thing the fact was meant to summarise —
-/// which is the wall of text this product exists to avoid. Two and a half
-/// thousand is a few turns either side of where the fact came from.
+/// A batch can be thousands of characters, and handing all of that to an agent
+/// for one remembered fact would drown the thing the fact was meant to
+/// summarise — which is the wall of text this product exists to avoid. Two and
+/// a half thousand is a few turns from where the fact came from.
+///
+/// Known limit: a memory names the byte its batch began at, not where it
+/// ended, so a batch whose own turns come to less than this is topped up with
+/// whatever was said next — which on a quiet stretch can be a conversation
+/// hours later. Storing the end byte would fix it.
 const EVIDENCE_CHARS: usize = 2_500;
+
+/// How far into the transcript to look for those characters.
+///
+/// Salient text is about one percent of what a transcript weighs, so a window
+/// sized like the answer finds nothing: measured on this project's own
+/// sessions, the first turn after a batch's first byte was 15,910 bytes in,
+/// and every memory in the store answered its evidence request with an empty
+/// string. The cap is what stops a transcript of nothing but tool output from
+/// being read to its end. Approximate: the check runs at the top of the loop,
+/// so a request can read one window and one line-skip past it.
+const EVIDENCE_SCAN: u64 = 4 << 20;
+
+/// How much of the transcript to hold at once while looking. Big enough that
+/// an ordinary stretch is one read, small enough that a request costs a
+/// quarter of a megabyte — and it is also the longest line the search will
+/// step over rather than parse. (Known limit: a single turn longer than this,
+/// a very large paste, is skipped whole rather than truncated to
+/// `MAX_CHARS`.)
+const EVIDENCE_WINDOW: usize = 256 << 10;
 
 /// The conversation a memory was drawn from.
 ///
@@ -394,7 +418,7 @@ const EVIDENCE_CHARS: usize = 2_500;
 /// That is what keeps `<private>` spans out: they are stripped where entries
 /// are parsed, so anything that skipped the parser would leak them straight
 /// back out.
-pub fn evidence_for(source_ref: &str) -> Result<String> {
+pub fn evidence_for(source_ref: &str, pauses: &[(String, Option<String>)]) -> Result<String> {
     let rest = source_ref
         .strip_prefix("transcript:")
         .context("this memory did not come from a transcript")?;
@@ -415,26 +439,65 @@ pub fn evidence_for(source_ref: &str) -> Result<String> {
 
     let mut file = std::fs::File::open(&resolved)
         .with_context(|| format!("the transcript is gone: {}", resolved.display()))?;
-    file.seek(SeekFrom::Start(start))?;
-    let mut buf = vec![0u8; EVIDENCE_CHARS * 4];
-    let read = read_at_most(&mut file, &mut buf)?;
-    buf.truncate(read);
 
-    let (_, entries) = parse_chunk(&buf);
+    // Read on until there is enough to show, rather than once and hope: the
+    // turns a memory came from can sit a long way past the byte it names,
+    // behind whatever tool output the agent was producing at the time.
     let mut out = String::new();
-    for (_, e) in &entries {
-        let who = match e.role {
-            Role::User => "user",
-            Role::Assistant => "assistant",
-        };
-        let line = match e.timestamp.as_deref().and_then(|t| t.get(..10)) {
-            Some(day) => format!("[{day}] {who}: {}\n", e.text),
-            None => format!("{who}: {}\n", e.text),
-        };
-        if out.chars().count() + line.chars().count() > EVIDENCE_CHARS {
+    let mut pos = start;
+    let mut buf = vec![0u8; EVIDENCE_WINDOW];
+    while pos - start < EVIDENCE_SCAN {
+        file.seek(SeekFrom::Start(pos))?;
+        buf.resize(EVIDENCE_WINDOW, 0);
+        let read = read_at_most(&mut file, &mut buf)?;
+        if read == 0 {
             break;
         }
-        out.push_str(&line);
+        buf.truncate(read);
+        let (consumed, entries) = parse_chunk(&buf);
+        for (_, e) in &entries {
+            // What was said while capture was paused is not evidence for
+            // anything. The window is now wide enough to reach across a pause
+            // routinely, and the rule elsewhere is the same: a stretch the
+            // user muted is a stretch they meant not to keep.
+            // Every window, not just the last: a pause in March is still a
+            // pause when a memory from then is asked about in May. An entry
+            // with no time at all cannot be placed outside them, and here
+            // that decides for muting — capture makes the same call.
+            if !pauses.is_empty()
+                && (e.timestamp.is_none()
+                    || pauses.iter().any(|(from, until)| {
+                        crate::watcher::muted(e.timestamp.as_deref(), from, until.as_deref())
+                    }))
+            {
+                continue;
+            }
+            let who = match e.role {
+                Role::User => "user",
+                Role::Assistant => "assistant",
+            };
+            let line = match e.timestamp.as_deref().and_then(|t| t.get(..10)) {
+                Some(day) => format!("[{day}] {who}: {}\n", e.text),
+                None => format!("{who}: {}\n", e.text),
+            };
+            if out.chars().count() + line.chars().count() > EVIDENCE_CHARS {
+                return Ok(out);
+            }
+            out.push_str(&line);
+        }
+        pos += match consumed {
+            // A line longer than the window: step over it rather than read it
+            // again forever.
+            0 => match crate::watcher::past_line(
+                &mut file,
+                pos + buf.len() as u64,
+                EVIDENCE_SCAN.saturating_sub(pos - start),
+            )? {
+                Some(past) => past - pos,
+                None => break,
+            },
+            n => n as u64,
+        };
     }
     Ok(out)
 }

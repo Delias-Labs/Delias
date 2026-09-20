@@ -142,6 +142,23 @@ const MIGRATIONS: &[&str] = &[
     // and a session open at that moment would lose its beginning.
     "INSERT OR IGNORE INTO meta (key, value)
      VALUES ('agent_writes_at', CAST(strftime('%s','now') AS TEXT));",
+    // v11: the pause that had already ended when this version arrived. Only
+    // the last one was ever kept, and the next pause overwrites it — which
+    // for capture is harmless, since it reads forward, and for evidence would
+    // mean a stretch the user muted becomes readable again the day they pause
+    // for something else.
+    "INSERT OR IGNORE INTO meta (key, value)
+     SELECT 'pause_log',
+            (SELECT value FROM meta WHERE key = 'paused_at') || ',' ||
+            (SELECT value FROM meta WHERE key = 'resumed_at')
+     WHERE EXISTS (SELECT 1 FROM meta WHERE key = 'paused_at')
+       AND EXISTS (SELECT 1 FROM meta WHERE key = 'resumed_at')
+       -- In that order: while a pause is open, `resumed_at` still holds the
+       -- end of the previous one, and the pair would be a window that runs
+       -- backwards. The open pause needs no row — it is the one the last-pause
+       -- keys already describe.
+       AND (SELECT value FROM meta WHERE key = 'resumed_at')
+         > (SELECT value FROM meta WHERE key = 'paused_at');",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
