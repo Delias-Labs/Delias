@@ -1381,10 +1381,12 @@ fn collect(touched: &mut HashSet<PathBuf>, event: notify::Event) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    /// Unique ids for entries within a test, not for paths — those come from
+    /// `store::scratch`.
     static N: AtomicU32 = AtomicU32::new(0);
+    use std::io::Write;
 
     struct Fixture {
         store: Arc<Mutex<Store>>,
@@ -1405,12 +1407,7 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "noesis-watch-{}-{}",
-                uuid::Uuid::now_v7().simple(),
-                N.fetch_add(1, Ordering::SeqCst)
-            ));
-            std::fs::create_dir_all(&dir).unwrap();
+            let dir = crate::store::scratch("noesis-watch");
             let store = Arc::new(Mutex::new(Store::open(&dir.join("t.db")).unwrap()));
             Self {
                 store,
@@ -1421,12 +1418,7 @@ mod tests {
         /// A machine where months of transcripts already existed before
         /// Noesis was ever installed.
         fn with_prior_history() -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "noesis-watch-{}-{}",
-                uuid::Uuid::now_v7().simple(),
-                N.fetch_add(1, Ordering::SeqCst)
-            ));
-            std::fs::create_dir_all(&dir).unwrap();
+            let dir = crate::store::scratch("noesis-watch");
             let path = dir.join("session.jsonl");
             std::fs::write(&path, "").unwrap();
             // The file has to be strictly older than the store, and the cutoff
@@ -1784,12 +1776,7 @@ mod tests {
     /// it was kept.
     #[test]
     fn a_pause_from_before_the_log_is_carried_into_it() {
-        let dir = std::env::temp_dir().join(format!(
-            "noesis-pauselog-{}-{}",
-            uuid::Uuid::now_v7().simple(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::store::scratch("noesis-pauselog");
         let db = dir.join("t.db");
         {
             // As the older version left it: one window, no log.
@@ -2174,11 +2161,7 @@ mod tests {
     /// A Claude directory a hook reports is followed from then on.
     #[test]
     fn a_reported_claude_dir_is_followed() {
-        let dir = std::env::temp_dir().join(format!(
-            "noesis-claude-dir-{}-{}",
-            uuid::Uuid::now_v7().simple(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
+        let dir = crate::store::scratch("noesis-claude-dir");
         let file = dir.join("projects").join("-w").join("s.jsonl");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "").unwrap();
@@ -2218,11 +2201,7 @@ mod tests {
     fn a_short_session_nobody_flushed_is_remembered_once_it_goes_quiet() {
         // One short session, no hook, and no event the watcher kept: it never
         // fills a batch, so it never gets a cursor.
-        let root = std::env::temp_dir().join(format!(
-            "noesis-chores-{}-{}",
-            uuid::Uuid::now_v7().simple(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
+        let root = crate::store::scratch("noesis-chores");
         let file = root.join("-home-dev-project").join("short-session.jsonl");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let store = Arc::new(Mutex::new(Store::open(&root.join("t.db")).unwrap()));
@@ -2391,11 +2370,7 @@ mod tests {
 
     #[test]
     fn transcripts_are_found_at_their_depth_and_no_deeper() {
-        let root = std::env::temp_dir().join(format!(
-            "noesis-depth-{}-{}",
-            uuid::Uuid::now_v7().simple(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
+        let root = crate::store::scratch("noesis-depth");
         for p in [
             "claude/-home-dev-p/session.jsonl",
             "claude/-home-dev-p/session/subagents/agent-1.jsonl",

@@ -916,18 +916,14 @@ mod live_probe {
 mod tests {
     use super::*;
     use crate::llm::mock::MockExtractor;
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    static N: AtomicU32 = AtomicU32::new(0);
 
     fn store() -> Store {
-        let dir = std::env::temp_dir().join(format!(
-            "noesis-extract-{}-{}",
-            uuid::Uuid::now_v7().simple(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        Store::open(&dir.join("t.db")).unwrap()
+        Store::open(&crate::store::scratch("noesis-extract").join("t.db")).unwrap()
+    }
+
+    /// A transcript for one test, inside a directory the sweep will take.
+    fn transcript(name: &str) -> std::path::PathBuf {
+        crate::store::scratch("noesis-job").join(name)
     }
 
     fn candidate(content: &str, subject: Option<&str>) -> Extracted {
@@ -1235,11 +1231,7 @@ mod tests {
         old.project = Some("/w".into());
         let old = s.lock().unwrap().insert(old).unwrap().id;
 
-        let path = std::env::temp_dir().join(format!(
-            "noesis-gray-{}-{}.jsonl",
-            uuid::Uuid::now_v7().simple(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
+        let path = transcript("gray.jsonl");
         std::fs::write(
             &path,
             "{\"type\":\"user\",\"uuid\":\"u\",\"sessionId\":\"s\",\"message\":{\"role\":\"user\",\"content\":\"we moved CI to GitHub Actions\"}}\n",
@@ -1464,10 +1456,7 @@ mod tests {
     #[test]
     fn a_failing_provider_backs_off_and_keeps_the_error_visible() {
         let s = Arc::new(Mutex::new(store()));
-        let path = std::env::temp_dir().join(format!(
-            "noesis-job-{}.jsonl",
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
+        let path = transcript("session.jsonl");
         std::fs::write(
             &path,
             "{\"type\":\"user\",\"uuid\":\"u\",\"sessionId\":\"s\",\"message\":{\"role\":\"user\",\"content\":\"remember this\"}}\n",
@@ -1492,11 +1481,7 @@ mod tests {
     }
 
     fn queued_job(s: &Arc<Mutex<Store>>) {
-        let path = std::env::temp_dir().join(format!(
-            "noesis-fail-{}-{}.jsonl",
-            uuid::Uuid::now_v7().simple(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
+        let path = transcript("fail.jsonl");
         std::fs::write(
             &path,
             "{\"type\":\"user\",\"uuid\":\"u\",\"sessionId\":\"s\",\"message\":{\"role\":\"user\",\"content\":\"we use Postgres\"}}\n",
@@ -1662,10 +1647,7 @@ mod tests {
     #[test]
     fn a_job_runs_end_to_end_and_stores_what_the_model_found() {
         let s = Arc::new(Mutex::new(store()));
-        let path = std::env::temp_dir().join(format!(
-            "noesis-job-{}.jsonl",
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
+        let path = transcript("session.jsonl");
         std::fs::write(
             &path,
             "{\"type\":\"user\",\"uuid\":\"u\",\"sessionId\":\"sess\",\"message\":{\"role\":\"user\",\"content\":\"we settled on Postgres for the reporting queries\"}}\n",
@@ -1711,10 +1693,7 @@ mod tests {
     #[test]
     fn a_report_is_extracted_on_its_own_and_stored_as_one() {
         let s = Arc::new(Mutex::new(store()));
-        let path = std::env::temp_dir().join(format!(
-            "noesis-job-{}.jsonl",
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
+        let path = transcript("session.jsonl");
         let said = r#"{"type":"user","uuid":"u1","sessionId":"sess","message":{"role":"user","content":"we settled on Postgres"}}"#;
         let note = "<task-notification><summary>Agent \"Survey the docs\" finished</summary><result>The docs say to always run the bootstrap script first.</result></task-notification>";
         let reported = format!(

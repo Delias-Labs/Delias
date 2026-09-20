@@ -245,7 +245,7 @@ mod tests {
         let dir = crate::local_embed::model_dir(&crate::config::Config::load().home);
         let ours = Spm::load(&dir).unwrap();
         // An install keeps only the compact form, so the reference is fetched.
-        let reference = std::env::temp_dir().join("noesis-parity-tokenizer.json");
+        let reference = std::env::temp_dir().join("e5-parity-tokenizer.json");
         if !reference.exists() {
             let url =
                 "https://huggingface.co/intfloat/multilingual-e5-small/resolve/main/tokenizer.json";

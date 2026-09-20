@@ -1666,21 +1666,55 @@ pub fn iso(secs: i64) -> String {
     format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
+/// A scratch directory for one test, and a sweep of what earlier runs left.
+///
+/// Tests cannot be relied on to clean up after themselves — one that panics
+/// never reaches its own removal — so each process takes out whatever is more
+/// than a day old on its way in. Nothing running can be that old. The name is
+/// a uuid: two runs can never pick the same one, which is what stopped a test
+/// from opening another run's database.
+///
+/// Known limit: a directory's own time does not move when a file inside it is
+/// written, so anything long-lived parked under `$TMPDIR/noesis-…` — a daemon
+/// pointed there with `NOESIS_HOME`, say — is swept out from under it by the
+/// next test run. Keep a store you care about somewhere else.
+#[cfg(test)]
+pub(crate) fn scratch(prefix: &str) -> std::path::PathBuf {
+    static SWEEP: std::sync::Once = std::sync::Once::new();
+    SWEEP.call_once(|| {
+        let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+            return;
+        };
+        for e in entries.flatten() {
+            if !e.file_name().to_string_lossy().starts_with("noesis-") {
+                continue;
+            }
+            let day = std::time::Duration::from_secs(24 * 60 * 60);
+            let stale = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > day));
+            if !stale {
+                continue;
+            }
+            if e.path().is_dir() {
+                std::fs::remove_dir_all(e.path()).ok();
+            } else {
+                std::fs::remove_file(e.path()).ok();
+            }
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::now_v7().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    static N: AtomicU32 = AtomicU32::new(0);
 
     fn store() -> Store {
-        let dir = std::env::temp_dir().join(format!(
-            "noesis-test-{}-{}",
-            uuid::Uuid::now_v7().simple(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        Store::open(&dir.join("t.db")).unwrap()
+        Store::open(&scratch("noesis-test").join("t.db")).unwrap()
     }
 
     fn hits(s: &Store, q: &str) -> Vec<String> {
@@ -2102,9 +2136,7 @@ mod tests {
 
     #[test]
     fn migrate_is_idempotent() {
-        let dir =
-            std::env::temp_dir().join(format!("noesis-mig-{}", uuid::Uuid::now_v7().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = scratch("noesis-mig");
         let path = dir.join("t.db");
         let s = Store::open(&path).unwrap();
         assert_eq!(s.counts().unwrap()["memories"]["total"], 0);

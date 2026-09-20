@@ -486,9 +486,7 @@ mod tests {
     use crate::store::{NewMemory, Store};
 
     fn store() -> Arc<Mutex<Store>> {
-        let dir =
-            std::env::temp_dir().join(format!("noesis-mcp-{}", uuid::Uuid::now_v7().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::store::scratch("noesis-mcp");
         let db = dir.join(format!("{}.db", uuid::Uuid::now_v7()));
         Arc::new(Mutex::new(Store::open(&db).unwrap()))
     }

@@ -85,19 +85,11 @@ pub fn resolve_str(dir: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    static N: AtomicU32 = AtomicU32::new(0);
 
     /// Canonical, because `resolve` is: on macOS `/var` is a symlink to
     /// `/private/var`, so a raw temp path would never equal what comes back.
     fn tmp() -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "noesis-proj-{}-{}",
-            uuid::Uuid::now_v7().simple(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::store::scratch("noesis-proj");
         std::fs::canonicalize(&d).unwrap()
     }
 

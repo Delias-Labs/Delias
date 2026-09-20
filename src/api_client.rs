@@ -145,18 +145,13 @@ mod tests {
 
     #[test]
     fn the_first_start_on_a_fresh_machine_has_somewhere_to_log() {
-        let path = std::env::temp_dir()
-            .join(format!("noesis-fresh-{}", uuid::Uuid::now_v7().simple()))
-            .join("never-created/noesisd.log");
+        let path = crate::store::scratch("noesis-fresh").join("never-created/noesisd.log");
         assert!(open_log(&path).is_ok());
-        std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).ok();
     }
 
     #[test]
     fn a_large_log_is_rotated_once_and_a_small_one_is_kept() {
-        let dir =
-            std::env::temp_dir().join(format!("noesis-log-{}", uuid::Uuid::now_v7().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::store::scratch("noesis-log");
         let path = dir.join("noesisd.log");
 
         std::fs::write(&path, "small\n").unwrap();

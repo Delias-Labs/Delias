@@ -1289,17 +1289,9 @@ pub fn import(config: &Config, file: std::path::PathBuf) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    static N: AtomicU32 = AtomicU32::new(0);
 
     fn tmp_config(body: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "noesis-cli-{}-{}",
-            uuid::Uuid::now_v7().simple(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::store::scratch("noesis-cli");
         let path = dir.join(".claude.json");
         if !body.is_empty() {
             std::fs::write(&path, body).unwrap();
