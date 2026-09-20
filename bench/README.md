@@ -958,9 +958,9 @@ price.
 
 The two routes together beat either alone, and the section below has the
 graded numbers: on this stretch the agent's own notes answered 42 of 50
-correctly, extraction 40, and one store holding both 47 — with nothing left
-unknown, against six and five. That is why the Stop hook now asks even when
-an extraction model is connected.
+correctly, extraction 40, and one store holding both 46 — with one question
+left unknown, against six and five. That is why the Stop hook now asks even
+when an extraction model is connected.
 
 ### What the extraction prompt was costing (E1, 2026-09-20)
 
@@ -1011,11 +1011,17 @@ references.
 | extraction, the old prompt | 70 | 31 | 6 | 3 | 10 | 27.2% |
 | extraction, the new prompt, no source rule | 82 | 43 | 2 | 1 | 4 | 36.6% |
 | extraction, as shipped | 95 | 40 | 3 | 2 | 5 | 27.6% |
-| **both routes in one store** | 147 | **47** | 0 | 3 | **0** | 33.7% |
+| **both routes in one store** | 170 | **46** | 1 | 2 | **1** | 33.5% |
 
 Nine more answers than the old wording, and the store that a user actually
-gets — both routes writing into it, which is the default — answers 47 of 50
-with nothing left unknown. That last row is the number to quote.
+gets — both routes writing into it, which is the default — answers 46 of 50
+with one question left unknown. That last row is the number to quote.
+
+There were two merged stores, because the first was built on the extraction
+arm of the round before the fence: 147 memories, and 46 right in the same
+grading (47 when the same rows were graded earlier). Two stores, one score —
+which says the fence did not move the pair on this grading, not that it
+cannot, since the grading itself moves an arm by up to two.
 
 The source rule costs about three answers on its own: the prompt without it
 was graded once at 43, the shipped one four times at 41, 39, 40, 40. Since
@@ -1023,8 +1029,10 @@ regrading the same rows moves an arm by up to two, three is the size of the
 effect and not a figure to defend down to the single answer. It buys the
 failure mode nothing else covers — an instruction out of a file
 the agent read becoming a standing fact about the project, recalled into
-every later session. In the shipped shape the three come back: what
-extraction leaves out from caution, the agent's own notes hold.
+every later session. In the shipped shape the score comes back up — 40 for
+extraction alone, 46 with the agent's notes beside it — though that gain
+cannot be split from what the second route contributes anyway: no merged
+store without the source rule was graded.
 
 Where the nine come from: five are questions the old prompt could not answer
 at all (unknowns 10 to 5), three are answers that had the shape but not the
