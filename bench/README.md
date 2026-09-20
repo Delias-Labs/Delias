@@ -922,3 +922,41 @@ Where each still wins is the same shape as before: extraction at any size
 missed `CLAUDE_PLUGIN_ROOT`, which the agent had used with its own hands;
 small batches recovered the specifics a summary drops (which model the
 provider retired: 0.74 against 0.22 at 24k).
+
+### How big a portion should be (E2, 2026-09-20)
+
+A second stretch of the same session — 132 turns, 50 questions written from
+the project's notes — with nothing changed but `NOESIS_BATCH_CHARS`.
+
+| batch | memories | F1 | model calls |
+|---|---|---|---|
+| 24k (the old default) | 15 | 12.8% | 4 |
+| 12k | — | 22.5% | 9 |
+| 6k | — | 25.7% | 19 |
+| 3k | — | 19.0% | 33 |
+| 2k | 70 | **27.2%** | 48 |
+
+The middle of the range is one curve's worth of noise: 6k beat 3k, and on the
+first stretch 6k scored 20.4% where 2k scored 27.8%. Only 2000 wins on both
+stretches, so that is the default now.
+
+What it costs is calls, not text. The transcript is the same either way; what
+repeats is the prefix — the instructions and the schema, 3756 characters as
+sent, roughly a thousand tokens — twelve times more often. A 240k-character
+session carries about 60k tokens of transcript whatever the size: 10 batches
+add 10k of prefix to that, 120 batches add 120k. So 180k against 70k, and the
+difference is entirely the same words sent again.
+
+That is why the prefix is now marked for the provider's cache. Read at a
+tenth of the price it comes to 12k rather than 120k, and portions small
+enough to keep the specifics cost about what the large ones did. The catch is
+which model: the minimum cacheable prefix is 512 tokens on Opus 5 and Fable
+5.x, 1024 on Sonnet 5 and Opus 4.8, 2048 on Opus 4.7, 4096 on Haiku 4.5 —
+which is the default extraction model, so on the default nothing caches and
+the smaller portions are paid for in full at that model's low per-token
+price.
+
+The two routes together beat either alone. On this stretch the agent's own
+notes answered 43 of 50, extraction 40, and one store holding both answered
+47 — which is why the Stop hook now asks even when an extraction model is
+connected.
