@@ -1296,7 +1296,7 @@ mod tests {
     fn tmp_config(body: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "noesis-cli-{}-{}",
-            std::process::id(),
+            uuid::Uuid::now_v7().simple(),
             N.fetch_add(1, Ordering::SeqCst)
         ));
         std::fs::create_dir_all(&dir).unwrap();

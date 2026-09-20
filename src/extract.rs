@@ -463,7 +463,9 @@ pub fn evidence_for(source_ref: &str, pauses: &[(String, Option<String>)]) -> Re
             // Every window, not just the last: a pause in March is still a
             // pause when a memory from then is asked about in May. An entry
             // with no time at all cannot be placed outside them, and here
-            // that decides for muting — capture makes the same call.
+            // that decides for muting — stricter than capture, which keeps
+            // such a line once the pause has ended. Handing back what might
+            // have been said during one is the worse mistake of the two.
             if !pauses.is_empty()
                 && (e.timestamp.is_none()
                     || pauses.iter().any(|(from, until)| {
@@ -921,7 +923,7 @@ mod tests {
     fn store() -> Store {
         let dir = std::env::temp_dir().join(format!(
             "noesis-extract-{}-{}",
-            std::process::id(),
+            uuid::Uuid::now_v7().simple(),
             N.fetch_add(1, Ordering::SeqCst)
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1235,7 +1237,7 @@ mod tests {
 
         let path = std::env::temp_dir().join(format!(
             "noesis-gray-{}-{}.jsonl",
-            std::process::id(),
+            uuid::Uuid::now_v7().simple(),
             N.fetch_add(1, Ordering::SeqCst)
         ));
         std::fs::write(
@@ -1492,7 +1494,7 @@ mod tests {
     fn queued_job(s: &Arc<Mutex<Store>>) {
         let path = std::env::temp_dir().join(format!(
             "noesis-fail-{}-{}.jsonl",
-            std::process::id(),
+            uuid::Uuid::now_v7().simple(),
             N.fetch_add(1, Ordering::SeqCst)
         ));
         std::fs::write(

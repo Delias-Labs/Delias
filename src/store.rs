@@ -1676,7 +1676,7 @@ mod tests {
     fn store() -> Store {
         let dir = std::env::temp_dir().join(format!(
             "noesis-test-{}-{}",
-            std::process::id(),
+            uuid::Uuid::now_v7().simple(),
             N.fetch_add(1, Ordering::SeqCst)
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2102,7 +2102,8 @@ mod tests {
 
     #[test]
     fn migrate_is_idempotent() {
-        let dir = std::env::temp_dir().join(format!("noesis-mig-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("noesis-mig-{}", uuid::Uuid::now_v7().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.db");
         let s = Store::open(&path).unwrap();

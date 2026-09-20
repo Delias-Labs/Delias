@@ -94,7 +94,7 @@ mod tests {
     fn tmp() -> PathBuf {
         let d = std::env::temp_dir().join(format!(
             "noesis-proj-{}-{}",
-            std::process::id(),
+            uuid::Uuid::now_v7().simple(),
             N.fetch_add(1, Ordering::SeqCst)
         ));
         std::fs::create_dir_all(&d).unwrap();

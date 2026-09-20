@@ -103,10 +103,11 @@ pub const RESUMED_AT_KEY: &str = "resumed_at";
 /// stretch muted in March must still be muted when asked for in May.
 pub const PAUSE_LOG_KEY: &str = "pause_log";
 
-/// How many closed windows to keep. A pause is a deliberate act, so a user
-/// with hundreds has a different problem; the cap is here so one meta row
-/// cannot grow without limit.
-const PAUSE_LOG_MAX: usize = 100;
+/// How many closed windows to keep. Falling off the end un-mutes the oldest
+/// stretch, which is the one thing this log exists to prevent, so the cap is
+/// set where nobody reaches it: a row is about forty bytes, and someone who
+/// pauses ten times a day would need three years.
+const PAUSE_LOG_MAX: usize = 10_000;
 
 /// Note a pause that has just ended, so it stays muted for good.
 pub(crate) fn record_pause(store: &Store, from: &str, until: &str) -> rusqlite::Result<()> {
@@ -1390,11 +1391,23 @@ mod tests {
         path: PathBuf,
     }
 
+    impl Drop for Fixture {
+        /// Tests used to leave their scratch directory behind — thousands of
+        /// them, each with a populated store. That was harmless until a name
+        /// was handed out twice, and then a run opened someone else's
+        /// database and failed in a way that never reproduced.
+        fn drop(&mut self) {
+            if let Some(dir) = self.path.parent() {
+                std::fs::remove_dir_all(dir).ok();
+            }
+        }
+    }
+
     impl Fixture {
         fn new() -> Self {
             let dir = std::env::temp_dir().join(format!(
                 "noesis-watch-{}-{}",
-                std::process::id(),
+                uuid::Uuid::now_v7().simple(),
                 N.fetch_add(1, Ordering::SeqCst)
             ));
             std::fs::create_dir_all(&dir).unwrap();
@@ -1410,7 +1423,7 @@ mod tests {
         fn with_prior_history() -> Self {
             let dir = std::env::temp_dir().join(format!(
                 "noesis-watch-{}-{}",
-                std::process::id(),
+                uuid::Uuid::now_v7().simple(),
                 N.fetch_add(1, Ordering::SeqCst)
             ));
             std::fs::create_dir_all(&dir).unwrap();
@@ -1773,7 +1786,7 @@ mod tests {
     fn a_pause_from_before_the_log_is_carried_into_it() {
         let dir = std::env::temp_dir().join(format!(
             "noesis-pauselog-{}-{}",
-            std::process::id(),
+            uuid::Uuid::now_v7().simple(),
             N.fetch_add(1, Ordering::SeqCst)
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1800,6 +1813,8 @@ mod tests {
             )),
             "March was lost when May came"
         );
+        drop(s);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Capture only ever needs the last pause: it reads forward and never
@@ -2161,7 +2176,7 @@ mod tests {
     fn a_reported_claude_dir_is_followed() {
         let dir = std::env::temp_dir().join(format!(
             "noesis-claude-dir-{}-{}",
-            std::process::id(),
+            uuid::Uuid::now_v7().simple(),
             N.fetch_add(1, Ordering::SeqCst)
         ));
         let file = dir.join("projects").join("-w").join("s.jsonl");
@@ -2205,7 +2220,7 @@ mod tests {
         // fills a batch, so it never gets a cursor.
         let root = std::env::temp_dir().join(format!(
             "noesis-chores-{}-{}",
-            std::process::id(),
+            uuid::Uuid::now_v7().simple(),
             N.fetch_add(1, Ordering::SeqCst)
         ));
         let file = root.join("-home-dev-project").join("short-session.jsonl");
@@ -2378,7 +2393,7 @@ mod tests {
     fn transcripts_are_found_at_their_depth_and_no_deeper() {
         let root = std::env::temp_dir().join(format!(
             "noesis-depth-{}-{}",
-            std::process::id(),
+            uuid::Uuid::now_v7().simple(),
             N.fetch_add(1, Ordering::SeqCst)
         ));
         for p in [

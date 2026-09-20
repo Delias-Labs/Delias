@@ -146,7 +146,7 @@ mod tests {
     #[test]
     fn the_first_start_on_a_fresh_machine_has_somewhere_to_log() {
         let path = std::env::temp_dir()
-            .join(format!("noesis-fresh-{}", std::process::id()))
+            .join(format!("noesis-fresh-{}", uuid::Uuid::now_v7().simple()))
             .join("never-created/noesisd.log");
         assert!(open_log(&path).is_ok());
         std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).ok();
@@ -154,7 +154,8 @@ mod tests {
 
     #[test]
     fn a_large_log_is_rotated_once_and_a_small_one_is_kept() {
-        let dir = std::env::temp_dir().join(format!("noesis-log-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("noesis-log-{}", uuid::Uuid::now_v7().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("noesisd.log");
 
