@@ -47,6 +47,8 @@ def main():
     ap.add_argument("--questions", default=os.path.join(HERE, "real-questions.json"))
     ap.add_argument("--answer-only", action="store_true",
                     help="the store is already built: only answer the questions")
+    ap.add_argument("--extract-prompt",
+                    help="a file to read the extraction prompt from, in place of the product's")
     args = ap.parse_args()
     if args.end <= args.start:
         raise SystemExit("--to must be past --from")
@@ -69,10 +71,24 @@ def main():
                NOESIS_EXTRACT_BASE_URL=f"http://127.0.0.1:{args.shim_port}/v1",
                NOESIS_EXTRACT_API_KEY="shim", NOESIS_EXTRACT_MODEL="claude-p")
     # The product's own prompt and the local embedder, whatever the shell was
-    # set up for: an inherited override would change the arm under test.
+    # set up for: an inherited override would change the arm under test. The
+    # prompt is swapped only when this run is the one measuring the wording.
     for k in ("NOESIS_EXTRACT_PROMPT", "NOESIS_EMBED_MODEL", "NOESIS_EMBED_DIMS",
               "NOESIS_LOCAL_EMBED_MODEL"):
         env.pop(k, None)
+    if args.extract_prompt and args.answer_only:
+        # Nothing extracts on this run, so the store was built with whatever
+        # prompt built it — printing this one would record the arm wrongly.
+        raise SystemExit("--extract-prompt does nothing with --answer-only")
+    if args.extract_prompt:
+        with open(args.extract_prompt) as f:
+            prompt = f.read()
+        # Blank, the daemon falls back to the product's own prompt and the
+        # run would be recorded against the wrong arm.
+        if not prompt.strip():
+            raise SystemExit(f"{args.extract_prompt} is empty")
+        env["NOESIS_EXTRACT_PROMPT"] = prompt
+        print(f"extracting with the prompt in {args.extract_prompt}", flush=True)
     if not args.answer_only:
         # Already in place when only answering, and the variable need not be.
         os.makedirs(os.path.join(home, ".noesis", "models"), exist_ok=True)

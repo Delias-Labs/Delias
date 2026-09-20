@@ -19,15 +19,20 @@ use std::time::Duration;
 /// becomes one pass.
 const DEBOUNCE: Duration = Duration::from_secs(2);
 /// Enqueue once a session has this much salient text waiting.
-const BATCH_CHARS: usize = 24_000;
+/// Measured, on two stretches of a real coding session answered from the
+/// store afterwards: 24k gave 15–19 memories and 12.8–23.8 F1, 2k gave 69–70
+/// and 27.2–27.8. The sizes between them landed within the noise of each
+/// other. The text costs the same either way; what smaller batches spend is
+/// the system prompt again on every call.
+const BATCH_CHARS: usize = 2_000;
 
 /// How much salient text a batch holds, `NOESIS_BATCH_CHARS` first.
 ///
-/// A knob because the size is a real question and not a settled one: the
-/// agent-writes mode asks after 2000 characters and keeps more of a session
-/// than extraction does at 24k, and how much of that difference is the size
-/// rather than who reads can only be answered by measuring both.
-fn batch_chars() -> usize {
+/// A knob because it is what the size was settled with, and what a later
+/// model or a different kind of session would have to be settled with again:
+/// the difference between 24k and 2k was worth ten points of answering, and
+/// nothing says the same number holds for the next model.
+pub(crate) fn batch_chars() -> usize {
     static VALUE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *VALUE.get_or_init(|| {
         match std::env::var("NOESIS_BATCH_CHARS") {
@@ -130,22 +135,27 @@ pub fn history_allowed(store: &Store) -> bool {
         .is_some_and(|v| v == HISTORY_DISTIL)
 }
 
-/// Meta flag: with no extraction model, the agent saves its own memories
-/// when the Stop hook asks it to.
+/// Meta flag: whether the agent is asked to save its own memories as it
+/// works. On unless it holds "off"; extraction, when a model is connected,
+/// runs alongside rather than instead.
 pub const AGENT_WRITES_KEY: &str = "agent_writes";
 /// Per transcript: how far its agent has already been asked to save.
 pub const AGENT_MARK: &str = "agent_mark:";
 /// Per project: the stretch of transcript its agent was last asked about,
-/// so what it saves in answer can point back to it.
-const AGENT_ASK: &str = "agent_ask:";
+/// so what it saves in answer can point back to it. (Known limit: two agents
+/// working in one checkout share the key, so the later request overwrites the
+/// earlier, and a memory saved by the first can be pointed at the second's
+/// transcript. The evidence is then wrong; the memory is not.)
+pub const AGENT_ASK: &str = "agent_ask:";
 /// How long after a request what the agent saves is taken as its answer.
 const AGENT_ASK_TTL: i64 = 10 * 60;
 /// How much salient text gathers before the agent is asked: about one
-/// request per five of its replies in real coding sessions. Smaller than an
-/// extraction batch because a session's end is not an event a hook can hold
-/// the agent at: whatever follows the last request is never saved, and most
-/// sessions are short — two in three here ran under 24k characters, and at
-/// that size would never have been asked at all.
+/// request per five of its replies in real coding sessions. The same size an
+/// extraction batch takes, and for the same reason — a portion this long
+/// keeps the specifics a whole session loses — with one of its own: a
+/// session's end is not an event a hook can hold the agent at, so whatever
+/// follows the last request is never saved, and asking rarely would leave
+/// most short sessions unasked altogether.
 const AGENT_BATCH_CHARS: usize = 2_000;
 
 /// Note that the agent working in `project` was just asked about the
@@ -166,12 +176,11 @@ pub fn agent_ask_ref(store: &Store, project: &str) -> Option<String> {
         .then(|| v["ref"].as_str().map(str::to_string))?
 }
 
+/// On unless the user turned it off. What the agent saves as it works
+/// answered more questions than extraction did on the same sessions, and it
+/// needs no model of its own — so it is not something to opt into.
 pub fn agent_writes(store: &Store) -> bool {
-    store
-        .meta_get(AGENT_WRITES_KEY)
-        .ok()
-        .flatten()
-        .is_some_and(|v| v == "on")
+    store.meta_get(AGENT_WRITES_KEY).ok().flatten().as_deref() != Some("off")
 }
 
 /// When the mode was last turned on: a session begun before it is history,
@@ -225,7 +234,15 @@ pub fn agent_save_due(store: &Arc<Mutex<Store>>, path: &Path) -> anyhow::Result<
         // New to us, or replaced or cut short since. A session begun before
         // the mode was turned on is followed from here: its earlier part is
         // history, which this mode never reads.
-        _ if created_before(&store.lock().unwrap(), &meta, AGENT_WRITES_AT_KEY) => {
+        // A session begun before the mode could ask is history, and history
+        // is not read without being asked: before this store existed, or —
+        // for someone who turned the mode off and on again — before it came
+        // back.
+        _ if {
+            let s = store.lock().unwrap();
+            created_before(&s, &meta, AGENT_WRITES_AT_KEY) || predates_install(&s, &meta)
+        } =>
+        {
             (size, 0, false, size)
         }
         // What another agent said, imported into this session, is not this
@@ -307,6 +324,11 @@ fn predates_install(store: &Store, meta: &std::fs::Metadata) -> bool {
 }
 
 /// Was this file made strictly before the moment kept under `key`?
+///
+/// Strictly: a file born in the cutoff's own second is at most a second old
+/// when the line is drawn, so following it from its first byte reads a second
+/// of conversation — while calling it history would throw away a session that
+/// had only just begun.
 fn created_before(store: &Store, meta: &std::fs::Metadata, key: &str) -> bool {
     // Known limit: a filesystem that keeps no birth time (some NFS,
     // overlayfs) makes every new file look like history, and a session's
@@ -1615,16 +1637,21 @@ mod tests {
         assert_eq!(jobs.last().unwrap()["end"].as_u64().unwrap(), f.size());
     }
 
-    /// Asked once per portion, never below it, and not at all unless the
-    /// user turned the mode on.
+    /// Asked once per portion, never below it, and not at all once the user
+    /// has turned the mode off.
     #[test]
     fn the_agent_is_asked_to_save_once_per_portion() {
         let f = Fixture::new();
         let due = |f: &Fixture| agent_save_due(&f.store, &f.path).unwrap().is_some();
+        f.store
+            .lock()
+            .unwrap()
+            .meta_set(AGENT_WRITES_KEY, "off")
+            .unwrap();
         for _ in 0..(AGENT_BATCH_CHARS / 1900 + 1) {
             f.append(&"w".repeat(1900));
         }
-        assert!(!due(&f), "off unless turned on");
+        assert!(!due(&f), "silent once turned off");
         f.store
             .lock()
             .unwrap()
@@ -1643,6 +1670,30 @@ mod tests {
             f.append(&"w".repeat(1900));
         }
         assert!(!due(&f), "never while paused");
+    }
+
+    /// A session older than the install, resumed afterwards: its agent is
+    /// asked about what it says now, never about the months already in the
+    /// file — the same consent history has.
+    #[test]
+    fn the_agent_is_not_asked_to_save_what_predates_the_install() {
+        let f = Fixture::with_prior_history();
+        for _ in 0..(AGENT_BATCH_CHARS / 1900 + 1) {
+            f.append(&"h".repeat(1900));
+        }
+        let before = f.size();
+        assert!(
+            agent_save_due(&f.store, &f.path).unwrap().is_none(),
+            "what was there before is not a portion"
+        );
+        for _ in 0..(AGENT_BATCH_CHARS / 1900 + 1) {
+            f.append(&"w".repeat(1900));
+        }
+        assert_eq!(
+            agent_save_due(&f.store, &f.path).unwrap(),
+            Some(before),
+            "the portion starts where the install found the file"
+        );
     }
 
     /// A session that holds a line from a pause is never asked about again,

@@ -134,6 +134,14 @@ const MIGRATIONS: &[&str] = &[
     // there is, and without it the rule would skip them altogether.
     "ALTER TABLE memories ADD COLUMN said_at INTEGER;
      UPDATE memories SET said_at = created_at WHERE said_at IS NULL;",
+    // v10: the moment the agent-writes mode began. A session already running
+    // is history to it, and history is not read without being asked — so on
+    // a store that was here before this version, that moment is the upgrade,
+    // not the install. Here rather than in `open`, because it has to be
+    // stamped once in a store's life: set again later it would move the line,
+    // and a session open at that moment would lose its beginning.
+    "INSERT OR IGNORE INTO meta (key, value)
+     VALUES ('agent_writes_at', CAST(strftime('%s','now') AS TEXT));",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];

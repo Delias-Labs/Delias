@@ -416,8 +416,8 @@ fn setup_offers_a_free_route_when_no_compute_is_found() {
     assert!(ok);
 
     assert!(
-        out.contains("already capturing"),
-        "must lead by saying nothing is lost"
+        out.contains("already writing memories"),
+        "must lead with the memory the user already has, key or no key"
     );
     assert!(
         out.contains("no card required"),
@@ -786,22 +786,13 @@ fn a_write_from_another_site_is_refused() {
 
 /// The agent-writes mode end to end, through the real hook: once a portion
 /// of the session has gathered, the Stop hook keeps the agent from stopping
-/// and asks it to save; never twice in a row, and never unless turned on.
+/// and asks it to save; never twice in a row, once per portion, and not at
+/// all once the user has turned it off.
 #[test]
 fn the_stop_hook_asks_the_agent_to_save_once_per_portion() {
     let d = Daemon::start();
     let long = "the deploy pipeline builds on every push to main ".repeat(40);
     let messages: Vec<&str> = std::iter::repeat_n(long.as_str(), 20).collect();
-    // Written before the mode is on: history, never asked about.
-    let old = d.write_transcript("sess-before", &messages);
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    let (out, ok) = d.hook(
-        "stop",
-        serde_json::json!({"transcript_path": old, "stop_hook_active": false}),
-    );
-    assert!(ok && out.is_empty(), "off by default, got: {out}");
-
-    d.post("/api/agent-writes", serde_json::json!({"on": true}));
     let path = d.write_transcript("sess-agent", &messages);
     let input = |active: bool| {
         serde_json::json!({
@@ -811,16 +802,14 @@ fn the_stop_hook_asks_the_agent_to_save_once_per_portion() {
             "stop_hook_active": active,
         })
     };
-    let (out, _) = d.hook(
-        "stop",
-        serde_json::json!({"transcript_path": old, "stop_hook_active": false}),
-    );
-    assert!(out.is_empty(), "a session begun before the mode is history");
+
     let (out, ok) = d.hook("stop", input(true));
     assert!(
         ok && out.is_empty(),
         "a forced continuation is never blocked again"
     );
+    // No key is connected in these tests, but the mode does not wait for one
+    // either way: it is on unless it is turned off.
     let (out, ok) = d.hook("stop", input(false));
     assert!(ok);
     let decision: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
@@ -830,6 +819,30 @@ fn the_stop_hook_asks_the_agent_to_save_once_per_portion() {
     assert!(
         out.is_empty(),
         "the same portion is asked about once, got: {out}"
+    );
+
+    d.post("/api/agent-writes", serde_json::json!({"on": false}));
+    // Another portion's worth, so the silence is the switch and not an
+    // unchanged file.
+    let grown: Vec<&str> = std::iter::repeat_n(long.as_str(), 40).collect();
+    assert_eq!(d.write_transcript("sess-agent", &grown), path);
+    let (out, _) = d.hook("stop", input(false));
+    assert!(out.is_empty(), "silent once turned off, got: {out}");
+
+    // Turned back on, the session is followed from here: the agent is asked
+    // again once a new portion has gathered, not about what it missed.
+    // The wait is what makes this a session that was already running when the
+    // switch was thrown — the cutoff is kept in whole seconds.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    d.post("/api/agent-writes", serde_json::json!({"on": true}));
+    let (out, _) = d.hook("stop", input(false));
+    assert!(out.is_empty(), "nothing is owed for the stretch it sat out");
+    let again: Vec<&str> = std::iter::repeat_n(long.as_str(), 60).collect();
+    assert_eq!(d.write_transcript("sess-agent", &again), path);
+    let (out, _) = d.hook("stop", input(false));
+    assert!(
+        !out.is_empty(),
+        "and asked again once a portion has gathered"
     );
 }
 

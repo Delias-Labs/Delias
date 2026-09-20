@@ -410,9 +410,9 @@ def main():
         if not args.answer_only:
             answered = locomo.api("/api/agent-writes", {"on": True})
             if answered.get("extraction"):
-                # With a model connected the daemon never asks the agent, and
-                # the arm would replay for hours and save nothing.
-                raise SystemExit("this daemon has an extraction model: the agent is never asked")
+                # Both routes would write into this store, and the arm is
+                # meant to measure one of them.
+                raise SystemExit("this daemon has an extraction model: the arm would not be alone")
             replay(raw, tpath, proj, mcp, save_request())
 
         require_store(os.path.realpath(proj))

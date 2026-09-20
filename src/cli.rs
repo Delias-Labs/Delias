@@ -267,12 +267,29 @@ pub fn install(config: &Config) -> Result<()> {
     // The daemon first: it knows whether the agent-writes mode is on, which
     // decides how Codex is registered. Codex is registered even if it failed
     // to start — with the mode unknown, its remember table left as it is.
-    let daemon = ApiClient::new(config).ensure_daemon();
-    let codex = install_codex(&exe, agent_writes_on(config))?;
+    //
+    // Bounced, not merely started: a daemon left from the version before this
+    // install goes on running that version, and answers for its settings. An
+    // install that asked it would register Codex for a mode the user is no
+    // longer in, and say so on screen.
+    let client = ApiClient::new(config);
+    stop_daemon(&client);
+    let daemon = client.ensure_daemon();
+    let writes = agent_writes_on(config);
+    let codex = install_codex(&exe, writes)?;
     daemon?;
     println!("· daemon running on {}", config.base_url());
     if codex {
         println!("\nIn Codex, approve Noesis's hooks once with /hooks.");
+    }
+    // Said out loud, and not only to the user with no model: the mode spends
+    // the agent's own tokens and, in Codex, changes what it may do unasked.
+    if writes != Some(false) {
+        println!("\nYour agent is asked to save what matters, once per portion of a session.");
+        if codex {
+            println!("So its remember tool saves without a prompt; forget still asks.");
+        }
+        println!("To stop it being asked:  noesis setup --agent-writes false");
     }
     println!("\nRestart your agent — it can then call remember / recall / forget / list,");
     println!("and your sessions are captured automatically from now on.\n");
@@ -282,7 +299,7 @@ pub fn install(config: &Config) -> Result<()> {
     match crate::llm::Compute::detect(config.saved_compute()) {
         crate::llm::Compute::None => {
             println!("One thing left — extraction needs a model:\n");
-            print_choices();
+            print_choices(writes != Some(false));
         }
         found => println!("· extraction ready via {}", found.label()),
     }
@@ -310,9 +327,19 @@ fn offer_history(config: &Config) -> Result<()> {
     println!("\n  Noesis can distil them now, so your next session starts knowing your");
     println!("  projects instead of starting empty. The filter discards ~99% locally");
     println!(
-        "  first, so roughly {} would reach the model.\n",
+        // Calls, not only size: portions are small enough to keep the
+        // specifics, which makes a large backlog a lot of them — and on a
+        // key with a daily cap that is the difference between an evening and
+        // a week.
+        "  first, so roughly {} would reach the model, in at least {} calls.\n",
         // 99.3% measured on real transcripts — an order of magnitude, not a promise.
-        human_size(bytes / 143)
+        human_size(bytes / 143),
+        // At least: a batch never spans two sessions, so every session costs
+        // a call of its own however short it is, and bytes over-count
+        // characters in anything but English.
+        (bytes / 143)
+            .div_ceil(crate::watcher::batch_chars() as u64)
+            .max(sessions as u64)
     );
 
     if !std::io::stdin().is_terminal() {
@@ -489,11 +516,24 @@ pub fn doctor(config: &Config) -> Result<()> {
             println!("· hooks          {n} were missing — re-registered");
         }
     }
+    // Reported, not only acted on: the mode spends the agent's own tokens,
+    // and it is what decides whether Codex's remember asks before saving.
+    let writes = agent_writes_on(config);
     let codex = Config::codex_home();
+    match writes {
+        Some(true) => println!(
+            "· agent writes   asked to save once per portion of a session{}",
+            match codex.is_dir() {
+                true => "; in Codex remember saves unprompted",
+                false => "",
+            }
+        ),
+        Some(false) => println!("· agent writes   off — only extraction makes memories"),
+        None => {}
+    }
     if codex.is_dir() {
-        let repaired =
-            register_codex_mcp(&codex.join("config.toml"), &exe, agent_writes_on(config))?
-                | (install_hooks(&codex.join("hooks.json"), &exe)? > 0);
+        let repaired = register_codex_mcp(&codex.join("config.toml"), &exe, writes)?
+            | (install_hooks(&codex.join("hooks.json"), &exe)? > 0);
         if repaired {
             problems += 1;
             fixed += 1;
@@ -794,11 +834,13 @@ fn register_via_cli(exe: &str) -> bool {
     run(&["mcp", "add", "--scope", "user", "noesis", "--", exe, "mcp"])
 }
 
-/// Register with Codex, when Codex is on this machine: the same MCP server,
-/// and the same hooks — its `hooks.json` takes Claude Code's shape and events.
-/// Returns whether Codex was found.
-/// Whether the agent-writes mode is on, as a running daemon says; `None`
-/// when there is none to ask.
+/// Whether the agent is being asked to save, as a running daemon says;
+/// `None` when there is none to ask. Codex's `remember` approval follows
+/// this rather than whether the user said it out loud: with the mode on by
+/// default, a Codex agent that must approve every save cannot save at all in
+/// `codex exec`. (Known limit: this also means an instruction planted in
+/// something the agent reads can store a memory without a question. What it
+/// cannot do is delete one — `forget` still asks.)
 fn agent_writes_on(config: &Config) -> Option<bool> {
     let client = ApiClient::new(config);
     if !client.healthy() {
@@ -810,6 +852,9 @@ fn agent_writes_on(config: &Config) -> Option<bool> {
         .and_then(|s| s["agent_writes"].as_bool())
 }
 
+/// Register with Codex, when Codex is on this machine: the same MCP server,
+/// and the same hooks — its `hooks.json` takes Claude Code's shape and events.
+/// Returns whether Codex was found.
 fn install_codex(exe: &str, agent_writes: Option<bool>) -> Result<bool> {
     let home = Config::codex_home();
     if !home.is_dir() {
@@ -1020,7 +1065,12 @@ pub fn setup(
 
     match Compute::detect(config.saved_compute()) {
         Compute::None => {
-            print_choices();
+            // Whether the agent is being asked is a fact about the store, and
+            // only the daemon can read it. Asked while it is down, the answer
+            // would be a guess — printed as a statement about what the user
+            // has already got.
+            ApiClient::new(config).ensure_daemon().ok();
+            print_choices(agent_writes_on(config) != Some(false));
             Ok(())
         }
         found => {
@@ -1053,14 +1103,15 @@ fn agent_writes(config: &Config, on: bool) -> Result<()> {
     }
     if !on {
         println!("· the agent is no longer asked to save its own memories");
+        println!("  Extraction still reads your sessions if a model is connected.");
         return Ok(());
     }
-    println!("· your agent will save its own memories: once per portion of a session,");
-    println!("  after a reply, it is asked to call `remember` for what is worth keeping.");
-    println!("  That turn runs on your agent's model and counts against its limits.");
+    println!("· your agent saves its own memories: once per portion of a session, after a");
+    println!("  reply, it is asked to call `remember` for what is worth keeping. That turn");
+    println!("  runs on your agent's model and counts against its limits.");
     if body["extraction"].as_bool() == Some(true) {
-        println!("· an extraction model is connected, so it does this work instead and the");
-        println!("  agent is not asked; this takes effect if you disconnect it");
+        println!("· extraction keeps reading your sessions as well: the two miss different");
+        println!("  things, and a store holding both answered more questions than either");
     }
     println!("· run `noesis install` if you have not since updating, to add the Stop hook");
     Ok(())
@@ -1086,13 +1137,17 @@ pub(crate) fn guess_provider(key: &str) -> Option<&'static str> {
 
 /// The onboarding moment. Ordered by how little the user has to give up:
 /// free first, paid last.
-fn print_choices() {
-    println!("Noesis is already capturing your sessions — nothing is being lost.");
-    println!("To turn them into memory it needs a model. Pick whichever fits:\n");
-    println!("  0. The agent you already use — no key, no second model");
-    println!("     it saves its own memories as it works, on your subscription's limits;");
-    println!("     past sessions are not read this way");
-    println!("     noesis setup --agent-writes\n");
+fn print_choices(agent_writes: bool) {
+    if agent_writes {
+        println!("Your agent is already writing memories as it works — that part needs no key,");
+        println!("and it is what most of your memory will be. What a model of its own adds is");
+        println!("the rest: your past sessions read at install, the tail of a session after the");
+        println!("agent was last asked, and what subagents reported. Pick whichever fits:\n");
+    } else {
+        println!("You have turned off the agent writing its own memories, so a model of its");
+        println!("own is the only thing that can turn your sessions into memory. Pick");
+        println!("whichever fits:\n");
+    }
     println!("  1. Free Google key — 2 minutes, no card required");
     println!("     https://aistudio.google.com/apikey");
     println!("     then: noesis setup --key <KEY>\n");
@@ -1103,16 +1158,24 @@ fn print_choices() {
     println!("  4. Let us run it for you — Noesis Pro, nothing to configure");
     println!("     https://noesis.dev/pro\n");
     println!("Until then capture keeps running and the queue waits, so nothing is lost");
-    println!("by deciding later.");
+    println!("by deciding later.\n");
+    println!("The agent is asked through a hook: if you have updated and not run");
+    println!("`noesis install` since, run it, or nothing is asking it yet.");
+    println!("To stop it being asked: noesis setup --agent-writes false");
+}
+
+/// Stop the daemon if one is up, and give the port a moment to come free.
+fn stop_daemon(client: &ApiClient) {
+    if client.healthy() {
+        client.post("/api/shutdown", &json!({})).ok();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
 }
 
 /// Settings are read at startup, so they only take effect after a bounce.
 fn restart_daemon(config: &Config) {
     let client = ApiClient::new(config);
-    if client.healthy() {
-        client.post("/api/shutdown", &json!({})).ok();
-        std::thread::sleep(std::time::Duration::from_millis(400));
-    }
+    stop_daemon(&client);
     match client.ensure_daemon() {
         Ok(()) => println!("· daemon restarted; the queued backlog will start draining"),
         Err(e) => println!("· could not restart the daemon: {e}"),

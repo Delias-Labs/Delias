@@ -335,16 +335,16 @@ struct StopBody {
 }
 
 /// The Stop hook asks: should this agent save what it said before it stops?
-/// Only in the agent-writes mode, and only with no extraction model — where
-/// one runs, it reads the transcript itself and asking the agent would do the
-/// work twice.
+///
+/// Asked whether or not an extraction model is connected. The two do not do
+/// the same work twice: measured on the same sessions, what the agent saved
+/// and what extraction read back missed different questions, and a store
+/// holding both answered more of them than either alone (3 unanswered of 50,
+/// against 7 and 10). Repeats between them are what reconcile is for.
 async fn stop(
     State(state): State<AppState>,
     Json(body): Json<StopBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    if !matches!(state.compute, crate::llm::Compute::None) {
-        return Ok(Json(serde_json::json!({ "save": false })));
-    }
     let path = std::path::PathBuf::from(&body.path);
     let resolved = path.canonicalize().unwrap_or(path);
     if !crate::watcher::is_followed(&resolved) {
@@ -380,13 +380,20 @@ async fn agent_writes(
     Json(body): Json<AgentWritesBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.lock().unwrap();
-    if body.on && !crate::watcher::agent_writes(&store) {
+    // Only when it really was off: the marks and the cutoff are how a
+    // session that ran unasked is left alone, and clearing them for someone
+    // who merely said "yes" to a mode already running would make history of
+    // every session open at that moment.
+    let was_off = !crate::watcher::agent_writes(&store);
+    if body.on && was_off {
         // Marks left from an earlier spell would count what was said while
         // the mode was off, and ask the agent to save it.
         store
             .meta_clear_prefix(crate::watcher::AGENT_MARK)
             .map_err(db)?;
-        store.meta_clear_prefix("agent_ask:").map_err(db)?;
+        store
+            .meta_clear_prefix(crate::watcher::AGENT_ASK)
+            .map_err(db)?;
         store
             .meta_set(
                 crate::watcher::AGENT_WRITES_AT_KEY,

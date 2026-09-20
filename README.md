@@ -216,6 +216,17 @@ Restart Claude Code or Codex and your agent gains four tools: `recall`, `remembe
 `list`. In Codex, approve the hooks once with `/hooks`. Both agents share one memory: what
 you settled in one is known in the other. Ask it to remember something, start a fresh session, and ask it to recall.
 
+Memory is written from both sides. Extraction reads your transcripts with a model of
+its own, and your agent is asked — once per portion of a session, through the Stop hook —
+to save what it thinks mattered. The second route needs no key of its own and answered
+more questions, on real sessions, than extraction did; it does spend your agent's own
+tokens, and in Codex it means `remember` saves without a prompt (`forget` still asks).
+To turn it off:
+
+```sh
+noesis setup --agent-writes false
+```
+
 The daemon also serves MCP over Streamable HTTP at `http://127.0.0.1:5757/mcp` for any
 other MCP-capable client.
 

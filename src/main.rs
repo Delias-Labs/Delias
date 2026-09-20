@@ -34,9 +34,9 @@ enum Command {
         /// a provider that offers embeddings
         #[arg(long)]
         local_embeddings: bool,
-        /// With no extraction model: let the agent you already use save its
-        /// own memories, asked once per portion of a session (`false` turns
-        /// it off)
+        /// Whether the agent you already use is asked to save its own
+        /// memories, once per portion of a session. On by default; `false`
+        /// stops it being asked
         #[arg(long, num_args = 0..=1, default_missing_value = "true")]
         agent_writes: Option<bool>,
     },
