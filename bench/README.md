@@ -891,3 +891,8 @@ low — so read the gap, not the level.
 
 Cost, per save request, on the subscription: ~27k new input tokens, ~169k
 read from cache, ~4.8k out. Extraction paid three calls for the same stretch.
+
+`NOESIS_BATCH_CHARS` sets how much salient text one extraction batch holds
+(24k compiled in). The agent-writes mode asks after 2000, so the two routes
+differ in frequency as well as in who reads; setting this to 2000 measures
+how much of the gap is the size alone.

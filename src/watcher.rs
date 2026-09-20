@@ -20,6 +20,30 @@ use std::time::Duration;
 const DEBOUNCE: Duration = Duration::from_secs(2);
 /// Enqueue once a session has this much salient text waiting.
 const BATCH_CHARS: usize = 24_000;
+
+/// How much salient text a batch holds, `NOESIS_BATCH_CHARS` first.
+///
+/// A knob because the size is a real question and not a settled one: the
+/// agent-writes mode asks after 2000 characters and keeps more of a session
+/// than extraction does at 24k, and how much of that difference is the size
+/// rather than who reads can only be answered by measuring both.
+fn batch_chars() -> usize {
+    static VALUE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| {
+        match std::env::var("NOESIS_BATCH_CHARS") {
+            Err(_) => BATCH_CHARS,
+            Ok(v) => match v.trim().parse::<usize>() {
+                Ok(n) if n > 0 => n,
+                // Said out loud: a measurement launched for one size and run
+                // at another is a number recorded against the wrong thing.
+                _ => {
+                    tracing::warn!("NOESIS_BATCH_CHARS={v} is not a size; using {BATCH_CHARS}");
+                    BATCH_CHARS
+                }
+            },
+        }
+    })
+}
 /// The most read from a transcript in one pass, and so the largest byte
 /// range a job can name. A transcript is read in windows of this size: a
 /// first pass over a gigabyte of history never holds more than one of them.
@@ -857,7 +881,7 @@ fn enqueue_batches(
 
     for (i, (line_end, entry)) in entries.iter().enumerate() {
         chars += entry.text.chars().count();
-        if chars < BATCH_CHARS {
+        if chars < batch_chars() {
             continue;
         }
         let batch_end = start + *line_end as u64;
@@ -1487,6 +1511,9 @@ mod tests {
     /// one job holding a megabyte of text — far past a single extraction call.
     #[test]
     fn a_long_backlog_is_cut_into_batches_on_line_boundaries() {
+        if std::env::var_os("NOESIS_BATCH_CHARS").is_some() {
+            return; // the fixture below is sized for the compiled default
+        }
         let f = Fixture::new();
         let big = "x".repeat(1900); // just under the per-message truncation cap
         for _ in 0..40 {
@@ -1502,7 +1529,7 @@ mod tests {
         );
         for j in &jobs {
             assert!(
-                j["chars"].as_u64().unwrap() < BATCH_CHARS as u64 * 2,
+                j["chars"].as_u64().unwrap() < batch_chars() as u64 * 2,
                 "batch too large: {}",
                 j["chars"]
             );
