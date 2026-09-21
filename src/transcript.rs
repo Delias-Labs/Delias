@@ -637,6 +637,51 @@ mod tests {
         )
     }
 
+    /// What the Stop hook says back is not something the user said.
+    ///
+    /// Claude Code marks its own such feedback `isMeta` and this parser drops
+    /// it; Codex has no such field, so the question was whether a blocked
+    /// stop comes back as a user turn — which would put text Noesis wrote
+    /// into what the steering check compares against, and let the product
+    /// vouch for itself.
+    ///
+    /// Captured from a real `codex exec` (0.145.0) whose Stop hook blocked,
+    /// where it arrives only as a `response_item` — the shape this parser
+    /// ignores because it is Codex replaying its own prompt. Two things stop
+    /// it there, `parse_line`'s dispatch and `codex_line`'s match on the
+    /// payload, and both have to go before the line is read at all: a mutant
+    /// widening one of them still passes.
+    ///
+    /// On 0.153 the same text is *also* recorded as an `item_completed`
+    /// whose item is a `HookPrompt`, which does reach `codex_line` — and is
+    /// turned away there because that is not one of the two turn kinds, and
+    /// because a `HookPrompt` carries `fragments` where a turn carries
+    /// `content`. So the route differs by version and the version it is
+    /// closed on does not.
+    ///
+    /// What does not depend on the version is the second assertion.
+    /// `TYPED_TAGS` is an allowlist, so a wrapper Codex has not invented yet
+    /// is refused without anyone editing this file. It is the layer worth
+    /// keeping; the others are where this particular version happens to
+    /// stop.
+    #[test]
+    fn a_blocked_stop_is_not_read_back_as_the_user_speaking() {
+        let line = r##"{"timestamp": "2026-09-21T23:19:07.319Z", "type": "response_item", "payload": {"type": "message", "id": "msg_01a0c644-1b37-78b0-a5d4-46cd13b8f7c2", "role": "user", "content": [{"type": "input_text", "text": "<hook_prompt hook_run_id=\"stop:8:/&lt;session-flags&gt;/config.toml\">Noesis: before you finish, save what in this part of the session will still matter weeks from now.</hook_prompt>"}], "internal_chat_message_metadata_passthrough": {"turn_id": "01a0c644-0e29-7d03-be56-5be70b5e0228"}}}"##;
+        assert!(
+            parse_line(line).is_none(),
+            "the hook's own words came back as a turn"
+        );
+        let text = serde_json::from_str::<serde_json::Value>(line).unwrap()["payload"]["content"]
+            [0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            !typed_by_user(&text),
+            "and even read, it opens a tag no person types"
+        );
+    }
+
     #[test]
     fn a_codex_conversation_is_read_once_per_turn() {
         let said = parse_line(&codex("user_message", "use pnpm, not npm")).unwrap();
