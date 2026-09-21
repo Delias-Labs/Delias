@@ -29,7 +29,14 @@ const RECALL_DEFAULT: i64 = 30;
 
 #[derive(Clone)]
 pub enum Backend {
-    Direct(Arc<Mutex<Store>>),
+    /// The daemon's own transport, talking to the store in this process. It
+    /// carries the extractor because what an agent saves is checked on the
+    /// way in, and this is the second door into `remember`: the first is the
+    /// HTTP handler the stdio shim posts to.
+    Direct(
+        Arc<Mutex<Store>>,
+        Arc<Option<Box<dyn crate::llm::Extractor>>>,
+    ),
     Remote(Arc<ApiClient>),
 }
 
@@ -43,10 +50,16 @@ impl Backend {
     ) -> Result<serde_json::Value> {
         new.validate().map_err(anyhow::Error::msg)?;
         match self {
-            Self::Direct(store) => {
+            Self::Direct(store, extractor) => {
                 let answer = answer
                     .map(|(r, id)| crate::extract::verdict(&r, &id))
                     .transpose()?;
+                let mut new = new;
+                crate::extract::prepare_saved(
+                    store,
+                    &mut new,
+                    extractor.as_ref().as_ref().map(|e| e.as_ref()),
+                );
                 crate::extract::remember(&mut store.lock().unwrap(), new, answer)?.summary()
             }
             Self::Remote(api) => {
@@ -55,7 +68,11 @@ impl Backend {
                     body["relation"] = json!(relation);
                     body["relates_to"] = json!(id);
                 }
-                let m = api.post("/api/memories", &body)?;
+                // Longer than the five seconds everything else gets: the
+                // daemon may be reading a stretch and asking a model before
+                // it can answer. See `ApiClient::post_within`.
+                let m =
+                    api.post_within("/api/memories", &body, std::time::Duration::from_secs(30))?;
                 Ok(match m["outcome"].as_str() {
                     Some("ask") => json!({ "status": "ask", "neighbours": m["neighbours"] }),
                     _ => {
@@ -68,7 +85,7 @@ impl Backend {
 
     pub fn recall(&self, query: &str, filter: ListFilter) -> Result<serde_json::Value> {
         match self {
-            Self::Direct(store) => {
+            Self::Direct(store, _) => {
                 let hits = store.lock().unwrap().search(query, &filter)?;
                 Ok(json!({ "memories": hits }))
             }
@@ -82,7 +99,7 @@ impl Backend {
 
     pub fn forget(&self, id: &str) -> Result<serde_json::Value> {
         match self {
-            Self::Direct(store) => {
+            Self::Direct(store, _) => {
                 let found = store.lock().unwrap().forget(id, false)?;
                 if !found {
                     anyhow::bail!("no such memory: {id}");
@@ -97,7 +114,7 @@ impl Backend {
 
     pub fn list(&self, filter: ListFilter) -> Result<serde_json::Value> {
         match self {
-            Self::Direct(store) => {
+            Self::Direct(store, _) => {
                 let memories = store.lock().unwrap().list(&filter)?;
                 Ok(json!({ "memories": memories }))
             }
@@ -443,9 +460,15 @@ pub fn serve_stdio(config: &Config) -> Result<()> {
 /// any MCP client that speaks HTTP.
 pub fn http_service(
     store: Arc<Mutex<Store>>,
+    extractor: Arc<Option<Box<dyn crate::llm::Extractor>>>,
 ) -> StreamableHttpService<NoesisMcp, LocalSessionManager> {
     StreamableHttpService::new(
-        move || Ok(NoesisMcp::new(Backend::Direct(store.clone()), None)),
+        move || {
+            Ok(NoesisMcp::new(
+                Backend::Direct(store.clone(), extractor.clone()),
+                None,
+            ))
+        },
         Arc::new(LocalSessionManager::default()),
         Default::default(),
     )
@@ -497,7 +520,7 @@ mod tests {
     /// Both shapes must now render identically.
     #[test]
     fn render_takes_either_shape_the_backends_produce() {
-        let backend = Backend::Direct(store());
+        let backend = Backend::Direct(store(), Arc::new(None));
         backend
             .remember(NewMemory::new("user prefers pnpm"), None)
             .unwrap();
@@ -510,7 +533,7 @@ mod tests {
 
     #[test]
     fn render_shows_what_the_model_needs_to_act() {
-        let backend = Backend::Direct(store());
+        let backend = Backend::Direct(store(), Arc::new(None));
         let mut new = NewMemory::new("deploys run on GitHub Actions");
         new.subject = Some("CI provider".into());
         new.project = Some("/tmp/p".into());
@@ -543,7 +566,7 @@ mod tests {
     /// Both must deserialize back into Memory for rendering.
     #[test]
     fn render_accepts_scored_hits_too() {
-        let backend = Backend::Direct(store());
+        let backend = Backend::Direct(store(), Arc::new(None));
         backend
             .remember(NewMemory::new("the budget is fifty thousand"), None)
             .unwrap();
@@ -564,7 +587,7 @@ mod tests {
     /// A plain repeat is settled by rule, without bothering the agent.
     #[test]
     fn remember_does_not_store_a_repeat() {
-        let backend = Backend::Direct(store());
+        let backend = Backend::Direct(store(), Arc::new(None));
         let said = || about("the user prefers pnpm over npm", "package manager");
         assert_eq!(backend.remember(said(), None).unwrap()["status"], "created");
         assert_eq!(
@@ -592,7 +615,7 @@ mod tests {
         };
 
         // A changed value: the agent says update, the old fact is replaced.
-        let backend = Backend::Direct(store());
+        let backend = Backend::Direct(store(), Arc::new(None));
         backend
             .remember(about("CI runs on CircleCI", "ci"), None)
             .unwrap();
@@ -608,7 +631,7 @@ mod tests {
         );
 
         // A different person under the same subject: both stay.
-        let backend = Backend::Direct(store());
+        let backend = Backend::Direct(store(), Arc::new(None));
         backend
             .remember(about("Caroline lives in Boston", "Caroline"), None)
             .unwrap();
@@ -621,7 +644,7 @@ mod tests {
         assert_eq!(count(&backend), 2);
 
         // A paraphrase: one memory, said again.
-        let backend = Backend::Direct(store());
+        let backend = Backend::Direct(store(), Arc::new(None));
         backend
             .remember(about("Logs are kept for 30 days", "log retention"), None)
             .unwrap();
@@ -637,7 +660,7 @@ mod tests {
         assert_eq!(count(&backend), 1);
 
         // Nothing close: saved at once, no question.
-        let backend = Backend::Direct(store());
+        let backend = Backend::Direct(store(), Arc::new(None));
         backend
             .remember(about("CI runs on CircleCI", "ci"), None)
             .unwrap();
@@ -648,7 +671,7 @@ mod tests {
 
         // An id it was not shown is not an answer: asked again, nothing
         // replaced.
-        let backend = Backend::Direct(store());
+        let backend = Backend::Direct(store(), Arc::new(None));
         let unrelated = backend
             .remember(about("the office dog is called Biscuit", "dog"), None)
             .unwrap()["id"]
@@ -674,7 +697,7 @@ mod tests {
 
     #[test]
     fn remember_rejects_junk_before_it_reaches_the_store() {
-        let backend = Backend::Direct(store());
+        let backend = Backend::Direct(store(), Arc::new(None));
         let mut bad = NewMemory::new("x");
         bad.kind = "vibes".into();
         assert!(backend.remember(bad, None).is_err());
@@ -683,7 +706,7 @@ mod tests {
 
     #[test]
     fn forget_reports_a_missing_id() {
-        let backend = Backend::Direct(store());
+        let backend = Backend::Direct(store(), Arc::new(None));
         let err = backend.forget("nope").unwrap_err().to_string();
         assert!(err.contains("no such memory"), "got: {err}");
     }

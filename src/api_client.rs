@@ -81,9 +81,30 @@ impl ApiClient {
     }
 
     pub fn post(&self, path: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
+        self.post_within(path, body, std::time::Duration::from_secs(5))
+    }
+
+    /// A POST the caller is willing to wait longer for.
+    ///
+    /// Saving a memory is the one request that can take more than an
+    /// instant: the daemon may have to read a stretch of transcript and ask
+    /// a model whether anything the user said establishes it. The agent's
+    /// default patience is set by what a hook can afford between turns, and
+    /// it is wrong here — it would abort a save the daemon then completes
+    /// anyway, and the agent, told its memory was lost, would write it
+    /// again.
+    pub fn post_within(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+        timeout: std::time::Duration,
+    ) -> Result<serde_json::Value> {
         let resp = self
             .agent
             .post(self.url(path))
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
             .send_json(body)
             .with_context(|| format!("POST {path}"))?;
         Self::finish(resp, path)

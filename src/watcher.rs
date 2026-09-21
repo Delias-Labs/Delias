@@ -238,6 +238,28 @@ pub fn agent_ask_ref(store: &Store, project: &str) -> Option<String> {
         .then(|| v["ref"].as_str().map(str::to_string))?
 }
 
+/// The most recent stretch any project was asked about, for a memory saved
+/// with no project of its own.
+///
+/// `remember` takes `""` for something true everywhere, and a memory with no
+/// project is pushed into *every* project's session start — the widest reach
+/// there is, and so the last one that should go unchecked. It cannot name a
+/// project's request, so it is weighed against whichever request is newest.
+pub fn any_recent_ask_ref(store: &Store) -> Option<String> {
+    store
+        .meta_with_prefix(AGENT_ASK)
+        .ok()?
+        .iter()
+        .filter_map(|v| serde_json::from_str::<serde_json::Value>(v).ok())
+        .filter(|v| {
+            v["at"]
+                .as_i64()
+                .is_some_and(|at| crate::store::now() - at <= AGENT_ASK_TTL)
+        })
+        .max_by_key(|v| v["at"].as_i64().unwrap_or(0))
+        .and_then(|v| v["ref"].as_str().map(str::to_string))
+}
+
 /// On unless the user turned it off. What the agent saves as it works
 /// answered more questions than extraction did on the same sessions, and it
 /// needs no model of its own — so it is not something to opt into.

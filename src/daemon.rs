@@ -13,9 +13,29 @@ pub struct AppState {
     pub shutdown: tokio::sync::mpsc::Sender<()>,
     /// Where extraction compute comes from, resolved once at startup.
     pub compute: crate::llm::Compute,
+    /// The client the extraction thread uses, patient by design.
+    pub extractor: Arc<Option<Box<dyn crate::llm::Extractor>>>,
+    /// The same provider on a short leash, for the steering check inside a
+    /// save. Two clients rather than one because the two wants differ: the
+    /// queue can wait two minutes, an agent holding a tool call open cannot.
+    pub saver: Arc<Option<Box<dyn crate::llm::Extractor>>>,
     /// Turns a search query into a vector, when the provider has embeddings.
     pub embedder: Arc<Option<crate::llm::AnyEmbedder>>,
 }
+
+/// How long a save may wait on the steering check before it is stored the
+/// way an unanswered check leaves it.
+///
+/// The ceiling is what sets it: the client the stdio shim saves with waits
+/// 30 s, and the transcript read and the store work come out of that, so
+/// twenty leaves ten to spare. What keeps it from being smaller is the
+/// setup this is slowest on, which is a model on the same machine rather
+/// than a hosted one — extraction is already asking it, and a model that
+/// has not been used lately has to load before it answers. Eight seconds
+/// was the first figure here, chosen against hosted latencies alone; the
+/// cost of being wrong that way is a check that times out, fails open and
+/// says so only in the log.
+const SAVE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
 type ApiResult<T> = Result<T, ApiError>;
@@ -49,10 +69,15 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         shutdown: shutdown_tx,
         compute: compute.clone(),
         embedder: Arc::new(compute.any_embedder(&config.home)),
+        extractor: Arc::new(compute.clone().extractor()),
+        saver: Arc::new(compute.clone().extractor_within(SAVE_DEADLINE)),
     };
 
     let app: Router = Router::new()
-        .nest_service("/mcp", crate::mcp::http_service(state.store.clone()))
+        .nest_service(
+            "/mcp",
+            crate::mcp::http_service(state.store.clone(), state.saver.clone()),
+        )
         .route("/api/health", get(health))
         .route("/api/status", get(status))
         .route("/api/shutdown", post(shutdown))
@@ -88,7 +113,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     // Passive capture starts with the daemon and catches up on anything written
     // while it was down; extraction drains the queue behind it.
     crate::watcher::spawn(state.store.clone());
-    crate::extract::spawn(state.store.clone(), compute.clone());
+    crate::extract::spawn(state.store.clone(), state.extractor.clone());
     // The same embedder the search uses, not a second one: with the local
     // model that was two workers and twice the memory.
     crate::embed::spawn(state.store.clone(), state.embedder.clone());
@@ -674,6 +699,24 @@ async fn create(
             ));
         }
     };
+    // Off the executor and before the lock: reading a stretch is up to four
+    // megabytes and asking a model is a call over the network, and every
+    // recall and every hook in the daemon waits on both the runtime and that
+    // one lock.
+    if new.source == "mcp" {
+        let (store, saver) = (state.store.clone(), state.saver.clone());
+        new = tokio::task::spawn_blocking(move || {
+            let mut new = new;
+            crate::extract::prepare_saved(
+                &store,
+                &mut new,
+                saver.as_ref().as_ref().map(|e| e.as_ref()),
+            );
+            new
+        })
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
     let mut store = state.store.lock().unwrap();
     if new.source != "mcp" {
         let m = store.insert(new).map_err(db)?;
@@ -682,19 +725,9 @@ async fn create(
             Json(serde_json::to_value(m).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?),
         ));
     }
-    // Saved in answer to a Stop hook's request: it points back to the
-    // stretch of transcript that was asked about, as an extracted memory
-    // points to its batch — the conversation can be read again behind it.
-    if new.source_ref.is_none()
-        && let Some(project) = new.project.as_deref()
-    {
-        new.source_ref = crate::watcher::agent_ask_ref(&store, project);
-    }
     // What an agent saves meets the same reconcile rules as what is
     // extracted: the reply is the memory that now holds the claim, and what
-    // became of it. Not yet the steering check, though — that runs where a
-    // batch of transcript is read, and this path has only the sentence. See
-    // `crate::steer`.
+    // became of it.
     let summary = crate::extract::remember(&mut store, new, answer)
         .and_then(|o| o.summary())
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;

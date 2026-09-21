@@ -1002,6 +1002,21 @@ impl Store {
         )
     }
 
+    /// Every meta row whose key starts with `prefix`, values only.
+    pub fn meta_with_prefix(&self, prefix: &str) -> rusqlite::Result<Vec<String>> {
+        let mut q = self
+            .conn
+            .prepare("SELECT value FROM meta WHERE key LIKE ?1 ESCAPE '\\'")?;
+        let like = format!(
+            "{}%",
+            prefix
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        q.query_map([like], |r| r.get(0))?.collect()
+    }
+
     pub fn meta_set(&self, key: &str, value: &str) -> rusqlite::Result<()> {
         self.conn.execute(
             "INSERT INTO meta (key, value) VALUES (?1, ?2)

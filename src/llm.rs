@@ -397,14 +397,31 @@ impl Compute {
     }
 
     pub fn extractor(self) -> Option<Box<dyn Extractor>> {
+        self.extractor_within(std::time::Duration::from_secs(120))
+    }
+
+    /// The same, with a deadline of its own.
+    ///
+    /// The steering check runs inside a save an agent is waiting on, and
+    /// behind that agent is a person watching a tool call. Two minutes is
+    /// the right patience for a queue draining in the background and the
+    /// wrong one here, where the call has to return inside the budget of
+    /// whoever is holding the save open. Past that, the honest answer is
+    /// that nobody could be asked — which is what an unanswered check
+    /// already means. The caller picks the number; see `SAVE_DEADLINE`.
+    pub fn extractor_within(self, timeout: std::time::Duration) -> Option<Box<dyn Extractor>> {
         match self {
-            Self::Anthropic { key, model } => Some(Box::new(Anthropic::new(key, model))),
+            Self::Anthropic { key, model } => {
+                Some(Box::new(Anthropic::within(key, model, timeout)))
+            }
             Self::OpenAiCompatible {
                 label,
                 base_url,
                 key,
                 model,
-            } => Some(Box::new(OpenAiCompatible::new(label, base_url, key, model))),
+            } => Some(Box::new(OpenAiCompatible::within(
+                label, base_url, key, model, timeout,
+            ))),
             Self::None => None,
         }
     }
@@ -749,10 +766,15 @@ fn note_call(input: u64, cache_write: u64, cache_read: u64, output: u64, batched
 
 impl Anthropic {
     pub fn new(key: String, model: String) -> Self {
+        Self::within(key, model, std::time::Duration::from_secs(120))
+    }
+
+    /// The same client on a shorter leash. Extraction is off the hot path and
+    /// can wait two minutes; a save an agent is waiting on cannot.
+    pub fn within(key: String, model: String, timeout: std::time::Duration) -> Self {
         let agent: ureq::Agent = ureq::Agent::config_builder()
-            // Extraction is off the hot path, so patience is cheap; a hung
-            // request that never returns is not.
-            .timeout_global(Some(std::time::Duration::from_secs(120)))
+            // A hung request that never returns is the thing to avoid.
+            .timeout_global(Some(timeout))
             .http_status_as_error(false)
             .build()
             .into();
@@ -1021,8 +1043,25 @@ pub struct OpenAiCompatible {
 
 impl OpenAiCompatible {
     pub fn new(label: String, base_url: String, key: String, model: String) -> Self {
+        Self::within(
+            label,
+            base_url,
+            key,
+            model,
+            std::time::Duration::from_secs(180),
+        )
+    }
+
+    /// The same client on a shorter leash. See `Anthropic::within`.
+    pub fn within(
+        label: String,
+        base_url: String,
+        key: String,
+        model: String,
+        timeout: std::time::Duration,
+    ) -> Self {
         let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(180)))
+            .timeout_global(Some(timeout))
             .http_status_as_error(false)
             .build()
             .into();

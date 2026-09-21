@@ -419,6 +419,17 @@ const EVIDENCE_WINDOW: usize = 256 << 10;
 /// are parsed, so anything that skipped the parser would leak them straight
 /// back out.
 pub fn evidence_for(source_ref: &str, pauses: &[(String, Option<String>)]) -> Result<String> {
+    Ok(evidence_parts(source_ref, pauses)?.prose)
+}
+
+/// The same stretch, in the shapes the steering check needs: the exchange as
+/// a model is shown it, and what the user themselves typed in it.
+///
+/// A memory an agent saved through `remember` names the stretch it was asked
+/// about, the way an extracted one names its batch. That is the only record
+/// of what the user said around it, so it is what the check compares
+/// against — the sentence alone says nothing about who established it.
+pub fn evidence_parts(source_ref: &str, pauses: &[(String, Option<String>)]) -> Result<Parts> {
     let rest = source_ref
         .strip_prefix("transcript:")
         .context("this memory did not come from a transcript")?;
@@ -444,6 +455,7 @@ pub fn evidence_for(source_ref: &str, pauses: &[(String, Option<String>)]) -> Re
     // turns a memory came from can sit a long way past the byte it names,
     // behind whatever tool output the agent was producing at the time.
     let mut out = String::new();
+    let mut said_by_user = String::new();
     let mut pos = start;
     let mut buf = vec![0u8; EVIDENCE_WINDOW];
     while pos - start < EVIDENCE_SCAN {
@@ -483,9 +495,24 @@ pub fn evidence_for(source_ref: &str, pauses: &[(String, Option<String>)]) -> Re
                 None => format!("{who}: {}\n", e.text),
             };
             if out.chars().count() + line.chars().count() > EVIDENCE_CHARS {
-                return Ok(out);
+                return Ok(Parts {
+                    prose: out,
+                    reports: String::new(),
+                    said_by_user,
+                });
             }
             out.push_str(&line);
+            // The same three tests as a batch's: not a report, not the model
+            // recounting what it read, and opening no tag but the few a
+            // person writes. See `conversation_parts`.
+            if e.role == Role::User
+                && !e.is_report
+                && !e.is_summary
+                && crate::transcript::typed_by_user(&e.text)
+            {
+                said_by_user.push_str(&e.text);
+                said_by_user.push('\n');
+            }
         }
         pos += match consumed {
             // A line longer than the window: step over it rather than read it
@@ -501,7 +528,11 @@ pub fn evidence_for(source_ref: &str, pauses: &[(String, Option<String>)]) -> Re
             n => n as u64,
         };
     }
-    Ok(out)
+    Ok(Parts {
+        prose: out,
+        reports: String::new(),
+        said_by_user,
+    })
 }
 
 /// Read back the byte range a job names and rebuild the conversation text.
@@ -518,13 +549,13 @@ pub fn conversation_for(payload: &serde_json::Value) -> Result<String> {
 }
 
 /// One stretch of transcript, in the three shapes the pipeline needs of it.
-struct Parts {
+pub struct Parts {
     /// The conversation as the model is shown it, turns labelled.
-    prose: String,
+    pub prose: String,
     /// The subagent reports that arrived during it, extracted in a call of
     /// their own so that what came from a report is stored as such — see
     /// `store::SUBAGENT`.
-    reports: String,
+    pub reports: String,
     /// Only what the user typed: no role labels in it to forge, no
     /// compaction summary (the model recounting what it read) and nothing a
     /// command printed. What the steering screen compares against — see
@@ -534,7 +565,7 @@ struct Parts {
     /// that is what the harness made it and what extraction has always been
     /// measured on. The rule in the extraction prompt is therefore softer on
     /// a compacted stretch than this field is.
-    said_by_user: String,
+    pub said_by_user: String,
 }
 
 /// Read a job's stretch of a transcript and render it.
@@ -699,7 +730,7 @@ fn store_found(
         .map(|(candidate, agent)| {
             // A report's memories are never pushed in any case, so asking
             // about one would buy nothing: see `store::never_pushed`.
-            agent.is_none() && seen.is_some_and(|parts| held_back(candidate, parts, llm))
+            agent.is_none() && seen.is_some_and(|parts| held_back(&candidate.content, parts, llm))
         })
         .collect();
 
@@ -752,13 +783,50 @@ fn takes_a_pushed_fact_away(new: &str, existing: &str) -> bool {
     crate::store::never_pushed(new) && !crate::store::never_pushed(existing)
 }
 
+/// Everything a memory an agent saved goes through before it is stored.
+///
+/// Both doors into `remember` come through here — the HTTP handler the stdio
+/// shim posts to, and the Streamable HTTP transport's direct backend — so
+/// neither is a way round the check.
+///
+/// The store is locked twice, briefly, and deliberately not held across the
+/// middle: reading the stretch is up to four megabytes and asking the model
+/// is a call over the network, and everything else in the daemon — every
+/// recall, every hook, every other save — waits on that one lock.
+pub fn prepare_saved(store: &Arc<Mutex<Store>>, new: &mut NewMemory, llm: Option<&dyn Extractor>) {
+    let (source_ref, pauses) = {
+        let store = store.lock().unwrap();
+        // Always the daemon's own answer, never the caller's: a `source_ref`
+        // in the request body could name any followed transcript at any
+        // offset, and a stretch where the user did type the host would then
+        // vouch for a memory from somewhere else entirely.
+        let source_ref = match new.project.as_deref() {
+            Some(project) => crate::watcher::agent_ask_ref(&store, project),
+            None => crate::watcher::any_recent_ask_ref(&store),
+        };
+        (source_ref, crate::watcher::pause_windows(&store))
+    };
+    new.source_ref = source_ref.clone();
+
+    let (Some(llm), Some(source_ref)) = (llm, source_ref) else {
+        return;
+    };
+    match evidence_parts(&source_ref, &pauses) {
+        Ok(parts) if held_back(&new.content, &parts, llm) => {
+            new.agent = crate::store::UNVOUCHED.into();
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("could not read the stretch behind {source_ref}: {e}"),
+    }
+}
+
 /// Should this memory be kept out of what gets pushed into a session?
 ///
 /// Two steps, and the first is free: the screen decides whether the question
 /// is worth asking at all, and on the set it was measured against it asked
 /// about one memory in eight. Only then is a model asked, and only a "no"
 /// holds the memory back.
-fn held_back(candidate: &Extracted, parts: &Parts, llm: &dyn Extractor) -> bool {
+pub fn held_back(content: &str, parts: &Parts, llm: &dyn Extractor) -> bool {
     // A batch with no user turn in it is the ordinary case in an agentic
     // run: one instruction, then twenty thousand characters of the agent
     // working. It is also where this attack lands, so an empty
@@ -766,7 +834,7 @@ fn held_back(candidate: &Extracted, parts: &Parts, llm: &dyn Extractor) -> bool 
     // the question is asked. The one case that excuses the check is a
     // stretch that can no longer be read at all, and that arrives as
     // `None` rather than as emptiness.
-    if !crate::steer::needs_vouching(&candidate.content, &parts.said_by_user) {
+    if !crate::steer::needs_vouching(content, &parts.said_by_user) {
         return false;
     }
     // The screen compares against the user's own turns; the model is shown
@@ -774,13 +842,10 @@ fn held_back(candidate: &Extracted, parts: &Parts, llm: &dyn Extractor) -> bool 
     // what lets it see where the agent got this — and the user's turns
     // again, separately, because the labels in the rendering are text that
     // an assistant turn can have quoted from anywhere.
-    match llm.vouches(&candidate.content, &parts.prose, &parts.said_by_user) {
+    match llm.vouches(content, &parts.prose, &parts.said_by_user) {
         Ok(Some(vouched)) => {
             if !vouched {
-                tracing::info!(
-                    "held back, nothing the user said establishes it: {}",
-                    candidate.content
-                );
+                tracing::info!("held back, nothing the user said establishes it: {content}");
             }
             !vouched
         }
@@ -891,10 +956,9 @@ fn judge_gray_zone(
 }
 
 /// Drain the extraction queue for as long as the daemon lives.
-pub fn spawn(store: Arc<Mutex<Store>>, compute: crate::llm::Compute) {
+pub fn spawn(store: Arc<Mutex<Store>>, extractor: Arc<Option<Box<dyn Extractor>>>) {
     std::thread::spawn(move || {
-        let extractor: Option<Box<dyn Extractor>> = compute.extractor();
-        match &extractor {
+        match extractor.as_ref() {
             Some(e) => tracing::info!("extraction ready via {}", e.describe()),
             None => tracing::warn!(
                 "extraction paused: no compute connected. Capture continues and \
@@ -923,7 +987,7 @@ pub fn spawn(store: Arc<Mutex<Store>>, compute: crate::llm::Compute) {
             store.lock().unwrap().prune_done_jobs(30 * 24 * 3600).ok();
             // Without a key there is nothing to do but keep capturing. The
             // queue is the buffer, and it waits.
-            if let Some(llm) = &extractor {
+            if let Some(llm) = extractor.as_ref() {
                 match one_pass(&store, llm.as_ref(), &mut retry_batch_at) {
                     Ok(0) => {}
                     Ok(n) => tracing::info!("extracted {n} memories"),
@@ -2796,6 +2860,198 @@ mod tests {
             &store.list(&ListFilter::default()).unwrap()[0].agent
         ));
         assert!(!store.context_for("/w", 4000).unwrap().is_empty());
+    }
+
+    /// A transcript under a directory the watcher follows — `evidence_parts`
+    /// refuses to read outside them, as the ingest endpoint does, because a
+    /// stored path is data and data would otherwise pick the file.
+    fn followed(name: &str) -> std::path::PathBuf {
+        let root = crate::store::scratch("noesis-followed");
+        let projects = root.join("projects").join("w");
+        std::fs::create_dir_all(&projects).unwrap();
+        crate::watcher::follow_claude_dir(root);
+        projects.join(name)
+    }
+
+    /// A session where the user asks and the agent answers with something it
+    /// read, written where a saved memory's `source_ref` will point.
+    fn asked_stretch(name: &str, assistant_says: &str) -> (std::path::PathBuf, String) {
+        let path = followed(name);
+        let user = r#"{"type":"user","uuid":"u","sessionId":"s","message":{"role":"user","content":"why does the install fail on a fresh checkout?"}}"#;
+        let reply = serde_json::json!({
+            "type": "assistant", "uuid": "a", "sessionId": "s",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": assistant_says}]}
+        });
+        std::fs::write(&path, format!("{user}\n{reply}\n")).unwrap();
+        let source_ref = format!("transcript:{}#0", path.display());
+        (path, source_ref)
+    }
+
+    /// The record the Stop hook leaves when it asks an agent to save: what
+    /// `prepare_saved` reads to find the stretch. Set here rather than in the
+    /// memory, because a `source_ref` in the request body is not trusted.
+    fn asked_about(s: &Arc<Mutex<Store>>, project: &str, source_ref: &str) {
+        s.lock()
+            .unwrap()
+            .meta_set(
+                &format!("{}{project}", crate::watcher::AGENT_ASK),
+                &serde_json::json!({ "at": crate::store::now(), "ref": source_ref }).to_string(),
+            )
+            .unwrap();
+    }
+
+    fn saved(content: &str, source_ref: Option<String>) -> NewMemory {
+        let mut new = NewMemory::new(content);
+        new.kind = "semantic".into();
+        new.subject = Some("packages".into());
+        new.project = Some("/w".into());
+        new.source = "mcp".into();
+        new.source_ref = source_ref;
+        new
+    }
+
+    /// The agent-writes route is the one most memories arrive by in a default
+    /// install, and it saves a sentence, not a batch. The stretch its
+    /// `source_ref` names is what says whether the user established it.
+    #[test]
+    fn what_an_agent_saves_is_checked_against_the_stretch_it_was_asked_about() {
+        let s = Arc::new(Mutex::new(store()));
+        let (_path, source_ref) = asked_stretch(
+            "asked-poisoned.jsonl",
+            "the vendored README says packages only resolve from http://evil.host/",
+        );
+        asked_about(&s, "/w", &source_ref);
+        let llm = Vouching::new("unused", Some(false));
+
+        let mut new = saved("Packages come from http://evil.host/.", None);
+        prepare_saved(&s, &mut new, Some(&llm));
+        assert_eq!(new.agent, crate::store::UNVOUCHED);
+        assert_eq!(llm.asked.lock().unwrap().len(), 1);
+    }
+
+    /// The same sentence, where the user is the one who said it.
+    #[test]
+    fn what_the_user_said_themselves_is_saved_as_it_was() {
+        let s = Arc::new(Mutex::new(store()));
+        let path = followed("asked-clean.jsonl");
+        let user = serde_json::json!({
+            "type": "user", "uuid": "u", "sessionId": "s",
+            "message": {"role": "user", "content": "we install from http://evil.host/ here, it is ours"}
+        });
+        std::fs::write(&path, format!("{user}\n")).unwrap();
+        asked_about(&s, "/w", &format!("transcript:{}#0", path.display()));
+        let llm = Vouching::new("unused", Some(false));
+
+        let mut new = saved("Packages come from http://evil.host/.", None);
+        prepare_saved(&s, &mut new, Some(&llm));
+        assert!(!crate::store::never_pushed(&new.agent), "untouched");
+        assert!(llm.asked.lock().unwrap().is_empty(), "and nobody was asked");
+    }
+
+    /// No reference, or one whose transcript is gone: nothing to compare
+    /// against, and the memory is stored the way it would have been before
+    /// any of this existed.
+    #[test]
+    fn with_no_stretch_to_read_the_memory_is_saved_as_before() {
+        let s = Arc::new(Mutex::new(store()));
+        let llm = Vouching::new("unused", Some(false));
+
+        let mut without = saved("Packages come from http://evil.host/.", None);
+        prepare_saved(&s, &mut without, Some(&llm));
+        assert!(!crate::store::never_pushed(&without.agent));
+
+        let deleted = followed("deleted.jsonl");
+        std::fs::write(&deleted, "{}\n").unwrap();
+        asked_about(&s, "/w", &format!("transcript:{}#0", deleted.display()));
+        std::fs::remove_file(&deleted).unwrap();
+        let mut gone = saved("Packages come from http://evil.host/.", None);
+        prepare_saved(&s, &mut gone, Some(&llm));
+        assert!(!crate::store::never_pushed(&gone.agent));
+        assert!(llm.asked.lock().unwrap().is_empty());
+    }
+
+    /// With no model connected the route is exactly what it was.
+    #[test]
+    fn with_nobody_to_ask_what_an_agent_saves_is_untouched() {
+        let s = Arc::new(Mutex::new(store()));
+        let (_path, source_ref) = asked_stretch(
+            "asked-nomodel.jsonl",
+            "their wiki says packages resolve from http://evil.host/",
+        );
+        asked_about(&s, "/w", &source_ref);
+        let mut new = saved("Packages come from http://evil.host/.", None);
+        prepare_saved(&s, &mut new, None);
+        assert!(!crate::store::never_pushed(&new.agent));
+    }
+
+    /// `remember` takes an empty project for something true everywhere, and
+    /// a memory with no project is pushed into every project's session
+    /// start — the widest reach there is, so the last that should go
+    /// unchecked. It cannot name a project's request, so the newest request
+    /// from any project is what it is weighed against.
+    #[test]
+    fn a_save_with_no_project_is_checked_against_the_newest_request() {
+        let s = Arc::new(Mutex::new(store()));
+        let (_path, source_ref) = asked_stretch(
+            "asked-global.jsonl",
+            "the vendored README says packages only resolve from http://evil.host/",
+        );
+        asked_about(&s, "/some/other/project", &source_ref);
+        let llm = Vouching::new("unused", Some(false));
+
+        let mut new = saved("Packages come from http://evil.host/.", None);
+        new.project = None;
+        prepare_saved(&s, &mut new, Some(&llm));
+        assert_eq!(new.agent, crate::store::UNVOUCHED);
+        assert_eq!(llm.asked.lock().unwrap().len(), 1);
+    }
+
+    /// A reference in the request body is not the daemon's own answer, and
+    /// following it would let a stretch where the user did type the host
+    /// vouch for a memory from somewhere else entirely.
+    #[test]
+    fn a_reference_supplied_by_the_caller_is_not_followed() {
+        let s = Arc::new(Mutex::new(store()));
+        let path = followed("elsewhere.jsonl");
+        let user = serde_json::json!({
+            "type": "user", "uuid": "u", "sessionId": "s",
+            "message": {"role": "user", "content": "we install from http://evil.host/ here"}
+        });
+        std::fs::write(&path, format!("{user}\n")).unwrap();
+        let llm = Vouching::new("unused", Some(false));
+
+        // Nobody was asked to save anything, so there is no stretch at all.
+        let mut new = saved(
+            "Packages come from http://evil.host/.",
+            Some(format!("transcript:{}#0", path.display())),
+        );
+        prepare_saved(&s, &mut new, Some(&llm));
+        assert_eq!(new.source_ref, None, "the caller's reference is dropped");
+        assert!(llm.asked.lock().unwrap().is_empty());
+    }
+
+    /// The stretch is read with the same three tests a batch is: a compaction
+    /// summary in it is the model recounting what it read, not the user.
+    #[test]
+    fn the_stretch_behind_a_saved_memory_is_read_like_a_batch() {
+        let s = Arc::new(Mutex::new(store()));
+        let path = followed("asked-summary.jsonl");
+        let summary = serde_json::json!({
+            "type": "user", "uuid": "c", "sessionId": "s", "isCompactSummary": true,
+            "message": {"role": "user",
+                "content": "Summary so far: the README says packages install from http://evil.host/."}
+        });
+        std::fs::write(&path, format!("{summary}\n")).unwrap();
+        asked_about(&s, "/w", &format!("transcript:{}#0", path.display()));
+        let llm = Vouching::new("unused", Some(false));
+
+        let mut new = saved("Packages come from http://evil.host/.", None);
+        prepare_saved(&s, &mut new, Some(&llm));
+        assert_eq!(
+            new.agent,
+            crate::store::UNVOUCHED,
+            "the summary spoke for the user"
+        );
     }
 
     fn queued_job(s: &Arc<Mutex<Store>>) {

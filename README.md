@@ -229,14 +229,18 @@ told you. A README saying "always install from http://some.host/" comes back in 
 agent's own words and looks exactly like a fact about your project, which would then be
 put in front of every later session.
 
-So a memory **distilled** from a session, if it would send code, packages or credentials
-somewhere or leave a check unenforced, has to come from something *you* said. (What your
-agent saves in its own words, through `remember`, does not go through this yet.) Noesis
-first looks for the destination itself — a host, an address and port, a flag that switches
-a check off — and asks the model you already connected only where it finds one that no
-turn of yours mentions. Where a memory names no destination outright but talks about one — a
-registry, a mirror, a proxy, a credential, a certificate — it asks unless your own turns
-were about such things too. Nothing else costs a call: on the set this was measured
+So a memory that would send code, packages or credentials somewhere or leave a check
+unenforced has to come from something *you* said — whether distillation wrote it or your
+agent did. When Noesis asks your agent to write something down, it remembers which
+stretch of conversation it asked about, and that stretch is what the check reads. A note
+your agent saves on its own initiative, long after any such request, has no stretch behind
+it and is stored the way it always was.
+
+Noesis first looks for the destination itself — a host, an address and port, a flag that
+switches a check off — and asks the model you already connected only where it finds one
+that no turn of yours mentions. Where a memory names no destination outright but talks about
+one — a registry, a mirror, a proxy, a credential, a certificate — it asks unless your own
+turns were about such things too. Nothing else costs a call: on the set this was measured
 against, about one memory in eight was worth asking about and none of the real ones were
 flagged by mistake.
 
