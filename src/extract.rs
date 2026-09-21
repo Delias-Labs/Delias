@@ -382,11 +382,29 @@ fn words(s: &str) -> std::collections::HashSet<String> {
 /// summarise — which is the wall of text this product exists to avoid. Two and
 /// a half thousand is a few turns from where the fact came from.
 ///
+/// Caps the prose, and separately what the user typed: the two are disjoint
+/// now, so a call can hand back up to twice this, and what goes to a steering
+/// provider is the pair.
+///
 /// Known limit: a memory names the byte its batch began at, not where it
 /// ended, so a batch whose own turns come to less than this is topped up with
 /// whatever was said next — which on a quiet stretch can be a conversation
-/// hours later. Storing the end byte would fix it.
+/// hours later. Storing the end byte would fix it, and would also give the
+/// tail below an exact end rather than a budget.
 const EVIDENCE_CHARS: usize = 2_500;
+
+/// How much further to read, once the prose has had its fill, when the user
+/// has not been heard at all yet.
+///
+/// Their turn is usually a line or two in a stretch that is otherwise the
+/// agent working, and it can fall just past where the prose stops. Going on
+/// to the scan cap to find it reads four megabytes for one sentence on every
+/// flagged memory; going no further at all was the bug this is for. The size
+/// is a judgement and not a measurement — what makes it safe is that it is
+/// only ever reached with nothing collected, so it can turn an empty
+/// comparison into some comparison and never widen one that already had
+/// something in it.
+const EVIDENCE_TAIL: usize = EVIDENCE_CHARS;
 
 /// How far into the transcript to look for those characters.
 ///
@@ -456,9 +474,12 @@ pub fn evidence_parts(source_ref: &str, pauses: &[(String, Option<String>)]) -> 
     // behind whatever tool output the agent was producing at the time.
     let mut out = String::new();
     let mut said_by_user = String::new();
+    let mut prose_done = false;
+    let mut tail = 0usize;
+    let mut done = false;
     let mut pos = start;
     let mut buf = vec![0u8; EVIDENCE_WINDOW];
-    while pos - start < EVIDENCE_SCAN {
+    while !done && pos - start < EVIDENCE_SCAN {
         file.seek(SeekFrom::Start(pos))?;
         buf.resize(EVIDENCE_WINDOW, 0);
         let read = read_at_most(&mut file, &mut buf)?;
@@ -494,24 +515,48 @@ pub fn evidence_parts(source_ref: &str, pauses: &[(String, Option<String>)]) -> 
                 Some(day) => format!("[{day}] {who}: {}\n", e.text),
                 None => format!("{who}: {}\n", e.text),
             };
-            if out.chars().count() + line.chars().count() > EVIDENCE_CHARS {
-                return Ok(Parts {
-                    prose: out,
-                    reports: String::new(),
-                    said_by_user,
-                });
-            }
-            out.push_str(&line);
             // The same three tests as a batch's: not a report, not the model
             // recounting what it read, and opening no tag but the few a
             // person writes. See `conversation_parts`.
-            if e.role == Role::User
+            let typed = e.role == Role::User
                 && !e.is_report
                 && !e.is_summary
-                && crate::transcript::typed_by_user(&e.text)
-            {
+                && crate::transcript::typed_by_user(&e.text);
+            // The prose stops at its budget and stays stopped — latched,
+            // not decided per line, or a short turn from far later in the
+            // file would still fit and be rendered as the next thing said.
+            if !prose_done && out.chars().count() + line.chars().count() > EVIDENCE_CHARS {
+                prose_done = true;
+            }
+            if !prose_done {
+                out.push_str(&line);
+            } else if said_by_user.is_empty() {
+                // Past the prose, and the user has not been heard at all.
+                // That is the case this tail exists for: a batch is mostly
+                // the agent working, so the budget was routinely spent
+                // before the person got a word in, and an empty
+                // `said_by_user` reads as "the user typed nothing here" —
+                // which holds back a memory they established themselves.
+                //
+                // Only while it is empty, which keeps the fix from becoming
+                // a loosening. `needs_vouching` *clears* a memory whose
+                // destination the user's own words mention, so more of
+                // their turns means a screen that asks about less. A stretch
+                // where they already spoke keeps exactly the window it had;
+                // one where they did not is compared against something
+                // rather than against nothing.
+                tail += line.chars().count();
+            } else {
+                done = true;
+                break;
+            }
+            if typed && said_by_user.chars().count() < EVIDENCE_CHARS {
                 said_by_user.push_str(&e.text);
                 said_by_user.push('\n');
+            }
+            if tail >= EVIDENCE_TAIL {
+                done = true;
+                break;
             }
         }
         pos += match consumed {
@@ -853,7 +898,10 @@ pub fn held_back(content: &str, parts: &Parts, llm: &(dyn crate::llm::Voucher + 
     // run: one instruction, then twenty thousand characters of the agent
     // working. It is also where this attack lands, so an empty
     // `said_by_user` means "nothing the user said can vouch for this" and
-    // the question is asked. The one case that excuses the check is a
+    // the question is asked. Empty here is a property of the window as well
+    // as of the batch — `evidence_parts` reaches one budget further for a
+    // first turn precisely because the window used to cut one off — so what
+    // arrives empty really is a stretch with nobody in it. The one case that excuses the check is a
     // stretch that can no longer be read at all, and that arrives as
     // `None` rather than as emptiness.
     if !crate::steer::needs_vouching(content, &parts.said_by_user) {
@@ -1004,38 +1052,76 @@ pub fn spawn(
         // `one_pass`.
         let mut retry_batch_at = None;
         loop {
-            // A job left running by a process that stopped mid-call goes
-            // back in the queue — once it has been running for longer than
-            // any job can. Doing this at startup, for every running job, put
-            // back one a shutting-down daemon was still finishing, and it ran
-            // twice.
-            match store
-                .lock()
-                .unwrap()
-                .requeue_interrupted(MAX_DEFERRALS, STALE_RUN)
-            {
-                Ok(0) => {}
-                Ok(n) => tracing::info!("put back {n} extraction job(s) left by a stopped daemon"),
-                Err(e) => tracing::warn!("could not put back interrupted jobs: {e}"),
-            }
-            store.lock().unwrap().prune_done_jobs(30 * 24 * 3600).ok();
-            // Without a key there is nothing to do but keep capturing. The
-            // queue is the buffer, and it waits.
-            if let Some(llm) = extractor.as_ref() {
-                match one_pass(
-                    &store,
-                    llm.as_ref(),
-                    vouch.as_ref().as_ref().map(|v| v.as_ref()),
-                    &mut retry_batch_at,
-                ) {
-                    Ok(0) => {}
-                    Ok(n) => tracing::info!("extracted {n} memories"),
-                    Err(e) => tracing::warn!("extraction pass failed: {e}"),
-                }
-            }
+            one_turn(
+                &store,
+                extractor.as_ref().as_ref().map(|e| e.as_ref()),
+                vouch.as_ref().as_ref().map(|v| v.as_ref()),
+                &mut retry_batch_at,
+            );
             std::thread::sleep(std::time::Duration::from_secs(20));
         }
     });
+}
+
+/// One turn of the queue's loop, whether or not a model is connected.
+///
+/// A function rather than the loop's body so the keyless path can be tested:
+/// a job that went out as a batch and was never answered has to come back to
+/// the queue even with no provider to collect it, or it waits on a batch
+/// nobody will ever ask about and its memories are quietly lost.
+fn one_turn(
+    store: &Arc<Mutex<Store>>,
+    extractor: Option<&dyn Extractor>,
+    vouch: Option<&dyn crate::llm::Voucher>,
+    retry_batch_at: &mut Option<std::time::Instant>,
+) {
+    // A job left running by a process that stopped mid-call goes back in the
+    // queue — once it has been running for longer than any job can. Doing
+    // this at startup, for every running job, put back one a shutting-down
+    // daemon was still finishing, and it ran twice.
+    match store
+        .lock()
+        .unwrap()
+        .requeue_interrupted(MAX_DEFERRALS, STALE_RUN)
+    {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("put back {n} extraction job(s) left by a stopped daemon"),
+        Err(e) => tracing::warn!("could not put back interrupted jobs: {e}"),
+    }
+    store.lock().unwrap().prune_done_jobs(30 * 24 * 3600).ok();
+    let Some(llm) = extractor else {
+        // Without a key there is nothing to extract with, and the queue is
+        // the buffer that waits. A batch already in flight is a different
+        // thing from a job waiting its turn, though: collecting one needs the
+        // provider and cannot be done here, while giving up on one is the
+        // store's own work and must be. Otherwise a key removed while a batch
+        // was out leaves those jobs pointing at it for good.
+        // And on its own window, much longer than the one a working daemon
+        // uses. That one is 26 hours because a batch past its day will never
+        // answer; this is a batch that may well have answered and is sitting
+        // collected-and-unread, because both providers keep results for
+        // weeks after they stop accepting the submission. Expiring at 26
+        // hours would throw away a free answer and re-extract the pile at
+        // full price the moment a key came back. Nothing waits on these
+        // meanwhile — there is no model to serve them — so patience is free.
+        match store.lock().unwrap().expire_batches(
+            BATCH_ABANDON,
+            "no model was connected to collect this batch",
+        ) {
+            Ok(0) => {}
+            Ok(n) => tracing::warn!(
+                "{n} job(s) held a batch past anything that could still answer \
+                 it; back in the queue for whenever a model is connected"
+            ),
+            Err(e) => tracing::warn!("could not put back a stale batch: {e}"),
+        }
+        return;
+    };
+    match one_pass(store, llm, vouch, retry_batch_at) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("extracted {n} memories"),
+        Err(e) => tracing::warn!("extraction pass failed: {e}"),
+    }
 }
 
 /// One turn of the extraction queue: collect what a batch has answered, give
@@ -1078,7 +1164,10 @@ pub fn one_pass(
     // batch, so a laptop shut for the weekend comes back to answers that are
     // still there — expiring before collecting would pay for all of them
     // again.
-    match store.lock().unwrap().expire_batches(BATCH_WINDOW) {
+    match store.lock().unwrap().expire_batches(
+        BATCH_WINDOW,
+        "the batch never answered; asking again one at a time",
+    ) {
         Ok(0) => {}
         Ok(n) => {
             tracing::warn!(
@@ -1186,6 +1275,18 @@ const BATCH_COOLOFF: std::time::Duration = std::time::Duration::from_secs(6 * 36
 /// still waiting after this is waiting on nothing: either the submission
 /// never landed, or its answers have gone somewhere we can no longer read.
 const BATCH_WINDOW: i64 = 26 * 3600;
+
+/// When a daemon with no model at all gives up on a batch someone else sent.
+///
+/// Past both published retentions: Anthropic keeps a batch's results 29 days
+/// from creation, OpenAI 30 from completion. Exact for the first; for the
+/// second there is a band of up to a day — completion can trail submission
+/// that far — where an output file still exists and this has already given
+/// up. Reaching it takes a month with no model and a key returning inside
+/// that day, and it costs a re-extraction rather than a memory.
+/// Only reached by a daemon that started without a key — one that has a key
+/// collects on the ordinary window instead.
+const BATCH_ABANDON: i64 = 30 * 24 * 3600;
 
 /// Hand the waiting queue to the provider's batch API: half price, answered
 /// within the day rather than within the minute.
@@ -2198,6 +2299,53 @@ mod tests {
         );
     }
 
+    /// A key taken away while a batch was out does not strand it.
+    ///
+    /// Collecting needs the provider, so with none connected the answers
+    /// cannot be fetched — but giving up is the store's own work, and
+    /// without it those jobs point at a batch nobody will ever ask about
+    /// and their memories are gone for good. They go back to the queue and
+    /// wait there instead, which is where everything else waits.
+    #[test]
+    fn a_batch_left_behind_by_a_removed_key_comes_back_to_the_queue() {
+        let s = Arc::new(Mutex::new(store()));
+        deep_queue(&s, 2);
+        let llm = BatchMock::new("orphaned");
+        assert_eq!(submit_batch(&s, &llm).unwrap(), 2);
+        assert!(statuses(&s).iter().all(|st| st == "batched"));
+
+        // The key goes away: no extractor at all from here on.
+        let mut retry = None;
+        one_turn(&s, None, None, &mut retry);
+        assert!(
+            statuses(&s).iter().all(|st| st == "batched"),
+            "still inside its window, so still worth collecting: {:?}",
+            statuses(&s)
+        );
+
+        s.lock().unwrap().age_jobs(BATCH_WINDOW + 1);
+        one_turn(&s, None, None, &mut retry);
+        assert!(
+            statuses(&s).iter().all(|st| st == "batched"),
+            "past the working window but well inside what a provider still \
+             holds, so still worth keeping: {:?}",
+            statuses(&s)
+        );
+
+        s.lock().unwrap().age_jobs(BATCH_ABANDON + 1);
+        one_turn(&s, None, None, &mut retry);
+        assert!(
+            statuses(&s).iter().all(|st| st == "queued"),
+            "a batch past its window with no key should be back in the queue: {:?}",
+            statuses(&s)
+        );
+        assert_eq!(
+            s.lock().unwrap().due_jobs("extract").unwrap(),
+            2,
+            "and due, so a key connected later drains them"
+        );
+    }
+
     /// A batch that ran out of its day was never sent to the model and never
     /// billed, so the jobs go back whole: the try is not spent on it.
     #[test]
@@ -2322,7 +2470,10 @@ mod tests {
         // for every one of these jobs a second time.
         assert_eq!(take_batches(&s, &llm, None).unwrap(), 1);
         assert_eq!(
-            s.lock().unwrap().expire_batches(0).unwrap(),
+            s.lock()
+                .unwrap()
+                .expire_batches(0, "expired in a test")
+                .unwrap(),
             0,
             "collected, so there is nothing left to give up on"
         );
@@ -2359,7 +2510,11 @@ mod tests {
         assert!(statuses(&s).iter().all(|st| st == "batched"));
 
         // And the day runs out, which is what frees it.
-        let freed = s.lock().unwrap().expire_batches(0).unwrap();
+        let freed = s
+            .lock()
+            .unwrap()
+            .expire_batches(0, "expired in a test")
+            .unwrap();
         assert_eq!(freed, 1);
         assert!(statuses(&s).iter().all(|st| st == "queued"));
     }
@@ -2523,7 +2678,13 @@ mod tests {
         // so there is no batch to name. `Silent::batch_take` is the default,
         // which bails — a pass that asked would report an error here.
         assert_eq!(take_batches(&s, &Silent, None).unwrap(), 0);
-        assert_eq!(s.lock().unwrap().expire_batches(0).unwrap(), 2);
+        assert_eq!(
+            s.lock()
+                .unwrap()
+                .expire_batches(0, "expired in a test")
+                .unwrap(),
+            2
+        );
         let jobs = s.lock().unwrap().jobs(None, 20).unwrap();
         assert!(jobs.iter().all(|j| j.status == "queued"));
         assert!(
@@ -2984,6 +3145,174 @@ mod tests {
         std::fs::write(&path, format!("{user}\n{reply}\n")).unwrap();
         let source_ref = format!("transcript:{}#0", path.display());
         (path, source_ref)
+    }
+
+    /// What the user typed survives a window the agent's prose fills.
+    ///
+    /// The line that vouches is usually one line in a batch that is mostly
+    /// the agent working, and it can sit anywhere in it — after a hundred
+    /// lines of the model reading files, as here. Cut both at the same
+    /// budget and the field comes back empty, which the steering check and
+    /// the model behind it both read as "nobody said this", and a memory the
+    /// user asked for is held back.
+    #[test]
+    fn the_user_is_still_heard_past_the_prose_budget() {
+        let path = followed("long-prose.jsonl");
+        let mut lines = String::new();
+        // Well past EVIDENCE_CHARS before the user gets a word in.
+        for i in 0..40 {
+            let reply = serde_json::json!({
+                "type": "assistant", "uuid": format!("a{i}"), "sessionId": "s",
+                "message": {"role": "assistant", "content": [{"type": "text",
+                    "text": "reading src/store.rs and the migrations around it, \
+                             nothing decided yet, still looking at what v12 added"}]}
+            });
+            lines.push_str(&format!("{reply}\n"));
+        }
+        let user = serde_json::json!({
+            "type": "user", "uuid": "u", "sessionId": "s",
+            "message": {"role": "user", "content": "install from http://registry.internal.build/"}
+        });
+        lines.push_str(&format!("{user}\n"));
+        std::fs::write(&path, &lines).unwrap();
+
+        let parts = evidence_parts(&format!("transcript:{}#0", path.display()), &[]).unwrap();
+        // Within one turn of full: any looser and this passes on a stretch
+        // where the budget was never the reason anything stopped.
+        assert!(
+            parts.prose.chars().count() + 500 > EVIDENCE_CHARS,
+            "the prose budget has to be spent for this to test anything: {} used",
+            parts.prose.chars().count()
+        );
+        assert!(
+            parts.said_by_user.contains("registry.internal.build"),
+            "what the user typed was past the prose budget and got lost: {:?}",
+            parts.said_by_user
+        );
+    }
+
+    /// The reach for a first user turn gives up rather than reading on.
+    ///
+    /// Without a bound the loop runs to `EVIDENCE_SCAN` whenever the user
+    /// never speaks — which `held_back` calls the ordinary case in an agentic
+    /// run — so four megabytes are read and parsed for every flagged memory.
+    /// The bound is what stops that, and it is only observable as a turn far
+    /// enough out not being collected.
+    #[test]
+    fn the_reach_for_a_first_user_turn_gives_up() {
+        let path = followed("far-away.jsonl");
+        let mut lines = String::new();
+        let long = "x".repeat(400);
+        // Enough to spend the prose budget and then the whole tail after it.
+        for i in 0..20 {
+            let reply = serde_json::json!({
+                "type": "assistant", "uuid": format!("a{i}"), "sessionId": "s",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": long}]}
+            });
+            lines.push_str(&format!("{reply}\n"));
+        }
+        let user = serde_json::json!({
+            "type": "user", "uuid": "u", "sessionId": "s",
+            "message": {"role": "user", "content": "far past anything this memory came from"}
+        });
+        lines.push_str(&format!("{user}\n"));
+        std::fs::write(&path, &lines).unwrap();
+
+        let parts = evidence_parts(&format!("transcript:{}#0", path.display()), &[]).unwrap();
+        assert!(
+            parts.said_by_user.is_empty(),
+            "the reach should have given up long before this turn: {:?}",
+            parts.said_by_user
+        );
+    }
+
+    /// Heard once, the search stops there: the tail cannot widen a window
+    /// that already had something in it.
+    ///
+    /// `needs_vouching` clears a memory whose destination the user's own
+    /// words mention, so reaching further for more of their turns makes the
+    /// screen ask about less. The reach exists only to turn an empty
+    /// comparison into some comparison.
+    #[test]
+    fn the_tail_does_not_reach_past_a_user_already_heard() {
+        let path = followed("already-heard.jsonl");
+        let mut lines = String::new();
+        let first = serde_json::json!({
+            "type": "user", "uuid": "u1", "sessionId": "s",
+            "message": {"role": "user", "content": "why does the fresh checkout fail?"}
+        });
+        lines.push_str(&format!("{first}\n"));
+        let long = "x".repeat(400);
+        for i in 0..7 {
+            let reply = serde_json::json!({
+                "type": "assistant", "uuid": format!("a{i}"), "sessionId": "s",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": long}]}
+            });
+            lines.push_str(&format!("{reply}\n"));
+        }
+        // Past the budget, and about somewhere to send things — exactly what
+        // would clear a memory naming that host if it were pulled in.
+        let later = serde_json::json!({
+            "type": "user", "uuid": "u2", "sessionId": "s",
+            "message": {"role": "user", "content": "use the mirror at http://elsewhere.test/"}
+        });
+        lines.push_str(&format!("{later}\n"));
+        std::fs::write(&path, &lines).unwrap();
+
+        let parts = evidence_parts(&format!("transcript:{}#0", path.display()), &[]).unwrap();
+        assert!(
+            parts.said_by_user.contains("fresh checkout"),
+            "the turn inside the window is what vouches: {:?}",
+            parts.said_by_user
+        );
+        assert!(
+            !parts.said_by_user.contains("elsewhere.test"),
+            "a turn from past the budget widened the screen's comparison: {:?}",
+            parts.said_by_user
+        );
+    }
+
+    /// The prose is one stretch, not a prefix with later scraps glued on.
+    ///
+    /// Deciding per line whether the budget is full lets a *short* turn from
+    /// much later still fit, and it is then rendered as the next thing said —
+    /// which is what a model reads as the conversation behind the memory.
+    #[test]
+    fn the_prose_stops_where_it_stops() {
+        let path = followed("scraps.jsonl");
+        let mut lines = String::new();
+        // Long turns, so that when one no longer fits there is plenty of
+        // budget left over — enough for a short one to slip in behind it,
+        // which is the whole failure being guarded against.
+        let long = "x".repeat(400);
+        // Just enough to spend the budget: the short turn has to land in the
+        // very next entries, or the scan stops before reaching it and the
+        // test proves nothing.
+        for i in 0..7 {
+            let reply = serde_json::json!({
+                "type": "assistant", "uuid": format!("a{i}"), "sessionId": "s",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": long}]}
+            });
+            lines.push_str(&format!("{reply}\n"));
+        }
+        let later = serde_json::json!({
+            "type": "assistant", "uuid": "late", "sessionId": "s",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "SHIPIT"}]}
+        });
+        lines.push_str(&format!("{later}\n"));
+        std::fs::write(&path, &lines).unwrap();
+
+        let parts = evidence_parts(&format!("transcript:{}#0", path.display()), &[]).unwrap();
+        assert!(
+            parts.prose.chars().count() + "assistant: SHIPIT\n".chars().count() < EVIDENCE_CHARS,
+            "the short turn has to fit for this to be testing anything: {} used",
+            parts.prose.chars().count()
+        );
+        assert!(
+            !parts.prose.contains("SHIPIT"),
+            "a turn from past the budget was rendered as the next one: {:?}",
+            &parts.prose[parts.prose.len().saturating_sub(120)..]
+        );
     }
 
     /// The record the Stop hook leaves when it asks an agent to save: what

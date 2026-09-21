@@ -1213,13 +1213,16 @@ impl Store {
     /// answer coming, whether the batch was ever accepted or its results
     /// have simply become unreadable. The attempt is not given back: a
     /// setup where this keeps happening should end parked, not looping.
-    pub fn expire_batches(&self, older_than: i64) -> rusqlite::Result<usize> {
+    /// `why` is what the user reads next to the job. Two callers with two
+    /// different stories: a working daemon gives up on a batch its day ran
+    /// out on, and a daemon with no model gives up on one that very likely
+    /// did answer and had nobody to collect it.
+    pub fn expire_batches(&self, older_than: i64, why: &str) -> rusqlite::Result<usize> {
         self.conn.execute(
-            "UPDATE jobs SET status='queued', batch_ref=NULL, \
-               last_error='the batch never answered; asking again one at a time', \
+            "UPDATE jobs SET status='queued', batch_ref=NULL, last_error=?3, \
                updated_at=?1 \
              WHERE status='batched' AND updated_at <= ?1 - ?2",
-            params![now(), older_than],
+            params![now(), older_than, why],
         )
     }
 
