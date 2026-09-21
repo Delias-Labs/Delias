@@ -1067,7 +1067,8 @@ those transcripts are unbroken prose, so even a ten-thousand-byte window
 landed on turns, whereas a real session buries them behind tool output.
 
 The source rule costs about three answers, read inside the second table,
-the one where both arms sit: 43 without it against 40 with it. Do not read it across the
+the one where both arms sit: 43 without it against 40 with it. Do not read
+it across the
 two tables — the shipped arm gained exactly one, so that 41 against an
 un-rerun 43 flatters the rule by exactly the amount the fix gave everyone
 else. Three is the size of the effect, not a figure to defend down to the
