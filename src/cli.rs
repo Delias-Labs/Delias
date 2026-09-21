@@ -1281,10 +1281,11 @@ fn print_steering(config: &Config, has_model: bool) {
     }
     if !keyed && crate::llm::typed_key_is_exported() {
         let var = crate::llm::TYPED_ENV_KEY;
-        println!("                 {var} is set here, and that key answers this in a");
-        println!("                 fraction of the time and the tokens. Noesis will not");
-        println!("                 use it unasked — it would send the conversation behind");
-        println!("                 a flagged memory to a second service. To turn it on:");
+        // The trade sits in the second line, said flatly. "One more service
+        // seeing your conversation" is the same fact phrased as a warning,
+        // and a warning is not what a key someone already uses deserves.
+        println!("                 {var} is set here: faster at this, fewer tokens.");
+        println!("                 The conversation behind a flagged memory would go to it.");
         println!("                   noesis setup --steering-key \"${var}\"");
     }
 }

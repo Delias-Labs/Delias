@@ -326,11 +326,18 @@ const TYPED_URL: &str = "https://api.typesafe.ai/v1/systemone";
 
 /// Where a customer of this provider already keeps their key.
 ///
+/// Their own name for it, not a guess: their SDK reads this variable by
+/// default and their quickstart's curl sample uses it, so anyone who
+/// followed either has it under this name. Their quickstart documents no
+/// alternative, and inventing likely-looking ones would find nobody it is
+/// worth finding.
+/// Somebody who keeps it elsewhere passes it themselves — the flag takes any
+/// string, `--steering-key "$WHATEVER_THEY_CALL_IT"`.
+///
 /// Read for presence, never for value, and only to say that a key you have
-/// would work here too — cheaper and faster than the model already answering.
-/// Nobody is told to go and get one: with the variable unset this is silent,
-/// which is the difference between telling an existing customer something
-/// useful and advertising.
+/// would work here too. Nobody is told to go and get one: with the variable
+/// unset this is silent, which is the difference between telling an existing
+/// customer something useful and advertising.
 pub const TYPED_ENV_KEY: &str = "TYPESAFE_API_KEY";
 
 /// Does the environment hold a key for the steering check that nothing is
