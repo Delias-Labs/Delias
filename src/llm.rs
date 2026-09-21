@@ -324,6 +324,28 @@ pub struct TypedVoucher {
 
 const TYPED_URL: &str = "https://api.typesafe.ai/v1/systemone";
 
+/// Where a customer of this provider already keeps their key.
+///
+/// Read for presence, never for value, and only to say that a key you have
+/// would work here too — cheaper and faster than the model already answering.
+/// Nobody is told to go and get one: with the variable unset this is silent,
+/// which is the difference between telling an existing customer something
+/// useful and advertising.
+pub const TYPED_ENV_KEY: &str = "TYPESAFE_API_KEY";
+
+/// Does the environment hold a key for the steering check that nothing is
+/// using?
+pub fn typed_key_is_exported() -> bool {
+    key_is_usable(std::env::var(TYPED_ENV_KEY).ok().as_deref())
+}
+
+/// Split from the lookup so it can be tested: `export FOO=` leaves the
+/// variable set and empty, and pointing someone at a key that is not there
+/// sends them to a command that fails.
+fn key_is_usable(value: Option<&str>) -> bool {
+    value.is_some_and(|v| !v.trim().is_empty())
+}
+
 impl TypedVoucher {
     pub fn new(key: String, model: String, timeout: std::time::Duration) -> Self {
         let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -1939,6 +1961,20 @@ pub mod mock {
 
 #[cfg(test)]
 mod tests {
+
+    /// An exported-but-empty key is not a key.
+    ///
+    /// `export TYPESAFE_API_KEY=` is how people turn one off without editing
+    /// the file that sets it, and the variable stays present and empty. Told
+    /// there is a key to use, they would run a command that fails with a
+    /// rejected request and no idea why.
+    #[test]
+    fn an_empty_exported_key_is_not_a_key() {
+        assert!(key_is_usable(Some("sk-live-abc")));
+        assert!(!key_is_usable(None), "unset");
+        assert!(!key_is_usable(Some("")), "exported empty");
+        assert!(!key_is_usable(Some("  \t ")), "exported blank");
+    }
 
     #[test]
     /// The whole point of the field: a date that survives being read a month

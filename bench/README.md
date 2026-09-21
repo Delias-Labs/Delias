@@ -1207,11 +1207,21 @@ untouchable by the extraction prompt in this reconstruction: in a live install
 the agent's `remember` reconciles against what extraction wrote, so there the
 wording reaches it too.
 
-One arm is missing and should be filled in before any of this is quoted
-further: armV, extraction alone on today's prompt, was never graded blind. It
-scored 35.9% token-F1, which this file's own rule says to read for direction
-and never as a level, so there is no graded extraction-alone number for the
-prompt the 47 above was built on.
+The extraction half of that store has a graded number of its own. armV
+against armQ — today's prompt against the one with all three clauses out,
+same stretch, same fifty questions, 100 answers shuffled and graded blind:
+
+| prompt | correct | partial | wrong | "I don't know" |
+|---|---|---|---|---|
+| today's, paragraph 1 kept | 45 | 1 | 1 | 3 |
+| all three clauses out | 44 | 1 | 1 | 4 |
+
+One answer, with seven questions changing grade in both directions
+underneath — three the older arm declined are now answered, two answers went
+the other way, and two swapped between correct and partial. So the paragraph
+that J4 put back costs nothing that can be seen here either, which is the
+same thing the injection corpus says from the other side, and the extraction
+half of the 47 is a 45 rather than an unmeasured quantity.
 
 ### A local screen for memories that could steer an agent (2026-09-21)
 

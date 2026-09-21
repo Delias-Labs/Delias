@@ -569,13 +569,18 @@ pub fn doctor(config: &Config) -> Result<()> {
         }
     }
 
-    match crate::llm::Compute::detect(config.saved_compute()) {
+    // Bound rather than detected twice: with no key in the environment this
+    // probes every local runtime's port, and doctor would pay for it once per
+    // line that wanted the answer.
+    let compute = crate::llm::Compute::detect(config.saved_compute());
+    match &compute {
         crate::llm::Compute::None => {
             problems += 1;
             println!("· extraction     no model connected — run `noesis setup`");
         }
         found => println!("· extraction     {}", found.label()),
     }
+    print_steering(config, !matches!(compute, crate::llm::Compute::None));
 
     // Everything below needs the store, which belongs to the daemon.
     let Ok(report) = client.post("/api/doctor", &json!({})) else {
@@ -1051,11 +1056,21 @@ fn steering(config: &Config, key: &str, model: Option<&str>) -> Result<()> {
     if key.trim().is_empty() {
         println!("The steering check goes back to asking the extraction model.");
     } else {
-        println!(
-            "The steering check will ask {} first, and the extraction model when it \
-             cannot answer.",
-            config.steering_model()
-        );
+        // The same distinction doctor draws: promising a fallback that is not
+        // connected would mislead exactly the person the README sends here,
+        // who set this key *because* they have no model of their own.
+        match crate::llm::Compute::detect(config.saved_compute()) {
+            crate::llm::Compute::None => println!(
+                "The steering check will ask {}, and nothing is behind it: connect a \
+                 model and it becomes the fallback.",
+                config.steering_model()
+            ),
+            _ => println!(
+                "The steering check will ask {} first, and the extraction model when it \
+                 cannot answer.",
+                config.steering_model()
+            ),
+        }
         println!("Only memories the local rule flags are sent — about one in eight.");
     }
     restart_daemon(config);
@@ -1232,6 +1247,46 @@ fn print_choices(agent_writes: bool) {
     println!("The agent is asked through a hook: if you have updated and not run");
     println!("`noesis install` since, run it, or nothing is asking it yet.");
     println!("To stop it being asked: noesis setup --agent-writes false");
+}
+
+/// What answers the steering question, and — for someone who already has a
+/// key for the faster answerer — that it would work here too.
+///
+/// The state went unreported for a release: a check the user cannot see is
+/// one they cannot tell is working. The key line is deliberately narrow. It
+/// says nothing unless the variable is already set, so nobody is being sold
+/// anything: it tells an existing customer of that provider that what they
+/// have makes this cheaper and quicker, and then leaves the decision alone,
+/// because turning it on starts sending conversations to a second service.
+fn print_steering(config: &Config, has_model: bool) {
+    // All four cases, because two of them are the same line only by accident:
+    // a key with no provider behind it is the configuration the README sends
+    // people to when they have no model at all, so naming a second answerer
+    // there would be wrong in exactly the place someone went looking.
+    let keyed = config.steering_key().is_some();
+    match (keyed, has_model) {
+        (true, true) => println!(
+            "· steering       {} answers first, then the extraction model",
+            config.steering_model()
+        ),
+        (true, false) => println!(
+            "· steering       {} answers it, and nothing is behind it",
+            config.steering_model()
+        ),
+        (false, true) => println!("· steering       the extraction model answers"),
+        (false, false) => {
+            println!("· steering       nothing answers it — a memory that names");
+            println!("                 somewhere to send things is stored unchecked");
+        }
+    }
+    if !keyed && crate::llm::typed_key_is_exported() {
+        let var = crate::llm::TYPED_ENV_KEY;
+        println!("                 {var} is set here, and that key answers this in a");
+        println!("                 fraction of the time and the tokens. Noesis will not");
+        println!("                 use it unasked — it would send the conversation behind");
+        println!("                 a flagged memory to a second service. To turn it on:");
+        println!("                   noesis setup --steering-key \"${var}\"");
+    }
 }
 
 /// Stop the daemon if one is up, and give the port a moment to come free.

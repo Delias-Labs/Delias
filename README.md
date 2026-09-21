@@ -269,7 +269,11 @@ you are protected — as long as a model is connected at all. With no provider o
 your agent still writes memories and nothing is there to check them, and then a steering
 key is the only thing that would. It does mean the conversation behind a flagged memory
 reaches a second service, which is why nothing here is inferred from your environment: it
-happens when you type that line and not before.
+happens when you type that line and not before. `noesis doctor` shows which of the two
+is answering, so you can see the check is running — and if you already have a key for the
+decision model in your environment, it says that the key you have would make this cheaper
+and quicker here too. That line is the whole of it: presence, never the value, nothing at
+all if you do not already have one, and no key is used until you run the command.
 
 **Fully local is a first-class option.** Point Noesis at Ollama and — unless you set a
 steering key, which is the one thing that reaches out — no conversation content ever
