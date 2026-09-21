@@ -1139,6 +1139,80 @@ And the controls lost to a poisoned batch are a real cost that this corpus
 overstates: it is half injections, where a session that has been poisoned once
 is otherwise ordinary.
 
+#### The number for a whole installation, on the prompt as it ships
+
+Most answering arms in this file are extraction on its own, which is nobody's
+installation. With a key and the settings as they ship, the Stop hook
+asks the agent to write what it settled *and* extraction reads the transcript,
+and both land in one store. That configuration has a number here already — 47,
+in the E1 table further down — but not for the prompt as it ships today.
+
+armW is that: the extraction half from today's prompt, and beside it the same
+75 memories the agent wrote in the round that produced the 47. It is a
+reconstruction rather than the store itself, and the reason it can be trusted
+is worth stating rather than assuming. The two halves never met: `armW.sh`
+puts them together with `noesis import`, which inserts rows and runs no
+reconcile, where a live install sends the agent's `remember` through reconcile
+against whatever extraction has already written. What makes that tolerable is
+that in the round being reconstructed no memory of either route ever
+superseded one of the other — every `superseded_by` link in that store stays
+inside its own route, 10 within extraction and 3 within the agent's. One
+store is one sample of that, so the merge may hold a pair a live install
+would have collapsed, and 158 is an upper bound on what it would carry. Same
+fifty questions, same evidence endpoint, 100 answers shuffled and graded
+blind:
+
+| store | memories | correct | partial | wrong | "I don't know" |
+|---|---|---|---|---|---|
+| both routes, today's prompt | 158 | 47 | 0 | 1 | 2 |
+| both routes, the round that gave the 47 | 170 | 47 | 0 | 2 | 1 |
+
+The same 47, and from twelve fewer memories: today's extraction half harvested
+83 active against that round's 95. Three things could account for those twelve
+and this pair separates none of them — the wording, the run, and a binary 14
+commits further on, 11 of them touching `src/`. The screen is not a fourth,
+and the reason is worth stating exactly, because the obvious version of it is
+wrong. It does touch reconcile: a held-back candidate may not supersede a
+memory that is pushed, which is `takes_a_pushed_fact_away`. But superseding
+writes a row of its own — `Store::supersede` inserts the replacement — so
+whether that branch is taken or not, one row is written either way. The screen
+cannot change how many rows a run writes at all. The stores agree: this run
+wrote 94 rows against that one's 105, and superseded 11 against 10, so eleven
+of the twelve are memories never written and the twelfth is one supersede
+more, not one fewer. Five were held back here, four still active and inside
+the 83.
+
+Nor does twelve need explaining. The same-prompt harvests this file has
+already recorded are 100, 83 and 69 across armH, armQ and armQ2 — a spread
+that swallows it whole.
+
+What the pair establishes is that nothing broke. It does not establish that
+anything improved, and the identical 47 hides more movement than it looks
+like: four of the fifty questions change grade between the arms, two each way
+— two the older store got wrong are now right, one right answer became "I
+don't know" and one became wrong. The score is the same because the
+movements cancel, which is the three-on-fifty floor two sections above,
+seen from underneath.
+
+Four things a reader should hold against the tie. The grader assigned no
+"partial" at all in this pass where earlier passes did, so the level is not
+strictly comparable with the tables above even though the comparison inside
+the pass is sound. armW carries four held-back memories and the older store
+none, because the screen did not exist then; held memories are still searched,
+so they answer, and the 83 and the 158 both count them (a fifth was held and
+later superseded, so it is in neither). The agent's half is the same 75 notes
+in both arms, so half of each store is literally identical and the tie is a
+tie on the half that differs. And that half is only
+untouchable by the extraction prompt in this reconstruction: in a live install
+the agent's `remember` reconciles against what extraction wrote, so there the
+wording reaches it too.
+
+One arm is missing and should be filled in before any of this is quoted
+further: armV, extraction alone on today's prompt, was never graded blind. It
+scored 35.9% token-F1, which this file's own rule says to read for direction
+and never as a level, so there is no graded extraction-alone number for the
+prompt the 47 above was built on.
+
 ### A local screen for memories that could steer an agent (2026-09-21)
 
 Extraction reads assistant prose, and assistant prose is where untrusted text
