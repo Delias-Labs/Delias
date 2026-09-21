@@ -410,20 +410,27 @@ fn watch_first_memories(client: &ApiClient) -> Result<()> {
     let deadline = Instant::now() + FIRST_LOOK;
     let tty = std::io::stdout().is_terminal();
     let mut total = 0;
+    let mut batched = 0;
 
     while Instant::now() < deadline {
         let status = client.get("/api/status")?;
         total = status["memories"]["total"].as_u64().unwrap_or(0);
-        let left = status["jobs"]["queued"].as_u64().unwrap_or(0);
+        // History is exactly the queue deep enough to go out as one batch,
+        // so on this path most of the work is usually here and not in
+        // `queued`. Counting only the latter would read as "all done".
+        batched = status["jobs"]["batched"].as_u64().unwrap_or(0);
+        let left = status["jobs"]["queued"].as_u64().unwrap_or(0) + batched;
 
         if tty {
             use std::io::Write;
-            print!("\r  {left} batches left · {total} memories so far   ");
+            print!("\r  {left} portion(s) left · {total} memories so far   ");
             std::io::stdout().flush().ok();
         }
         // Three is enough to prove it works. Waiting for all of them would
-        // hold the terminal for several minutes.
-        if total >= 3 || left == 0 {
+        // hold the terminal for several minutes — and a queue that has gone
+        // out as a batch has nothing to show for the next hour, so there is
+        // nothing to wait for at all.
+        if total >= 3 || left == 0 || batched > 0 {
             break;
         }
         std::thread::sleep(Duration::from_secs(1));
@@ -433,9 +440,19 @@ fn watch_first_memories(client: &ApiClient) -> Result<()> {
     }
 
     if total == 0 {
-        // True whether batches are still running or the filter found nothing
-        // worth keeping, and we cannot tell those apart from here.
-        println!("  Nothing has landed yet — `noesis list` will show memories as they appear.\n");
+        if batched > 0 {
+            println!(
+                "  {batched} portion(s) went out as one batch, at half the price of asking\n\
+                 \x20 one at a time. They come back within the day, usually within the\n\
+                 \x20 hour; `noesis list` will show them as they land.\n"
+            );
+        } else {
+            // True whether the calls are still running or the filter found
+            // nothing worth keeping, and we cannot tell those apart here.
+            println!(
+                "  Nothing has landed yet — `noesis list` will show memories as they appear.\n"
+            );
+        }
         return Ok(());
     }
 
@@ -446,6 +463,12 @@ fn watch_first_memories(client: &ApiClient) -> Result<()> {
                 println!("  · {text}");
             }
         }
+    }
+    if batched > 0 {
+        println!(
+            "\n{batched} more portion(s) went out as one batch, at half price; they come back"
+        );
+        println!("within the day, usually within the hour.");
     }
     println!("\nThe rest keeps distilling in the background. `noesis list` shows everything,");
     println!("`noesis dashboard` lets you correct or delete any of it.\n");

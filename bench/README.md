@@ -1053,6 +1053,49 @@ reads 3074 if the preamble is inside the span and 2600 if it is not. The ratio
 depends on how much the model writes — at 500 output tokens a call it is 1.5x
 to 1.7x; the longer the answers, the worse caching's case.
 
+### The same call on the other default, and in a batch (2026-09-21)
+
+The section above is one provider's arithmetic, and the default model is not
+one of ours: it belongs to whichever key the user has. On an OpenAI key that
+is `gpt-5.6-luna`, at $0.20 in / $0.02 cached in / $1.20 out. We send it no
+forced tool, so there is no preamble to add — the schema rides in
+`response_format` — which leaves 2000 tokens of prefix, 500 of portion and
+200 out:
+
+    cold     500 x $0.20/M + 200 x $1.20/M
+           + 2000 x $0.25/M                 = $0.00084
+    warm     500 x $0.20/M + 200 x $1.20/M
+           + 2000 x $0.02/M                 = $0.00038
+
+The prefix is the 2000: written once at $0.25 per million, which is the input
+price plus the quarter every cache write costs, and read after that at $0.02.
+
+Warm is the ordinary case rather than the lucky one: caching on that side is
+automatic above 1024 tokens and our prefix clears it, which is exactly what
+Haiku 4.5 does not do at 4096. So the Anthropic default costs about eleven
+times the OpenAI one per call — $0.0041 against $0.00038 — and most of that
+gap is the cache the cheaper side gets for free.
+
+**Batch halves whichever it is.** Both providers sell the same bargain: the
+same calls, answered within 24 hours rather than at once, for 50% off input
+and output, and both say the discount stacks with caching. Anthropic takes the
+requests inline and recommends the one-hour cache for exactly this reason,
+which is the TTL we already send; OpenAI wants them uploaded as a file first.
+Neither is worth its latency on a live session — one portion at a time, and
+memory that arrives tomorrow is no use today — so extraction takes that route
+only when the queue is at least 8 deep, which means history being distilled or
+a backlog that built up with no key. Nobody is waiting on either.
+
+Half of what, exactly: the extraction calls. The one `relate` call a job makes
+to settle a gray-zone pair happens while its answers are being stored, outside
+the batch and at full price. That the two discounts stack is Anthropic's batch
+guide in as many words, and both price tables list batch rates for cached input.
+
+Not measured, because it cannot be until someone runs a real backlog through
+it: how often a batch actually lands inside the hour, and what share of the
+prefix reads survive being processed concurrently (Anthropic publishes a
+30–98% range for cache hits in batches, which is wide enough to matter).
+
 ### What the extraction prompt was costing (E1, 2026-09-20)
 
 The same stretch and the same 50 questions once more, with only the wording

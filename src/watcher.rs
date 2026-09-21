@@ -1786,6 +1786,12 @@ mod tests {
             s.conn
                 .execute("DELETE FROM meta WHERE key = ?1", [PAUSE_LOG_KEY])
                 .unwrap();
+            // Winding the version back means every migration after it runs
+            // again, so what those migrations added has to go too. One line
+            // per column added since v10.
+            s.conn
+                .execute("ALTER TABLE jobs DROP COLUMN batch_ref", [])
+                .unwrap();
             s.conn.execute("PRAGMA user_version = 10", []).unwrap();
         }
         let s = Store::open(&db).unwrap();

@@ -146,22 +146,44 @@ noesis setup --key <KEY>            # provider inferred from the key's shape
 ```
 
 **What it costs.** A model sees only what the filter kept — what you and the agent said,
-not the tool traffic in between — cut into portions of 2000 characters, a call each.
-A call is about 3100 input tokens and 200 out: **under half a cent on the default model**,
-Haiku 4.5. Count a little above that: a portion carrying a subagent's report is read in a
-second call, and a memory that has to be told apart from one already stored costs a short
-third. The month is then just how much you talk. If a heavy day were a quarter of a
-million characters of conversation, that is 125 calls, near fifty cents, ten dollars over
-twenty such days — but the size of that day is a guess about you, not something measured.
-Your own figure is in `~/.noesis/noesisd.log`: every call logs its tokens, so a week of
-use replaces the guess with arithmetic. On a cheap key it is cents, and a free Gemini key
-makes it nothing at all.
+not the tool traffic in between — cut into portions of 2000 characters, a call each. A
+call runs about 2500 to 3100 tokens in and 200 out. Count a little above that: a portion
+carrying a subagent's report is read in a second call, and a memory that has to be told
+apart from one already stored costs a short third.
 
-What repeats is the instructions, once per portion. Noesis marks them for Anthropic's
-cache, which bills a repeat at a tenth; other providers cache a repeated prefix on their
-own and are asked for nothing. It buys nothing on the default model — Haiku 4.5 caches
-no prefix below 4096 tokens and ours is about 2000 — so `cache_read` staying at zero in
-that log is expected there, and not a fault.
+What those tokens cost is your key's business, not ours, and the default model is your
+provider's, not one of ours:
+
+| Your key | What it extracts with | A call |
+|---|---|---|
+| Anthropic | `claude-haiku-4-5` | about $0.004 |
+| OpenAI | `gpt-5.6-luna` | about a tenth of that |
+| Google | `gemini-3.5-flash-lite` | nothing on the free tier |
+
+The month is then just how much you talk. A heavy day of a quarter of a million
+characters is 125 calls — fifty cents on the dearest of those, five on the cheapest —
+but the size of that day is a guess about you, not something measured. Your own figure is
+in `~/.noesis/noesisd.log`: every call logs its tokens, so a week of use replaces the
+guess with arithmetic. A line marked `batched=true` was billed at half what it says.
+
+What repeats is the instructions, once per portion, and every provider here bills a
+repeat at a tenth of its price. Anthropic wants them marked, which Noesis does; the rest
+recognise a repeated prefix themselves and are asked for nothing. It is the one place the
+Anthropic default loses: Haiku 4.5 caches no prefix below 4096 tokens and ours is about
+2000, so `cache_read` staying at zero in that log is expected there, and not a fault.
+
+**A backlog can be charged half.** Distilling the history you already have, or a queue
+that built up while there was no key, goes out through the batch API of the two providers
+Noesis speaks that to — Anthropic and OpenAI: the same calls, answered within the day
+instead of within the minute, usually within the hour, at half price. On any other key
+nothing changes, and the queue drains as it always did. If a batch is refused, or goes a
+day without answering, Noesis leaves that route alone for a few hours and asks one call at
+a time instead — the memory arrives either way, and the saving is what is given up.
+
+What decides it is how much is waiting: eight portions or more. A session being typed
+makes one at a time into a queue emptied every twenty seconds, so the memory you need now
+is not the memory that waits. A backlog is — including one that builds up behind a long
+session and is flushed in one go.
 
 On a Claude Pro/Max subscription with no API key, a [free Google
 key](https://aistudio.google.com/apikey) takes two minutes and needs no card. With no
@@ -175,7 +197,10 @@ configuration; the queue simply waits and drains once a model is connected.
 day you install them, so the first conversation is as blank as it was before. Your
 transcripts are already on this machine — Noesis offers to distil them at install time,
 so a new session starts knowing your projects. It asks first, with the real numbers in
-front of you, and never reads anything from before the install unless you say yes:
+front of you, and never reads anything from before the install unless you say yes. A
+history of more than a handful of portions is a backlog, so on a key whose batch API
+Noesis speaks it goes out at half price and lands within the day — usually within the
+hour — rather than while you watch:
 
 ```sh
 noesis history              # distil sessions from before the install
