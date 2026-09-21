@@ -147,7 +147,7 @@ noesis setup --key <KEY>            # provider inferred from the key's shape
 
 **What it costs.** A model sees only what the filter kept — what you and the agent said,
 not the tool traffic in between — cut into portions of 2000 characters, a call each. A
-call runs about 2500 to 3100 tokens in and 200 out. Count a little above that: a portion
+call runs about 2300 to 2900 tokens in and 200 out. Count a little above that: a portion
 carrying a subagent's report is read in a second call, a memory that has to be told apart
 from one already stored costs a short third, and a memory that names somewhere to send
 things costs a fourth while it is checked (see below).
@@ -157,25 +157,26 @@ provider's, not one of ours:
 
 | Your key | What it extracts with | A call |
 |---|---|---|
-| Anthropic | `claude-haiku-4-5` | about $0.004 |
+| Anthropic | `claude-haiku-4-5` | about $0.0038 |
 | OpenAI | `gpt-5.6-luna` | about a tenth of that |
 | Google | `gemini-3.5-flash-lite` | nothing on the free tier |
 
 The month is then just how much you talk. A heavy day of a quarter of a million
-characters is 125 calls — fifty cents on the dearest of those, five on the cheapest —
-but the size of that day is a guess about you, not something measured. Your own figure is
-in `~/.noesis/noesisd.log`: every extraction call logs its tokens, so a week of use
+characters is 125 calls — forty-eight cents on Anthropic's default, five on OpenAI's, and
+nothing at all on Google's free tier — but the size of that day is a guess about you, not
+something measured. Your own figure
+is in `~/.noesis/noesisd.log`: every extraction call logs its tokens, so a week of use
 replaces the guess with arithmetic. A line marked `batched=true` was billed at half what
 it says. The two short calls above — telling a memory apart from a stored one, and
 checking one that names somewhere to send things — ride on top unlogged, because they
-carry no marked prefix and a cache that was never asked for would be reported as one that
-failed.
+carry no marked prefix and a cache that was never asked for would be reported as one
+that failed.
 
 What repeats is the instructions, once per portion, and every provider here bills a
 repeat at a tenth of its price. Anthropic wants them marked, which Noesis does; the rest
 recognise a repeated prefix themselves and are asked for nothing. It is the one place the
 Anthropic default loses: Haiku 4.5 caches no prefix below 4096 tokens and ours is about
-2000, so `cache_read` staying at zero in that log is expected there, and not a fault.
+1750, so `cache_read` staying at zero in that log is expected there, and not a fault.
 
 **A backlog can be charged half.** Distilling the history you already have, or a queue
 that built up while there was no key, goes out through the batch API of the two providers
@@ -266,9 +267,9 @@ decision model is slow, unreachable or unclear, the question falls through to yo
 model rather than going unanswered. What a key changes is speed and cost, never whether
 you are protected — as long as a model is connected at all. With no provider of any kind,
 your agent still writes memories and nothing is there to check them, and then a steering
-key is the only thing that would. It does mean the conversation behind a flagged memory reaches a second
-service, which is why nothing here is inferred from your environment: it happens when you
-type that line and not before.
+key is the only thing that would. It does mean the conversation behind a flagged memory
+reaches a second service, which is why nothing here is inferred from your environment: it
+happens when you type that line and not before.
 
 **Fully local is a first-class option.** Point Noesis at Ollama and — unless you set a
 steering key, which is the one thing that reaches out — no conversation content ever
