@@ -380,8 +380,8 @@ impl Embedder {
     }
 }
 
-/// Whatever can turn text into a vector: a provider's endpoint, or the static
-/// table that needs nobody.
+/// Whatever can turn text into a vector: a provider's endpoint, or the local
+/// model that needs nobody.
 ///
 /// One type rather than a trait object, because the two differ in a way a
 /// trait would hide: their similarity scores are not on the same scale, so the
@@ -659,8 +659,10 @@ impl Anthropic {
             // portions pays 1.25x to write and reads nothing — worse than not
             // caching at all — while the hour pays 2x once and then a tenth,
             // breaking even against no cache on the third call and saving
-            // from there. Its loss is bounded: 0.75x of the prefix, once an
-            // hour, on a burst that five minutes would have covered.
+            // from there. A read refreshes the entry's timer, so work that
+            // keeps going pays that write once and not again until it stops
+            // for an hour. Its loss is bounded: 0.75x of the prefix, on a
+            // burst that five minutes would have covered.
             //
             // A prefix below the model's minimum is simply not cached — no
             // error, no charge — so this is never worse than not asking. The
@@ -1077,12 +1079,12 @@ static MEMORY_SCHEMA: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLo
 /// The extraction instructions, overridable.
 ///
 /// The default is written for a developer working with a coding agent, which
-/// is who this is for — but that focus is narrower than it looks. Measured on
-/// a benchmark of ordinary conversation, the same pipeline extracted two
-/// memories from nineteen sessions the filter had passed through whole: the
-/// loss was entirely here. Anyone using their agent for planning, writing or
-/// research would see the same thin result, so the instructions are a setting
-/// rather than a constant.
+/// is who this is for — but that focus is narrower than it looks. On a
+/// benchmark of ordinary conversation the same pipeline kept almost nothing,
+/// because almost nothing in a chat about hobbies is a decision about a
+/// project, and the loss was entirely here rather than in the filter. Anyone
+/// using their agent for planning, writing or research would see the same
+/// thin result, so the instructions are a setting rather than a constant.
 pub fn system_prompt() -> String {
     std::env::var("NOESIS_EXTRACT_PROMPT")
         .ok()

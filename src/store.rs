@@ -901,8 +901,8 @@ impl Store {
     /// Nearest active memories by cosine similarity.
     ///
     /// A full scan, on purpose. Vectors are unit-length so similarity is a dot
-    /// product, and at 256 dimensions a 50,000-memory store is 51 MB to read
-    /// and a few million multiply-adds. Measured at 3.5 ms over 20,000
+    /// product, and at 384 dimensions a 50,000-memory store is 77 MB to read
+    /// and a few million multiply-adds. Measured at 3.8 ms over 20,000
     /// memories, against a 30 ms budget — cheaper than carrying a vector
     /// index, which means a dependency and a second structure to keep
     /// consistent with the rows.
@@ -912,12 +912,12 @@ impl Store {
     /// quantisation, brute force over compressed vectors) rather than
     /// sqlite-vec: it is a plain crate instead of a C extension, so it
     /// cross-compiles to every release target without a C toolchain, and 2-bit
-    /// compression puts 100k vectors in ~6 MB where f32 needs ~98 MB — the
+    /// compression puts 100k vectors in ~10 MB where f32 needs ~154 MB — the
     /// difference between fitting the idle budget and abandoning it.
     ///
     /// Two things to measure before believing any of that. Its published
     /// gains are at 1536 dimensions and its own README says 2-bit accuracy
-    /// varies with dimensionality, so it wants checking at our 256. And it
+    /// varies with dimensionality, so it wants checking at our 384. And it
     /// holds its index resident, where this holds nothing between queries —
     /// that is a change of storage architecture, not a change of dependency.
     pub fn nearest(
@@ -1597,9 +1597,11 @@ fn corroborated(current: f64, incoming: f64) -> f64 {
 /// A hand-set floor, for trying a different model without a rebuild.
 ///
 /// The floor normally comes from the backend, because the two do not share a
-/// scale: an API embedding scores a good match around 0.6–0.8, while averaged
-/// token vectors put the same match near 0.3. One global constant would have
-/// rejected almost everything the local table ever matched.
+/// scale. The local model's scores sit high and close together, so its floor
+/// is 0.74; an API embedding spreads them further and takes 0.35. One global
+/// constant would be wrong for whichever backend it was not chosen for. The
+/// measurement behind the local figure, and why there is no clean gap to put
+/// a floor in, is on `local_embed::FLOOR`.
 fn floor_override() -> Option<f32> {
     std::env::var("NOESIS_EMBED_FLOOR").ok()?.parse().ok()
 }

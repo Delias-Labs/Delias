@@ -16,8 +16,9 @@
 //! right note reaches the top thirty for 90% of one benchmark conversation's
 //! questions instead of 83%, and 79% of another's instead of 72%.
 //!
-//! The cost is real and is paid only by whoever turns it on: a 235 MB download,
-//! ~150 MB resident while loaded, ten to thirty milliseconds a query.
+//! The cost is real and is paid only by whoever turns it on: a 471 MB
+//! download kept as 235 MB, ~140 MB resident while loaded, ten to thirty
+//! milliseconds a query.
 //!
 //! The model runs in a child process — the same binary, `noesis embed-worker`
 //! — started on the first query and ended after ten idle minutes. Not for
@@ -61,7 +62,7 @@ pub const FLOOR: f32 = 0.74;
 
 /// How long the model stays in memory after the last use.
 ///
-/// ~150 MB resident against a 30 MB idle budget this project treats as a
+/// ~140 MB resident against a 30 MB idle budget this project treats as a
 /// product requirement, so it cannot stay forever; and starting it takes a
 /// fifth of a second, which a recall on every turn would feel after every
 /// pause. The per-turn hook queries on every prompt, so during a session the

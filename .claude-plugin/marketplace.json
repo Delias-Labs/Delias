@@ -5,7 +5,7 @@
     {
       "name": "noesis",
       "source": "./plugins/noesis",
-      "description": "Local-first memory for your agents. One static binary, one SQLite file, no runtime."
+      "description": "Local-first memory for your agents. One binary, one SQLite file, no runtime."
     }
   ]
 }

@@ -7,7 +7,7 @@
 //! and on a shared CI runner, and it is the question that mattered: a listing
 //! once cost the same for one row as for five hundred, because the cost was a
 //! sort rather than the rows. No stopwatch would have caught that reliably —
-//! at the fourteen memories a fresh install has, the sort is free.
+//! at the handful a fresh install has, the sort is free either way.
 //!
 //! The **timing ceilings** are deliberately loose. A shared runner is several
 //! times slower than a laptop and occasionally pauses altogether, so these are

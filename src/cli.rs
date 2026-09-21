@@ -650,7 +650,7 @@ pub fn doctor(config: &Config) -> Result<()> {
     Ok(())
 }
 
-/// Download the static embedding table, so recall works by meaning without a
+/// Download the local embedding model, so recall works by meaning without a
 /// provider that offers embeddings.
 pub fn local_embeddings(config: &Config) -> Result<()> {
     if crate::local_embed::LocalEmbedder::is_present(&config.home) {
@@ -662,7 +662,7 @@ pub fn local_embeddings(config: &Config) -> Result<()> {
     println!("your question, without sending anything anywhere.\n");
     println!("  model   multilingual-e5-small — a small transformer, a hundred languages");
     println!("  size    471 MB downloaded once from huggingface.co, kept as 235 MB");
-    println!("  cost    ~150 MB of memory while in use, freed after ten idle minutes");
+    println!("  cost    ~140 MB of memory while in use, freed after ten idle minutes");
     println!("  after   nothing leaves this machine\n");
 
     if std::io::stdin().is_terminal() && !confirm("  Download it now?")? {

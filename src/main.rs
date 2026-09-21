@@ -20,7 +20,7 @@ enum Command {
         #[command(subcommand)]
         action: DaemonAction,
     },
-    /// Register Noesis with Claude Code and start the daemon
+    /// Register Noesis with Claude Code and Codex, and start the daemon
     Install,
     /// Connect a model for extraction (a key, or one running locally)
     Setup {
@@ -30,7 +30,7 @@ enum Command {
         /// Override the model to use
         #[arg(short, long)]
         model: Option<String>,
-        /// Download the local embedding table, for recall by meaning without
+        /// Download the local embedding model, for recall by meaning without
         /// a provider that offers embeddings
         #[arg(long)]
         local_embeddings: bool,

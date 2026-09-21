@@ -355,7 +355,7 @@ for the length of a call.
 | daemon idle | 12.8 MB | 12.1 MB |
 | model loaded, three queries answered | 1,079 MB | **146 MB** |
 | after re-embedding 272 notes | 1,318 MB | 309 MB |
-| binary | 10.3 MB | **8.2 MB** — the tokenizer crate was 2 MB of it |
+| binary | 10.3 MB | **8.2 MB** as measured then — the tokenizer crate was 2 MB of it |
 | a query, inside the daemon | 18 ms | 18 ms |
 
 The right note still reaches the top thirty for 69 of conv-26's 77 and 44 of
@@ -397,7 +397,7 @@ container: statically linked, 9.1 MB, `ldd` finds nothing to load, and it
 runs in a bare busybox with no libc at all. x86_64 Linux is built by CI on
 every push. The worker's ten-minute timer checked in real time: eleven
 minutes after the last query there is no worker and the daemon is at 7.5 MB;
-the next query starts one in 236 ms. On disk, 232 MB — the 17 MB
+the next query starts one in 236 ms. On disk, 235 MB — the 17 MB
 `tokenizer.json` is removed once its compact form is written.
 
 **How it is run, decided by measurement too.** Three ways to run a small
@@ -784,8 +784,9 @@ extraction prompt says so, the salience filter is built to discard tool
 traffic that does not exist here, and the memory types were chosen for
 engineering work. This measures a port.
 
-**The default prompt scores 8%, not 58%.** Run as shipped, extraction produced
-**two** memories from nineteen sessions. The filter was not the cause — it
+**The default prompt scores 8%, not 58%.** Run as shipped — the prompt as it
+was before E1 rewrote it — extraction produced **two** memories from nineteen
+sessions. The filter was not the cause — it
 passed 419 turns out of 419, the whole conversation. The instructions were:
 they ask for decisions, stack and project conventions, and ordinary
 conversation contains none of those. The run above uses
@@ -972,6 +973,58 @@ graded numbers: on this stretch the agent's own notes answered 43 of 50
 correctly, extraction 41, and one store holding both 47 — with one question
 left unknown, against three and five. That is why the Stop hook now asks even
 when an extraction model is connected.
+
+### What one extraction call costs, written down (2026-09-21)
+
+The README quotes a monthly bill; this is the arithmetic behind it, so the next
+person to change the prompt can recompute rather than guess. Everything here is
+a published price or a constant in the code, except the size of a working day,
+which is an assumption and marked as one.
+
+One call carries our own prefix — the instructions and the serialized tool
+schema, 7724 bytes, about 2000 tokens — plus a preamble the API adds itself
+whenever a tool is forced: 588 tokens on Haiku 4.5, 474 on Sonnet 5, from the
+tool-use table in Anthropic's pricing docs. The portion of transcript is 2000
+characters (`BATCH_CHARS`), about 500 tokens. Output runs near 200 tokens for a
+handful of memories.
+
+**Haiku 4.5**, $1 and $5 per million: 2000 + 588 + 500 = 3088 input and 200
+output, so $0.003088 + $0.001 = **$0.0041 a call**. The prefix is below this
+model's 4096-token cache minimum, so none of it caches.
+
+**A heavy day** — assumed, not measured — of 250,000 characters of salient
+conversation is 125 calls: 386k input, 25k output, $0.51, or about **$10 over
+twenty working days**. The only real session measured here was a 65k-character
+stretch (AW2), so a quarter of a million characters a day is an upper guess at
+what heavy use looks like. It is also a floor on the call count rather than the
+whole bill: a job with subagent reports extracts them in a second call, and
+`judge_gray_zone` asks the same model to relate a pair (~380 tokens) once per
+job on top.
+
+**Sonnet 5 with the hour-long cache**, for comparison. Its tokenizer makes
+about 30% more tokens of the same text, so our prefix is ~2600 and the portion
+~650. Cache reads are $0.20 per million against a $2 base, and a read refreshes
+the entry's timer — so a session producing a portion every few minutes pays the
+$4 write once and lives off reads until it stops for an hour, not once an hour.
+
+One line below is an assumption rather than a price: whether the 474-token
+preamble the API injects rides inside the cached span. `cache_control` marks
+our system block, and nothing published says where an injected system prompt
+lands relative to it. Both ways:
+
+    read     2600 x $0.20/M    = $0.00052
+    preamble  474              = $0.00009 cached, $0.00095 billed at $2/M
+    text      650 x $2/M       = $0.00130
+    output    260 x $10/M      = $0.00260
+    write   ~3000 x $4/M / 125 = $0.00009
+                                 $0.0046 a call cached, $0.0055 not
+
+Against Haiku's $0.0041 that is **1.1x to 1.3x** — dearer either way, and the
+reason is the output: twice the price, and no cache covers it. The first real
+Sonnet call settles the assumption for free: `cache_read` in the daemon log
+reads 3074 if the preamble is inside the span and 2600 if it is not. The ratio
+depends on how much the model writes — at 500 output tokens a call it is 1.5x
+to 1.7x; the longer the answers, the worse caching's case.
 
 ### What the extraction prompt was costing (E1, 2026-09-20)
 

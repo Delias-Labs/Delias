@@ -39,7 +39,7 @@ if [ -z "$NOESIS" ]; then
     say "curl is needed to fetch the binary — see $INSTALLER"
     exit 0
   fi
-  say "fetching the binary (3 MB download, once)"
+  say "fetching the binary (about 4 MB, once)"
   tmp=$(mktemp) || exit 0
   # Downloaded to a file and checked, rather than piped straight into sh: a
   # failed download otherwise becomes an empty script that "succeeds".

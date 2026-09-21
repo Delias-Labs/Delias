@@ -14,7 +14,7 @@
   "interface": {
     "displayName": "Noesis",
     "shortDescription": "Local-first memory shared by your agents",
-    "longDescription": "One static binary and one SQLite file on your machine. Captures what your sessions establish, in Codex and Claude Code alike, and hands it back at the start of the next one.",
+    "longDescription": "One binary and one SQLite file on your machine. Captures what your sessions establish, in Codex and Claude Code alike, and hands it back at the start of the next one.",
     "developerName": "Noesis",
     "category": "Productivity",
     "capabilities": ["Lifecycle hooks"],

@@ -12,11 +12,6 @@ anyhow = "1.0.104"
 axum = "0.8.9"
 clap = { version = "4.6.6", features = ["derive"] }
 dirs = "6.0.0"
-# Static embeddings: a lookup table plus averaging, no inference engine.
-# Defaults pull in hf-hub and its own HTTP stack, which we do not need — the
-# download is ten lines against the one HTTP client we already have. fancy-regex
-# rather than onig because onig is C, and a C dependency would have to be
-# cross-compiled for every release target.
 # A small transformer on the CPU for recall by meaning with no provider.
 # Pinned to the 0.9 line: 0.10+ uses unstable f16 NEON intrinsics on arm64
 # and needs nightly, and this project builds on stable (rust-lang #136306).
@@ -48,5 +43,8 @@ codegen-units = 1
 panic = "abort"
 
 [dev-dependencies]
-# Only for the parity test that holds src/spm.rs to the reference implementation.
+# Only for the parity test that holds src/spm.rs to the reference
+# implementation. Default features pull in hf-hub and its own HTTP stack,
+# which we do not need; fancy-regex rather than onig because onig is C, and a
+# C dependency would have to be cross-compiled for every release target.
 tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }

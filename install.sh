@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/lexaisnotdead/Noesis/main/install.sh | sh
 #
-# Fetches one static binary and runs `noesis install`. There is no runtime to
+# Fetches one binary and runs `noesis install`. There is no runtime to
 # set up, nothing to compile and no package manager involved — which is the
 # entire point, so this script stays small enough to read before piping it to a
 # shell.

@@ -22,7 +22,7 @@ jobs:
           - target: x86_64-apple-darwin
             os: macos-latest
           # musl, not gnu: a binary that depends on the host glibc version is
-          # not the "one static file, no runtime" this project is selling.
+          # not the "one file, nothing beside it" this project is selling.
           - target: x86_64-unknown-linux-musl
             os: ubuntu-latest
           - target: aarch64-unknown-linux-musl

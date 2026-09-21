@@ -24,11 +24,12 @@ that, if a memory both keyword and semantic search rank near the top of what
 you just asked, it gets one line; otherwise it says nothing. That last part
 is most of the design.
 
-What it is not: a service. Single static binary, SQLite file under
+What it is not: a service. One binary, SQLite file under
 `~/.noesis`, daemon bound to localhost. Extraction needs a model — any
 OpenAI-shaped key, a free Gemini key, or Ollama on the same machine — and
 that request is the only thing that leaves. Embeddings can be fully local
-(a 235 MB multilingual model on the CPU). `<private>…</private>` in a prompt is
+(a multilingual model on the CPU — 471 MB fetched, 235 MB kept).
+`<private>…</private>` in a prompt is
 stripped before anything is stored or sent. `noesis export` works with the
 daemon stopped and no key at all, because getting your memory out must never
 depend on anything that can be switched off.
@@ -41,7 +42,7 @@ and does not mean are in `bench/README.md`. Short version: it is measured on
 two friends chatting, and Noesis was built for a developer and a coding agent.
 
 Install is one line (`curl | sh`, or the Claude Code plugin marketplace).
-Apache-2.0. Rust, ~9 MB, 12 MB idle.
+Apache-2.0. Rust, 8 MiB, 12 MB idle.
 
 I would most like to hear where it forgets something it should have kept, or
 keeps something it should not have.
