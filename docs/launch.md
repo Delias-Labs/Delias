@@ -49,6 +49,26 @@ keeps something it should not have.
 
 ---
 
+## Upgrading from an earlier build
+
+Two things change by themselves, and both are worth knowing before they
+surprise you.
+
+**Your agent starts writing memories of its own.** A store made before this
+release turns the mode on the first time the new binary opens it, and nothing
+says so on screen unless you run `noesis install` again. What it means is
+that the Stop hook asks your agent, once per stretch of a session, to save
+what it settled — alongside extraction rather than instead of it. `noesis
+doctor` shows which mode you are in, and `noesis setup --agent-writes false`
+turns it off.
+
+**A memory that names somewhere to send things now gets looked at.** If
+nothing you typed established it, it is kept and searchable but not offered
+to a new session on its own; the dashboard marks those and has a button to
+let one through. `noesis doctor` says what is answering that question.
+
+---
+
 *Fill in before posting:* `{{LOCOMO_F1}}`, `{{LOCOMO_JUDGE}}` from
 `python3 bench/score.py bench/results-locomo-all10.json`; confirm the idle
 RSS figure against `noesis status` on a fresh install.

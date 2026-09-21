@@ -132,6 +132,22 @@ impl ApiClient {
         self.get("/api/health").is_ok()
     }
 
+    /// The same question on a caller's own clock.
+    ///
+    /// `healthy` inherits the agent's five seconds, which is right for
+    /// "is anything there" and wrong for anyone polling against a deadline:
+    /// a probe begun a moment before it can run five seconds past it, and
+    /// no amount of checking the clock around the call changes that.
+    pub fn healthy_within(&self, timeout: std::time::Duration) -> bool {
+        self.agent
+            .get(self.url("/api/health"))
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .call()
+            .is_ok_and(|r| r.status().is_success())
+    }
+
     /// Ensure the daemon is running: if the health check fails, spawn
     /// `noesis daemon run` detached and wait briefly for it to come up.
     pub fn ensure_daemon(&self) -> Result<()> {

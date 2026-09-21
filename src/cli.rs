@@ -276,7 +276,7 @@ pub fn install(config: &Config) -> Result<()> {
     // install that asked it would register Codex for a mode the user is no
     // longer in, and say so on screen.
     let client = ApiClient::new(config);
-    stop_daemon(&client);
+    stop_daemon(config, &client);
     let daemon = client.ensure_daemon();
     let writes = agent_writes_on(config);
     let codex = install_codex(&exe, writes)?;
@@ -706,15 +706,13 @@ pub fn local_embeddings(config: &Config) -> Result<()> {
     println!("· installed");
 
     // The daemon resolved its embedder at startup and will not notice a model
-    // that appeared afterwards.
-    let client = ApiClient::new(config);
-    if client.healthy() {
-        client.post("/api/shutdown", &json!({})).ok();
-        std::thread::sleep(std::time::Duration::from_millis(400));
-        match client.ensure_daemon() {
-            Ok(()) => println!("· daemon restarted; memories will be vectorised in the background"),
-            Err(e) => println!("· could not restart the daemon: {e}"),
-        }
+    // that appeared afterwards. Through the shared bounce, which waits: this
+    // had its own copy of the flat pause, and the worse half of the race —
+    // `ensure_daemon` finding the *old* daemon still healthy and reporting a
+    // restart that had not happened, to a daemon with no embedder in it.
+    if ApiClient::new(config).healthy() {
+        restart_daemon(config);
+        println!("· what is already stored will be vectorised in the background");
     }
     Ok(())
 }
@@ -1290,18 +1288,46 @@ fn print_steering(config: &Config, has_model: bool) {
     }
 }
 
-/// Stop the daemon if one is up, and give the port a moment to come free.
-fn stop_daemon(client: &ApiClient) {
-    if client.healthy() {
-        client.post("/api/shutdown", &json!({})).ok();
-        std::thread::sleep(std::time::Duration::from_millis(400));
+/// Stop the daemon if one is up, and wait for it to actually be gone.
+///
+/// A flat pause was a guess at how long that takes, and the next thing every
+/// caller does is depend on the answer: `install` asks the daemon about the
+/// store and would get the old version's reply, and `restart_daemon` starts a
+/// second one that would run a second watcher loop over the same store. So
+/// this waits for both things that say it has finished — the port stops
+/// answering, and the daemon removes its own pid file as its last act — and
+/// gives up loudly rather than silently carrying on.
+fn stop_daemon(config: &Config, client: &ApiClient) {
+    if !client.healthy() {
+        return;
     }
+    client.post("/api/shutdown", &json!({})).ok();
+    let pid = config.pid_path();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        // On the deadline's clock, not the client's own five seconds: a
+        // probe begun just inside the deadline would otherwise run five
+        // seconds past it and report "ten" having waited fifteen. Checking
+        // the time around the call cannot fix that; only the call can.
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        if !client.healthy_within(left.min(std::time::Duration::from_secs(1))) && !pid.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    println!(
+        "· the running daemon has not stopped after ten seconds; \
+         what follows may be answered by it"
+    );
 }
 
 /// Settings are read at startup, so they only take effect after a bounce.
 fn restart_daemon(config: &Config) {
     let client = ApiClient::new(config);
-    stop_daemon(&client);
+    stop_daemon(config, &client);
     match client.ensure_daemon() {
         Ok(()) => println!("· daemon restarted; the queued backlog will start draining"),
         Err(e) => println!("· could not restart the daemon: {e}"),

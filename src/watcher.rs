@@ -1814,6 +1814,9 @@ mod tests {
             s.conn
                 .execute("ALTER TABLE jobs DROP COLUMN batch_ref", [])
                 .unwrap();
+            s.conn
+                .execute("ALTER TABLE memories DROP COLUMN held_agent", [])
+                .unwrap();
             s.conn.execute("PRAGMA user_version = 10", []).unwrap();
         }
         let s = Store::open(&db).unwrap();

@@ -969,6 +969,24 @@ which is the default extraction model, so on the default nothing caches and
 the smaller portions are paid for in full at that model's low per-token
 price.
 
+One thing the prefix arithmetic above leaves out, and it moves the same way
+only in direction. `judge_gray_zone` asks the extraction model to relate the
+pairs a job's candidates make with what is already stored, packing up to
+forty into a call (`RELATE_BATCH`), so a job makes at most `ceil(pairs / 40)`
+of them and none at all when nothing it wrote has a stored neighbour.
+
+Unlike the transcript, the pairs are *not* the same text at both sizes, and
+the table above says why. Pairs are built from the candidates a call returns,
+and memories are what survives those candidates — so the memory counts stand
+in for them: 15 on this stretch at 24k against 70 at 2k. The smaller size
+multiplies the pairs as well as the calls carrying them, and both the relate
+prompt's prefix and the pair text go up. That makes this the one place where
+"the text is the same either way" does not hold.
+
+No figure is quoted for it because none has been measured. What the shape
+says is that the arithmetic above is a floor on what the smaller size costs
+rather than all of it, and by more than the prefix alone.
+
 The two routes together beat either alone, and the section below has the
 graded numbers: on this stretch the agent's own notes answered 43 of 50
 correctly, extraction 41, and one store holding both 47 — with one question

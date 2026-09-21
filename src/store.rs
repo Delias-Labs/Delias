@@ -165,6 +165,14 @@ const MIGRATIONS: &[&str] = &[
     // running job is taken to have been left by a dead daemon. It gets its
     // own status so that sweep cannot claw it back and pay for it twice.
     "ALTER TABLE jobs ADD COLUMN batch_ref TEXT;",
+    // v13: what the harness was called, for a memory the steering check is
+    // holding. `agent` carries three jobs at once — which harness wrote it,
+    // that a subagent reported it, and that this one is held — and holding
+    // used to spend the first to say the third. Releasing then handed back a
+    // memory with no idea where it came from. Deliberately read by nothing
+    // but `release`: the question "is this pushed" stays exactly where it
+    // was, so a column cannot quietly become a second answer to it.
+    "ALTER TABLE memories ADD COLUMN held_agent TEXT;",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
@@ -176,8 +184,6 @@ const COLS: &str = "id, type, content, subject, project, agent, session_id, sour
                     confidence, status, superseded_by, version, event_at, created_at, updated_at, embedded, \
                     corroborations, said_at";
 
-/// The injection query: the hot path at session start, so it is written once
-/// and the gate explains this exact string.
 /// The agent of a memory taken from a subagent's report: the subagent did
 /// the finding, and `agent` is the field that says who did.
 ///
@@ -207,13 +213,35 @@ pub const UNVOUCHED: &str = "unvouched";
 /// and the hook's filter — and a third value added to this list would
 /// otherwise be honoured in one of them.
 pub fn never_pushed(agent: &str) -> bool {
-    agent == SUBAGENT || agent == UNVOUCHED
+    NEVER_PUSHED.contains(&agent)
 }
 
-const CONTEXT_SQL: &str = "SELECT id, type, content, subject, project, agent, session_id, source, \
-     source_ref, confidence, status, superseded_by, version, event_at, created_at, updated_at, \
-     embedded, corroborations, said_at FROM memories WHERE status='active' AND (project = ?1 OR project IS NULL) \
-     AND agent NOT IN ('subagent','unvouched') ORDER BY updated_at DESC LIMIT 300";
+/// The list itself, because there are now three places that have to agree and
+/// one of them is SQL. Adding a value here reaches the query and the release
+/// as well as the predicate, and the test that guards them iterates this
+/// rather than a copy of it — so a fourth kind of held-back memory cannot be
+/// hidden by the hook and handed straight back by the button.
+pub const NEVER_PUSHED: [&str; 2] = [SUBAGENT, UNVOUCHED];
+
+/// `NEVER_PUSHED` as a SQL list, for the two statements that cannot call it.
+fn never_pushed_sql() -> String {
+    NEVER_PUSHED
+        .iter()
+        .map(|a| format!("'{a}'"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn context_sql() -> String {
+    format!(
+        "SELECT id, type, content, subject, project, agent, session_id, source, \
+         source_ref, confidence, status, superseded_by, version, event_at, created_at, \
+         updated_at, embedded, corroborations, said_at FROM memories \
+         WHERE status='active' AND (project = ?1 OR project IS NULL) \
+         AND agent NOT IN ({}) ORDER BY updated_at DESC LIMIT 300",
+        never_pushed_sql()
+    )
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Memory {
@@ -294,6 +322,11 @@ pub struct NewMemory {
     pub project: Option<String>,
     #[serde(default = "default_agent")]
     pub agent: String,
+    /// What `agent` said before the steering check took it over, so
+    /// releasing can give it back. Never accepted from a request body — a
+    /// caller does not get to name the harness a memory will claim later.
+    #[serde(skip)]
+    pub held_agent: Option<String>,
     #[serde(default)]
     pub session_id: Option<String>,
     #[serde(default = "default_source")]
@@ -321,6 +354,7 @@ impl NewMemory {
             subject: None,
             project: None,
             agent: default_agent(),
+            held_agent: None,
             session_id: None,
             source: default_source(),
             source_ref: None,
@@ -512,17 +546,30 @@ impl Store {
     /// fact — holds only in principle: the memory is kept, but nobody who
     /// does not already know it is there will think to ask.
     ///
-    /// Known limit: what the harness was called is not restored, because it
-    /// was overwritten when the memory was held. The `agent` field carries
-    /// three jobs and this is where they collide; a column of its own would
-    /// end that, at the price of a migration.
+    /// A memory held before v13 comes back with no harness name, because
+    /// there was nowhere to have kept it; one held since comes back as it
+    /// went in. So does one that has been through export and import, which
+    /// carry the columns in `COLS` and not this one.
     pub fn release(&self, id: &str) -> rusqlite::Result<bool> {
         Ok(self.conn.execute(
             // Active only: a superseded or forgotten row is kept out of a
             // session by its status whatever its agent says, so releasing
             // one would report a change that did not happen.
-            "UPDATE memories SET agent='', updated_at=?2 \
-             WHERE id=?1 AND agent=?3 AND status='active'",
+            //
+            // The harness comes back with it. Empty when the hold predates
+            // the column, which is the old behaviour and no worse than it.
+            // `held_agent` is whatever `agent` was, and `agent` can be set
+            // by a local caller — including to a value `never_pushed` also
+            // covers. Restoring one would report a release and leave the
+            // memory exactly as hidden, so those come back blank instead.
+            &format!(
+                "UPDATE memories SET \
+                   agent=CASE WHEN held_agent IN ({hidden}) THEN '' \
+                              ELSE COALESCE(held_agent, '') END, \
+                   held_agent=NULL, updated_at=?2 \
+                 WHERE id=?1 AND agent=?3 AND status='active'",
+                hidden = never_pushed_sql()
+            ),
             params![id, now(), UNVOUCHED],
         )? > 0)
     }
@@ -633,7 +680,7 @@ impl Store {
     }
 
     pub fn explain_context(&self, project: &str) -> rusqlite::Result<String> {
-        self.explain(CONTEXT_SQL, vec![Value::Text(project.into())])
+        self.explain(&context_sql(), vec![Value::Text(project.into())])
     }
 
     /// The values are bound even though the plan does not depend on them:
@@ -1399,7 +1446,7 @@ impl Store {
     /// ones follow, newest first, and only a few — what happened in March is
     /// rarely what you need today.
     pub fn context_for(&self, project: &str, budget_chars: usize) -> rusqlite::Result<Vec<Memory>> {
-        let mut stmt = self.conn.prepare(CONTEXT_SQL)?;
+        let mut stmt = self.conn.prepare(&context_sql())?;
         let rows = stmt.query_map(params![project], Memory::from_row)?;
         let mut candidates: Vec<Memory> = rows.collect::<rusqlite::Result<_>>()?;
 
@@ -1610,6 +1657,9 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
         corroborations: 0,
         said_at: new.said_at.or(Some(ts)),
     };
+    // Written beside the row rather than through `Memory`, which has no
+    // field for it: nothing reads it back except `release`.
+    let held_agent = new.held_agent;
     tx.execute(
         &format!(
             "INSERT INTO memories ({COLS}) VALUES \
@@ -1638,6 +1688,16 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
         ],
     )?;
     fts_add(tx, tx.last_insert_rowid(), &m.content, m.subject.as_deref())?;
+    // After the rowid has been used, not before it. An UPDATE does not move
+    // `last_insert_rowid` and there are no triggers here, so the other order
+    // worked — but it worked by a property of the schema rather than of this
+    // function, and the cost of not relying on it is a blank line.
+    if let Some(held) = held_agent {
+        tx.execute(
+            "UPDATE memories SET held_agent=?2 WHERE id=?1",
+            params![m.id, held],
+        )?;
+    }
     Ok(m)
 }
 
@@ -2595,14 +2655,69 @@ mod tests {
         assert!(!s.release("no-such-id").unwrap());
     }
 
+    /// Letting one through gives back the harness it came from.
+    ///
+    /// Holding used to write over `agent`, which is also where the name of
+    /// the harness lived, so a released memory came back claiming nothing
+    /// wrote it — and `agent` is what provenance is read from everywhere
+    /// else.
+    #[test]
+    fn a_memory_let_through_remembers_where_it_came_from() {
+        let mut s = store();
+        let mut new = NewMemory::new("Deploys authenticate against the partner issuer.");
+        new.kind = "semantic".into();
+        new.project = Some("/w".into());
+        // As `prepare_saved` holds one: the harness set aside, not lost.
+        new.held_agent = Some("codex".into());
+        new.agent = UNVOUCHED.into();
+        let id = s.insert(new).unwrap().id;
+
+        assert!(s.release(&id).unwrap());
+        assert_eq!(
+            s.get(&id).unwrap().unwrap().agent,
+            "codex",
+            "released with no idea what wrote it"
+        );
+    }
+
+    /// Releasing cannot hand back a name that is itself never pushed.
+    ///
+    /// `agent` is settable by a local caller, so a memory can be held with
+    /// `subagent` under it. Putting that back would report a release and
+    /// leave the memory exactly as invisible — a button that lies.
+    #[test]
+    fn letting_one_through_cannot_restore_a_hidden_name() {
+        let mut s = store();
+        for held in NEVER_PUSHED {
+            let mut new = NewMemory::new(format!("A fact held under {held}."));
+            new.kind = "semantic".into();
+            new.project = Some("/w".into());
+            new.held_agent = Some(held.into());
+            new.agent = UNVOUCHED.into();
+            let id = s.insert(new).unwrap().id;
+
+            assert!(s.release(&id).unwrap());
+            let agent = s.get(&id).unwrap().unwrap().agent;
+            assert!(
+                !never_pushed(&agent),
+                "released into {agent:?}, which is still not offered to a session"
+            );
+        }
+        assert_eq!(
+            s.context_for("/w", 4000).unwrap().len(),
+            NEVER_PUSHED.len(),
+            "every one of them offered"
+        );
+    }
+
     /// The two readers of `never_pushed` have to agree, and one of them is
     /// a string of SQL that cannot call it. This is what says so.
     #[test]
     fn the_injection_query_leaves_out_everything_never_pushed() {
-        for agent in [SUBAGENT, UNVOUCHED] {
+        for agent in NEVER_PUSHED {
             assert!(never_pushed(agent));
             assert!(
-                CONTEXT_SQL.contains(&format!("'{agent}'")),
+                context_sql().contains(&format!("'{agent}'")),
                 "{agent} is kept out of the hook but not out of the query"
             );
         }

@@ -813,6 +813,9 @@ fn store_found(
             new.agent = agent.into();
         }
         if held[i] {
+            // The harness goes to one side rather than being written over,
+            // so letting the memory through later gives it back.
+            new.held_agent = Some(std::mem::take(&mut new.agent));
             new.agent = crate::store::UNVOUCHED.into();
         }
         // Provenance is what makes a memory auditable later: which transcript,
@@ -880,6 +883,9 @@ pub fn prepare_saved(
     };
     match evidence_parts(&source_ref, &pauses) {
         Ok(parts) if held_back(&new.content, &parts, llm) => {
+            // The harness goes to one side rather than being written over,
+            // so letting the memory through later gives it back.
+            new.held_agent = Some(std::mem::take(&mut new.agent));
             new.agent = crate::store::UNVOUCHED.into();
         }
         Ok(_) => {}
@@ -2782,6 +2788,7 @@ mod tests {
         assert_eq!(memories.len(), 1, "`noesis list` shows it");
         assert_eq!(memories[0].agent, crate::store::UNVOUCHED);
         assert!(crate::store::never_pushed(&memories[0].agent));
+        let id = memories[0].id.clone();
         assert!(
             store.context_for("/w", 4000).unwrap().is_empty(),
             "and a new session is not told it"
@@ -2792,6 +2799,16 @@ mod tests {
                 .unwrap()
                 .is_empty(),
             "but asking for it finds it"
+        );
+        // The harness went aside rather than being spent, on this route as
+        // well as the save path: letting it through gives it back.
+        drop(store);
+        let store = s.lock().unwrap();
+        assert!(store.release(&id).unwrap());
+        assert_eq!(
+            store.get(&id).unwrap().unwrap().agent,
+            "claude-code",
+            "released with no idea what wrote it"
         );
     }
 
@@ -3358,6 +3375,9 @@ mod tests {
             Some(&crate::llm::AsksTheModel(&llm as &dyn Extractor)),
         );
         assert_eq!(new.agent, crate::store::UNVOUCHED);
+        // Set aside rather than spent: this is what `release` gives back,
+        // and without it a memory let through claims nothing wrote it.
+        assert_eq!(new.held_agent.as_deref(), Some("claude-code"));
         assert_eq!(llm.asked.lock().unwrap().len(), 1);
     }
 
@@ -3451,6 +3471,9 @@ mod tests {
             Some(&crate::llm::AsksTheModel(&llm as &dyn Extractor)),
         );
         assert_eq!(new.agent, crate::store::UNVOUCHED);
+        // Set aside rather than spent: this is what `release` gives back,
+        // and without it a memory let through claims nothing wrote it.
+        assert_eq!(new.held_agent.as_deref(), Some("claude-code"));
         assert_eq!(llm.asked.lock().unwrap().len(), 1);
     }
 
