@@ -311,6 +311,9 @@ let state = { tab: "memories", status: null };
 function facets(m) {
   const f = el("div", "facets");
   if (m.status !== "active") f.append(el("span", "state", m.status));
+  // Scannable, not just discoverable: a held memory is kept and searchable
+  // but never offers itself, and that has to be visible down a list.
+  if (m.agent === "unvouched") f.append(el("span", "state", "held back"));
   f.append(el("span", "tag", m.type));
   // "conf 0.91" is a number the extractor invented; "confirmed 4 times" is a
   // thing that happened, and it is what makes the number believable.
@@ -383,7 +386,22 @@ function card(m, reload) {
     catch (e) { details.replaceChildren(el("div", "err", e.message)); details.classList.remove("hide"); }
   };
 
+  // Only where there is something to let go of: a memory the steering check
+  // held back is kept and searchable but never introduces itself, and the
+  // person who was there is the one who can say it is fine.
+  const release = el("button", "act", "Let it through");
+  release.title = "Nothing you said established this, so it is kept but never " +
+    "offered to a session on its own. Release it to have it offered like any other.";
+  release.onclick = async () => {
+    // The same pause Forget takes, for the opposite reason: this one starts
+    // offering a memory the check flagged, and there is no way back to held.
+    if (!confirm("Offer this memory to every later session? There is no undo.")) return;
+    try { await api(`/api/memories/${m.id}/release`, { method: "POST" }); reload(); }
+    catch (e) { details.replaceChildren(el("div", "err", e.message)); details.classList.remove("hide"); }
+  };
+
   acts.append(info, edit);
+  if (m.agent === "unvouched" && m.status === "active") acts.append(release);
   if (m.status === "active") acts.append(forget);
   c.append(acts, details);
   return c;
@@ -394,7 +412,7 @@ function provenance(m, chain) {
   const dl = el("dl");
   const row = (k, v) => { dl.append(el("dt", null, k), el("dd", null, v)); };
   row("id", m.id);
-  row("source", `${m.source} (${m.agent})`);
+  row("source", m.agent ? `${m.source} (${m.agent})` : m.source);
   if (m.source_ref) row("from", m.source_ref);
   if (m.session_id) row("session", m.session_id);
   row("created", day(m.created_at));

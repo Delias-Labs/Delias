@@ -107,6 +107,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/memories/{id}", put(edit))
         .route("/api/memories/{id}", delete(forget))
         .route("/api/memories/{id}/supersede", post(supersede))
+        .route("/api/memories/{id}/release", post(release))
         .layer(axum::middleware::from_fn(check_host))
         .with_state(state.clone());
 
@@ -834,6 +835,24 @@ async fn forget(
         Ok(Json(serde_json::json!({"ok": true, "hard": q.hard})))
     } else {
         Err(err(StatusCode::NOT_FOUND, "no such memory"))
+    }
+}
+
+/// Let a memory the steering check held back be pushed after all.
+///
+/// Only the user can settle this — they are the one who knows whether they
+/// established it — so it is a button and not a heuristic.
+async fn release(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let store = state.store.lock().unwrap();
+    match store.release(&id).map_err(db)? {
+        true => Ok(Json(serde_json::json!({ "ok": true }))),
+        false => Err(err(
+            StatusCode::NOT_FOUND,
+            "no such memory, or it was not being held back",
+        )),
     }
 }
 

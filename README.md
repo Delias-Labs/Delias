@@ -246,8 +246,10 @@ flagged by mistake.
 
 A memory that fails is held, not dropped. It is stored, `noesis list` shows it, search
 finds it and your agent can recall it on purpose — it simply never introduces itself, and
-it cannot replace something that does. A filter that is sometimes wrong should cost you a
-question, never a fact.
+it cannot replace something that does. `noesis dashboard` marks those, and **Let it
+through** releases one: you were there, so you are the one who knows whether you
+established it. A filter that is sometimes wrong should cost you a question, never a
+fact.
 
 The model you already connected answers that question, on both routes. If you would
 rather it were answered in a fraction of the time and the tokens, a decision model can

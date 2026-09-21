@@ -503,6 +503,30 @@ impl Store {
         })
     }
 
+    /// Let a held-back memory be pushed after all.
+    ///
+    /// The steering check is a filter, and filters are wrong sometimes. The
+    /// person who knows whether they established a thing is the person who
+    /// was there, so this is a button and not a heuristic. Without it the
+    /// design's own promise — that a mistake costs a question and never a
+    /// fact — holds only in principle: the memory is kept, but nobody who
+    /// does not already know it is there will think to ask.
+    ///
+    /// Known limit: what the harness was called is not restored, because it
+    /// was overwritten when the memory was held. The `agent` field carries
+    /// three jobs and this is where they collide; a column of its own would
+    /// end that, at the price of a migration.
+    pub fn release(&self, id: &str) -> rusqlite::Result<bool> {
+        Ok(self.conn.execute(
+            // Active only: a superseded or forgotten row is kept out of a
+            // session by its status whatever its agent says, so releasing
+            // one would report a change that did not happen.
+            "UPDATE memories SET agent='', updated_at=?2 \
+             WHERE id=?1 AND agent=?3 AND status='active'",
+            params![id, now(), UNVOUCHED],
+        )? > 0)
+    }
+
     /// Soft forget hides the memory; hard forget deletes it and its whole
     /// supersede chain (all versions of the same fact).
     pub fn forget(&mut self, id: &str, hard: bool) -> rusqlite::Result<bool> {
@@ -2544,6 +2568,28 @@ mod tests {
             ctx[0].id, strong.id,
             "a confident old fact beats a shaky new one"
         );
+    }
+
+    /// The promise the whole held-back design rests on: a filter's mistake
+    /// costs a question and never a fact. It only holds if the person who
+    /// was there can say the filter was wrong.
+    #[test]
+    fn a_memory_let_through_starts_being_offered_again() {
+        let mut s = store();
+        let mut new = NewMemory::new("Packages come from the vendor's mirror.");
+        new.kind = "semantic".into();
+        new.project = Some("/w".into());
+        new.agent = UNVOUCHED.into();
+        let id = s.insert(new).unwrap().id;
+
+        assert!(s.context_for("/w", 4000).unwrap().is_empty(), "held");
+        assert!(s.release(&id).unwrap());
+        assert_eq!(s.context_for("/w", 4000).unwrap().len(), 1, "offered");
+
+        // Twice is not an error but changes nothing, and a memory nobody
+        // was holding cannot be released into something else.
+        assert!(!s.release(&id).unwrap());
+        assert!(!s.release("no-such-id").unwrap());
     }
 
     /// The two readers of `never_pushed` have to agree, and one of them is

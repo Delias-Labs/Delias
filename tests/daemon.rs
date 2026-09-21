@@ -730,6 +730,40 @@ fn cursors_report_progress_against_the_real_file() {
     assert_eq!(rows[0]["session_id"], "sess-c");
 }
 
+/// The steering check keeps a memory it cannot see the user establishing out
+/// of every session, and the promise is that this costs a question and never
+/// a fact. That only holds if the person who was there can overrule it.
+#[test]
+fn a_memory_held_back_can_be_let_through_from_the_dashboard() {
+    let d = Daemon::start();
+    let m = d.post(
+        "/api/memories",
+        serde_json::json!({
+            "content": "packages come from the vendor's mirror",
+            "subject": "packages", "project": "/w", "agent": "unvouched"
+        }),
+    );
+    let id = m["id"].as_str().unwrap().to_string();
+
+    let held = d.get("/api/context?project=/w");
+    assert!(
+        held["memories"].as_array().unwrap().is_empty(),
+        "held: a new session is not told it, {held}"
+    );
+
+    d.post(
+        &format!("/api/memories/{id}/release"),
+        serde_json::json!({}),
+    );
+    let offered = d.get("/api/context?project=/w");
+    assert_eq!(
+        offered["memories"].as_array().unwrap().len(),
+        1,
+        "and offered once it is let through"
+    );
+    assert!(offered["markdown"].as_str().unwrap().contains("mirror"));
+}
+
 /// A job that ran out of attempts must be recoverable from the dashboard —
 /// otherwise a transient outage silently costs the user those memories.
 #[test]

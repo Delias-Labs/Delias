@@ -159,7 +159,10 @@ pub fn show(config: &Config, id: String) -> Result<()> {
         println!("  restated   {} times since", m.corroborations);
     }
     println!("  version    {}", m.version);
-    println!("  source     {} ({})", m.source, m.agent);
+    match m.agent.as_str() {
+        "" => println!("  source     {}", m.source),
+        agent => println!("  source     {} ({agent})", m.source),
+    }
     if let Some(r) = &m.source_ref {
         println!("  ref        {r}");
     }
