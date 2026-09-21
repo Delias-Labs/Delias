@@ -940,6 +940,17 @@ The middle of the range is one curve's worth of noise: 6k beat 3k, and on the
 first stretch 6k scored 20.4% where 2k scored 27.8%. Only 2000 wins on both
 stretches, so that is the default now.
 
+Read those token-F1 figures knowing they were all measured while the evidence
+endpoint was returning nothing (see the section below). Re-answering four
+arms with it working moved token-F1 by −4.5 to +4.4 points, in both
+directions — wider than the 1.5 points between 2k and 6k here. And the 2k
+row here is itself one of the arms that was
+re-answered: it is the same run as the old-prompt row below, whose F1 fell
+from 27.2% to 22.7% — under 6k's un-remeasured 25.7%. The choice still rests
+on 2000 being the only size that won on both stretches, and on the memory
+counts, but the margin in this table is thinner than it looks.
+Re-measuring the sizes is worth doing before the number is quoted anywhere.
+
 What it costs is calls, not text. The transcript is the same either way; what
 repeats is the prefix — the instructions and the schema — twelve times more
 often. At the size the prefix has since E1, 7724 bytes or about 2000 tokens, a
@@ -957,9 +968,9 @@ the smaller portions are paid for in full at that model's low per-token
 price.
 
 The two routes together beat either alone, and the section below has the
-graded numbers: on this stretch the agent's own notes answered 42 of 50
-correctly, extraction 40, and one store holding both 46 — with one question
-left unknown, against six and five. That is why the Stop hook now asks even
+graded numbers: on this stretch the agent's own notes answered 43 of 50
+correctly, extraction 41, and one store holding both 47 — with one question
+left unknown, against three and five. That is why the Stop hook now asks even
 when an extraction model is connected.
 
 ### What the extraction prompt was costing (E1, 2026-09-20)
@@ -1005,48 +1016,84 @@ All answers were graded blind: the runs shuffled together, stripped of which
 produced which, marked correct / partial / wrong / unknown against the
 references.
 
+These questions were answered twice, because a bug was found between the two.
+The endpoint that reads a memory back to the conversation it came from was
+returning an empty string for every memory drawn from a transcript — which is
+both routes, since what the agent saves when asked carries the same kind of
+reference — so the answerer, which requests that text and appends it to its
+prompt, had only the notes. Both rounds are below, each graded within itself,
+because mixing them is how a comparison quietly becomes a comparison of two
+different products.
+
+**Answered with the endpoint working**, one blind grading, four arms:
+
+| | memories | correct of 50 | partial | wrong | "I don't know" | token-F1 |
+|---|---|---|---|---|---|---|
+| the agent saving as it worked | 75 | 43 | 1 | 3 | 3 | 32.1% |
+| extraction, the old prompt | 70 | 33 | 6 | 1 | 10 | 22.7% |
+| extraction, as shipped | 95 | 41 | 1 | 3 | 5 | 32.0% |
+| **both routes in one store** | 170 | **47** | 0 | 2 | **1** | 29.8% |
+
+Eight more answers than the old wording, and the store a user actually gets —
+both routes writing into it, which is the default — answers 47 of 50 with one
+question left unknown. That last row is the number to quote.
+
+Where the eight come from: five are questions the old prompt could not answer
+at all (unknowns 10 to 5) and five had the shape but not the specifics
+(partials 6 to 1); two went the other way, into wrong answers. The memory
+counts tell the same story — 70 notes against 95.
+
+**Answered before the fix**, from the notes alone. This round has the two arms
+the second one does not: the wording without the source rule, and the merged
+store built on the extraction of the round before the fence.
+
 | | memories | correct of 50 | partial | wrong | "I don't know" | token-F1 |
 |---|---|---|---|---|---|---|
 | the agent saving as it worked | 75 | 42 | 1 | 1 | 6 | 30.2% |
 | extraction, the old prompt | 70 | 31 | 6 | 3 | 10 | 27.2% |
 | extraction, the new prompt, no source rule | 82 | 43 | 2 | 1 | 4 | 36.6% |
 | extraction, as shipped | 95 | 40 | 3 | 2 | 5 | 27.6% |
-| **both routes in one store** | 170 | **46** | 1 | 2 | **1** | 33.5% |
+| both routes in one store | 170 | 46 | 1 | 2 | 1 | 33.5% |
+| the same, on the pre-fence extraction | 147 | 46 | 0 | 3 | 1 | 33.7% |
 
-Nine more answers than the old wording, and the store that a user actually
-gets — both routes writing into it, which is the default — answers 46 of 50
-with one question left unknown. That last row is the number to quote.
+What the fix was worth: every arm that was answered again gained one or two,
+and all four gained. Uniform in direction, small in size, and confounded with
+the new grading pass — a pass that is a shade more generous produces exactly
+that shape. So: a real gain of about one answer in fifty is the most that can
+be claimed, and no conclusion in this section turns on it. The conversation
+behind a note adds little here because the note already carries the number or
+the flag the question asks for. The LoCoMo runs were never affected at all:
+those transcripts are unbroken prose, so even a ten-thousand-byte window
+landed on turns, whereas a real session buries them behind tool output.
 
-There were two merged stores, because the first was built on the extraction
-arm of the round before the fence: 147 memories, and 46 right in the same
-grading (47 when the same rows were graded earlier). Two stores, one score —
-which says the fence did not move the pair on this grading, not that it
-cannot, since the grading itself moves an arm by up to two.
+The source rule costs about three answers, read inside the second table,
+the one where both arms sit: 43 without it against 40 with it. Do not read it across the
+two tables — the shipped arm gained exactly one, so that 41 against an
+un-rerun 43 flatters the rule by exactly the amount the fix gave everyone
+else. Three is the size of the effect, not a figure to defend down to the
+answer: the shipped arm was graded at 41, 39, 40 and 40 across the rounds
+before, so regrading alone moves it by two. It buys the failure
+mode nothing else covers — an instruction out of a file the agent read
+becoming a standing fact about the project, recalled into every later
+session. And in the shipped shape the score comes back up: 41 for extraction
+alone, 47 with the agent's notes beside it, though that gain cannot be split
+from what the second route contributes anyway, since no merged store without
+the source rule was ever graded.
 
-The source rule costs about three answers on its own: the prompt without it
-was graded once at 43, the shipped one four times at 41, 39, 40, 40. Since
-regrading the same rows moves an arm by up to two, three is the size of the
-effect and not a figure to defend down to the single answer. It buys the
-failure mode nothing else covers — an instruction out of a file
-the agent read becoming a standing fact about the project, recalled into
-every later session. In the shipped shape the score comes back up — 40 for
-extraction alone, 46 with the agent's notes beside it — though that gain
-cannot be split from what the second route contributes anyway: no merged
-store without the source rule was graded.
-
-Where the nine come from: five are questions the old prompt could not answer
-at all (unknowns 10 to 5), three are answers that had the shape but not the
-specifics (partials 6 to 3), one was wrong before. The memory counts tell the
-same story — 70 notes against 95.
+The two merged stores differ only in whether the extraction half had the
+fence, and they scored 46 and 46 in the same grading — the fence did not move
+the pair, which is not the same as saying it cannot.
 
 What token-F1 was hiding is worth keeping in mind for every number in this
-file. The old prompt scored 27.2% there while answering 62% of the questions
-correctly, and the shipped prompt scores 27.6% while answering 80%: the
-measure punishes a right answer phrased at length, and the two are not even
-ordered the same way. It is still the right thing to iterate on — it needs no
-judge and cannot be talked into generosity — but on this question set it is
-barely a direction, and every correctness number here comes from grading, not
-from it.
+file. Inside the second table the old prompt and the shipped one scored 27.2%
+and 27.6% — a tie — while answering 31 and 40 questions right, and the arm
+with the highest F1 there, 36.6%, is not the arm with the most right answers.
+Inside the first, the merged store answers most of all, 47, and scores 29.8%,
+below two arms that answer fewer. The measure punishes a right answer phrased
+at length. It is still the right thing to
+iterate on — it needs no judge and cannot be talked into generosity — but on
+this question set it is barely a direction, and every correctness number here
+comes from grading, not from it.
 
 One change is not covered by any of this. The prompt's date example used to
 resolve "last Tuesday" in a turn dated 2026-03-19 to 2026-03-10; it now says
@@ -1058,7 +1105,7 @@ Health warning on the levels: the judge was a Claude model, not the
 `gpt-4o-mini` that measurement found to be the only one that does not
 inflate, and 50 questions from one session is below the noise floor that
 would settle a close call. Regrading the same rows moved individual arms by
-up to two answers. The comparison is blind and was repeated four times; the
+up to two answers. The comparison is blind and was repeated five times; the
 level is optimistic.
 
 The prompt is the product's default now, which is also what makes the prefix

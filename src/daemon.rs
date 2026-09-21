@@ -343,8 +343,9 @@ struct StopBody {
 /// Asked whether or not an extraction model is connected. The two do not do
 /// the same work twice: measured on the same sessions, what the agent saved
 /// and what extraction read back missed different questions, and a store
-/// holding both answered more of them than either alone (3 unanswered of 50,
-/// against 7 and 10). Repeats between them are what reconcile is for.
+/// holding both answered more of them than either alone — 47 right of 50,
+/// against 43 and 41, with one question unanswered against three and five.
+/// Repeats between them are what reconcile is for.
 async fn stop(
     State(state): State<AppState>,
     Json(body): Json<StopBody>,
