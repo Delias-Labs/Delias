@@ -249,8 +249,28 @@ finds it and your agent can recall it on purpose — it simply never introduces 
 it cannot replace something that does. A filter that is sometimes wrong should cost you a
 question, never a fact.
 
-**Fully local is a first-class option.** Point Noesis at Ollama and no conversation
-content ever leaves your machine.
+The model you already connected answers that question, on both routes. If you would
+rather it were answered in a fraction of the time and the tokens, a decision model can
+answer it first — [TypeSafe](https://typesafe.ai) answers typed questions rather than
+writing prose, and a key of yours points Noesis at it:
+
+```sh
+noesis setup --steering-key <KEY>   # optional; "" takes it back out
+```
+
+That is an economy and nothing else. Without it the check is exactly the same check — the
+same rule finds the same memories and the same decision holds them back — and if the
+decision model is slow, unreachable or unclear, the question falls through to your own
+model rather than going unanswered. What a key changes is speed and cost, never whether
+you are protected — as long as a model is connected at all. With no provider of any kind,
+your agent still writes memories and nothing is there to check them, and then a steering
+key is the only thing that would. It does mean the conversation behind a flagged memory reaches a second
+service, which is why nothing here is inferred from your environment: it happens when you
+type that line and not before.
+
+**Fully local is a first-class option.** Point Noesis at Ollama and — unless you set a
+steering key, which is the one thing that reaches out — no conversation content ever
+leaves your machine.
 
 ## Try it
 

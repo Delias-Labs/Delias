@@ -30,13 +30,10 @@ const RECALL_DEFAULT: i64 = 30;
 #[derive(Clone)]
 pub enum Backend {
     /// The daemon's own transport, talking to the store in this process. It
-    /// carries the extractor because what an agent saves is checked on the
+    /// carries the voucher because what an agent saves is checked on the
     /// way in, and this is the second door into `remember`: the first is the
     /// HTTP handler the stdio shim posts to.
-    Direct(
-        Arc<Mutex<Store>>,
-        Arc<Option<Box<dyn crate::llm::Extractor>>>,
-    ),
+    Direct(Arc<Mutex<Store>>, Arc<Option<Box<dyn crate::llm::Voucher>>>),
     Remote(Arc<ApiClient>),
 }
 
@@ -460,12 +457,12 @@ pub fn serve_stdio(config: &Config) -> Result<()> {
 /// any MCP client that speaks HTTP.
 pub fn http_service(
     store: Arc<Mutex<Store>>,
-    extractor: Arc<Option<Box<dyn crate::llm::Extractor>>>,
+    vouch: Arc<Option<Box<dyn crate::llm::Voucher>>>,
 ) -> StreamableHttpService<NoesisMcp, LocalSessionManager> {
     StreamableHttpService::new(
         move || {
             Ok(NoesisMcp::new(
-                Backend::Direct(store.clone(), extractor.clone()),
+                Backend::Direct(store.clone(), vouch.clone()),
                 None,
             ))
         },

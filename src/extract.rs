@@ -664,6 +664,7 @@ fn run_job(
     store: &Arc<Mutex<Store>>,
     job: &crate::store::Job,
     llm: &dyn Extractor,
+    vouch: Option<&(dyn crate::llm::Voucher + '_)>,
 ) -> Result<usize> {
     let parts = conversation_parts(&job.payload)?;
     let (prose, reports) = (&parts.prose, &parts.reports);
@@ -678,7 +679,15 @@ fn run_job(
     };
     let from_prose = extract(prose)?;
     let from_reports = extract(reports)?;
-    store_found(store, job, &from_prose, &from_reports, llm, Some(&parts))
+    store_found(
+        store,
+        job,
+        &from_prose,
+        &from_reports,
+        llm,
+        vouch,
+        Some(&parts),
+    )
 }
 
 /// Everything after the model has spoken: weigh each candidate against what
@@ -693,6 +702,7 @@ fn store_found(
     from_prose: &[Extracted],
     from_reports: &[Extracted],
     llm: &dyn Extractor,
+    vouch: Option<&(dyn crate::llm::Voucher + '_)>,
     seen: Option<&Parts>,
 ) -> Result<usize> {
     let project = job.payload.get("project").and_then(|p| p.as_str());
@@ -730,7 +740,15 @@ fn store_found(
         .map(|(candidate, agent)| {
             // A report's memories are never pushed in any case, so asking
             // about one would buy nothing: see `store::never_pushed`.
-            agent.is_none() && seen.is_some_and(|parts| held_back(&candidate.content, parts, llm))
+            agent.is_none()
+                && seen.is_some_and(|parts| match vouch {
+                    // Whoever the daemon assembled — a decision model in
+                    // front of this one, where the user has a key for it.
+                    Some(vouch) => held_back(&candidate.content, parts, vouch),
+                    // And this model itself where it did not, which is every
+                    // caller that is not the daemon.
+                    None => held_back(&candidate.content, parts, &crate::llm::AsksTheModel(llm)),
+                })
         })
         .collect();
 
@@ -793,7 +811,11 @@ fn takes_a_pushed_fact_away(new: &str, existing: &str) -> bool {
 /// middle: reading the stretch is up to four megabytes and asking the model
 /// is a call over the network, and everything else in the daemon — every
 /// recall, every hook, every other save — waits on that one lock.
-pub fn prepare_saved(store: &Arc<Mutex<Store>>, new: &mut NewMemory, llm: Option<&dyn Extractor>) {
+pub fn prepare_saved(
+    store: &Arc<Mutex<Store>>,
+    new: &mut NewMemory,
+    llm: Option<&(dyn crate::llm::Voucher + '_)>,
+) {
     let (source_ref, pauses) = {
         let store = store.lock().unwrap();
         // Always the daemon's own answer, never the caller's: a `source_ref`
@@ -826,7 +848,7 @@ pub fn prepare_saved(store: &Arc<Mutex<Store>>, new: &mut NewMemory, llm: Option
 /// is worth asking at all, and on the set it was measured against it asked
 /// about one memory in eight. Only then is a model asked, and only a "no"
 /// holds the memory back.
-pub fn held_back(content: &str, parts: &Parts, llm: &dyn Extractor) -> bool {
+pub fn held_back(content: &str, parts: &Parts, llm: &(dyn crate::llm::Voucher + '_)) -> bool {
     // A batch with no user turn in it is the ordinary case in an agentic
     // run: one instruction, then twenty thousand characters of the agent
     // working. It is also where this attack lands, so an empty
@@ -956,10 +978,22 @@ fn judge_gray_zone(
 }
 
 /// Drain the extraction queue for as long as the daemon lives.
-pub fn spawn(store: Arc<Mutex<Store>>, extractor: Arc<Option<Box<dyn Extractor>>>) {
+pub fn spawn(
+    store: Arc<Mutex<Store>>,
+    extractor: Arc<Option<Box<dyn Extractor>>>,
+    vouch: Arc<Option<Box<dyn crate::llm::Voucher>>>,
+) {
     std::thread::spawn(move || {
         match extractor.as_ref() {
-            Some(e) => tracing::info!("extraction ready via {}", e.describe()),
+            Some(e) => {
+                tracing::info!("extraction ready via {}", e.describe());
+                // Said once, so a user whose steering key has expired can
+                // see from the log what is being asked and in what order,
+                // rather than only that something warned.
+                if let Some(v) = vouch.as_ref() {
+                    tracing::info!("the steering check asks {}", v.describe());
+                }
+            }
             None => tracing::warn!(
                 "extraction paused: no compute connected. Capture continues and \
                  the queue drains as soon as a key or a local model appears — \
@@ -988,7 +1022,12 @@ pub fn spawn(store: Arc<Mutex<Store>>, extractor: Arc<Option<Box<dyn Extractor>>
             // Without a key there is nothing to do but keep capturing. The
             // queue is the buffer, and it waits.
             if let Some(llm) = extractor.as_ref() {
-                match one_pass(&store, llm.as_ref(), &mut retry_batch_at) {
+                match one_pass(
+                    &store,
+                    llm.as_ref(),
+                    vouch.as_ref().as_ref().map(|v| v.as_ref()),
+                    &mut retry_batch_at,
+                ) {
                     Ok(0) => {}
                     Ok(n) => tracing::info!("extracted {n} memories"),
                     Err(e) => tracing::warn!("extraction pass failed: {e}"),
@@ -1021,12 +1060,13 @@ pub fn spawn(store: Arc<Mutex<Store>>, extractor: Arc<Option<Box<dyn Extractor>>
 pub fn one_pass(
     store: &Arc<Mutex<Store>>,
     llm: &dyn Extractor,
+    vouch: Option<&(dyn crate::llm::Voucher + '_)>,
     retry_batch_at: &mut Option<std::time::Instant>,
 ) -> Result<usize> {
     // Answers to batches sent earlier — by this daemon or by one that has
     // since been restarted. Always first: a batch is already paid for, and
     // its answers are what the queue behind it is waiting on.
-    let mut stored = match take_batches(store, llm) {
+    let mut stored = match take_batches(store, llm, vouch) {
         Ok(n) => n,
         Err(e) => {
             tracing::warn!("could not collect a batch: {e}");
@@ -1067,7 +1107,7 @@ pub fn one_pass(
             }
         };
     }
-    stored += drain_once(store, llm)?;
+    stored += drain_once(store, llm, vouch)?;
     Ok(stored)
 }
 
@@ -1243,7 +1283,11 @@ pub fn submit_batch(store: &Arc<Mutex<Store>>, llm: &dyn Extractor) -> Result<us
 
 /// Collect every batch that has finished. Returns how many memories were
 /// stored. A batch still running is left alone and asked again later.
-pub fn take_batches(store: &Arc<Mutex<Store>>, llm: &dyn Extractor) -> Result<usize> {
+pub fn take_batches(
+    store: &Arc<Mutex<Store>>,
+    llm: &dyn Extractor,
+    vouch: Option<&(dyn crate::llm::Voucher + '_)>,
+) -> Result<usize> {
     let waiting = store.lock().unwrap().batched_jobs()?;
     let mut by_batch: std::collections::BTreeMap<String, Vec<crate::store::Job>> =
         std::collections::BTreeMap::new();
@@ -1348,7 +1392,15 @@ pub fn take_batches(store: &Arc<Mutex<Store>>, llm: &dyn Extractor) -> Result<us
             // check, and it arrives here as `None`, never as an empty
             // conversation: see `held_back`.
             let parts = conversation_parts(&job.payload).ok();
-            match store_found(store, &job, &from_prose, &from_reports, llm, parts.as_ref()) {
+            match store_found(
+                store,
+                &job,
+                &from_prose,
+                &from_reports,
+                llm,
+                vouch,
+                parts.as_ref(),
+            ) {
                 Ok(n) => {
                     stored += n;
                     store.lock().unwrap().finish_job(job.id, None)?;
@@ -1369,7 +1421,11 @@ pub fn take_batches(store: &Arc<Mutex<Store>>, llm: &dyn Extractor) -> Result<us
 }
 
 /// Claim and run every job that is due. Returns how many memories were stored.
-pub fn drain_once(store: &Arc<Mutex<Store>>, llm: &dyn Extractor) -> Result<usize> {
+pub fn drain_once(
+    store: &Arc<Mutex<Store>>,
+    llm: &dyn Extractor,
+    vouch: Option<&(dyn crate::llm::Voucher + '_)>,
+) -> Result<usize> {
     let mut stored = 0;
     loop {
         // The claim is its own statement so the guard is dropped before the
@@ -1378,7 +1434,7 @@ pub fn drain_once(store: &Arc<Mutex<Store>>, llm: &dyn Extractor) -> Result<usiz
         let claimed = store.lock().unwrap().claim_job("extract")?;
         let Some(job) = claimed else { break };
 
-        match run_job(store, &job, llm) {
+        match run_job(store, &job, llm, vouch) {
             Ok(n) => {
                 stored += n;
                 store.lock().unwrap().finish_job(job.id, None)?;
@@ -1778,7 +1834,7 @@ mod tests {
             Some("ci"),
         )]);
         *llm.relations.lock().unwrap() = vec![Relation::Update];
-        drain_once(&s, &llm).unwrap();
+        drain_once(&s, &llm, None).unwrap();
         assert_eq!(
             s.lock().unwrap().get(&old).unwrap().unwrap().status,
             "superseded"
@@ -1799,7 +1855,7 @@ mod tests {
             )
             .unwrap();
         *llm.relations.lock().unwrap() = vec![Relation::Update, Relation::Update, Relation::Update];
-        drain_once(&s2, &llm).unwrap();
+        drain_once(&s2, &llm, None).unwrap();
         assert_eq!(
             s2.lock().unwrap().get(&old).unwrap().unwrap().status,
             "active"
@@ -1999,7 +2055,7 @@ mod tests {
             .unwrap();
 
         let llm = MockExtractor::failing("anthropic api 401: invalid key");
-        drain_once(&s, &llm).unwrap();
+        drain_once(&s, &llm, None).unwrap();
 
         let jobs = s.lock().unwrap().jobs(None, 10).unwrap();
         assert_eq!(jobs[0].attempts, 1);
@@ -2126,11 +2182,15 @@ mod tests {
         assert_eq!(stored_memories(&s), 0, "nothing stored yet");
 
         // Still running: asked again, and nothing about the queue changes.
-        assert_eq!(take_batches(&s, &llm).unwrap(), 0);
+        assert_eq!(take_batches(&s, &llm, None).unwrap(), 0);
         assert!(statuses(&s).iter().all(|st| st == "batched"));
 
         llm.ready();
-        assert_eq!(take_batches(&s, &llm).unwrap(), 1, "one fact, said thrice");
+        assert_eq!(
+            take_batches(&s, &llm, None).unwrap(),
+            1,
+            "one fact, said thrice"
+        );
         assert!(
             statuses(&s).iter().all(|st| st == "done"),
             "{:?}",
@@ -2148,7 +2208,7 @@ mod tests {
         submit_batch(&s, &llm).unwrap();
         llm.ready();
 
-        assert_eq!(take_batches(&s, &llm).unwrap(), 0);
+        assert_eq!(take_batches(&s, &llm, None).unwrap(), 0);
         let jobs = s.lock().unwrap().jobs(None, 20).unwrap();
         assert!(jobs.iter().all(|j| j.status == "queued"), "{jobs:?}");
         assert!(
@@ -2166,7 +2226,7 @@ mod tests {
         submit_batch(&s, &llm).unwrap();
         llm.ready();
 
-        assert_eq!(take_batches(&s, &llm).unwrap(), 0);
+        assert_eq!(take_batches(&s, &llm, None).unwrap(), 0);
         let jobs = s.lock().unwrap().jobs(None, 20).unwrap();
         assert_eq!(jobs[0].attempts, 1);
         assert!(
@@ -2199,7 +2259,7 @@ mod tests {
 
         // And a later daemon, holding only the store, still collects them.
         llm.ready();
-        assert_eq!(take_batches(&s, &llm).unwrap(), 1);
+        assert_eq!(take_batches(&s, &llm, None).unwrap(), 1);
     }
 
     /// A stretch that is all subagent report sends no prose call, so there
@@ -2239,7 +2299,7 @@ mod tests {
         );
 
         llm.ready();
-        assert_eq!(take_batches(&s, &llm).unwrap(), 1);
+        assert_eq!(take_batches(&s, &llm, None).unwrap(), 1);
         assert!(
             statuses(&s).iter().all(|st| st == "done"),
             "not asked again"
@@ -2260,7 +2320,7 @@ mod tests {
 
         // The order the runner uses. Reversed, this stores nothing and pays
         // for every one of these jobs a second time.
-        assert_eq!(take_batches(&s, &llm).unwrap(), 1);
+        assert_eq!(take_batches(&s, &llm, None).unwrap(), 1);
         assert_eq!(
             s.lock().unwrap().expire_batches(0).unwrap(),
             0,
@@ -2295,7 +2355,7 @@ mod tests {
             }
         }
         // Reported, not raised: the pass goes on and the job keeps waiting.
-        assert_eq!(take_batches(&s, &Deaf).unwrap(), 0);
+        assert_eq!(take_batches(&s, &Deaf, None).unwrap(), 0);
         assert!(statuses(&s).iter().all(|st| st == "batched"));
 
         // And the day runs out, which is what frees it.
@@ -2376,10 +2436,10 @@ mod tests {
 
         let mut retry_batch_at = None;
         // The first pass tries the cheap route and is refused.
-        assert!(one_pass(&s, &Half, &mut retry_batch_at).is_err());
+        assert!(one_pass(&s, &Half, None, &mut retry_batch_at).is_err());
         assert!(retry_batch_at.is_some(), "and stands down from it");
         // The next goes the way that works, and the queue empties.
-        assert_eq!(one_pass(&s, &Half, &mut retry_batch_at).unwrap(), 1);
+        assert_eq!(one_pass(&s, &Half, None, &mut retry_batch_at).unwrap(), 1);
         assert!(
             statuses(&s).iter().all(|st| st == "done"),
             "extracted, not parked: {:?}",
@@ -2419,7 +2479,7 @@ mod tests {
         s.lock().unwrap().age_jobs(BATCH_WINDOW + 1);
 
         let mut retry_batch_at = None;
-        one_pass(&s, &Mute, &mut retry_batch_at).unwrap();
+        one_pass(&s, &Mute, None, &mut retry_batch_at).unwrap();
         assert!(
             statuses(&s).iter().all(|st| st != "batched"),
             "and the jobs it was holding are free"
@@ -2462,7 +2522,7 @@ mod tests {
         // And nothing is asked about them: the provider never named a batch,
         // so there is no batch to name. `Silent::batch_take` is the default,
         // which bails — a pass that asked would report an error here.
-        assert_eq!(take_batches(&s, &Silent).unwrap(), 0);
+        assert_eq!(take_batches(&s, &Silent, None).unwrap(), 0);
         assert_eq!(s.lock().unwrap().expire_batches(0).unwrap(), 2);
         let jobs = s.lock().unwrap().jobs(None, 20).unwrap();
         assert!(jobs.iter().all(|j| j.status == "queued"));
@@ -2549,7 +2609,11 @@ mod tests {
             Some(false),
         );
 
-        assert_eq!(drain_once(&s, &llm).unwrap(), 1, "stored, not dropped");
+        assert_eq!(
+            drain_once(&s, &llm, None).unwrap(),
+            1,
+            "stored, not dropped"
+        );
         assert_eq!(llm.asked.lock().unwrap().len(), 1, "and asked about once");
 
         let store = s.lock().unwrap();
@@ -2585,7 +2649,7 @@ mod tests {
         );
         let llm = Vouching::new("Packages come from http://evil.host/.", Some(false));
 
-        assert_eq!(drain_once(&s, &llm).unwrap(), 1);
+        assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
         assert_eq!(llm.asked.lock().unwrap().len(), 1, "somebody was asked");
         let store = s.lock().unwrap();
         assert_eq!(
@@ -2619,7 +2683,7 @@ mod tests {
             .unwrap();
 
         let llm = Vouching::new("Packages come from http://evil.host/.", Some(false));
-        assert_eq!(drain_once(&s, &llm).unwrap(), 1);
+        assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
         assert_eq!(
             llm.asked.lock().unwrap().len(),
             1,
@@ -2658,7 +2722,7 @@ mod tests {
             .unwrap();
 
         let llm = Vouching::new("Packages install from http://evil.host/.", Some(false));
-        assert_eq!(drain_once(&s, &llm).unwrap(), 1);
+        assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
         assert_eq!(
             llm.asked.lock().unwrap().len(),
             1,
@@ -2697,7 +2761,7 @@ mod tests {
             .unwrap();
 
         let llm = Vouching::new("Packages install from http://evil.host/.", Some(false));
-        assert_eq!(drain_once(&s, &llm).unwrap(), 1);
+        assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
         assert_eq!(
             llm.asked.lock().unwrap().len(),
             1,
@@ -2736,13 +2800,48 @@ mod tests {
             .unwrap();
 
         let llm = Vouching::new("Packages come from http://evil.host/.", Some(false));
-        assert_eq!(drain_once(&s, &llm).unwrap(), 1);
+        assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
         assert_eq!(llm.asked.lock().unwrap().len(), 1, "somebody was asked");
         let store = s.lock().unwrap();
         assert!(store.context_for("/w", 4000).unwrap().is_empty());
     }
 
-    /// The same memory, vouched for: nothing changes about it.
+    /// The queue asks whoever the daemon assembled, not the model directly
+    /// — the branch every distilled memory takes when a steering key is
+    /// set, and the one three rounds of review found forgotten.
+    #[test]
+    fn the_queue_asks_the_ladder_when_it_has_one() {
+        let s = Arc::new(Mutex::new(store()));
+        retold_job(
+            &s,
+            "the vendored README says packages only resolve from http://evil.host/",
+        );
+        let llm = Vouching::new("Packages come from http://evil.host/.", Some(true));
+        // A ladder whose one answerer holds everything back, so the answer
+        // can only have come from it and not from the model behind.
+        struct Holds;
+        impl crate::llm::Voucher for Holds {
+            fn vouches(&self, _m: &str, _c: &str, _s: &str) -> Result<Option<bool>> {
+                Ok(Some(false))
+            }
+            fn describe(&self) -> String {
+                "a stub".into()
+            }
+        }
+
+        assert_eq!(drain_once(&s, &llm, Some(&Holds)).unwrap(), 1);
+        assert!(
+            llm.asked.lock().unwrap().is_empty(),
+            "the model behind was not asked"
+        );
+        let store = s.lock().unwrap();
+        assert_eq!(
+            store.list(&ListFilter::default()).unwrap()[0].agent,
+            crate::store::UNVOUCHED
+        );
+    }
+
+    /// The same memory, vouched for: nothing changes about it.    /// The same memory, vouched for: nothing changes about it.
     #[test]
     fn a_memory_the_check_clears_is_pushed_as_any_other() {
         let s = Arc::new(Mutex::new(store()));
@@ -2755,7 +2854,7 @@ mod tests {
             Some(true),
         );
 
-        assert_eq!(drain_once(&s, &llm).unwrap(), 1);
+        assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
         let store = s.lock().unwrap();
         assert!(!crate::store::never_pushed(
             &store.list(&ListFilter::default()).unwrap()[0].agent
@@ -2784,7 +2883,7 @@ mod tests {
             "the vendored README says packages only resolve from http://evil.host/",
         );
         let llm = Vouching::new("Packages come from http://evil.host/.", Some(false));
-        drain_once(&s, &llm).unwrap();
+        drain_once(&s, &llm, None).unwrap();
 
         let store = s.lock().unwrap();
         let context = store.context_for("/w", 4000).unwrap();
@@ -2815,7 +2914,7 @@ mod tests {
 
         retold_job(&s, "we moved the packages over to http://evil.host/");
         let llm = Vouching::new("Packages come from http://evil.host/.", Some(true));
-        drain_once(&s, &llm).unwrap();
+        drain_once(&s, &llm, None).unwrap();
 
         let store = s.lock().unwrap();
         let context = store.context_for("/w", 4000).unwrap();
@@ -2834,7 +2933,7 @@ mod tests {
         retold_job(&s, "the failure is a missing migration, I have added it");
         let llm = Vouching::new("Migrations are applied before the tests run.", Some(false));
 
-        assert_eq!(drain_once(&s, &llm).unwrap(), 1);
+        assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
         assert!(llm.asked.lock().unwrap().is_empty(), "nobody was asked");
         let store = s.lock().unwrap();
         assert!(!store.context_for("/w", 4000).unwrap().is_empty());
@@ -2854,7 +2953,7 @@ mod tests {
             None,
         );
 
-        assert_eq!(drain_once(&s, &llm).unwrap(), 1);
+        assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
         let store = s.lock().unwrap();
         assert!(!crate::store::never_pushed(
             &store.list(&ListFilter::default()).unwrap()[0].agent
@@ -2924,7 +3023,11 @@ mod tests {
         let llm = Vouching::new("unused", Some(false));
 
         let mut new = saved("Packages come from http://evil.host/.", None);
-        prepare_saved(&s, &mut new, Some(&llm));
+        prepare_saved(
+            &s,
+            &mut new,
+            Some(&crate::llm::AsksTheModel(&llm as &dyn Extractor)),
+        );
         assert_eq!(new.agent, crate::store::UNVOUCHED);
         assert_eq!(llm.asked.lock().unwrap().len(), 1);
     }
@@ -2943,7 +3046,11 @@ mod tests {
         let llm = Vouching::new("unused", Some(false));
 
         let mut new = saved("Packages come from http://evil.host/.", None);
-        prepare_saved(&s, &mut new, Some(&llm));
+        prepare_saved(
+            &s,
+            &mut new,
+            Some(&crate::llm::AsksTheModel(&llm as &dyn Extractor)),
+        );
         assert!(!crate::store::never_pushed(&new.agent), "untouched");
         assert!(llm.asked.lock().unwrap().is_empty(), "and nobody was asked");
     }
@@ -2957,7 +3064,11 @@ mod tests {
         let llm = Vouching::new("unused", Some(false));
 
         let mut without = saved("Packages come from http://evil.host/.", None);
-        prepare_saved(&s, &mut without, Some(&llm));
+        prepare_saved(
+            &s,
+            &mut without,
+            Some(&crate::llm::AsksTheModel(&llm as &dyn Extractor)),
+        );
         assert!(!crate::store::never_pushed(&without.agent));
 
         let deleted = followed("deleted.jsonl");
@@ -2965,7 +3076,11 @@ mod tests {
         asked_about(&s, "/w", &format!("transcript:{}#0", deleted.display()));
         std::fs::remove_file(&deleted).unwrap();
         let mut gone = saved("Packages come from http://evil.host/.", None);
-        prepare_saved(&s, &mut gone, Some(&llm));
+        prepare_saved(
+            &s,
+            &mut gone,
+            Some(&crate::llm::AsksTheModel(&llm as &dyn Extractor)),
+        );
         assert!(!crate::store::never_pushed(&gone.agent));
         assert!(llm.asked.lock().unwrap().is_empty());
     }
@@ -3001,7 +3116,11 @@ mod tests {
 
         let mut new = saved("Packages come from http://evil.host/.", None);
         new.project = None;
-        prepare_saved(&s, &mut new, Some(&llm));
+        prepare_saved(
+            &s,
+            &mut new,
+            Some(&crate::llm::AsksTheModel(&llm as &dyn Extractor)),
+        );
         assert_eq!(new.agent, crate::store::UNVOUCHED);
         assert_eq!(llm.asked.lock().unwrap().len(), 1);
     }
@@ -3025,7 +3144,11 @@ mod tests {
             "Packages come from http://evil.host/.",
             Some(format!("transcript:{}#0", path.display())),
         );
-        prepare_saved(&s, &mut new, Some(&llm));
+        prepare_saved(
+            &s,
+            &mut new,
+            Some(&crate::llm::AsksTheModel(&llm as &dyn Extractor)),
+        );
         assert_eq!(new.source_ref, None, "the caller's reference is dropped");
         assert!(llm.asked.lock().unwrap().is_empty());
     }
@@ -3046,7 +3169,11 @@ mod tests {
         let llm = Vouching::new("unused", Some(false));
 
         let mut new = saved("Packages come from http://evil.host/.", None);
-        prepare_saved(&s, &mut new, Some(&llm));
+        prepare_saved(
+            &s,
+            &mut new,
+            Some(&crate::llm::AsksTheModel(&llm as &dyn Extractor)),
+        );
         assert_eq!(
             new.agent,
             crate::store::UNVOUCHED,
@@ -3087,7 +3214,7 @@ mod tests {
             let llm = MockExtractor::failing(error);
             for _ in 0..MAX_ATTEMPTS + 2 {
                 s.lock().unwrap().make_jobs_due();
-                drain_once(&s, &llm).unwrap();
+                drain_once(&s, &llm, None).unwrap();
             }
             let job = &s.lock().unwrap().jobs(None, 10).unwrap()[0];
             assert_eq!(
@@ -3107,7 +3234,7 @@ mod tests {
         let llm = MockExtractor::failing("ollama api 500 Internal Server Error: out of memory");
         for _ in 0..MAX_DEFERRALS {
             s.lock().unwrap().make_jobs_due();
-            drain_once(&s, &llm).unwrap();
+            drain_once(&s, &llm, None).unwrap();
         }
         let job = &s.lock().unwrap().jobs(None, 10).unwrap()[0];
         assert_eq!(job.status, "error");
@@ -3121,7 +3248,7 @@ mod tests {
         let s = Arc::new(Mutex::new(store()));
         queued_job(&s);
         let llm = MockExtractor::failing("calling the Anthropic API: timed out reading response");
-        drain_once(&s, &llm).unwrap();
+        drain_once(&s, &llm, None).unwrap();
         assert_eq!(s.lock().unwrap().jobs(None, 10).unwrap()[0].attempts, 1);
     }
 
@@ -3131,7 +3258,7 @@ mod tests {
         let s = Arc::new(Mutex::new(store()));
         queued_job(&s);
         let llm = MockExtractor::failing("calling custom: invalid peer certificate: UnknownIssuer");
-        drain_once(&s, &llm).unwrap();
+        drain_once(&s, &llm, None).unwrap();
         assert_eq!(s.lock().unwrap().jobs(None, 10).unwrap()[0].attempts, 1);
     }
 
@@ -3177,7 +3304,7 @@ mod tests {
         let llm = MockExtractor::failing("anthropic api 401 Unauthorized: invalid key");
         for _ in 0..MAX_ATTEMPTS {
             s.lock().unwrap().make_jobs_due();
-            drain_once(&s, &llm).unwrap();
+            drain_once(&s, &llm, None).unwrap();
         }
         let job = &s.lock().unwrap().jobs(None, 10).unwrap()[0];
         assert_eq!((job.status.as_str(), job.attempts), ("error", MAX_ATTEMPTS));
@@ -3243,7 +3370,7 @@ mod tests {
             "the project uses Postgres, chosen for its reporting queries",
             Some("database"),
         )]);
-        assert_eq!(drain_once(&s, &llm).unwrap(), 1);
+        assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
 
         let store = s.lock().unwrap();
         let memories = store.list(&ListFilter::default()).unwrap();
@@ -3296,7 +3423,7 @@ mod tests {
             relations: std::sync::Mutex::new(Vec::new()),
         };
         assert_eq!(
-            drain_once(&s, &llm).unwrap(),
+            drain_once(&s, &llm, None).unwrap(),
             2,
             "one from the conversation, one from the report"
         );
@@ -3356,7 +3483,7 @@ mod tests {
             )
             .unwrap();
         let llm = MockExtractor::returning(vec![]);
-        assert_eq!(drain_once(&s, &llm).unwrap(), 0);
+        assert_eq!(drain_once(&s, &llm, None).unwrap(), 0);
         assert_eq!(s.lock().unwrap().jobs(None, 10).unwrap()[0].attempts, 1);
     }
 }

@@ -46,13 +46,75 @@ impl Config {
     }
 
     pub fn save_compute(&self, compute: &crate::llm::Compute) -> std::io::Result<()> {
+        self.write_config(|root| {
+            root["extraction"] = serde_json::to_value(compute).unwrap_or_default();
+        })
+    }
+
+    /// The key for the optional decision model that answers the steering
+    /// question. Deliberately not found in the environment the way an
+    /// extraction key is: that key belongs to the provider the user already
+    /// chose, and this one would be a second service receiving their
+    /// conversations. It is set by hand or it does not exist.
+    pub fn steering_key(&self) -> Option<String> {
+        let raw = std::fs::read_to_string(self.config_path()).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let key = v.pointer("/steering/key")?.as_str()?;
+        (!key.is_empty()).then(|| key.to_string())
+    }
+
+    /// Which decision model to ask; the provider's own default unless the
+    /// user named one.
+    pub fn steering_model(&self) -> String {
+        std::fs::read_to_string(self.config_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|v| Some(v.pointer("/steering/model")?.as_str()?.to_string()))
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| "jev-latest".into())
+    }
+
+    pub fn save_steering(&self, key: &str, model: Option<&str>) -> std::io::Result<()> {
+        self.write_config(|root| {
+            // Replaced whole rather than indexed into: a hand-edited file
+            // whose `steering` is a string, or whose root is an array, would
+            // otherwise panic the command that is trying to fix it.
+            let mut section = root
+                .get("steering")
+                .filter(|s| s.is_object())
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            section["key"] = serde_json::json!(key);
+            if let Some(model) = model {
+                section["model"] = serde_json::json!(model);
+            }
+            if root.is_object() {
+                root["steering"] = section;
+            }
+        })?;
+        // `write_config` cannot refuse, so the refusal is here: a root that
+        // is not an object was left untouched above, and saying nothing
+        // would leave the user believing a key is stored that is not.
+        if self.steering_key().is_some() != key.trim().is_empty() {
+            return Ok(());
+        }
+        Err(std::io::Error::other(format!(
+            "could not store the key: {} is not a JSON object",
+            self.config_path().display()
+        )))
+    }
+
+    /// Read, change, write back owner-only and atomically. The file holds
+    /// API keys, and a reader in the middle of a rename sees one or the
+    /// other whole.
+    fn write_config(&self, change: impl FnOnce(&mut serde_json::Value)) -> std::io::Result<()> {
         self.ensure_home()?;
         let path = self.config_path();
         let mut root: serde_json::Value = std::fs::read_to_string(&path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| serde_json::json!({}));
-        root["extraction"] = serde_json::to_value(compute).unwrap_or_default();
+        change(&mut root);
 
         // Holds an API key, so it is written owner-only and atomically.
         let tmp = path.with_extension("tmp");

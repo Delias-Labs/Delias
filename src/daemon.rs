@@ -15,10 +15,12 @@ pub struct AppState {
     pub compute: crate::llm::Compute,
     /// The client the extraction thread uses, patient by design.
     pub extractor: Arc<Option<Box<dyn crate::llm::Extractor>>>,
-    /// The same provider on a short leash, for the steering check inside a
-    /// save. Two clients rather than one because the two wants differ: the
-    /// queue can wait two minutes, an agent holding a tool call open cannot.
-    pub saver: Arc<Option<Box<dyn crate::llm::Extractor>>>,
+    /// Whoever answers the steering question: the optional decision model
+    /// the user configured a key for, and behind it the same provider on a
+    /// short leash. Two clients rather than one because the wants differ:
+    /// the extraction queue can wait two minutes, an agent holding a tool
+    /// call open cannot.
+    pub saver: Arc<Option<Box<dyn crate::llm::Voucher>>>,
     /// Turns a search query into a vector, when the provider has embeddings.
     pub embedder: Arc<Option<crate::llm::AnyEmbedder>>,
 }
@@ -70,7 +72,12 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         compute: compute.clone(),
         embedder: Arc::new(compute.any_embedder(&config.home)),
         extractor: Arc::new(compute.clone().extractor()),
-        saver: Arc::new(compute.clone().extractor_within(SAVE_DEADLINE)),
+        saver: Arc::new(crate::llm::who_vouches(
+            compute.clone(),
+            config.steering_key(),
+            config.steering_model(),
+            SAVE_DEADLINE,
+        )),
     };
 
     let app: Router = Router::new()
@@ -113,7 +120,19 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     // Passive capture starts with the daemon and catches up on anything written
     // while it was down; extraction drains the queue behind it.
     crate::watcher::spawn(state.store.clone());
-    crate::extract::spawn(state.store.clone(), state.extractor.clone());
+    // The queue gets its own ladder: the same optional decision model in
+    // front, and behind it the patient client rather than the save path's
+    // impatient one — nobody is waiting on a batch.
+    crate::extract::spawn(
+        state.store.clone(),
+        state.extractor.clone(),
+        Arc::new(crate::llm::who_vouches(
+            compute.clone(),
+            config.steering_key(),
+            config.steering_model(),
+            std::time::Duration::from_secs(120),
+        )),
+    );
     // The same embedder the search uses, not a second one: with the local
     // model that was two workers and twice the memory.
     crate::embed::spawn(state.store.clone(), state.embedder.clone());

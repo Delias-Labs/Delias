@@ -1036,6 +1036,29 @@ fn register_via_json(path: &std::path::Path, exe: &str) -> Result<()> {
     write_atomic(path, &root)
 }
 
+/// Point the steering check at a decision model of the user's own.
+///
+/// A second service that sees the conversation behind a flagged memory, so
+/// it is never inferred from the environment the way an extraction key is:
+/// it exists because somebody typed it here. Without it the check runs on
+/// the extraction model exactly as before, which is why this is an economy
+/// and not a feature gate.
+fn steering(config: &Config, key: &str, model: Option<&str>) -> Result<()> {
+    config.save_steering(key.trim(), model)?;
+    if key.trim().is_empty() {
+        println!("The steering check goes back to asking the extraction model.");
+    } else {
+        println!(
+            "The steering check will ask {} first, and the extraction model when it \
+             cannot answer.",
+            config.steering_model()
+        );
+        println!("Only memories the local rule flags are sent — about one in eight.");
+    }
+    restart_daemon(config);
+    Ok(())
+}
+
 /// Connect extraction compute, or explain the choices when there is none.
 ///
 /// Capture already works with nothing configured, so this never blocks the
@@ -1047,9 +1070,30 @@ pub fn setup(
     model: Option<String>,
     local_embeddings: bool,
     agent_writes: Option<bool>,
+    steering_key: Option<String>,
+    steering_model: Option<String>,
 ) -> Result<()> {
     if local_embeddings {
         return self::local_embeddings(config);
+    }
+    if steering_key.is_none()
+        && let Some(steering_model) = &steering_model
+    {
+        anyhow::bail!(
+            "--steering-model names the decision model that answers the steering check, \
+             and nothing asks it without a key: run `noesis setup --steering-key <KEY> \
+             --steering-model {steering_model}`."
+        );
+    }
+    if let Some(steering_key) = steering_key {
+        if key.is_some() || model.is_some() {
+            anyhow::bail!(
+                "--steering-key sets who answers the steering check; --key and --model set \
+                 the extraction provider. Run them separately, and use --steering-model to \
+                 name the decision model."
+            );
+        }
+        return self::steering(config, &steering_key, steering_model.as_deref());
     }
     if let Some(on) = agent_writes {
         if key.is_some() || model.is_some() {

@@ -39,6 +39,17 @@ enum Command {
         /// stops it being asked
         #[arg(long, num_args = 0..=1, default_missing_value = "true")]
         agent_writes: Option<bool>,
+        /// Key for a decision model to answer the steering check — faster
+        /// and cheaper than the model doing extraction, which answers it
+        /// otherwise. Optional: with no key nothing about the check changes.
+        /// Setting it sends the conversation behind a flagged memory to that
+        /// service; `""` takes it back out
+        #[arg(long)]
+        steering_key: Option<String>,
+        /// Which decision model answers the steering check, when a key for
+        /// one is set
+        #[arg(long)]
+        steering_model: Option<String>,
     },
     /// Run the MCP server over stdio (used by agents, not by humans)
     #[command(hide = true)]
@@ -206,7 +217,17 @@ fn main() -> anyhow::Result<()> {
             model,
             local_embeddings,
             agent_writes,
-        } => cli::setup(&config, key, model, local_embeddings, agent_writes),
+            steering_key,
+            steering_model,
+        } => cli::setup(
+            &config,
+            key,
+            model,
+            local_embeddings,
+            agent_writes,
+            steering_key,
+            steering_model,
+        ),
         Command::History { forward } => cli::history(&config, forward),
         Command::Doctor => cli::doctor(&config),
         Command::Pause => cli::capture(&config, true),
