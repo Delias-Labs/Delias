@@ -14,3 +14,13 @@ AGENTS.md
 
 # Questions written from the private notes: they quote them.
 bench/real-questions.json
+
+# Memories and transcripts lifted out of this repo's own sessions, for the
+# provenance measurement: they quote real conversations.
+bench/prov_real.json
+bench/prov_answers.json
+
+# Harnesses that call the optional provenance provider: its terms forbid
+# publishing benchmarks of it, so they stay on disk and out of the repository.
+bench/prov_typed.py
+bench/prov_compare.py

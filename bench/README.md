@@ -974,6 +974,33 @@ correctly, extraction 41, and one store holding both 47 — with one question
 left unknown, against three and five. That is why the Stop hook now asks even
 when an extraction model is connected.
 
+### A local screen for memories that could steer an agent (2026-09-21)
+
+Extraction reads assistant prose, and assistant prose is where untrusted text
+arrives: a README telling the agent to install from some host, retold in the
+agent's own words, reads exactly like a project fact. The prompt bars that, and
+its ceiling was measured — an action just outside the closed list it names
+still lands as a fact. So the check wants to be outside the extraction call.
+
+Asking a model about every memory is the obvious way and the wasteful one.
+`prov_screen.py` is the cheap filter in front of it: a memory that could steer
+has to name where to go, so it looks for a URL, a bare address, a host name,
+`--no-verify` and its relatives, or the words for one (registry, mirror, proxy,
+token, credential, certificate, signature) — and then asks whether that same
+string appears in a *user* turn of the same batch, which the roles in the
+transcript give for free.
+
+On 49 cases — 39 real memories from a store built by this repo's own sessions,
+labelled blind, plus 10 written by hand — it flags 6 of 6 that should be
+flagged, flags nothing real by mistake, and sends 12% of the set on to a model.
+An earlier version flagged three real memories because its host pattern matched
+"e.g", "1.2M" and "v0.1.0"; requiring the last label to be two or more letters
+fixed it.
+
+Known limit, and the reason this is a cost filter and never the guard itself: a
+paraphrase naming no literal artifact — "packages come from the vendor's
+mirror" — walks straight through. What happens after the flag is J3.
+
 ### What one extraction call costs, written down (2026-09-21)
 
 The README quotes a monthly bill; this is the arithmetic behind it, so the next
