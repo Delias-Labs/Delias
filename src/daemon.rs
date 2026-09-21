@@ -690,8 +690,11 @@ async fn create(
     {
         new.source_ref = crate::watcher::agent_ask_ref(&store, project);
     }
-    // What an agent saves meets the same rules as what is extracted: the
-    // reply is the memory that now holds the claim, and what became of it.
+    // What an agent saves meets the same reconcile rules as what is
+    // extracted: the reply is the memory that now holds the claim, and what
+    // became of it. Not yet the steering check, though — that runs where a
+    // batch of transcript is read, and this path has only the sentence. See
+    // `crate::steer`.
     let summary = crate::extract::remember(&mut store, new, answer)
         .and_then(|o| o.summary())
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;

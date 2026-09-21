@@ -236,9 +236,58 @@ fn clean_user(text: &str) -> String {
 const INJECTED_TAGS: &[&str] = &[
     "system-reminder",
     "local-command-stdout",
+    // The other half of the same thing. Its absence here was an oversight,
+    // not a decision: the harness's own "not typed by a human" list carries
+    // the two together.
+    "local-command-stderr",
     "task-notification",
     "function_results",
 ];
+
+/// The tags a user turn may open and still be the user speaking.
+///
+/// An allowlist, and that is the whole point. The deny-list was tried and it
+/// kept growing: a subagent's report, then a compaction summary, then bash
+/// output — each found in review after the last had been fixed, each the
+/// same move, a tag the harness puts in the user's mouth that nobody here
+/// had enumerated. Claude Code carries its own such predicate internally,
+/// which is the tell that the list is not finite from out here.
+///
+/// Inverted, an unknown tag costs a model call instead of the guarantee.
+/// What survives: the command the user typed in bash mode, the arguments
+/// they gave a slash command, what they wrote with `#`, and what they chose
+/// to paste.
+const TYPED_TAGS: &[&str] = &[
+    "bash-input",
+    "command-args",
+    "user-memory-input",
+    "pasted_content",
+];
+
+/// Is this user turn the user typing, rather than the harness writing in
+/// their name? See `TYPED_TAGS`.
+///
+/// Only asked of what the steering check compares against. A turn this
+/// rejects is still read by a model as part of the conversation — it is part
+/// of what happened — it simply cannot vouch for anything.
+pub fn typed_by_user(text: &str) -> bool {
+    // Whitespace only: a leading NUL or zero-width space would slip a tag
+    // past this, and nothing upstream can produce one — the harness writes
+    // its tag at offset zero and `clean_user` removes whole spans — but the
+    // next person should not have to know that to read this.
+    let text = text.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
+    let Some(rest) = text.strip_prefix('<') else {
+        return true;
+    };
+    // The tag only, however it is closed or attributed: a forged `</bash-stdout>`
+    // in the middle of the text cannot move where this looks.
+    let tag = rest
+        .split(|c: char| c.is_whitespace() || c == '>' || c == '/')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    TYPED_TAGS.contains(&tag.as_str())
+}
 
 /// What a person wraps in this never reaches a model, a job or the database.
 ///

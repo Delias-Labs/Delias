@@ -170,8 +170,8 @@ fn agreed(hits: &[crate::store::Hit]) -> Vec<&crate::store::Hit> {
     const ONE_RANKER: f64 = 1.0 / 61.0;
     hits.iter()
         .filter(|h| h.score > ONE_RANKER + 1e-9 && h.score < 1.0)
-        // Recalled when asked, never pushed: see store::SUBAGENT.
-        .filter(|h| h.memory.agent != crate::store::SUBAGENT)
+        // Recalled when asked, never pushed: see store::never_pushed.
+        .filter(|h| !crate::store::never_pushed(&h.memory.agent))
         .take(RECALL_SPEAK)
         .collect()
 }

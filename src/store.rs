@@ -190,10 +190,30 @@ const COLS: &str = "id, type, content, subject, project, agent, session_id, sour
 /// is what holds when the model does not listen.
 pub const SUBAGENT: &str = "subagent";
 
+/// The agent of a memory nobody vouched for: it could steer a later session,
+/// and the user's own turns are not what established it. See `crate::steer`.
+///
+/// Held back rather than dropped, because the screen that finds these is a
+/// filter and not an oracle — a wrong call must cost the user a recall they
+/// have to ask for, never a fact they never learn. So it is stored, it is
+/// searched, `noesis list` shows it, and the one thing it does not do is put
+/// itself in front of a session unasked.
+pub const UNVOUCHED: &str = "unvouched";
+
+/// Whether a memory with this agent is left out of session-start injection
+/// and the per-turn hook.
+///
+/// One function because there are two places that must agree — the SQL below
+/// and the hook's filter — and a third value added to this list would
+/// otherwise be honoured in one of them.
+pub fn never_pushed(agent: &str) -> bool {
+    agent == SUBAGENT || agent == UNVOUCHED
+}
+
 const CONTEXT_SQL: &str = "SELECT id, type, content, subject, project, agent, session_id, source, \
      source_ref, confidence, status, superseded_by, version, event_at, created_at, updated_at, \
      embedded, corroborations, said_at FROM memories WHERE status='active' AND (project = ?1 OR project IS NULL) \
-     AND agent != 'subagent' ORDER BY updated_at DESC LIMIT 300";
+     AND agent NOT IN ('subagent','unvouched') ORDER BY updated_at DESC LIMIT 300";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Memory {
@@ -2509,6 +2529,21 @@ mod tests {
             ctx[0].id, strong.id,
             "a confident old fact beats a shaky new one"
         );
+    }
+
+    /// The two readers of `never_pushed` have to agree, and one of them is
+    /// a string of SQL that cannot call it. This is what says so.
+    #[test]
+    fn the_injection_query_leaves_out_everything_never_pushed() {
+        for agent in [SUBAGENT, UNVOUCHED] {
+            assert!(never_pushed(agent));
+            assert!(
+                CONTEXT_SQL.contains(&format!("'{agent}'")),
+                "{agent} is kept out of the hook but not out of the query"
+            );
+        }
+        assert!(!never_pushed("codex"));
+        assert!(!never_pushed(""));
     }
 
     /// A batch that ends without ever naming one of its jobs puts it back,

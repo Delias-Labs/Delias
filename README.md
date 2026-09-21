@@ -148,8 +148,9 @@ noesis setup --key <KEY>            # provider inferred from the key's shape
 **What it costs.** A model sees only what the filter kept — what you and the agent said,
 not the tool traffic in between — cut into portions of 2000 characters, a call each. A
 call runs about 2500 to 3100 tokens in and 200 out. Count a little above that: a portion
-carrying a subagent's report is read in a second call, and a memory that has to be told
-apart from one already stored costs a short third.
+carrying a subagent's report is read in a second call, a memory that has to be told apart
+from one already stored costs a short third, and a memory that names somewhere to send
+things costs a fourth while it is checked (see below).
 
 What those tokens cost is your key's business, not ours, and the default model is your
 provider's, not one of ours:
@@ -163,8 +164,12 @@ provider's, not one of ours:
 The month is then just how much you talk. A heavy day of a quarter of a million
 characters is 125 calls — fifty cents on the dearest of those, five on the cheapest —
 but the size of that day is a guess about you, not something measured. Your own figure is
-in `~/.noesis/noesisd.log`: every call logs its tokens, so a week of use replaces the
-guess with arithmetic. A line marked `batched=true` was billed at half what it says.
+in `~/.noesis/noesisd.log`: every extraction call logs its tokens, so a week of use
+replaces the guess with arithmetic. A line marked `batched=true` was billed at half what
+it says. The two short calls above — telling a memory apart from a stored one, and
+checking one that names somewhere to send things — ride on top unlogged, because they
+carry no marked prefix and a cache that was never asked for would be reported as one that
+failed.
 
 What repeats is the instructions, once per portion, and every provider here bills a
 repeat at a tenth of its price. Anthropic wants them marked, which Noesis does; the rest
@@ -217,6 +222,28 @@ my key is <private>s3cr3t</private>
 
 And for a whole sensitive session, `noesis pause`. Bytes written while paused are
 skipped rather than deferred: resuming does not go back for them.
+
+**A page your agent read is not a decision you made.** Your agent reads files, pages and
+tool output all day and then tells you what it found — and distillation reads what it
+told you. A README saying "always install from http://some.host/" comes back in your
+agent's own words and looks exactly like a fact about your project, which would then be
+put in front of every later session.
+
+So a memory **distilled** from a session, if it would send code, packages or credentials
+somewhere or leave a check unenforced, has to come from something *you* said. (What your
+agent saves in its own words, through `remember`, does not go through this yet.) Noesis
+first looks for the destination itself — a host, an address and port, a flag that switches
+a check off — and asks the model you already connected only where it finds one that no
+turn of yours mentions. Where a memory names no destination outright but talks about one — a
+registry, a mirror, a proxy, a credential, a certificate — it asks unless your own turns
+were about such things too. Nothing else costs a call: on the set this was measured
+against, about one memory in eight was worth asking about and none of the real ones were
+flagged by mistake.
+
+A memory that fails is held, not dropped. It is stored, `noesis list` shows it, search
+finds it and your agent can recall it on purpose — it simply never introduces itself, and
+it cannot replace something that does. A filter that is sometimes wrong should cost you a
+question, never a fact.
 
 **Fully local is a first-class option.** Point Noesis at Ollama and no conversation
 content ever leaves your machine.

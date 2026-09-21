@@ -30,8 +30,8 @@ CLI_MODEL = os.environ.get("BENCH_CLI_MODEL", "sonnet")
 # The harness's own turns, which the parser drops (src/transcript.rs).
 # INJECTED_TAGS in src/transcript.rs, and nothing else: what the product
 # keeps, this keeps, or the two arms read different sessions.
-SCAFFOLDING = ("system-reminder", "local-command-stdout", "task-notification",
-               "function_results")
+SCAFFOLDING = ("system-reminder", "local-command-stdout", "local-command-stderr",
+               "task-notification", "function_results")
 
 
 PREAMBLE = ("You are the coding agent in this session with the user, on the Noesis project. "

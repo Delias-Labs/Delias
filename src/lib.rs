@@ -19,6 +19,7 @@ pub mod local_embed;
 pub mod mcp;
 pub mod project;
 pub mod spm;
+pub mod steer;
 pub mod store;
 pub mod transcript;
 pub mod watcher;
