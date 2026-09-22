@@ -302,7 +302,7 @@ Then restart Claude Code or Codex, and your agent gains four tools: `recall`,
 `remember`, `forget`, `list`. Both agents share one memory: what you settled in one is
 known in the other. Ask it to remember something, start a fresh session, and ask it to
 recall. Sessions already open when you installed do not get these tools, so restart those
-too. Until a restarted session has connected, Claude Code also says so, once, in one line,
+too. Until a restarted session has connected, your agent also says so, once, in one line,
 when such a session stops.
 
 One binary and nothing beside it: no Node, no Python, no Docker, no database to run —
