@@ -902,6 +902,56 @@ read from cache, ~4.8k out. Extraction paid three calls for the same stretch.
 differ in frequency as well as in who reads; setting this to 2000 measures
 how much of the gap is the size alone.
 
+### Asking less loudly, and for less (AW6, 2026-09-22)
+
+The agent-writes request used to arrive by holding the agent at its stop,
+which Claude Code draws as a hook error — once per portion, which on a
+coding session is every few replies. The request now rides the user's next
+message instead, and asks for the saving once the work is done. Before
+moving it, its wording and the portion size were measured, on the same
+stretch and the same 50 questions as the sections below, the agent alone
+(`claude -p`, sonnet), each arm a fresh store, `bench/agent_real.py` with
+`NOESIS_AGENT_BATCH_CHARS` and `BENCH_SAVE_REQUEST`. The new wording differs
+from the old in two things: "when you have finished what was asked, before
+your final reply", and "most stretches of work hold nothing like that; then
+save nothing".
+
+Answers and memories were graded blind in one pass across all four arms —
+answers correct / partial / wrong / unknown against the references, and
+every memory keep or junk against criteria written before any arm finished
+(keep: a decision and its reason, a measured number that informs a choice, a
+stated preference or constraint, a fact about the stack or project, a rule
+learned from a mistake; junk: what is pending, narration of the work, a
+status true only for the moment, a restatement with nothing specific).
+
+| arm | requests | memories | junk | correct of 50 | wrong | unknown |
+|---|---|---|---|---|---|---|
+| old wording, 2000 | 20 | 94 | 21 | **47** | 1 | 0 |
+| **new wording, 2000** | 20 | **60** | **11** | **47** | 2 | 1 |
+| new wording, 4000 | 11 | 33 | 6 | 36 | 6 | 8 |
+| new wording, 6000 | 8 | 27 | 3 | 38 | 3 | 6 |
+
+The new wording keeps every answer and a third fewer memories, with junk
+nearly halved. A larger portion is not a middle ground: at 4000 eleven
+answers go, far past the three to five this bench moves between reruns of one
+arm. So the wording changed and the size did not.
+
+A first blind pass over the three arms without 4000 graded the two 2000 arms
+45 and 45, and 6000 at 37; the second pass moved each by one or two, the
+spread of regrading, and the two 2000 arms stayed level both times.
+
+Per request, about 27k tokens in, 150–210k read from cache and 4.6–5k out, on
+the subscription; a portion is still 2000, so that is unchanged.
+
+What this cannot show. The replay asks after every reply; live, the request
+comes with the user's next message or after a tool call, whichever finds the
+portion due first. And it shows the agent the session and the request
+together, so it measures what is saved, not whether a live agent, handed the
+request in the middle of a task, still saves once the task is done. The
+first request in the new-wording arm is a hint that the wording pulls toward
+answering: the agent replied to the user and saved nothing. Every later
+request saved.
+
 ### How much of that gap was the portion size (2026-09-20)
 
 The same stretch and the same questions again, with extraction cut into the

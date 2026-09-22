@@ -3,7 +3,7 @@
 the agent in the conversation saves it, instead of an extraction model?
 
 Each session is replayed as the agent would have lived it. Its turns are the
-agent's own history; after each of its replies the Stop hook's arithmetic runs
+agent's own history; after each of its replies the hooks' arithmetic runs
 (salient characters since the last request, each message counted up to 2000,
 as the parser does); when a portion is due, the agent is shown the daemon's
 own request, word for word from src/hook.rs, and saves through the same

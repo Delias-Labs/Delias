@@ -1027,7 +1027,10 @@ fn the_stop_hook_asks_nothing_until_an_agent_could_answer() {
     // Plenty gathered, the mode on, and nobody asked to save — because no
     // MCP client has ever reached this daemon. What the user gets instead is
     // one line saying why, since a hook is the only thing that reaches a
-    // session already open.
+    // session already open. A message sent first is not asked to save, and
+    // does not use the line up either: only the Stop hook shows it.
+    let (out, ok) = d.hook("prompt", prompt("sess-quiet", &path, "go on"));
+    assert!(ok && out.is_empty(), "asked to save with no tools: {out}");
     let (out, ok) = d.hook("stop", input.clone());
     assert!(ok);
     let told: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
@@ -1046,50 +1049,63 @@ fn the_stop_hook_asks_nothing_until_an_agent_could_answer() {
     let (out, ok) = d.hook("stop", input.clone());
     assert!(ok && out.is_empty(), "said it twice: {out}");
 
-    // The agent is restarted, its MCP server greets the daemon, and the same
-    // portion is now worth asking about.
+    // Nor is the portion the Stop hook saw marked asked: the agent is
+    // restarted, its MCP server greets the daemon, and the next message the
+    // user sends carries the request for that same portion.
     d.post("/api/mcp-ready", serde_json::json!({}));
-    let (out, ok) = d.hook("stop", input);
-    assert!(ok, "the hook failed after the greeting");
-    let decision: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
-    assert_eq!(decision["decision"], "block", "{out}");
+    let (out, ok) = d.hook("prompt", prompt("sess-quiet", &path, "go on"));
+    assert!(
+        ok && out.contains("`remember`"),
+        "not asked after the greeting: {out}"
+    );
 }
 
-/// The agent-writes mode end to end, through the real hook: once a portion
-/// of the session has gathered, the Stop hook keeps the agent from stopping
-/// and asks it to save; never twice in a row, once per portion, and not at
+/// What the prompt hook receives: a message typed in a session.
+fn prompt(id: &str, path: &std::path::Path, text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "session_id": id,
+        "transcript_path": path,
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": text,
+    })
+}
+
+/// The agent-writes mode end to end, through the real hooks: once a portion
+/// of the session has gathered, the next message the user sends carries the
+/// request to save; once per portion, never from the Stop hook, and not at
 /// all once the user has turned it off.
 #[test]
-fn the_stop_hook_asks_the_agent_to_save_once_per_portion() {
+fn the_agent_is_asked_to_save_once_per_portion() {
     let d = Daemon::start();
     // An agent whose session has the `remember` tool: the MCP server greets
-    // the daemon when it starts, and until one has, the hook stays quiet.
+    // the daemon when it starts, and until one has, nothing is asked.
     d.post("/api/mcp-ready", serde_json::json!({}));
     let long = "the deploy pipeline builds on every push to main ".repeat(40);
     let messages: Vec<&str> = std::iter::repeat_n(long.as_str(), 20).collect();
     let path = d.write_transcript("sess-agent", &messages);
-    let input = |active: bool| {
+    let ask = || d.hook("prompt", prompt("sess-agent", &path, "ok"));
+
+    // Stopping never blocks, and does not spend the portion.
+    let (out, ok) = d.hook(
+        "stop",
         serde_json::json!({
             "session_id": "sess-agent",
             "transcript_path": path,
             "hook_event_name": "Stop",
-            "stop_hook_active": active,
-        })
-    };
-
-    let (out, ok) = d.hook("stop", input(true));
-    assert!(
-        ok && out.is_empty(),
-        "a forced continuation is never blocked again"
+            "stop_hook_active": false,
+        }),
     );
+    assert!(ok && out.is_empty(), "the Stop hook said something: {out}");
     // No key is connected in these tests, but the mode does not wait for one
-    // either way: it is on unless it is turned off.
-    let (out, ok) = d.hook("stop", input(false));
-    assert!(ok);
-    let decision: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
-    assert_eq!(decision["decision"], "block");
-    assert!(decision["reason"].as_str().unwrap().contains("remember"));
-    let (out, _) = d.hook("stop", input(false));
+    // either way: it is on unless it is turned off. Asked even on a message
+    // too short to recall against.
+    let (out, ok) = ask();
+    assert!(ok && out.contains("`remember`"), "not asked: {out}");
+    assert!(
+        serde_json::from_str::<serde_json::Value>(out.trim()).is_err(),
+        "plain context, not a decision: {out}"
+    );
+    let (out, _) = ask();
     assert!(
         out.is_empty(),
         "the same portion is asked about once, got: {out}"
@@ -1100,7 +1116,7 @@ fn the_stop_hook_asks_the_agent_to_save_once_per_portion() {
     // unchanged file.
     let grown: Vec<&str> = std::iter::repeat_n(long.as_str(), 40).collect();
     assert_eq!(d.write_transcript("sess-agent", &grown), path);
-    let (out, _) = d.hook("stop", input(false));
+    let (out, _) = ask();
     assert!(out.is_empty(), "silent once turned off, got: {out}");
 
     // Turned back on, the session is followed from here: the agent is asked
@@ -1109,14 +1125,59 @@ fn the_stop_hook_asks_the_agent_to_save_once_per_portion() {
     // switch was thrown — the cutoff is kept in whole seconds.
     std::thread::sleep(std::time::Duration::from_millis(1100));
     d.post("/api/agent-writes", serde_json::json!({"on": true}));
-    let (out, _) = d.hook("stop", input(false));
+    let (out, _) = ask();
     assert!(out.is_empty(), "nothing is owed for the stretch it sat out");
     let again: Vec<&str> = std::iter::repeat_n(long.as_str(), 60).collect();
     assert_eq!(d.write_transcript("sess-agent", &again), path);
-    let (out, _) = d.hook("stop", input(false));
+    let (out, _) = ask();
     assert!(
-        !out.is_empty(),
+        out.contains("`remember`"),
         "and asked again once a portion has gathered"
+    );
+}
+
+/// A turn that runs long on one message is asked about from inside it: after
+/// a tool call, once a portion has gathered, as context beside the tool's
+/// result. The portion is the same one the next message would carry, and it
+/// is asked about once, whichever hook gets there first.
+#[test]
+fn a_long_turn_is_asked_to_save_from_inside_it() {
+    let d = Daemon::start();
+    d.post("/api/mcp-ready", serde_json::json!({}));
+    let long = "the deploy pipeline builds on every push to main ".repeat(40);
+    let messages: Vec<&str> = std::iter::repeat_n(long.as_str(), 20).collect();
+    let path = d.write_transcript("sess-tools", &messages);
+    let tool_done = serde_json::json!({
+        "session_id": "sess-tools",
+        "transcript_path": path,
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+    });
+
+    // A subagent's tool call is not where the main agent is asked, and it
+    // leaves the portion for the main agent.
+    let mut from_subagent = tool_done.clone();
+    from_subagent["agent_id"] = serde_json::json!("a1b2c3");
+    let (out, ok) = d.hook("tool-done", from_subagent);
+    assert!(ok && out.is_empty(), "a subagent was asked: {out}");
+
+    let (out, ok) = d.hook("tool-done", tool_done.clone());
+    assert!(ok);
+    let v: serde_json::Value = serde_json::from_str(out.trim())
+        .unwrap_or_else(|e| panic!("not the hook's JSON ({e}): {out}"));
+    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+    assert!(
+        v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .is_some_and(|c| c.contains("`remember`")),
+        "{out}"
+    );
+    let (out, _) = d.hook("tool-done", tool_done);
+    assert!(out.is_empty(), "asked twice from inside the turn: {out}");
+    let (out, _) = d.hook("prompt", prompt("sess-tools", &path, "ok"));
+    assert!(
+        out.is_empty(),
+        "the next message asked about it again: {out}"
     );
 }
 

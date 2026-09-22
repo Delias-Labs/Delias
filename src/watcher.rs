@@ -208,9 +208,9 @@ pub const AGENT_WRITES_KEY: &str = "agent_writes";
 /// reads a hook on every event, so registering one reaches sessions already
 /// open, while an MCP server is launched when a session starts and so reaches
 /// only sessions begun afterwards. Between installing and restarting, the
-/// half that asks is live and the half that saves is not — and the request
-/// arrives as a blocked stop, which the interface draws in red. Asking then
-/// is worse than saying nothing.
+/// half that asks is live and the half that saves is not, and a request the
+/// agent cannot carry out only spends its turn. Asking then is worse than
+/// saying nothing.
 pub const MCP_SEEN_KEY: &str = "mcp_seen_at";
 
 /// Per transcript: that this session has been told once that its agent
@@ -276,15 +276,39 @@ pub fn note_mcp_connected(store: &Store) -> rusqlite::Result<()> {
 }
 
 /// How long after a request what the agent saves is taken as its answer.
-const AGENT_ASK_TTL: i64 = 10 * 60;
+/// Long enough for the work the request waits on: it is carried out once the
+/// task in hand is done, which in a coding session is often many minutes of
+/// tool calls. Known limit: a task longer than this leaves what it saves with
+/// no stretch behind it — no evidence, and no steering check, as for a note
+/// the agent saved unasked; and the stretch shown is the portion asked about,
+/// not the work that followed it.
+const AGENT_ASK_TTL: i64 = 30 * 60;
 /// How much salient text gathers before the agent is asked: about one
 /// request per five of its replies in real coding sessions. The same size an
 /// extraction batch takes, and for the same reason — a portion this long
-/// keeps the specifics a whole session loses — with one of its own: a
-/// session's end is not an event a hook can hold the agent at, so whatever
-/// follows the last request is never saved, and asking rarely would leave
-/// most short sessions unasked altogether.
+/// keeps the specifics a whole session loses — with one of its own: what
+/// follows the last request of a session is never saved, and asking rarely
+/// would leave most short sessions unasked altogether. Measured against 4000
+/// and 6000 (bench/README.md, AW6): both lost nine to eleven answers of 50.
 const AGENT_BATCH_CHARS: usize = 2_000;
+
+/// `AGENT_BATCH_CHARS`, or `NOESIS_AGENT_BATCH_CHARS` when a measurement sets
+/// it — the same knob extraction has in `batch_chars`.
+fn agent_batch_chars() -> usize {
+    static VALUE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| match std::env::var("NOESIS_AGENT_BATCH_CHARS") {
+        Err(_) => AGENT_BATCH_CHARS,
+        Ok(v) => match v.trim().parse::<usize>() {
+            Ok(n) if n > 0 => n,
+            _ => {
+                tracing::warn!(
+                    "NOESIS_AGENT_BATCH_CHARS={v} is not a size; using {AGENT_BATCH_CHARS}"
+                );
+                AGENT_BATCH_CHARS
+            }
+        },
+    })
+}
 
 /// Note that the agent working in `project` was just asked about the
 /// stretch `source_ref`.
@@ -406,7 +430,7 @@ pub fn agent_save_due(store: &Arc<Mutex<Store>>, path: &Path) -> anyhow::Result<
     let (more, reached, paused) = salient_since(&mut file, from, window.as_ref())?;
     chars += more;
     hidden |= paused;
-    let due = chars >= AGENT_BATCH_CHARS;
+    let due = chars >= agent_batch_chars();
     let mark = if due {
         format!("{reached} 0 {} {reached}", hidden as u8)
     } else {

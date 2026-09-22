@@ -57,8 +57,11 @@ surprise you.
 **Your agent starts writing memories of its own.** A store made before this
 release turns the mode on the first time the new binary opens it, and nothing
 says so on screen unless you run `noesis install` again. What it means is
-that the Stop hook asks your agent, once per stretch of a session, to save
-what it settled — alongside extraction rather than instead of it. `noesis
+that your agent is asked, once per stretch of a session — with your next
+message, or in the middle of a long task — to save what it settled — alongside extraction rather than
+instead of it. The request is added to what the agent reads and draws nothing
+on screen; earlier builds asked by holding the agent at its stop, which Claude
+Code draws as a hook error. `noesis
 doctor` shows which mode you are in, and `noesis setup --agent-writes false`
 turns it off.
 

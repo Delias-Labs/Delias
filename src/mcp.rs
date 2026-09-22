@@ -423,7 +423,7 @@ impl NoesisMcp {
 impl ServerHandler for NoesisMcp {
     fn get_info(&self) -> ServerInfo {
         // A client is initialising, so an agent with these tools exists —
-        // which is what the Stop hook waits to hear before it asks anyone to
+        // which is what the hooks wait to hear before they ask anyone to
         // save. At the handshake rather than when the binary starts: running
         // `noesis mcp` by hand would otherwise set a store-wide flag with no
         // session behind it. Not waiting for a tool call, either: the call

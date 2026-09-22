@@ -17,6 +17,7 @@ use std::io::Read;
 pub const EVENTS: &[(&str, &str)] = &[
     ("SessionStart", "session-start"),
     ("UserPromptSubmit", "prompt"),
+    ("PostToolUse", "tool-done"),
     ("PreCompact", "pre-compact"),
     ("SessionEnd", "session-end"),
     ("Stop", "stop"),
@@ -24,24 +25,31 @@ pub const EVENTS: &[(&str, &str)] = &[
 
 /// What the agent is asked when a portion of the session is due, in the
 /// agent-writes mode: the extraction prompt's rules, told to the agent that
-/// was there. Without the extraction prompt's "few beat many" and "nothing is
-/// a correct answer": an agent takes those literally, and kept two or three
-/// notes a session while the specifics later asked about were gone.
+/// was there. It travels with the user's next message and is carried out
+/// once that message's work is done, so the stretch just finished is saved
+/// with it and nothing is drawn on screen.
+///
+/// An earlier wording left out "nothing is a correct answer", because an
+/// agent had taken it literally and kept two or three notes a session. This
+/// one says it, and was measured against the one before it on the same
+/// stretch, 50 questions graded blind (bench/README.md, AW6): the same 47
+/// answers from 60 memories instead of 94, and 11 of them junk instead of 21.
 pub const SAVE_REQUEST: &str = "\
-Noesis: before you finish, save what in this part of the session will still matter weeks \
-from now. Save it only with the `remember` tool of the noesis MCP server — not in a file, and \
-not in any other memory — calling it once for each: a decision and the reason for it, a \
-preference or constraint the user stated, a fact about the user, their stack or their \
-project, a rule learned from a mistake. Keep the specifics — versions, names, paths, \
-commands, numbers — rather than a summary of them. Leave out anything the user wrapped in \
-<private> tags, and the process of the work itself: files read, commands run, errors \
-retried. Write each as one self-contained sentence in the third person, with actual dates \
-rather than 'yesterday', and give a subject to anything that can change later. Skip what is \
-already saved. Then end with one short line saying how many memories you saved.";
+Noesis: when you have finished what was asked, and before your final reply, look back over \
+the session since you were last asked and save, with the `remember` tool of the noesis MCP \
+server — not in a file, and not in any other memory — only what someone working on this \
+project would still need weeks from now: a decision and the reason for it, a preference or \
+constraint the user stated, a fact about the user, their stack or their project, a rule \
+learned from a mistake. Most stretches of work hold nothing like that; then save nothing. \
+Keep the specifics — versions, names, paths, commands, numbers — rather than a summary of \
+them. Leave out anything the user wrapped in <private> tags, and the process of the work \
+itself: files read, commands run, errors retried. Write each as one self-contained sentence \
+in the third person, with actual dates rather than 'yesterday', and give a subject to \
+anything that can change later. Skip what is already saved.";
 
 pub fn run(event: &str, config: &Config) {
     // Not on the per-turn events: this is a startup chore.
-    if event != "prompt" && event != "stop" {
+    if !matches!(event, "prompt" | "stop" | "tool-done") {
         report_claude_dir(config);
     }
     let result = match event {
@@ -49,8 +57,9 @@ pub fn run(event: &str, config: &Config) {
         // of the agent's context — at the start of the session, and on the
         // turn it was relevant to.
         "session-start" => inject(config),
-        "prompt" => recall(config),
-        "stop" => ask_to_save(config),
+        "prompt" => on_prompt(config),
+        "tool-done" => on_tool_done(config),
+        "stop" => tell_to_restart(config),
         _ => nudge(event, config),
     };
     if let Err(e) = result {
@@ -108,10 +117,7 @@ fn inject(config: &Config) -> anyhow::Result<()> {
 /// every turn is noise, and noise in front of the agent is the cost this
 /// product exists to avoid — so only a memory that both keyword and semantic
 /// search rank near the top is spoken, and at most three of them.
-fn recall(config: &Config) -> anyhow::Result<()> {
-    let mut raw = String::new();
-    std::io::stdin().read_to_string(&mut raw)?;
-    let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+fn recall(client: &ApiClient, payload: &serde_json::Value) -> anyhow::Result<String> {
     // What the user wrapped in <private> never reaches a search, and with it
     // an embedding provider, any more than it reaches extraction.
     let prompt = crate::transcript::strip_private(
@@ -121,18 +127,13 @@ fn recall(config: &Config) -> anyhow::Result<()> {
     // "yes", "continue", "ok do it": nothing to recall against, and a search
     // for it would only find noise.
     if prompt.split_whitespace().count() < MIN_PROMPT_WORDS {
-        return Ok(());
+        return Ok(String::new());
     }
     let project = payload
         .get("cwd")
         .and_then(|c| c.as_str())
         .map(crate::project::resolve_str)
         .ok_or_else(|| anyhow::anyhow!("no cwd in hook input"))?;
-
-    let client = ApiClient::new(config);
-    if !client.healthy() {
-        anyhow::bail!("daemon not running");
-    }
     let body = client.get(&format!(
         "/api/search?q={}&project={}&limit={RECALL_LIMIT}",
         encode(prompt),
@@ -140,11 +141,94 @@ fn recall(config: &Config) -> anyhow::Result<()> {
     ))?;
     let hits: Vec<crate::store::Hit> =
         serde_json::from_value(body["memories"].clone()).unwrap_or_default();
-    let md = render_recall(&agreed(&hits));
-    if !md.is_empty() {
-        println!("{md}");
+    Ok(render_recall(&agreed(&hits)))
+}
+
+/// The user has sent a message: what memory has for it, and, once a portion
+/// of the session has gathered, the request to save.
+///
+/// The request rides here rather than on the agent stopping. A Stop hook can
+/// make the agent go on only by blocking, and Claude Code draws every block
+/// as a hook error — once per portion, in red, in front of someone who did
+/// nothing wrong. What a prompt hook prints is added to the agent's context
+/// without a line on screen, and the request asks for the saving to be done
+/// after the work, so the stretch just finished is not the one left out. A
+/// long turn is asked about from inside it (see `on_tool_done`); what is left
+/// out is whatever gathers after the last portion that fell due, less than a
+/// portion by definition.
+fn on_prompt(config: &Config) -> anyhow::Result<()> {
+    let mut raw = String::new();
+    std::io::stdin().read_to_string(&mut raw)?;
+    let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let client = ApiClient::new(config);
+    if !client.healthy() {
+        anyhow::bail!("daemon not running");
+    }
+    // Independent of each other: a one-word "go on" has nothing to recall
+    // against and may still close a portion.
+    let found = recall(&client, &payload).unwrap_or_else(|e| {
+        eprintln!("noesis: recall skipped: {e}");
+        String::new()
+    });
+    let due = save_due(&client, &payload).unwrap_or(false);
+    let said: Vec<&str> = [found.as_str(), if due { SAVE_REQUEST } else { "" }]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !said.is_empty() {
+        println!("{}", said.join("\n\n"));
     }
     Ok(())
+}
+
+/// A tool call has finished: if a portion has gathered since the agent was
+/// last asked, ask now, in the middle of the turn.
+///
+/// Without this, the only asker is the user's next message, and a turn that
+/// runs an hour on one instruction — or the last turn of a session — is
+/// never asked about. What a PostToolUse hook returns as `additionalContext`
+/// reaches the agent beside the tool result and draws nothing on screen, like
+/// the prompt hook's context; the request already says to save once the work
+/// is done, so it does not interrupt it. Plain stdout would not do: after a
+/// tool call it goes to the debug log, not to the agent.
+fn on_tool_done(config: &Config) -> anyhow::Result<()> {
+    let mut raw = String::new();
+    std::io::stdin().read_to_string(&mut raw)?;
+    let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    // A subagent's tool call carries the main session's transcript and its own
+    // `agent_id`. Asked there, the request would land with an agent that never
+    // saw the conversation, take the main agent's portion, and save under its
+    // name what is meant to stay a subagent's.
+    if payload.get("agent_id").is_some_and(|a| !a.is_null()) {
+        return Ok(());
+    }
+    // No separate health check: this runs after every tool call, and the post
+    // fails the same way a check would.
+    if save_due(&ApiClient::new(config), &payload)? {
+        println!(
+            "{}",
+            serde_json::json!({ "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": SAVE_REQUEST,
+            }})
+        );
+    }
+    Ok(())
+}
+
+/// Is a portion of this session due to be saved? The daemon counts and
+/// records; asking it once is what marks the portion asked about.
+fn save_due(client: &ApiClient, payload: &serde_json::Value) -> anyhow::Result<bool> {
+    let Some(transcript) = payload.get("transcript_path").and_then(|p| p.as_str()) else {
+        return Ok(false);
+    };
+    let body = client.post(
+        "/api/stop",
+        // The restart line is the Stop hook's to say: asked here, it would be
+        // recorded as said and never shown.
+        &serde_json::json!({ "path": transcript, "cwd": payload.get("cwd"), "nudge": false }),
+    )?;
+    Ok(body["save"].as_bool() == Some(true))
 }
 
 /// Below this many words a prompt is an acknowledgement, not a question.
@@ -247,17 +331,14 @@ fn report_claude_dir(config: &Config) {
     }
 }
 
-/// In the agent-writes mode, keep the agent from stopping once per portion
-/// of the session and ask it to save what matters. Both agents read a
-/// `block` decision on stdout as "continue, with this as the instruction".
-fn ask_to_save(config: &Config) -> anyhow::Result<()> {
+/// When the agent stops in a session that has no memory tools, say once that
+/// restarting it would give them — the only thing this hook still says. The
+/// request to save moved to the prompt hook (see `on_prompt`), so nothing
+/// here blocks.
+fn tell_to_restart(config: &Config) -> anyhow::Result<()> {
     let mut raw = String::new();
     std::io::stdin().read_to_string(&mut raw)?;
     let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
-    // Already continuing because of a Stop hook: never ask twice in a row.
-    if payload["stop_hook_active"].as_bool() == Some(true) {
-        return Ok(());
-    }
     let transcript = payload
         .get("transcript_path")
         .and_then(|p| p.as_str())
@@ -268,15 +349,10 @@ fn ask_to_save(config: &Config) -> anyhow::Result<()> {
     }
     let body = client.post(
         "/api/stop",
-        &serde_json::json!({ "path": transcript, "cwd": payload.get("cwd") }),
+        // Only whether to tell: asking about a portion here would mark it
+        // asked, and the prompt hook would never pass the request on.
+        &serde_json::json!({ "path": transcript, "cwd": payload.get("cwd"), "ask": false }),
     )?;
-    if body["save"].as_bool() == Some(true) {
-        println!(
-            "{}",
-            serde_json::json!({ "decision": "block", "reason": SAVE_REQUEST })
-        );
-        return Ok(());
-    }
     // A hook is the only thing that reaches a session already open, so it is
     // the only thing that can say this where it is needed. `systemMessage`
     // rather than a block: the user is told, the agent's context is not

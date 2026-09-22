@@ -3337,7 +3337,7 @@ mod tests {
         );
     }
 
-    /// The record the Stop hook leaves when it asks an agent to save: what
+    /// The record a hook leaves when it asks an agent to save: what
     /// `prepare_saved` reads to find the stretch. Set here rather than in the
     /// memory, because a `source_ref` in the request body is not trusted.
     fn asked_about(s: &Arc<Mutex<Store>>, project: &str, source_ref: &str) {

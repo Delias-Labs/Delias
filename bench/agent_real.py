@@ -3,7 +3,7 @@
 
 A stretch of one of the user's own Claude Code sessions is replayed the way
 it happened: its transcript is written line by line into a test daemon's
-watch directory, and after every reply the Stop hook's question is put to the
+watch directory, and after every reply the hooks' question is put to the
 daemon itself (`POST /api/stop`) — so the portions, the mark, the pause rules
 and the link back to the stretch are the product's, not this script's. When
 the daemon says a portion is due, the real agent — `claude -p`, on the
@@ -42,6 +42,9 @@ BOUNDARY = "Since Noesis last asked you to save:"
 
 
 def save_request():
+    # A wording under test, before it is the one in the source.
+    if os.environ.get("BENCH_SAVE_REQUEST"):
+        return open(os.environ["BENCH_SAVE_REQUEST"]).read().strip()
     src = open(os.path.join(HERE, "..", "src", "hook.rs")).read()
     found = re.search(r'pub const SAVE_REQUEST: &str = "\\\n(.*?)";', src, re.S)
     if not found:
@@ -240,7 +243,7 @@ def subscription_env():
 def claude(prompt, model, cwd, extra=()):
     # A dropped connection is retried: a portion skipped for the network is
     # a portion the product would have saved.
-    # Short, and few: a request's stretch is remembered for ten minutes
+    # Short, and few: a request's stretch is remembered for thirty minutes
     # (AGENT_ASK_TTL), and what the agent saves after that loses its link back
     # to the conversation. Better a portion retried into the next one than a
     # whole run of memories with nowhere to point.

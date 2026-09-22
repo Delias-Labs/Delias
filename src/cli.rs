@@ -566,7 +566,7 @@ pub fn doctor(config: &Config) -> Result<()> {
             problems += 1;
             // The half that asks reaches a session already open; the half
             // that saves arrives only with a new one. Saying so is the
-            // difference between a puzzling red block every turn and one
+            // difference between an agent that silently never saves and one
             // line telling you what to do about it.
             println!("· agent writes   on, but no agent has had the remember tool yet —");
             println!("                 restart your agent and it can save; until then");
@@ -1224,14 +1224,14 @@ fn agent_writes(config: &Config, on: bool) -> Result<()> {
         println!("  Extraction still reads your sessions if a model is connected.");
         return Ok(());
     }
-    println!("· your agent saves its own memories: once per portion of a session, after a");
-    println!("  reply, it is asked to call `remember` for what is worth keeping. That turn");
-    println!("  runs on your agent's model and counts against its limits.");
+    println!("· your agent saves its own memories: once per portion of a session it is asked,");
+    println!("  unseen, to call `remember` for what is worth keeping once the work in hand is");
+    println!("  done. That runs on your agent's model and counts against its limits.");
     if body["extraction"].as_bool() == Some(true) {
         println!("· extraction keeps reading your sessions as well: the two miss different");
         println!("  things, and a store holding both answered more questions than either");
     }
-    println!("· run `noesis install` if you have not since updating, to add the Stop hook");
+    println!("· run `noesis install` if you have not since updating, to add the hooks");
     Ok(())
 }
 

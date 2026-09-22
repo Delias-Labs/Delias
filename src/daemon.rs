@@ -386,9 +386,23 @@ struct StopBody {
     /// asked about.
     #[serde(default)]
     cwd: Option<String>,
+    /// Whether to count a portion and mark it asked. The Stop hook passes
+    /// false: it only wants to know whether to tell the user to restart.
+    #[serde(default = "yes")]
+    ask: bool,
+    /// Whether the restart line may be decided here. The prompt hook passes
+    /// false, since it never shows it and deciding records it as said.
+    #[serde(default = "yes")]
+    nudge: bool,
 }
 
-/// The Stop hook asks: should this agent save what it said before it stops?
+fn yes() -> bool {
+    true
+}
+
+/// Should this agent save what was said since it was last asked? Named for
+/// the hook that first asked it; the prompt and tool hooks ask now, and the Stop hook
+/// only for whether to tell the user to restart (see `StopBody`).
 ///
 /// Asked whether or not an extraction model is connected. The two do not do
 /// the same work twice: measured on the same sessions, what the agent saved
@@ -408,25 +422,29 @@ async fn stop(
             "path is outside the transcript directory",
         ));
     }
-    // Nobody has the tool to answer with yet: asking would block the turn,
-    // be drawn as an error, and ask for something impossible. Silence until
-    // an MCP client has reached this daemon at least once.
+    // Nobody has the tool to answer with yet: asking would spend the agent's
+    // turn on something impossible. Silence until an MCP client has reached
+    // this daemon at least once.
     if !crate::watcher::mcp_has_connected(&state.store.lock().unwrap()) {
         // Silent, but not always silent: the first time a session reaches
         // here the user is told why nothing is being asked of their agent,
         // since a hook is the only thing that reaches a session already
         // open. Once per transcript — the hook decides nothing, it only
         // passes on what the daemon knows.
-        let tell = tokio::task::spawn_blocking({
-            let store = state.store.clone();
-            let path = resolved.clone();
-            move || crate::watcher::restart_worth_saying(&store.lock().unwrap(), &path)
-        })
-        .await
-        .unwrap_or(false);
+        let tell = body.nudge
+            && tokio::task::spawn_blocking({
+                let store = state.store.clone();
+                let path = resolved.clone();
+                move || crate::watcher::restart_worth_saying(&store.lock().unwrap(), &path)
+            })
+            .await
+            .unwrap_or(false);
         return Ok(Json(
             serde_json::json!({ "save": false, "restart_needed": tell }),
         ));
+    }
+    if !body.ask {
+        return Ok(Json(serde_json::json!({ "save": false })));
     }
     let store = state.store.clone();
     let path = resolved.clone();
@@ -445,7 +463,7 @@ async fn stop(
     Ok(Json(serde_json::json!({ "save": start.is_some() })))
 }
 
-/// An MCP client saying hello, so the Stop hook knows an agent somewhere can
+/// An MCP client saying hello, so the hooks know an agent somewhere can
 /// answer it. See `watcher::MCP_SEEN_KEY`.
 async fn mcp_ready(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
     crate::watcher::note_mcp_connected(&state.store.lock().unwrap()).map_err(db)?;

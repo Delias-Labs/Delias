@@ -322,8 +322,9 @@ lexaisnotdead/Noesis` then `codex plugin add noesis@noesis`, and approve its hoo
 with `/hooks`.
 
 Memory is written from both sides. Extraction reads your transcripts with a model of its
-own, and your agent is asked — once per portion of a session, through the Stop hook — to
-save what it thinks mattered. The second route needs no key of its own and answered as
+own, and your agent is asked — once per portion of a session, with your next message or
+in the middle of a long task, and without a line on your screen — to save what it thinks
+mattered, once the work in hand is done. The second route needs no key of its own and answered as
 many questions, on real sessions, as extraction did — and the two together answered more
 than either alone, which is why both run by default. It does spend your agent's own
 tokens, and in Codex it means `remember` saves without a prompt (`forget` still asks).
