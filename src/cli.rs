@@ -299,7 +299,7 @@ pub fn install(config: &Config) -> Result<()> {
             println!("\nOne thing left — extraction needs a model:\n");
             print_choices(writes != Some(false));
         }
-        found => println!("· extraction ready via {}", found.label()),
+        found => println!("\n· extraction ready via {}", found.label()),
     }
 
     // Before the last word, because it is the step that uses everything

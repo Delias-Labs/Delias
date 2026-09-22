@@ -982,7 +982,8 @@ fn a_write_from_another_site_is_refused() {
     assert_eq!(d.get("/api/health")["ok"], true, "the daemon is still up");
 }
 
-/// Until an agent exists that could answer, the hook says nothing.
+/// Until an agent exists that could answer, the hook asks nothing — it tells
+/// the user once to restart, and only where that would help.
 ///
 /// Hooks reach sessions that are already open; an MCP server reaches only
 /// sessions started after it was registered. So between installing Noesis
@@ -991,25 +992,59 @@ fn a_write_from_another_site_is_refused() {
 /// interface draws in red. A whole session of those, with nothing saved at
 /// the end of it, is what this prevents.
 #[test]
-fn the_stop_hook_says_nothing_until_an_agent_could_answer() {
+fn the_stop_hook_asks_nothing_until_an_agent_could_answer() {
     let d = Daemon::start();
     let long = "the deploy pipeline builds on every push to main ".repeat(40);
     let messages: Vec<&str> = std::iter::repeat_n(long.as_str(), 20).collect();
-    let path = d.write_transcript("sess-quiet", &messages);
-    let input = serde_json::json!({
-        "session_id": "sess-quiet",
-        "transcript_path": path,
-        "hook_event_name": "Stop",
-        "stop_hook_active": false,
-    });
+    let stop = |id: &str, path: &std::path::Path| {
+        serde_json::json!({
+            "session_id": id,
+            "transcript_path": path,
+            "hook_event_name": "Stop",
+            "stop_hook_active": false,
+        })
+    };
 
-    // Plenty gathered, the mode on, and still nothing — because no MCP
-    // client has ever reached this daemon.
-    let (out, ok) = d.hook("stop", input.clone());
+    // With the mode off, or capture paused, a restart would change nothing,
+    // so nothing is said. Turning the mode back on makes every session open
+    // at that moment history, so these use a transcript of their own.
+    let aside = d.write_transcript("sess-aside", &messages);
+    d.post("/api/agent-writes", serde_json::json!({"on": false}));
+    let (out, ok) = d.hook("stop", stop("sess-aside", &aside));
     assert!(
         ok && out.is_empty(),
-        "asked an agent that has no way to save: {out}"
+        "told to restart with the mode off: {out}"
     );
+    d.post("/api/agent-writes", serde_json::json!({"on": true}));
+    d.post("/api/capture", serde_json::json!({"paused": true}));
+    let (out, ok) = d.hook("stop", stop("sess-aside", &aside));
+    assert!(ok && out.is_empty(), "told to restart while paused: {out}");
+    d.post("/api/capture", serde_json::json!({"paused": false}));
+
+    let path = d.write_transcript("sess-quiet", &messages);
+    let input = stop("sess-quiet", &path);
+
+    // Plenty gathered, the mode on, and nobody asked to save — because no
+    // MCP client has ever reached this daemon. What the user gets instead is
+    // one line saying why, since a hook is the only thing that reaches a
+    // session already open.
+    let (out, ok) = d.hook("stop", input.clone());
+    assert!(ok);
+    let told: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert!(
+        told.get("decision").is_none(),
+        "blocked an agent that has no way to save: {out}"
+    );
+    assert!(
+        told["systemMessage"]
+            .as_str()
+            .is_some_and(|m| m.contains("Restart")),
+        "said nothing about why: {out}"
+    );
+
+    // And once, not at the end of every turn.
+    let (out, ok) = d.hook("stop", input.clone());
+    assert!(ok && out.is_empty(), "said it twice: {out}");
 
     // The agent is restarted, its MCP server greets the daemon, and the same
     // portion is now worth asking about.

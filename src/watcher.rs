@@ -213,6 +213,13 @@ pub const AGENT_WRITES_KEY: &str = "agent_writes";
 /// is worse than saying nothing.
 pub const MCP_SEEN_KEY: &str = "mcp_seen_at";
 
+/// Per transcript: that this session has been told once that its agent
+/// cannot save until it is restarted.
+///
+/// Once, because the alternative is a line at the end of every turn about a
+/// thing the user may have decided not to do yet.
+pub const RESTART_TOLD: &str = "restart_told:";
+
 /// Per transcript: how far its agent has already been asked to save.
 pub const AGENT_MARK: &str = "agent_mark:";
 /// Per project: the stretch of transcript its agent was last asked about,
@@ -221,6 +228,30 @@ pub const AGENT_MARK: &str = "agent_mark:";
 /// earlier, and a memory saved by the first can be pointed at the second's
 /// transcript. The evidence is then wrong; the memory is not.)
 pub const AGENT_ASK: &str = "agent_ask:";
+/// Should this session be told, once, that its agent has no way to save?
+///
+/// Only where it is both true and worth acting on: the mode is on and not
+/// paused, this is not a subagent's thread (which is never asked anyway),
+/// nothing has ever greeted this daemon, and this transcript has not been
+/// told before. Records the telling, and says yes only if the record held —
+/// a store that cannot write would otherwise say it at every turn.
+pub fn restart_worth_saying(store: &Store, path: &Path) -> bool {
+    if !agent_writes(store) || capture_paused(store) || mcp_has_connected(store) {
+        return false;
+    }
+    let path = canonical(path);
+    if codex_session(&path).is_some_and(|c| c.subagent) {
+        return false;
+    }
+    let key = format!("{RESTART_TOLD}{}", path.display());
+    match store.meta_get(&key).ok().flatten() {
+        Some(_) => false,
+        None => store
+            .meta_set(&key, &crate::store::now().to_string())
+            .is_ok(),
+    }
+}
+
 /// Has an agent with the `remember` tool ever reached this daemon?
 ///
 /// One flag for the whole store, not one per session, because the MCP server
@@ -236,7 +267,11 @@ pub fn mcp_has_connected(store: &Store) -> bool {
 pub fn note_mcp_connected(store: &Store) -> rusqlite::Result<()> {
     match mcp_has_connected(store) {
         true => Ok(()),
-        false => store.meta_set(MCP_SEEN_KEY, &crate::store::now().to_string()),
+        false => {
+            store.meta_set(MCP_SEEN_KEY, &crate::store::now().to_string())?;
+            // Nothing reads them once a greeting has come.
+            store.meta_clear_prefix(RESTART_TOLD).map(|_| ())
+        }
     }
 }
 

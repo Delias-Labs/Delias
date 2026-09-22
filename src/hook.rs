@@ -275,6 +275,28 @@ fn ask_to_save(config: &Config) -> anyhow::Result<()> {
             "{}",
             serde_json::json!({ "decision": "block", "reason": SAVE_REQUEST })
         );
+        return Ok(());
+    }
+    // A hook is the only thing that reaches a session already open, so it is
+    // the only thing that can say this where it is needed. `systemMessage`
+    // rather than a block: the user is told, the agent's context is not
+    // spent on it, and nothing is drawn in red. Checked against a real
+    // Claude Code, which prints it as "Stop says: …". Known limit: Codex
+    // (0.145.0) accepts the field on Stop and completes the hook without
+    // error, but `codex exec` does not print it, and whether its interactive
+    // view does is unchecked.
+    //
+    // The wording names the fix, not a cause: a session begun before install,
+    // a shim from an older binary and an MCP server that failed to start all
+    // look the same from here.
+    if body["restart_needed"].as_bool() == Some(true) {
+        println!(
+            "{}",
+            serde_json::json!({
+                "systemMessage": "Noesis: your agent cannot save memories from this \
+                                  session. Restart your agent to fix that."
+            })
+        );
     }
     Ok(())
 }

@@ -412,7 +412,21 @@ async fn stop(
     // be drawn as an error, and ask for something impossible. Silence until
     // an MCP client has reached this daemon at least once.
     if !crate::watcher::mcp_has_connected(&state.store.lock().unwrap()) {
-        return Ok(Json(serde_json::json!({ "save": false })));
+        // Silent, but not always silent: the first time a session reaches
+        // here the user is told why nothing is being asked of their agent,
+        // since a hook is the only thing that reaches a session already
+        // open. Once per transcript — the hook decides nothing, it only
+        // passes on what the daemon knows.
+        let tell = tokio::task::spawn_blocking({
+            let store = state.store.clone();
+            let path = resolved.clone();
+            move || crate::watcher::restart_worth_saying(&store.lock().unwrap(), &path)
+        })
+        .await
+        .unwrap_or(false);
+        return Ok(Json(
+            serde_json::json!({ "save": false, "restart_needed": tell }),
+        ));
     }
     let store = state.store.clone();
     let path = resolved.clone();
