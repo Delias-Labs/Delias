@@ -408,6 +408,11 @@ def main():
     try:
         locomo.NOESIS = f"http://127.0.0.1:{args.port}"
         if not args.answer_only:
+            # Standing in for the agent's MCP server starting up. The daemon
+            # will not ask an agent to save until one has said hello, because
+            # a hook reaches a session already open and the tools do not —
+            # and this harness plays the agent without ever launching one.
+            locomo.api("/api/mcp-ready", {})
             answered = locomo.api("/api/agent-writes", {"on": True})
             if answered.get("extraction"):
                 # Both routes would write into this store, and the arm is

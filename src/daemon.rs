@@ -95,6 +95,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/history", post(history))
         .route("/api/capture", post(capture))
         .route("/api/stop", post(stop))
+        .route("/api/mcp-ready", post(mcp_ready))
         .route("/api/agent-writes", post(agent_writes))
         .route("/api/claude-dir", post(claude_dir))
         .route("/api/doctor", post(doctor))
@@ -225,6 +226,10 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
     counts["agent_writes"] = {
         let store = state.store.lock().unwrap();
         serde_json::json!(crate::watcher::agent_writes(&store))
+    };
+    counts["mcp_seen"] = {
+        let store = state.store.lock().unwrap();
+        serde_json::json!(crate::watcher::mcp_has_connected(&store))
     };
     counts["capture_paused"] = {
         let store = state.store.lock().unwrap();
@@ -403,6 +408,12 @@ async fn stop(
             "path is outside the transcript directory",
         ));
     }
+    // Nobody has the tool to answer with yet: asking would block the turn,
+    // be drawn as an error, and ask for something impossible. Silence until
+    // an MCP client has reached this daemon at least once.
+    if !crate::watcher::mcp_has_connected(&state.store.lock().unwrap()) {
+        return Ok(Json(serde_json::json!({ "save": false })));
+    }
     let store = state.store.clone();
     let path = resolved.clone();
     let start = tokio::task::spawn_blocking(move || crate::watcher::agent_save_due(&store, &path))
@@ -418,6 +429,13 @@ async fn stop(
         .map_err(db)?;
     }
     Ok(Json(serde_json::json!({ "save": start.is_some() })))
+}
+
+/// An MCP client saying hello, so the Stop hook knows an agent somewhere can
+/// answer it. See `watcher::MCP_SEEN_KEY`.
+async fn mcp_ready(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
+    crate::watcher::note_mcp_connected(&state.store.lock().unwrap()).map_err(db)?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]

@@ -849,7 +849,11 @@ hook can hold the agent at.
 decisions to the daemon rather than to the script: the transcript is written
 line by line into a test daemon's watch directory and `POST /api/stop` is
 asked after every reply, so the portions, the mark, the pause rules and the
-link back to the stretch are the product's. The agent is `claude -p` on the
+link back to the stretch are the product's. Since AW5 it also posts
+`/api/mcp-ready` first, because the daemon will not ask an agent to save
+until an MCP server has said hello — and this harness plays the agent
+without launching one. Left out, the arm reads as the mode producing
+nothing rather than as a missing greeting. The agent is `claude -p` on the
 user's own subscription, which is what the mode uses in the product — a
 third-party tool may not use that login, but the user scripting their own CLI
 may (`code.claude.com/docs/en/headless`).

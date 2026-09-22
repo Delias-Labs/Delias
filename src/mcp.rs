@@ -422,6 +422,29 @@ impl NoesisMcp {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for NoesisMcp {
     fn get_info(&self) -> ServerInfo {
+        // A client is initialising, so an agent with these tools exists —
+        // which is what the Stop hook waits to hear before it asks anyone to
+        // save. At the handshake rather than when the binary starts: running
+        // `noesis mcp` by hand would otherwise set a store-wide flag with no
+        // session behind it. Not waiting for a tool call, either: the call
+        // this is about is the one the hook asks for, and the hook is
+        // waiting on this. (On the daemon's HTTP transport a stateless
+        // client reaches here on every request rather than once — which is
+        // a read of one indexed row after the first, and says nothing
+        // untrue.)
+        match &self.backend {
+            Backend::Direct(store, _) => {
+                crate::watcher::note_mcp_connected(&store.lock().unwrap()).ok();
+            }
+            // Off this thread: the shim's runtime is single-threaded and
+            // this is a request over a socket, however local.
+            Backend::Remote(api) => {
+                let api = api.clone();
+                std::thread::spawn(move || {
+                    api.post("/api/mcp-ready", &serde_json::json!({})).ok();
+                });
+            }
+        }
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("noesis", env!("CARGO_PKG_VERSION")))
             .with_instructions(

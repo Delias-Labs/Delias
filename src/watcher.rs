@@ -201,6 +201,18 @@ pub fn history_allowed(store: &Store) -> bool {
 /// works. On unless it holds "off"; extraction, when a model is connected,
 /// runs alongside rather than instead.
 pub const AGENT_WRITES_KEY: &str = "agent_writes";
+/// Meta flag: an MCP client has reached this daemon at least once, so some
+/// agent somewhere has the `remember` tool.
+///
+/// Hooks and MCP servers come into force at different moments: Claude Code
+/// reads a hook on every event, so registering one reaches sessions already
+/// open, while an MCP server is launched when a session starts and so reaches
+/// only sessions begun afterwards. Between installing and restarting, the
+/// half that asks is live and the half that saves is not — and the request
+/// arrives as a blocked stop, which the interface draws in red. Asking then
+/// is worse than saying nothing.
+pub const MCP_SEEN_KEY: &str = "mcp_seen_at";
+
 /// Per transcript: how far its agent has already been asked to save.
 pub const AGENT_MARK: &str = "agent_mark:";
 /// Per project: the stretch of transcript its agent was last asked about,
@@ -209,6 +221,25 @@ pub const AGENT_MARK: &str = "agent_mark:";
 /// earlier, and a memory saved by the first can be pointed at the second's
 /// transcript. The evidence is then wrong; the memory is not.)
 pub const AGENT_ASK: &str = "agent_ask:";
+/// Has an agent with the `remember` tool ever reached this daemon?
+///
+/// One flag for the whole store, not one per session, because the MCP server
+/// has no session to report. It answers the question that matters on a fresh
+/// install — nobody can save yet — and cannot tell a restarted session from
+/// one still running without the tool.
+pub fn mcp_has_connected(store: &Store) -> bool {
+    store.meta_get(MCP_SEEN_KEY).ok().flatten().is_some()
+}
+
+/// Remembered rather than counted: the first greeting is the one that
+/// changes anything, and writing on every one would be a row per tool call.
+pub fn note_mcp_connected(store: &Store) -> rusqlite::Result<()> {
+    match mcp_has_connected(store) {
+        true => Ok(()),
+        false => store.meta_set(MCP_SEEN_KEY, &crate::store::now().to_string()),
+    }
+}
+
 /// How long after a request what the agent saves is taken as its answer.
 const AGENT_ASK_TTL: i64 = 10 * 60;
 /// How much salient text gathers before the agent is asked: about one

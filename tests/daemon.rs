@@ -982,6 +982,44 @@ fn a_write_from_another_site_is_refused() {
     assert_eq!(d.get("/api/health")["ok"], true, "the daemon is still up");
 }
 
+/// Until an agent exists that could answer, the hook says nothing.
+///
+/// Hooks reach sessions that are already open; an MCP server reaches only
+/// sessions started after it was registered. So between installing Noesis
+/// and restarting the agent, the half that asks works and the half that
+/// saves does not — and the ask arrives as a blocked stop, which the
+/// interface draws in red. A whole session of those, with nothing saved at
+/// the end of it, is what this prevents.
+#[test]
+fn the_stop_hook_says_nothing_until_an_agent_could_answer() {
+    let d = Daemon::start();
+    let long = "the deploy pipeline builds on every push to main ".repeat(40);
+    let messages: Vec<&str> = std::iter::repeat_n(long.as_str(), 20).collect();
+    let path = d.write_transcript("sess-quiet", &messages);
+    let input = serde_json::json!({
+        "session_id": "sess-quiet",
+        "transcript_path": path,
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+    });
+
+    // Plenty gathered, the mode on, and still nothing — because no MCP
+    // client has ever reached this daemon.
+    let (out, ok) = d.hook("stop", input.clone());
+    assert!(
+        ok && out.is_empty(),
+        "asked an agent that has no way to save: {out}"
+    );
+
+    // The agent is restarted, its MCP server greets the daemon, and the same
+    // portion is now worth asking about.
+    d.post("/api/mcp-ready", serde_json::json!({}));
+    let (out, ok) = d.hook("stop", input);
+    assert!(ok, "the hook failed after the greeting");
+    let decision: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(decision["decision"], "block", "{out}");
+}
+
 /// The agent-writes mode end to end, through the real hook: once a portion
 /// of the session has gathered, the Stop hook keeps the agent from stopping
 /// and asks it to save; never twice in a row, once per portion, and not at
@@ -989,6 +1027,9 @@ fn a_write_from_another_site_is_refused() {
 #[test]
 fn the_stop_hook_asks_the_agent_to_save_once_per_portion() {
     let d = Daemon::start();
+    // An agent whose session has the `remember` tool: the MCP server greets
+    // the daemon when it starts, and until one has, the hook stays quiet.
+    d.post("/api/mcp-ready", serde_json::json!({}));
     let long = "the deploy pipeline builds on every push to main ".repeat(40);
     let messages: Vec<&str> = std::iter::repeat_n(long.as_str(), 20).collect();
     let path = d.write_transcript("sess-agent", &messages);
@@ -1050,6 +1091,7 @@ fn the_stop_hook_asks_the_agent_to_save_once_per_portion() {
 #[test]
 fn what_the_agent_saves_when_asked_points_to_the_stretch() {
     let d = Daemon::start();
+    d.post("/api/mcp-ready", serde_json::json!({}));
     d.post("/api/agent-writes", serde_json::json!({"on": true}));
     let long = "the deploy pipeline builds on every push to main ".repeat(40);
     let path = d.write_transcript("sess-ref", &[long.as_str(), long.as_str()]);

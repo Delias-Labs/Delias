@@ -108,6 +108,11 @@ pub fn verdict(relation: &str, id: &str) -> Result<Verdict> {
 /// model the user is already working with, in their own session — no second
 /// model, and no call anyone else pays for.
 pub fn remember(store: &mut Store, new: NewMemory, answer: Option<Verdict>) -> Result<Remembered> {
+    // Nothing proves an agent has the tool like its having used it. The
+    // greeting at start-up is the ordinary signal; this is what covers a
+    // greeting that was lost, and a client that arrived by some route
+    // nobody thought to greet from.
+    crate::watcher::note_mcp_connected(store).ok();
     let candidate = Extracted {
         content: new.content.clone(),
         kind: new.kind.clone(),

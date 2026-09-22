@@ -294,23 +294,35 @@ pub fn install(config: &Config) -> Result<()> {
         }
         println!("To stop it being asked:  noesis setup --agent-writes false");
     }
-    println!("\nRestart your agent — it can then call remember / recall / forget / list,");
-    println!("and your sessions are captured automatically from now on.\n");
-
-    // The last thing installation says, because it is the step that decides
-    // whether the user ends up with memory or with an empty database.
     match crate::llm::Compute::detect(config.saved_compute()) {
         crate::llm::Compute::None => {
-            println!("One thing left — extraction needs a model:\n");
+            println!("\nOne thing left — extraction needs a model:\n");
             print_choices(writes != Some(false));
         }
         found => println!("· extraction ready via {}", found.label()),
     }
 
-    // Last, because it is the step that uses everything above: the daemon has
-    // to be up and the model chosen before there is any point offering to
-    // distil what is already on disk.
-    offer_history(config)
+    // Before the last word, because it is the step that uses everything
+    // above: the daemon has to be up and the model chosen before there is
+    // any point offering to distil what is already on disk.
+    // Held rather than propagated: the banner below is the one step that is
+    // not optional, and offering to distil history is. Letting the optional
+    // one's error skip the necessary one leaves the user on a machine where
+    // the hooks are registered, the tools are not, and nothing has said so.
+    let history = offer_history(config);
+
+    // And this is the last word, under everything else, because it is the
+    // one step that is not optional. A hook reaches a session that is
+    // already open; the tools do not, and arrive only with a new one. Until
+    // the agent is restarted it cannot save a thing — and it used to be told
+    // so in the middle, with two screens of choices printed over the top.
+    println!("\n─────────────────────────────────────────────────────────────");
+    println!("Restart your agent before you carry on.");
+    println!("Until you do, it cannot call remember / recall / forget / list,");
+    println!("and nothing it works on can be saved. Sessions are captured");
+    println!("either way, so nothing said meanwhile is lost.");
+    println!("─────────────────────────────────────────────────────────────\n");
+    history
 }
 
 /// Everything other memory tools do only going forward, Noesis can also do
@@ -547,6 +559,16 @@ pub fn doctor(config: &Config) -> Result<()> {
     let writes = agent_writes_on(config);
     let codex = Config::codex_home();
     match writes {
+        Some(true) if !mcp_reached(config) => {
+            problems += 1;
+            // The half that asks reaches a session already open; the half
+            // that saves arrives only with a new one. Saying so is the
+            // difference between a puzzling red block every turn and one
+            // line telling you what to do about it.
+            println!("· agent writes   on, but no agent has had the remember tool yet —");
+            println!("                 restart your agent and it can save; until then");
+            println!("                 nothing asks it to");
+        }
         Some(true) => println!(
             "· agent writes   asked to save once per portion of a session{}",
             match codex.is_dir() {
@@ -879,6 +901,16 @@ fn agent_writes_on(config: &Config) -> Option<bool> {
         .get("/api/status")
         .ok()
         .and_then(|s| s["agent_writes"].as_bool())
+}
+
+/// Has any agent with the `remember` tool reached the daemon? See
+/// `watcher::MCP_SEEN_KEY`.
+fn mcp_reached(config: &Config) -> bool {
+    ApiClient::new(config)
+        .get("/api/status")
+        .ok()
+        .and_then(|s| s["mcp_seen"].as_bool())
+        .unwrap_or(false)
 }
 
 /// Register with Codex, when Codex is on this machine: the same MCP server,
