@@ -450,7 +450,9 @@ impl ServerHandler for NoesisMcp {
             .with_instructions(
             "Noesis is the user's persistent memory, independent of any single agent or session. \
              Call recall when you need context you do not have; call remember when the user \
-             tells you something that will still matter next week.",
+             tells you something that will still matter next week. It runs outside any \
+             sandbox you work in, so a shell there may not reach it: to tell whether it is \
+             running, call one of these tools rather than a command.",
         )
     }
 }
