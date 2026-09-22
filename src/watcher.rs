@@ -514,6 +514,68 @@ pub fn history_size() -> (usize, u64) {
     (files.len(), bytes)
 }
 
+/// How many extraction calls distilling every transcript would take, counted
+/// by the same parser and the same portion size the queue uses — not
+/// estimated from bytes, which on one machine was four times too low, the
+/// share of a transcript that is conversation rather than tool output
+/// varying that much between people. Reads everything and queues nothing.
+/// On 2312 transcripts (2026-09-22) it counted 11,026 in 3.2 s where
+/// distilling then queued 11,983. What makes up the difference is not yet
+/// known.
+/// Known limit: counts from the start of each file, so after part of the
+/// history was already read it says more than would be queued.
+pub fn history_calls() -> u64 {
+    calls_for(&transcripts(&sources()))
+}
+
+fn calls_for(paths: &[PathBuf]) -> u64 {
+    let mut calls = 0u64;
+    for path in paths {
+        let Ok(mut file) = std::fs::File::open(path) else {
+            continue;
+        };
+        let mut pos = match codex_session(path) {
+            Some(_) => import_end(&mut file).unwrap_or(0),
+            None => 0,
+        };
+        let mut chars = 0usize;
+        loop {
+            let mut buf = Vec::new();
+            if file.seek(SeekFrom::Start(pos)).is_err()
+                || (&mut file).take(READ_CAP).read_to_end(&mut buf).is_err()
+            {
+                break;
+            }
+            let (consumed, entries) = parse_chunk(&buf);
+            for (_, e) in &entries {
+                chars += e.text.chars().count();
+                if chars >= batch_chars() {
+                    calls += 1;
+                    chars = 0;
+                }
+            }
+            // Each window's remainder is queued as a call of its own, as
+            // `distil_window` does.
+            calls += u64::from(chars > 0);
+            chars = 0;
+            if consumed == 0 {
+                // A line longer than a window: stepped over, as distilling does.
+                match (buf.len() as u64 == READ_CAP)
+                    .then(|| past_line(&mut file, pos + buf.len() as u64, u64::MAX))
+                {
+                    Some(Ok(Some(past))) => {
+                        pos = past;
+                        continue;
+                    }
+                    _ => break,
+                }
+            }
+            pos += consumed as u64;
+        }
+    }
+    calls
+}
+
 pub fn projects_dir() -> PathBuf {
     crate::config::Config::claude_dir().join("projects")
 }
@@ -1798,6 +1860,23 @@ mod tests {
             assert!(b - a <= READ_CAP);
         }
         assert_eq!(jobs.last().unwrap()["end"].as_u64().unwrap(), f.size());
+    }
+
+    /// The number shown before the question is the number the yes queues —
+    /// across windows, where each one's remainder is a call of its own.
+    #[test]
+    fn history_is_counted_as_it_will_be_queued() {
+        let f = Fixture::with_prior_history();
+        let mut n = 0;
+        while f.size() < READ_CAP * 2 {
+            // Uneven, so portions end mid-window and windows end mid-portion.
+            f.append(&"h".repeat(700 + (n * 389) % 1700));
+            n += 1;
+        }
+        f.ingest(true);
+        let counted = calls_for(std::slice::from_ref(&f.path));
+        f.allow_history();
+        assert_eq!(counted, f.queued().len() as u64);
     }
 
     /// Asked once per portion, never below it, and not at all once the user

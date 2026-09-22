@@ -339,29 +339,25 @@ fn offer_history(config: &Config) -> Result<()> {
         "· found {sessions} earlier session(s) already on this machine ({})",
         human_size(bytes)
     );
-    println!("\n  Noesis can distil them now, so your next session starts knowing your");
-    println!("  projects instead of starting empty. The filter discards ~99% locally");
-    println!(
-        // Calls, not only size: portions are small enough to keep the
-        // specifics, which makes a large backlog a lot of them — and on a
-        // key with a daily cap that is the difference between an evening and
-        // a week.
-        "  first, so roughly {} would reach the model, in at least {} calls.\n",
-        // 99.3% measured on real transcripts — an order of magnitude, not a promise.
-        human_size(bytes / 143),
-        // At least: a batch never spans two sessions, so every session costs
-        // a call of its own however short it is, and bytes over-count
-        // characters in anything but English.
-        (bytes / 143)
-            .div_ceil(crate::watcher::batch_chars() as u64)
-            .max(sessions as u64)
-    );
-
+    // Before counting: with nobody to ask — the plugin installs from a hook —
+    // reading every transcript for a number nobody answers is only a wait.
     if !std::io::stdin().is_terminal() {
         println!("  Not a terminal, so nothing from before is read. To distil it later:");
         println!("    noesis history\n");
         return Ok(());
     }
+
+    println!("\n  Noesis can distil them now, so your next session starts knowing your");
+    println!("  projects instead of starting empty. Counting what that would take…");
+    let calls = crate::watcher::history_calls();
+    // Half README's per-call figure: a history is a backlog, and a backlog
+    // goes out through the batch API where the key has one.
+    println!(
+        "  About {calls} calls: ${:.2} on Anthropic's default model at batch (half) price,",
+        calls as f64 * 0.0038 / 2.0
+    );
+    println!("  a tenth of that on OpenAI's, nothing on Google's free tier — and nothing at");
+    println!("  all until a model is connected, since without one the queue simply waits.\n");
 
     if !confirm("  Distil these past sessions?")? {
         println!("\n· leaving history alone; new sessions are captured from here on");
@@ -393,7 +389,14 @@ pub fn history(config: &Config, forward: bool) -> Result<()> {
 fn set_history(config: &Config, distil: bool) -> Result<()> {
     let client = ApiClient::new(config);
     client.ensure_daemon()?;
-    let out = client.post("/api/history", &json!({ "distil": distil }))?;
+    // Distilling reads every transcript before it answers: minutes on a
+    // long history, where the usual five seconds gave up and reported an
+    // error for work that went on to finish.
+    let out = client.post_within(
+        "/api/history",
+        &json!({ "distil": distil }),
+        Duration::from_secs(600),
+    )?;
     if !distil {
         return Ok(());
     }
