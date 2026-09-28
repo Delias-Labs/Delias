@@ -413,11 +413,11 @@ your machine next to your editor:
 
 | | Budget | Now |
 |---|---|---|
-| Binary size | < 20 MB | 8.3 MiB |
-| Idle RAM | < 30 MB | 17.5 MB |
-| Cold start | < 100 ms | 20 ms |
-| Local recall (p95) | < 30 ms | 54 ms — over |
-| MCP tool call (p95) | < 50 ms | 53 ms — over |
+| Binary size | < 20 MB | 8.1 MiB |
+| Idle RAM | < 30 MB | 17.8 MB |
+| Cold start | < 100 ms | 17 ms |
+| Local recall (p95) | < 30 ms | 32 ms — just over |
+| MCP tool call (p95) | < 50 ms | 31 ms |
 
 Idle means idle, including with local embeddings installed. The model runs in a child
 process that starts on the first query and ends ten minutes after the last one; while it
@@ -429,13 +429,14 @@ give its memory back, is in `bench/README.md`.
 Measured on 2026-09-29 with `bench/budgets.py`, on 50,000 memories — roughly a heavy
 year of use — all with vectors, on an M-series laptop. Treat them as a snapshot rather
 than a guarantee: what CI re-checks is looser (see below). Recall is a two-word query
-by keyword and by meaning together, as the per-message hook asks it; about 16 ms of it
-is turning the query into a vector, the rest the two searches and their merge. The MCP
-figure is the same recall as a real round-trip over stdio, framing included, since that
-is what the agent actually waits for. Both are over budget, and are the next thing to
-bring down. While the model is still embedding a large backlog — right after turning on
-local embeddings, or after saying yes to history — a recall waits behind the batch in
-progress and can take about a second.
+by keyword and by meaning together, as the per-message hook asks it: the keyword search
+runs while the query is turned into a vector (about 10 ms), then the vectors are compared
+(about 7 ms). The slow end of it is a query with a word most memories contain — the
+keyword side has to rank every one of them. The MCP figure is the same recall as a real
+round-trip over stdio, framing included, since that is what the agent actually waits
+for. While the model is still embedding a large backlog — right after turning on local
+embeddings, or after saying yes to history — a recall waits behind the batch in progress
+and can take up to about a second.
 
 Enforced in CI on every push: the size budget; a ceiling on idle memory well above the
 figure above; loose timing ceilings on the store's own queries — listing, keyword recall,

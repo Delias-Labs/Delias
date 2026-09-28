@@ -221,18 +221,18 @@ def main():
 
         # Where a search's time goes, from the daemon's own debug line.
         import re
-        stages = {"embed": [], "lock": [], "hybrid": []}
+        stages = {"keyword": [], "vector at": [], "total": []}
         unit = {"ns": 1e-6, "µs": 1e-3, "us": 1e-3, "ms": 1.0, "s": 1000.0}
         ms = lambda v: float(re.match(r"[\d.]+", v).group()) * unit[re.sub(r"[\d.]+", "", v)]
         for line in open(daemon_log, errors="replace").readlines():
-            m = re.search(r"search: embed (\S+), lock wait (\S+), hybrid (\S+),", line)
+            m = re.search(r"search: keyword (\S+), vector ready at (\S+), total (\S+),", line)
             if m:
                 for k, v in zip(stages, m.groups()):
                     stages[k].append(ms(v.rstrip(",")))
         for k, xs in stages.items():
             if xs:
                 xs.sort()
-                print(f"  {k:<7} median {xs[len(xs)//2]:.1f} ms, p95 {xs[int(len(xs)*.95)]:.1f} ms (n={len(xs)})", flush=True)
+                print(f"  {k:<9} median {xs[len(xs)//2]:.1f} ms, p95 {xs[int(len(xs)*.95)]:.1f} ms (n={len(xs)})", flush=True)
     finally:
         daemon.terminate(); daemon.wait()
         if not a.home:

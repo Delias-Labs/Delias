@@ -48,3 +48,10 @@ panic = "abort"
 # which we do not need; fancy-regex rather than onig because onig is C, and a
 # C dependency would have to be cross-compiled for every release target.
 tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
+
+# Apple's own matrix library, part of the OS: the query vector in 8 ms rather
+# than 15, and the same numbers to 1.5e-7 (bench/README.md, the budget table).
+[target.'cfg(target_os = "macos")'.dependencies]
+candle-core = { version = "=0.9.2", features = ["accelerate"] }
+candle-nn = { version = "=0.9.2", features = ["accelerate"] }
+candle-transformers = { version = "=0.9.2", features = ["accelerate"] }

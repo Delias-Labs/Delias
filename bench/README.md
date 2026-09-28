@@ -835,6 +835,36 @@ and a plan assertion in `tests/perf.rs` keeps it fixed. What remains, per query:
 While the embedder works through a fresh store's whole backlog, a recall waits behind
 the batch in progress: p95 974 ms over the first 50 queries of the fresh run.
 
+**Then down to 32 ms (same day), without changing what a recall returns:**
+
+| change | recall p95 | what it did |
+|---|---|---|
+| before | 54 ms | |
+| Apple's Accelerate for the model on macOS | | query vector 14.7 → 8.3 ms median, 20.6 → 10.5 p95; a batch of 64 1019 → 669 ms; vectors equal to 1.5e-7 |
+| keyword search filters by a set of the scope's rows instead of joining every match | | 9.4 → 6.0 ms median on these queries; a common word matched up to 46,000 rows, each joined to read its project |
+| rank only the best matches, widen if the filter lets too few through | | keyword p95 26 → 21 ms |
+| keyword search runs while the query is embedded | 31–32 ms | server side p95 29 ms |
+
+The whole table after these, one `bench/budgets.py` run: binary 8.1 MiB, recall p95
+32.0 ms (server side 29.2), MCP recall p95 31.3 ms, daemon RSS 17.8 MB. The vector
+comparison alone, timed in-process over the same queries: 6.6 ms median, 7.2 p95. Cold
+start in that run read 25 ms; twelve alternating starts of this build and the one before
+it gave 16.9 against 18.2 ms median, so Accelerate costs a start nothing measurable and 17 ms is
+the figure. "Up to about a second" behind an embedding backlog is the 974 ms measured
+before Accelerate, which cut a batch of 64 from 1019 to 669 ms: an upper bound now.
+
+Tried and dropped: mapping the database into memory (2–3 ms, and the file's 112 MB then
+shows as the daemon's RSS in `top` although macOS counts 7 MB); a 16 MB page cache (no
+gain, RSS 35 MB); a second read-only connection so the vector scan runs beside the keyword
+search (the two slowed each other, same total, +4 MB).
+
+Not done, because nothing here can measure it: dropping from the keyword query any word
+that occurs in more than half the store. SQLite's bm25 already weighs such a word at
+1e-6, and dropping it takes the keyword p95 from 17 to 11 ms — but it also removes the
+memories that match *only* that word from the keyword list, and those place in the
+fusion. On the LoCoMo stores the only word past half is "and", already a stopword, so
+the benchmark cannot see the change; it needs a large real store to be judged on.
+
 Trap: run the binary from outside `~/Documents`. Launched from this checkout there, the
 same file started in 80 ms instead of 20 and every hook paid the same, because macOS
 checks access to that folder on launch. The script copies the binary into its scratch

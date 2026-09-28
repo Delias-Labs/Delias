@@ -1044,7 +1044,7 @@ async fn search(
     State(state): State<AppState>,
     Query(sq): Query<SearchQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let t_embed = std::time::Instant::now();
+    let started = std::time::Instant::now();
     // Every caller, not only the hook: a query may be sent to an embedding
     // provider, and a private span must not travel with it.
     let sq = SearchQuery {
@@ -1060,43 +1060,50 @@ async fn search(
     // Embedding the question costs a round trip to the provider — local for
     // Ollama, remote otherwise — so it is done off the async executor and its
     // failure is not the caller's problem: keyword search alone still answers.
-    let vector = match state.embedder.as_ref() {
-        None => None,
-        Some(_) => {
-            let embedder = state.embedder.clone();
-            let q = sq.q.clone();
-            tokio::task::spawn_blocking(move || {
-                embedder
-                    .as_ref()
-                    .as_ref()
-                    .and_then(|e| match e.embed_query(&q) {
-                        // The floor travels with the vector: the two backends
-                        // do not share a similarity scale.
-                        Ok(v) => Some((v, e.floor())),
-                        Err(e) => {
-                            tracing::warn!(
-                                "could not embed the query, falling back to keywords: {e}"
-                            );
-                            None
-                        }
-                    })
-            })
-            .await
-            .unwrap_or(None)
-        }
-    };
+    // The keyword half runs meanwhile rather than after: it needs no vector,
+    // and each of the two was about half a recall.
+    let embedding = state.embedder.as_ref().as_ref().map(|_| {
+        let embedder = state.embedder.clone();
+        let q = sq.q.clone();
+        tokio::task::spawn_blocking(move || {
+            embedder
+                .as_ref()
+                .as_ref()
+                .and_then(|e| match e.embed_query(&q) {
+                    // The floor travels with the vector: the two backends
+                    // do not share a similarity scale.
+                    Ok(v) => Some((v, e.floor())),
+                    Err(e) => {
+                        tracing::warn!("could not embed the query, falling back to keywords: {e}");
+                        None
+                    }
+                })
+        })
+    });
 
-    let t_lock = std::time::Instant::now();
-    let store = state.store.lock().unwrap();
-    let waited = t_lock.elapsed();
-    let t_search = std::time::Instant::now();
-    let hits = store
-        .hybrid_search(
-            &sq.q,
-            vector.as_ref().map(|(v, floor)| (v.as_slice(), *floor)),
-            &filter,
-        )
+    let keyword = state
+        .store
+        .lock()
+        .unwrap()
+        .keyword_side(&sq.q, &filter)
         .map_err(db)?;
+    let t_keyword = started.elapsed();
+    let vector = match embedding {
+        Some(task) => task.await.unwrap_or(None),
+        None => None,
+    };
+    let t_vector = started.elapsed();
+
+    let hits = {
+        let store = state.store.lock().unwrap();
+        let semantic = store
+            .meaning_side(
+                vector.as_ref().map(|(v, floor)| (v.as_slice(), *floor)),
+                &filter,
+            )
+            .map_err(db)?;
+        store.fuse(keyword, semantic, &filter).map_err(db)?
+    };
     // Narrowed after the search, not in it: recall's ranking is the one the
     // dashboard should show. Known limit: a narrowed page can hold fewer
     // than `limit`.
@@ -1107,9 +1114,8 @@ async fn search(
         _ => {}
     }
     tracing::debug!(
-        "search: embed {:?}, lock wait {waited:?}, hybrid {:?}, {} hits",
-        t_embed.elapsed() - waited - t_search.elapsed(),
-        t_search.elapsed(),
+        "search: keyword {t_keyword:?}, vector ready at {t_vector:?}, total {:?}, {} hits",
+        started.elapsed(),
         hits.len()
     );
     Ok(Json(serde_json::json!({ "memories": hits })))

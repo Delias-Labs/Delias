@@ -1,6 +1,7 @@
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::Path;
 use uuid::Uuid;
 
@@ -878,42 +879,77 @@ impl Store {
         let Some(match_expr) = fts_query(query) else {
             return Ok(Vec::new());
         };
-        let cols = COLS
-            .split(", ")
-            .map(|c| format!("m.{c}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut sql = format!(
-            "SELECT {cols}, -bm25(memories_fts) AS score \
-             FROM memories_fts JOIN memories m ON m.rowid = memories_fts.rowid \
-             WHERE memories_fts MATCH ?"
-        );
-        let mut args: Vec<Value> = vec![Value::Text(match_expr)];
-        if let Some(p) = &f.project {
-            // Unlike `list`, recall also returns global memories: "prefers pnpm"
-            // has no project but still applies while working inside one.
-            sql.push_str(" AND (m.project = ? OR m.project IS NULL)");
-            args.push(Value::Text(p.clone()));
+        let limit = f.limit.unwrap_or(30).clamp(1, 200) as usize;
+        // Which rows may answer, looked up once through the index — rather
+        // than joining every match to its row to ask. A common word matches
+        // most of the store, and that join cost 8 ms of a 9 ms search on
+        // 50,000 memories.
+        let allowed = self.allowed_rows(f)?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT rowid, -bm25(memories_fts) FROM memories_fts \
+             WHERE memories_fts MATCH ?1 ORDER BY bm25(memories_fts) LIMIT ?2",
+        )?;
+        // Only the best matches are ranked, in a window that widens until
+        // the filter has let `limit` of them through or there are no more.
+        // Sorting every match of a common word was half a slow search.
+        let mut window = limit * 16;
+        let ranked = loop {
+            let mut ranked: Vec<(i64, f64)> = Vec::with_capacity(limit);
+            let mut seen = 0;
+            let mut rows = stmt.query(params![match_expr, window as i64])?;
+            while let Some(r) = rows.next()? {
+                seen += 1;
+                let rowid: i64 = r.get(0)?;
+                if allowed.as_ref().is_none_or(|a| a.contains(&rowid)) {
+                    ranked.push((rowid, r.get(1)?));
+                    if ranked.len() == limit {
+                        break;
+                    }
+                }
+            }
+            if ranked.len() == limit || seen < window {
+                break ranked;
+            }
+            window *= 8;
+        };
+        let mut get = self
+            .conn
+            .prepare_cached(&format!("SELECT {COLS} FROM memories WHERE rowid = ?1"))?;
+        let mut out = Vec::with_capacity(ranked.len());
+        for (rowid, score) in ranked {
+            if let Some(memory) = get.query_row([rowid], Memory::from_row).optional()? {
+                out.push(Hit { memory, score });
+            }
         }
+        Ok(out)
+    }
+
+    /// The rows a filtered recall may return, or `None` for all of them.
+    /// Unlike `list`, recall with a project also returns global memories:
+    /// "prefers pnpm" has no project but still applies while working inside one.
+    fn allowed_rows(&self, f: &ListFilter) -> rusqlite::Result<Option<HashSet<i64>>> {
+        if f.project.is_none() && f.kind.is_none() {
+            return Ok(None);
+        }
+        let mut sql = String::from("SELECT rowid FROM memories WHERE status = 'active'");
+        let mut args: Vec<Value> = Vec::new();
         if let Some(k) = &f.kind {
-            sql.push_str(" AND m.type = ?");
+            sql.push_str(" AND type = ?");
             args.push(Value::Text(k.clone()));
         }
-        sql.push_str(" ORDER BY bm25(memories_fts) LIMIT ?");
-        args.push(Value::Integer(f.limit.unwrap_or(30).clamp(1, 200)));
-
-        let mut stmt = self.conn.prepare(&sql)?;
-        // The score follows the memory's columns. Counted, not written down:
-        // a hard-coded index read the next column added instead, and a NULL
-        // there failed every search.
-        let score_at = COLS.split(',').count();
-        let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
-            Ok(Hit {
-                memory: Memory::from_row(r)?,
-                score: r.get(score_at)?,
-            })
-        })?;
-        rows.collect()
+        if let Some(p) = &f.project {
+            // Two lookups, not an OR, for the reason `nearest_sql` gives.
+            let base = sql.clone();
+            sql.push_str(" AND project = ?");
+            args.push(Value::Text(p.clone()));
+            sql.push_str(&format!(" UNION ALL {base} AND project IS NULL"));
+            if let Some(k) = &f.kind {
+                args.push(Value::Text(k.clone()));
+            }
+        }
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>().map(Some)
     }
 
     // ---- ingest cursors --------------------------------------------------
@@ -983,21 +1019,50 @@ impl Store {
         vector: Option<(&[f32], f32)>,
         f: &ListFilter,
     ) -> rusqlite::Result<Vec<Hit>> {
-        const K: f64 = 60.0; // the usual damping: rank 1 is worth ~1.6× rank 10
-        let limit = f.limit.unwrap_or(30).clamp(1, 200) as usize;
+        let keyword = self.keyword_side(query, f)?;
+        let semantic = self.meaning_side(vector, f)?;
+        self.fuse(keyword, semantic, f)
+    }
 
+    /// The keyword half of `hybrid_search`, deeper than the page so the
+    /// fusion has something to weigh. Separate so a caller can run it while
+    /// the query is still being embedded.
+    pub fn keyword_side(&self, query: &str, f: &ListFilter) -> rusqlite::Result<Vec<Hit>> {
+        let limit = f.limit.unwrap_or(30).clamp(1, 200);
         let wide = ListFilter {
-            limit: Some(limit as i64 * 3),
+            limit: Some(limit * 3),
             ..f.clone()
         };
-        let keyword = self.search(query, &wide)?;
-        let Some((vector, floor)) = vector else {
+        self.search(query, &wide)
+    }
+
+    /// The meaning half: the nearest vectors, as deep as `keyword_side`.
+    /// `None` without a vector, so the fusion degrades to keywords alone.
+    pub fn meaning_side(
+        &self,
+        vector: Option<(&[f32], f32)>,
+        f: &ListFilter,
+    ) -> rusqlite::Result<Option<Vec<(String, f32)>>> {
+        let limit = f.limit.unwrap_or(30).clamp(1, 200) as usize;
+        vector
+            .map(|(v, floor)| self.nearest(v, floor, f.project.as_deref(), limit * 3))
+            .transpose()
+    }
+
+    /// The rest of `hybrid_search`, given its two halves.
+    pub fn fuse(
+        &self,
+        keyword: Vec<Hit>,
+        semantic: Option<Vec<(String, f32)>>,
+        f: &ListFilter,
+    ) -> rusqlite::Result<Vec<Hit>> {
+        const K: f64 = 60.0; // the usual damping: rank 1 is worth ~1.6× rank 10
+        let limit = f.limit.unwrap_or(30).clamp(1, 200) as usize;
+        let Some(semantic) = semantic else {
             let mut keyword = keyword;
             keyword.truncate(limit);
             return Ok(keyword);
         };
-
-        let semantic = self.nearest(vector, floor, f.project.as_deref(), limit * 3)?;
 
         let mut fused: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
         for (rank, hit) in keyword.iter().enumerate() {
@@ -1174,10 +1239,8 @@ impl Store {
         limit: usize,
     ) -> rusqlite::Result<Vec<(String, f32)>> {
         let args: Vec<Value> = project.map(|p| Value::Text(p.into())).into_iter().collect();
-        let mut stmt = self.conn.prepare(&nearest_sql(project.is_some()))?;
-        let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
-        })?;
+        let mut stmt = self.conn.prepare_cached(&nearest_sql(project.is_some()))?;
+        let mut rows = stmt.query(params_from_iter(args.iter()))?;
 
         // Nearest is not the same as related. Without a floor this always
         // returns something — ask about a topic the store knows nothing about
@@ -1186,13 +1249,18 @@ impl Store {
         // failure mode: no match means no result, and vectors have to be held
         // to the same standard.
         let floor = floor_override().unwrap_or(floor);
-        let mut scored: Vec<(String, f32)> = rows
-            .filter_map(|row| {
-                let (id, blob) = row.ok()?;
-                let score = dot(query, &decode_vector(&blob));
-                (score >= floor).then_some((id, score))
-            })
-            .collect();
+        // Scored straight from the row's bytes: copying each vector out first
+        // was a fifth of the scan.
+        let mut scored: Vec<(String, f32)> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let Ok(blob) = row.get_ref(1)?.as_blob() else {
+                continue;
+            };
+            let score = dot_bytes(query, blob);
+            if score >= floor {
+                scored.push((row.get(0)?, score));
+            }
+        }
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         scored.truncate(limit);
         Ok(scored)
@@ -1992,19 +2060,19 @@ fn encode_vector(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|f| f.to_le_bytes()).collect()
 }
 
-fn decode_vector(bytes: &[u8]) -> Vec<f32> {
+/// Cosine similarity against a vector still in its stored bytes, given both
+/// sides are stored unit-length.
+fn dot_bytes(a: &[f32], bytes: &[u8]) -> f32 {
     let (quads, _) = bytes.as_chunks::<4>();
-    quads.iter().copied().map(f32::from_le_bytes).collect()
-}
-
-/// Cosine similarity, given both sides are stored unit-length.
-fn dot(a: &[f32], b: &[f32]) -> f32 {
     // A vector written by a different model has a different width; scoring it
     // against this query would compare unrelated numbers.
-    if a.len() != b.len() {
+    if quads.len() != a.len() {
         return f32::MIN;
     }
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
+    a.iter()
+        .zip(quads)
+        .map(|(x, q)| x * f32::from_le_bytes(*q))
+        .sum()
 }
 
 fn context_score(m: &Memory, now: i64) -> f64 {
@@ -2107,6 +2175,59 @@ mod tests {
             .into_iter()
             .map(|h| h.memory.content)
             .collect()
+    }
+
+    /// A filtered recall ranks only the best matches first and widens when
+    /// the filter lets too few of them through: a project's memory ranked
+    /// behind hundreds of other projects' is still found, with the global
+    /// shelf beside it and the type filter kept, in bm25 order.
+    #[test]
+    fn a_filtered_recall_reaches_past_other_projects_matches() {
+        let mut s = store();
+        for i in 0..600 {
+            let mut n = NewMemory::new(format!("deploy deploy deploy note {i}"));
+            n.project = Some("/other".into());
+            s.insert(n).unwrap();
+        }
+        let mut own =
+            NewMemory::new("we deploy from the release branch after a long review of everything");
+        own.project = Some("/mine".into());
+        own.kind = "procedural".into();
+        s.insert(own).unwrap();
+        let mut global = NewMemory::new("deploy only on weekdays");
+        global.kind = "procedural".into();
+        s.insert(global).unwrap();
+        let mut wrong_kind = NewMemory::new("deploy happened on friday");
+        wrong_kind.project = Some("/mine".into());
+        wrong_kind.kind = "episodic".into();
+        s.insert(wrong_kind).unwrap();
+
+        let filter = |kind: Option<&str>| ListFilter {
+            project: Some("/mine".into()),
+            kind: kind.map(String::from),
+            limit: Some(5),
+            ..Default::default()
+        };
+        let found = s.search("deploy", &filter(None)).unwrap();
+        let texts: Vec<&str> = found.iter().map(|h| h.memory.content.as_str()).collect();
+        assert_eq!(found.len(), 3, "{texts:?}");
+        assert!(texts.iter().all(|t| !t.contains("note")), "{texts:?}");
+        assert!(found.windows(2).all(|w| w[0].score >= w[1].score));
+
+        let procedural = s.search("deploy", &filter(Some("procedural"))).unwrap();
+        assert_eq!(procedural.len(), 2);
+        assert!(procedural.iter().all(|h| h.memory.kind == "procedural"));
+
+        let unfiltered = s
+            .search(
+                "deploy",
+                &ListFilter {
+                    limit: Some(5),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(unfiltered.len(), 5);
     }
 
     /// A memory moved to the global shelf is recalled from every project, and
