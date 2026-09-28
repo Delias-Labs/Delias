@@ -776,7 +776,7 @@ async fn create(
             "not saved: the user discarded this session, and nothing from it is kept",
         ));
     }
-    let answer = match (body.relation.as_deref(), body.relates_to.as_deref()) {
+    let mut answer = match (body.relation.as_deref(), body.relates_to.as_deref()) {
         (Some(r), Some(id)) => {
             Some(crate::extract::verdict(r, id).map_err(|e| err(StatusCode::BAD_REQUEST, e))?)
         }
@@ -794,17 +794,22 @@ async fn create(
     // one lock.
     if new.source == "mcp" {
         let (store, saver) = (state.store.clone(), state.saver.clone());
-        new = tokio::task::spawn_blocking(move || {
+        let asked = answer.is_some();
+        let (prepared, decided) = tokio::task::spawn_blocking(move || {
             let mut new = new;
-            crate::extract::prepare_saved(
-                &store,
-                &mut new,
-                saver.as_ref().as_ref().map(|e| e.as_ref()),
-            );
-            new
+            let saver = saver.as_ref().as_ref().map(|e| e.as_ref());
+            crate::extract::prepare_saved(&store, &mut new, saver);
+            // Where the agent has not answered already, a decision model the
+            // user connected may, and spare it the question.
+            let decided = (!asked)
+                .then(|| crate::extract::answer_for(&store, &new, saver))
+                .flatten();
+            (new, decided)
         })
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        new = prepared;
+        answer = answer.or(decided);
     }
     let mut store = state.store.lock().unwrap();
     if new.source != "mcp" {

@@ -70,6 +70,11 @@ nothing you typed established it, it is kept and searchable but not offered
 to a new session on its own; the dashboard marks those and has a button to
 let one through. `noesis doctor` says what is answering that question.
 
+**A steering key now answers one more question.** If you set one, it also
+settles whether a memory your agent saves repeats or replaces one already
+stored — so your agent is no longer asked. Those two memories are sent to the
+decision model; the conversation is not, and extracted memories are not.
+
 ---
 
 *Fill in before posting:* `{{LOCOMO_F1}}`, `{{LOCOMO_JUDGE}}` from

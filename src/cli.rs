@@ -1118,6 +1118,10 @@ fn steering(config: &Config, key: &str, model: Option<&str>) -> Result<()> {
             ),
         }
         println!("Only memories the local rule flags are sent — about one in eight.");
+        println!(
+            "It also settles whether a memory your agent saves repeats or replaces one \
+             already stored, so the agent is not asked: those two memories are sent."
+        );
     }
     restart_daemon(config);
     Ok(())

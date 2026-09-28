@@ -275,6 +275,15 @@ decision model in your environment, it says that the key you have would make thi
 and quicker here too. That line is the whole of it: presence, never the value, nothing at
 all if you do not already have one, and no key is used until you run the command.
 
+The same key answers a second question, for what your agent saves. When a memory it saves
+looks like one already stored — the same subject, much the same words — something has to
+say whether it is the same fact again, a changed one that replaces it, or a different one
+that sits beside it. Without the key your agent is asked, which costs it a turn. With it
+the decision model answers, and only a confident answer is acted on; anything less goes to
+your agent as before. What is sent is those two memories, not the conversation. Memories
+extracted from your sessions are not sent for this: the model you connected for
+extraction settles them, as it always has.
+
 **Fully local is a first-class option.** Point Noesis at Ollama and — unless you set a
 steering key, which is the one thing that reaches out — no conversation content ever
 leaves your machine.

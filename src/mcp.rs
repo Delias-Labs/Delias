@@ -52,11 +52,9 @@ impl Backend {
                     .map(|(r, id)| crate::extract::verdict(&r, &id))
                     .transpose()?;
                 let mut new = new;
-                crate::extract::prepare_saved(
-                    store,
-                    &mut new,
-                    extractor.as_ref().as_ref().map(|e| e.as_ref()),
-                );
+                let decider = extractor.as_ref().as_ref().map(|e| e.as_ref());
+                crate::extract::prepare_saved(store, &mut new, decider);
+                let answer = answer.or_else(|| crate::extract::answer_for(store, &new, decider));
                 crate::extract::remember(&mut store.lock().unwrap(), new, answer)?.summary()
             }
             Self::Remote(api) => {

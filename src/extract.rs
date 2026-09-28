@@ -106,21 +106,45 @@ pub fn verdict(relation: &str, id: &str) -> Result<Verdict> {
 /// Where the rules cannot tell a repeat from an update or a different fact,
 /// the agent that is saving is asked, and its `answer` decides. That is the
 /// model the user is already working with, in their own session — no second
-/// model, and no call anyone else pays for.
+/// model, and no call anyone else pays for — unless the user connected a
+/// decision model, which is asked first (`answer_for`).
 pub fn remember(store: &mut Store, new: NewMemory, answer: Option<Verdict>) -> Result<Remembered> {
     // Nothing proves an agent has the tool like its having used it. The
     // greeting at start-up is the ordinary signal; this is what covers a
     // greeting that was lost, and a client that arrived by some route
     // nobody thought to greet from.
     crate::watcher::note_mcp_connected(store).ok();
-    let candidate = Extracted {
+    let candidate = as_candidate(&new);
+    if let Some(asked) = gray_question(store, &new)? {
+        // An answer counts only for the memory the agent was shown: an id
+        // made up, or carried over from another question, would otherwise
+        // let it replace or absorb any memory at all.
+        return Ok(match answer {
+            Some(v) if v.id == asked.id => {
+                Remembered::Done(reconcile(store, &candidate, new, std::slice::from_ref(&v))?)
+            }
+            _ => Remembered::Ask(vec![asked]),
+        });
+    }
+    Ok(Remembered::Done(reconcile(store, &candidate, new, &[])?))
+}
+
+fn as_candidate(new: &NewMemory) -> Extracted {
+    Extracted {
         content: new.content.clone(),
         kind: new.kind.clone(),
         subject: new.subject.clone(),
         confidence: new.confidence,
         supersedes_hint: None,
         event_date: None,
-    };
+    }
+}
+
+/// The one stored memory the rules cannot relate to `new` on their own, if
+/// there is one: what the saving agent is asked about — or, before that, a
+/// decision model the user connected (see `answer_for`).
+pub fn gray_question(store: &Store, new: &NewMemory) -> Result<Option<crate::store::Memory>> {
+    let candidate = as_candidate(new);
     if candidate.confidence >= MIN_CONFIDENCE {
         let filter = ListFilter {
             project: new.project.clone(),
@@ -150,24 +174,36 @@ pub fn remember(store: &mut Store, new: NewMemory, answer: Option<Verdict>) -> R
                     .filter(|m| !is_duplicate(&m.content, &candidate.content)),
                 _ => None,
             };
-            let asked = rule_target.or_else(|| near.first().cloned());
-            if let Some(asked) = asked {
-                // An answer counts only for the memory the agent was shown: an
-                // id made up, or carried over from another question, would
-                // otherwise let it replace or absorb any memory at all.
-                return Ok(match answer {
-                    Some(v) if v.id == asked.id => Remembered::Done(reconcile(
-                        store,
-                        &candidate,
-                        new,
-                        std::slice::from_ref(&v),
-                    )?),
-                    _ => Remembered::Ask(vec![asked]),
-                });
-            }
+            return Ok(rule_target.or_else(|| near.first().cloned()));
         }
     }
-    Ok(Remembered::Done(reconcile(store, &candidate, new, &[])?))
+    Ok(None)
+}
+
+/// Settle the gray-zone question with a decision model, where the user
+/// connected one, so the saving agent is not asked. Off the lock: it is a
+/// call over the network. `None` — no model, no question, or no confident
+/// answer — leaves it to the agent, as before.
+pub fn answer_for(
+    store: &Arc<Mutex<Store>>,
+    new: &NewMemory,
+    decider: Option<&(dyn crate::llm::Voucher + '_)>,
+) -> Option<Verdict> {
+    let decider = decider?;
+    let asked = gray_question(&store.lock().unwrap(), new).ok()??;
+    let pair = [(asked.content.clone(), new.content.clone())];
+    let relation = match decider.relate(&pair) {
+        Ok(Some(r)) => r.into_iter().next()?,
+        Ok(None) => return None,
+        Err(e) => {
+            tracing::warn!("{} could not relate memories: {e}", decider.describe());
+            return None;
+        }
+    };
+    (relation != Relation::Unsure).then_some(Verdict {
+        id: asked.id,
+        relation,
+    })
 }
 
 /// What the model said about a candidate and the stored memory nearest it.
@@ -2793,6 +2829,59 @@ mod tests {
                 &serde_json::json!({"path": path, "start": 0, "end": end, "project": "/w"}),
             )
             .unwrap();
+    }
+
+    /// A decision model that answers "same / update / other" and nothing else.
+    struct Decides(Relation);
+    impl crate::llm::Voucher for Decides {
+        fn vouches(&self, _m: &str, _c: &str, _s: &str) -> Result<Option<bool>> {
+            Ok(None)
+        }
+        fn relate(&self, pairs: &[(String, String)]) -> Result<Option<Vec<Relation>>> {
+            Ok(Some(vec![self.0; pairs.len()]))
+        }
+        fn describe(&self) -> String {
+            "decides".into()
+        }
+    }
+
+    /// With a decision model connected, the agent saving a changed fact is
+    /// not asked how it relates: the model settles it. Without one, or when
+    /// it is unsure, the agent is asked as before.
+    #[test]
+    fn a_decision_model_spares_the_agent_the_question() {
+        let s = Arc::new(Mutex::new(store()));
+        let saved = |content: &str| {
+            let mut n = NewMemory::new(content);
+            n.subject = Some("deploy day".into());
+            n.project = Some("/w".into());
+            n.source = "mcp".into();
+            n.confidence = 0.95;
+            n
+        };
+        remember(
+            &mut s.lock().unwrap(),
+            saved("The team deploys on Tuesdays."),
+            None,
+        )
+        .unwrap();
+        let changed = saved("The team deploys on Thursdays.");
+
+        assert!(answer_for(&s, &changed, None).is_none());
+        assert!(answer_for(&s, &changed, Some(&Decides(Relation::Unsure))).is_none());
+        let asked = remember(&mut s.lock().unwrap(), changed.clone(), None).unwrap();
+        assert!(
+            matches!(asked, Remembered::Ask(_)),
+            "no model: the agent is asked"
+        );
+
+        let answer = answer_for(&s, &changed, Some(&Decides(Relation::Update)));
+        assert!(answer.is_some());
+        let done = remember(&mut s.lock().unwrap(), changed, answer).unwrap();
+        assert!(
+            matches!(done, Remembered::Done(Outcome::Superseded { .. })),
+            "the model's update was not acted on"
+        );
     }
 
     /// A session the user discarded while its jobs were still queued: they

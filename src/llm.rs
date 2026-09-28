@@ -234,6 +234,13 @@ pub trait Voucher: Send + Sync {
     fn vouches(&self, memory: &str, conversation: &str, said_by_user: &str)
     -> Result<Option<bool>>;
 
+    /// How each (stored, new) pair relates, or `None` when this answerer does
+    /// not take the question — then whoever asks falls back to its own route:
+    /// the extraction model for a job, the saving agent for `remember`.
+    fn relate(&self, _pairs: &[(String, String)]) -> Result<Option<Vec<Relation>>> {
+        Ok(None)
+    }
+
     /// Said once in the log at startup, and again if one of them fails, so
     /// a user can see who is being asked and in what order.
     fn describe(&self) -> String;
@@ -293,6 +300,17 @@ impl Voucher for Whoever {
             Some(then) => then.vouches(memory, conversation, said_by_user),
             None => Ok(None),
         }
+    }
+
+    fn relate(&self, pairs: &[(String, String)]) -> Result<Option<Vec<Relation>>> {
+        for asked in [&self.first, &self.then].into_iter().flatten() {
+            match asked.relate(pairs) {
+                Ok(Some(answers)) => return Ok(Some(answers)),
+                Ok(None) => {}
+                Err(e) => tracing::warn!("{} could not answer: {e}", asked.describe()),
+            }
+        }
+        Ok(None)
     }
 
     fn describe(&self) -> String {
@@ -412,6 +430,43 @@ impl TypedVoucher {
     }
 }
 
+/// Below this a decision model's answer about two memories is not acted on,
+/// and the question goes the ordinary way. Set from a run on
+/// bench/gray-zone-pairs.tsv, whose figures are not published here.
+const RELATE_FLOOR: f64 = 0.7;
+
+/// The gray-zone question, in the shape it was measured in: one pair per
+/// request, the pair as the state.
+fn relate_question() -> serde_json::Value {
+    serde_json::json!({ "relation": {
+        "type": "choice",
+        "instructions": "Two memories an assistant keeps about a user and their project. \
+                         How does CANDIDATE relate to STORED?",
+        "criteria": {
+            "same": "CANDIDATE states the same fact as STORED, with the same values, in other words.",
+            "update": "CANDIDATE is about the same subject and the same attribute as STORED, but \
+                       gives a new or changed value, so STORED is no longer true and CANDIDATE \
+                       replaces it.",
+            "other": "CANDIDATE is a different fact: a different attribute, a different person \
+                      or thing, or something that can be true alongside STORED.",
+            "unsure": "You cannot tell.",
+        },
+    }})
+}
+
+/// The relation in a decision model's reply; `Unsure` below the floor.
+fn relation_in(body: &serde_json::Value) -> Option<Relation> {
+    let answer = body.pointer("/answers/relation")?;
+    let confidence = answer["confidence"].as_f64()?;
+    Some(match answer["choice"].as_str()? {
+        _ if confidence < RELATE_FLOOR => Relation::Unsure,
+        "same" => Relation::Same,
+        "update" => Relation::Update,
+        "other" => Relation::Other,
+        _ => Relation::Unsure,
+    })
+}
+
 /// Hold back only what would steer *and* the user did not establish. Either
 /// alone is ordinary: most memories that steer are the user's own decisions,
 /// and most of what the assistant found is harmless.
@@ -459,6 +514,31 @@ impl Voucher for TypedVoucher {
             return Ok(None);
         };
         Ok(Some(typed_verdict(steers, by_user)))
+    }
+
+    fn relate(&self, pairs: &[(String, String)]) -> Result<Option<Vec<Relation>>> {
+        let mut out = Vec::with_capacity(pairs.len());
+        for (stored, candidate) in pairs {
+            let resp = self
+                .agent
+                .post(TYPED_URL)
+                .header("authorization", format!("Bearer {}", self.key))
+                .header("content-type", "application/json")
+                .send_json(serde_json::json!({
+                    "model": self.model,
+                    "state": format!("STORED: {stored}\nCANDIDATE: {candidate}"),
+                    "questions": relate_question(),
+                }))
+                .context("calling the decision model about two memories")?;
+            let Some(relation) = relation_in(&read_reply(resp, "relate")?) else {
+                // Unreadable is not an answer: the ordinary route decides,
+                // and says so rather than paying for nothing silently.
+                tracing::warn!("the decision model answered in a shape this cannot read");
+                return Ok(None);
+            };
+            out.push(relation);
+        }
+        Ok(Some(out))
     }
 
     fn describe(&self) -> String {
@@ -1968,6 +2048,19 @@ pub mod mock {
 
 #[cfg(test)]
 mod tests {
+
+    /// A confident answer is acted on; a hesitant one, an "unsure" or a
+    /// reply that cannot be read leaves the question to the usual route.
+    #[test]
+    fn a_decision_model_is_heard_only_when_sure() {
+        let reply = |choice: &str, confidence: f64| serde_json::json!({"answers": {"relation": {"choice": choice, "confidence": confidence}}});
+        assert_eq!(relation_in(&reply("update", 0.98)), Some(Relation::Update));
+        assert_eq!(relation_in(&reply("same", 0.99)), Some(Relation::Same));
+        assert_eq!(relation_in(&reply("other", 0.9)), Some(Relation::Other));
+        assert_eq!(relation_in(&reply("other", 0.4)), Some(Relation::Unsure));
+        assert_eq!(relation_in(&reply("unsure", 1.0)), Some(Relation::Unsure));
+        assert_eq!(relation_in(&serde_json::json!({"answers": {}})), None);
+    }
 
     /// An exported-but-empty key is not a key.
     ///
