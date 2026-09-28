@@ -413,30 +413,35 @@ your machine next to your editor:
 
 | | Budget | Now |
 |---|---|---|
-| Binary size | < 20 MB | 8.0 MiB |
-| Idle RAM | < 30 MB | 12.3 MB |
-| Cold start | < 100 ms | 28 ms |
-| Local recall (p95) | < 30 ms | 15 ms by keyword, 18 ms by meaning |
-| MCP tool call (p95) | < 50 ms | 5.3 ms |
+| Binary size | < 20 MB | 8.3 MiB |
+| Idle RAM | < 30 MB | 17.5 MB |
+| Cold start | < 100 ms | 20 ms |
+| Local recall (p95) | < 30 ms | 54 ms — over |
+| MCP tool call (p95) | < 50 ms | 53 ms — over |
 
 Idle means idle, including with local embeddings installed. The model runs in a child
 process that starts on the first query and ends ten minutes after the last one; while it
 lives it costs ~140 MB (~190 MB right after re-embedding a large backlog), and when it
-ends the system takes all of it back. The daemon itself stays at 11–14 MB throughout.
+ends the system takes all of it back. The daemon itself stays under 18 MB throughout.
 How the model came down from a gigabyte, and why it had to leave the daemon's process to
 give its memory back, is in `bench/README.md`.
 
-Measured once, by hand, on 50,000 memories — roughly a heavy year of use — on an
-M-series laptop. Treat them as a snapshot rather than a guarantee: what CI re-checks is
-looser (see below). Recall is the slowest realistic query — two words against the
-full-text index; a single word is 10.9 ms and pulling a project's context for injection
-is
-1.9 ms. The MCP figure is a real round-trip over stdio, framing included, since
-that is what the agent actually waits for.
+Measured on 2026-09-29 with `bench/budgets.py`, on 50,000 memories — roughly a heavy
+year of use — all with vectors, on an M-series laptop. Treat them as a snapshot rather
+than a guarantee: what CI re-checks is looser (see below). Recall is a two-word query
+by keyword and by meaning together, as the per-message hook asks it; about 16 ms of it
+is turning the query into a vector, the rest the two searches and their merge. The MCP
+figure is the same recall as a real round-trip over stdio, framing included, since that
+is what the agent actually waits for. Both are over budget, and are the next thing to
+bring down. While the model is still embedding a large backlog — right after turning on
+local embeddings, or after saying yes to history — a recall waits behind the batch in
+progress and can take about a second.
 
 Enforced in CI on every push: the size budget; a ceiling on idle memory well above the
-figure above, and timing ceilings several times the numbers in the table, because CI
-machines are not quiet; and a gate over the query plans of the hot paths. The plan check
+figure above; loose timing ceilings on the store's own queries — listing, keyword recall,
+context for injection — set to catch a collapse, because CI machines are not quiet; and a
+gate over the query plans of the hot paths. The embedding, the MCP round-trip and cold
+start are not timed in CI; the figures above are measured by hand with `bench/budgets.py`. The plan check
 is the one that earns its place — it asks "does this sort the whole table to return one
 page", which has the same answer on any machine, and a stopwatch cannot ask it reliably,
 because at the handful of memories a fresh install has the sort is free either way. Rust

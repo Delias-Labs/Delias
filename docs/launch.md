@@ -42,7 +42,7 @@ and does not mean are in `bench/README.md`. Short version: it is measured on
 two friends chatting, and Noesis was built for a developer and a coding agent.
 
 Install is one line (`curl | sh`, or the Claude Code plugin marketplace).
-Apache-2.0. Rust, 8 MiB, 12 MB idle.
+Apache-2.0. Rust, 8 MiB, under 18 MB idle.
 
 I would most like to hear where it forgets something it should have kept, or
 keeps something it should not have.

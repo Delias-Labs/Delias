@@ -813,6 +813,33 @@ this is the direct result of two decisions: the similarity floor on the vector
 side, and dropping stopwords so an unrelated question can return nothing at
 all.
 
+## The budget table, measured again (2026-09-29)
+
+The README's recall figure (18 ms by meaning) dated from 2026-09-03, the day the local
+model went in, and its script was not kept. `bench/budgets.py` now rebuilds the table
+on 50,000 memories with Zipf-distributed words, all embedded. Three builds on one copy
+of that store, same session:
+
+| build | cold start | recall p95 | MCP recall p95 | daemon RSS |
+|---|---|---|---|---|
+| 010b6dd — model inside the daemon (the 18 ms build) | 15 ms | 77 ms | 78 ms | 157 MB |
+| 5798c94 — model moved to a child process | 17 ms | 78 ms | 80 ms | 17 MB |
+| today, vector rows looked up by project | 17–20 ms | 54 ms | 53 ms | 17.5 MB |
+
+So the child process cost nothing measurable, and the 18 ms was a smaller or easier
+store rather than a faster build. What did cost time: the vector search asked for
+`project = ? OR project IS NULL`, which kept SQLite off the project index and read every
+active row (35 ms against 8 on this store); two lookups joined by `UNION ALL` fixed it,
+and a plan assertion in `tests/perf.rs` keeps it fixed. What remains, per query: about
+16 ms to embed it, and 16 ms median / 34 ms p95 for the two searches and their merge.
+While the embedder works through a fresh store's whole backlog, a recall waits behind
+the batch in progress: p95 974 ms over the first 50 queries of the fresh run.
+
+Trap: run the binary from outside `~/Documents`. Launched from this checkout there, the
+same file started in 80 ms instead of 20 and every hook paid the same, because macOS
+checks access to that folder on launch. The script copies the binary into its scratch
+home for that reason.
+
 ## Running it
 
 ```sh

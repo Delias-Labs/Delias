@@ -143,6 +143,14 @@ fn the_hot_queries_never_sort_the_whole_table() {
         !plan.contains("SCAN memories"),
         "context injection scans the whole table:\n{plan}"
     );
+
+    // Every recall by meaning reads these rows; an OR here once put it on
+    // the status index and read the whole store to keep one project's share.
+    let plan = store.explain_nearest("/home/dev/project-3").unwrap();
+    assert!(
+        plan.matches("project=?").count() == 2,
+        "the vector search does not look its rows up by project:\n{plan}"
+    );
 }
 
 #[test]

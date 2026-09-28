@@ -238,6 +238,21 @@ fn never_pushed_sql() -> String {
         .join(",")
 }
 
+/// The rows a vector search compares against. With a project, the same rule
+/// as recall — its memories and the global shelf — asked as two lookups
+/// rather than one `project = ? OR project IS NULL`: the OR kept SQLite off
+/// the project index, and it read every active row to keep a tenth of them
+/// (35 ms against 8 on 50,000 memories).
+fn nearest_sql(by_project: bool) -> String {
+    const ROWS: &str =
+        "SELECT id, embedding FROM memories WHERE status='active' AND embedding IS NOT NULL";
+    if by_project {
+        format!("{ROWS} AND project = ?1 UNION ALL {ROWS} AND project IS NULL")
+    } else {
+        ROWS.to_string()
+    }
+}
+
 fn context_sql() -> String {
     format!(
         "SELECT id, type, content, subject, project, agent, session_id, source, \
@@ -801,6 +816,10 @@ impl Store {
         self.explain(&sql, args)
     }
 
+    pub fn explain_nearest(&self, project: &str) -> rusqlite::Result<String> {
+        self.explain(&nearest_sql(true), vec![Value::Text(project.into())])
+    }
+
     pub fn explain_context(&self, project: &str) -> rusqlite::Result<String> {
         self.explain(&context_sql(), vec![Value::Text(project.into())])
     }
@@ -1154,16 +1173,8 @@ impl Store {
         project: Option<&str>,
         limit: usize,
     ) -> rusqlite::Result<Vec<(String, f32)>> {
-        let mut sql = String::from(
-            "SELECT id, embedding FROM memories WHERE status='active' AND embedding IS NOT NULL",
-        );
-        let mut args: Vec<Value> = Vec::new();
-        if let Some(p) = project {
-            // Same rule as recall: a memory with no project still applies.
-            sql.push_str(" AND (project = ? OR project IS NULL)");
-            args.push(Value::Text(p.into()));
-        }
-        let mut stmt = self.conn.prepare(&sql)?;
+        let args: Vec<Value> = project.map(|p| Value::Text(p.into())).into_iter().collect();
+        let mut stmt = self.conn.prepare(&nearest_sql(project.is_some()))?;
         let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
         })?;
