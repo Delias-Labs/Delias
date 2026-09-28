@@ -483,10 +483,10 @@ fn own_session() -> Option<String> {
 
 /// The session the process that started this shim is in now, from the file
 /// Claude Code keeps per process (`sessions/<pid>.json`). Read at each save,
-/// not once: should a process move to a new session without restarting its
-/// MCP servers, the environment would keep the old one, and this file is
-/// where the new one would show. Also not documented — whether it is
-/// rewritten then is not known; where it is missing, the environment is used.
+/// not once: `/clear` moves a process to a new session without restarting
+/// its MCP servers, so the environment keeps the old one while this file
+/// names the new one (checked live, Claude Code 2.1.283). Not documented;
+/// where it is missing, the environment is used.
 fn current_session() -> Option<String> {
     let pid = std::os::unix::process::parent_id();
     let path = crate::config::Config::claude_dir()
