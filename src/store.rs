@@ -713,6 +713,23 @@ impl Store {
             .is_some()
     }
 
+    /// Put a memory on another shelf: a project's, or with `None` the global
+    /// one every project's sessions share. A person's call, from the
+    /// dashboard — neither route that writes memories can tell a preference
+    /// that holds everywhere from a fact about one project. Current rows
+    /// only; history stays where it was said. Known limit: once global, a
+    /// memory is not replaced by what one project later says — reconcile
+    /// supersedes within a shelf only — so a change learned in one project
+    /// sits beside it there.
+    pub fn move_to(&self, id: &str, project: Option<&str>) -> rusqlite::Result<bool> {
+        Ok(self.conn.execute(
+            // `updated_at` left alone: a move is not news, and session-start
+            // context ranks by it.
+            "UPDATE memories SET project=?2 WHERE id=?1 AND status='active'",
+            params![id, project],
+        )? > 0)
+    }
+
     /// Human correction: mutate in place and bump the version. A person fixing
     /// a typo should not spawn a new provenance record.
     pub fn edit(
@@ -2079,6 +2096,37 @@ mod tests {
             .into_iter()
             .map(|h| h.memory.content)
             .collect()
+    }
+
+    /// A memory moved to the global shelf is recalled from every project, and
+    /// moved back belongs to one again; history rows are not moved.
+    #[test]
+    fn a_memory_moves_between_shelves() {
+        let mut s = store();
+        let mut n = NewMemory::new("prefers short answers");
+        n.project = Some("/a".into());
+        let m = s.insert(n).unwrap();
+        let in_b = |s: &Store| {
+            !s.search(
+                "short answers",
+                &ListFilter {
+                    project: Some("/b".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .is_empty()
+        };
+        assert!(!in_b(&s));
+        assert!(s.move_to(&m.id, None).unwrap());
+        assert!(in_b(&s), "a global memory is recalled from another project");
+        assert!(s.move_to(&m.id, Some("/a")).unwrap());
+        assert!(!in_b(&s));
+        s.forget(&m.id, false).unwrap();
+        assert!(
+            !s.move_to(&m.id, None).unwrap(),
+            "a forgotten row is not moved"
+        );
     }
 
     /// The three shelves a list can show: one project's own, the global one,

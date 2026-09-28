@@ -1229,6 +1229,22 @@ fn search_can_be_narrowed_to_one_shelf() {
         vec!["the deploy runs on fridays"]
     );
     assert_eq!(found("&scope=global"), vec!["the deploy needs a reviewer"]);
+
+    // And a memory moves between shelves.
+    let id = d.get("/api/memories?project=%2Fa")[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    d.post(
+        &format!("/api/memories/{id}/shelf"),
+        serde_json::json!({ "project": null }),
+    );
+    assert_eq!(found("&scope=global").len(), 2, "moved to the global shelf");
+    d.post(
+        &format!("/api/memories/{id}/shelf"),
+        serde_json::json!({ "project": "/a" }),
+    );
+    assert_eq!(found("&scope=global").len(), 1, "and back");
 }
 
 /// What the agent saves through the MCP server carries the session that

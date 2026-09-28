@@ -105,6 +105,10 @@ being followed and how far. Edit a wording, hide a memory that is wrong, retry a
 extraction. Memories belong to a project or to none — the global shelf, which every
 project's sessions are given — and the page shows one shelf at a time, the global one on
 its own, or a project with **+ global** ticked: everything a session there can recall.
+Which shelf a memory belongs on is yours to say: **Make global** moves one to every project,
+and **Move to** a chosen project moves it back. A global memory is not replaced by what one
+project later says — a change learned there is kept beside it — so edit it, or move it back,
+when it stops being true everywhere.
 It is one file baked into the binary — no build step, no CDN, works offline.
 
 A **Map** tab draws what it knows as a radial tree over subjects, so "what does it think

@@ -111,6 +111,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/memories/{id}", delete(forget))
         .route("/api/memories/{id}/supersede", post(supersede))
         .route("/api/memories/{id}/release", post(release))
+        .route("/api/memories/{id}/shelf", post(shelf))
         .route("/api/sessions/{id}", get(session).delete(discard_session))
         .layer(axum::middleware::from_fn(check_host))
         .with_state(state.clone());
@@ -967,6 +968,29 @@ async fn discard_session(
     Ok(Json(serde_json::json!({
         "session": session, "forgotten": forgotten, "restored": restored,
     })))
+}
+
+#[derive(Deserialize)]
+struct ShelfBody {
+    /// The project to move it to; null for the global shelf.
+    project: Option<String>,
+}
+
+/// Move a memory to another shelf. See `Store::move_to`.
+async fn shelf(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ShelfBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    // As given, like the list and search routes: the dashboard sends a path
+    // it was handed by `projects()`, and resolving it again could move the
+    // memory to whichever repository encloses a directory that is gone.
+    let project = body.project.filter(|p| !p.trim().is_empty());
+    let store = state.store.lock().unwrap();
+    match store.move_to(&id, project.as_deref()).map_err(db)? {
+        true => Ok(Json(serde_json::json!({ "ok": true, "project": project }))),
+        false => Err(err(StatusCode::NOT_FOUND, "no such current memory")),
+    }
 }
 
 /// Let a held-back memory — by the steering check, or as a status note — be

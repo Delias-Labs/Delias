@@ -404,7 +404,40 @@ function card(m, reload) {
     catch (e) { details.replaceChildren(el("div", "err", e.message)); details.classList.remove("hide"); }
   };
 
+  // The shelf is a person's call: neither route that writes memories can
+  // tell a preference that holds everywhere from a fact about one project.
+  const move = (project, label, title, sure) => {
+    const b = el("button", "act", label);
+    b.title = title;
+    b.onclick = async () => {
+      if (!confirm(sure)) return;
+      try {
+        await api(`/api/memories/${m.id}/shelf`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ project }),
+        });
+        reload();
+      } catch (e) { details.replaceChildren(el("div", "err", e.message)); details.classList.remove("hide"); }
+    };
+    return b;
+  };
+  const here = $("#project").value;
+  let shelfButton = null;
+  if (m.status === "active" && m.project) {
+    shelfButton = move(null, "Make global",
+      "True in every project, not just this one: every project's sessions are given it. " +
+      "A later change learned in one project sits beside it rather than replacing it.",
+      "Move this memory to the global shelf, for every project?");
+  } else if (m.status === "active" && here && here !== GLOBAL) {
+    const name = here.replace(/^.*\//, "") || here;
+    shelfButton = move(here, `Move to ${name}`,
+      "Only true in this project: other projects stop being given it.",
+      `Move this memory from the global shelf to ${name} only?`);
+  }
+
   acts.append(info, edit);
+  if (shelfButton) acts.append(shelfButton);
   if (m.agent === "transient") {
     release.title = "Read as true only for the moment it was saved, or as an account of " +
       "the work, so it is kept but never offered to a session on its own. Release it to " +
