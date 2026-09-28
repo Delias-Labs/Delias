@@ -226,7 +226,12 @@ fn save_due(client: &ApiClient, payload: &serde_json::Value) -> anyhow::Result<b
         "/api/stop",
         // The restart line is the Stop hook's to say: asked here, it would be
         // recorded as said and never shown.
-        &serde_json::json!({ "path": transcript, "cwd": payload.get("cwd"), "nudge": false }),
+        &serde_json::json!({
+            "path": transcript,
+            "cwd": payload.get("cwd"),
+            "session_id": payload.get("session_id"),
+            "nudge": false,
+        }),
     )?;
     Ok(body["save"].as_bool() == Some(true))
 }

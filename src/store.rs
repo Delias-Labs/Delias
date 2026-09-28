@@ -311,6 +311,9 @@ fn default_confidence() -> f64 {
     0.7
 }
 
+/// Meta, per session: when it was discarded.
+pub const DISCARDED: &str = "discarded:";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewMemory {
     pub content: String,
@@ -606,6 +609,97 @@ impl Store {
         }
         tx.commit()?;
         Ok(true)
+    }
+
+    /// The sessions whose id starts with `prefix`, and how many active
+    /// memories each holds. The dashboard shows ids cut to eight characters,
+    /// so that is what people will type.
+    pub fn sessions_like(&self, prefix: &str) -> rusqlite::Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT session_id, SUM(status='active') FROM memories \
+             WHERE substr(session_id, 1, length(?1)) = ?1 GROUP BY session_id",
+        )?;
+        stmt.query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+    }
+
+    /// Forget everything one session saved — a fork that tried an idea and
+    /// was dropped, say — and give back what it replaced.
+    ///
+    /// A memory from the session that superseded one from elsewhere is the
+    /// branch overruling the trunk; discarding the branch undoes that, so the
+    /// older memory is active again — found by walking back through the
+    /// branch's own drafts, since a branch that changed its mind twice holds
+    /// the trunk's fact two links down. Only a memory that was current and
+    /// then replaced comes back: one filed straight into history as an older
+    /// statement was inserted after what it sits under, and never was
+    /// current. Soft, like `forget`: nothing is deleted, and the rows keep
+    /// their session.
+    ///
+    /// The session is remembered as discarded, so what is still queued from
+    /// it, and whatever its agent saves after this, does not put it back.
+    ///
+    /// Returns (forgotten, restored).
+    pub fn forget_session(&mut self, session: &str) -> rusqlite::Result<(usize, usize)> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
+            params![format!("{DISCARDED}{session}"), now().to_string()],
+        )?;
+        let ids: Vec<String> = {
+            let mut stmt =
+                tx.prepare("SELECT id FROM memories WHERE session_id=?1 AND status='active'")?;
+            stmt.query_map([session], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let (mut forgotten, mut restored) = (0, 0);
+        for id in &ids {
+            let mut todo = vec![id.clone()];
+            while let Some(next) = todo.pop() {
+                let replaced: Vec<(String, Option<String>)> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT p.id, p.session_id FROM memories p JOIN memories s \
+                         ON p.superseded_by = s.id \
+                         WHERE s.id=?1 AND p.status='superseded' AND p.rowid < s.rowid",
+                    )?;
+                    stmt.query_map([&next], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<rusqlite::Result<_>>()?
+                };
+                for (earlier, from) in replaced {
+                    if from.as_deref() == Some(session) {
+                        todo.push(earlier);
+                        continue;
+                    }
+                    tx.execute(
+                        "UPDATE memories SET status='active', superseded_by=NULL, updated_at=?1 \
+                         WHERE id=?2",
+                        params![now(), earlier],
+                    )?;
+                    if let Some(row) = indexed_row(&tx, &earlier)? {
+                        fts_add(&tx, row.rowid, &row.content, row.subject.as_deref())?;
+                    }
+                    restored += 1;
+                }
+            }
+            if let Some(row) = indexed_row(&tx, id)? {
+                tx.execute(
+                    "UPDATE memories SET status='forgotten', updated_at=?1 WHERE id=?2",
+                    params![now(), id],
+                )?;
+                row.unindex(&tx)?;
+                forgotten += 1;
+            }
+        }
+        tx.commit()?;
+        Ok((forgotten, restored))
+    }
+
+    /// Was this session discarded? See `forget_session`.
+    pub fn session_discarded(&self, session: &str) -> bool {
+        self.meta_get(&format!("{DISCARDED}{session}"))
+            .ok()
+            .flatten()
+            .is_some()
     }
 
     /// Human correction: mutate in place and bump the version. A person fixing
@@ -1966,6 +2060,60 @@ mod tests {
             .into_iter()
             .map(|h| h.memory.content)
             .collect()
+    }
+
+    /// Discarding a branch forgets what it saved and gives back what it had
+    /// replaced from elsewhere; its own drafts stay history.
+    #[test]
+    fn discarding_a_session_restores_what_it_replaced() {
+        let mut s = store();
+        let from = |content: &str, session: &str| {
+            let mut n = NewMemory::new(content);
+            n.session_id = Some(session.into());
+            n
+        };
+        let trunk = s.insert(from("the database is postgres", "trunk")).unwrap();
+        let kept = s.insert(from("deploys run on fridays", "trunk")).unwrap();
+        // The branch changes the trunk's decision, then changes its own mind.
+        let tried = s
+            .supersede(&trunk.id, from("the database is sqlite", "branch"))
+            .unwrap()
+            .unwrap();
+        let settled = s
+            .supersede(
+                &tried.id,
+                from("the database is sqlite in WAL mode", "branch"),
+            )
+            .unwrap()
+            .unwrap();
+        // And the trunk's own older wording, read later, is filed straight
+        // into that fact's history — never current, so never brought back.
+        let older = s
+            .record_superseded(from("the database was mysql", "trunk"), &settled.id)
+            .unwrap();
+        let draft = s.insert(from("try redis for the cache", "branch")).unwrap();
+        s.supersede(&draft.id, from("try memcached for the cache", "branch"))
+            .unwrap()
+            .unwrap();
+        s.insert(from("the branch renamed the crate", "branch"))
+            .unwrap();
+
+        assert_eq!(s.forget_session("branch").unwrap(), (3, 1));
+        assert_eq!(s.get(&trunk.id).unwrap().unwrap().status, "active");
+        assert_eq!(s.get(&kept.id).unwrap().unwrap().status, "active");
+        assert_eq!(s.get(&draft.id).unwrap().unwrap().status, "superseded");
+        assert_eq!(s.get(&older.id).unwrap().unwrap().status, "superseded");
+        assert_eq!(hits(&s, "database"), vec!["the database is postgres"]);
+        assert!(s.session_discarded("branch"));
+        assert!(
+            hits(&s, "cache").is_empty(),
+            "a draft of the branch came back"
+        );
+        assert_eq!(
+            s.forget_session("branch").unwrap(),
+            (0, 0),
+            "twice is nothing"
+        );
     }
 
     /// A memory from before `said_at` existed — or imported from an old

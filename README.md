@@ -356,12 +356,24 @@ noesis search budget     # only the current fact comes back
 noesis show <id>         # provenance + the full version chain
 noesis list --all        # history included, superseded entries marked
 noesis forget <id>       # hide it;  --hard drops the whole version chain
+noesis discard <session> # forget all one session saved, and bring back what it replaced
 noesis status            # daemon state and counts
 noesis doctor            # check everything, repair what can be repaired
 noesis export -o memory.jsonld   # everything, every version — works with the daemon stopped
 noesis import memory.jsonld      # back in; rows already present are skipped
 noesis pause             # stop remembering;  noesis resume  starts again
 ```
+
+`discard` is for a branch that went nowhere — a fork that tried an idea you dropped, a
+brainstorm that settled nothing. A fork shares one memory with the session it came from,
+so what it saves is known there at once; if what it tried turns out wrong, discarding the
+fork takes it back out, and whatever it had replaced from the other session is current
+again. Memories extracted from that session go with it, and once discarded, nothing more
+from it is kept — not what is still queued, not what its agent saves later. There is no
+undo. The dashboard
+shows a memory's session, marks a fork, and has the same button. It works on what carries
+a session: everything extracted, and what your agent saves in Claude Code — not yet what
+it saves in Codex, whose MCP servers are not told their session.
 
 Data lives in `~/.noesis/noesis.db` (override with `NOESIS_HOME`). The daemon binds
 `127.0.0.1:5757` only (`NOESIS_PORT`), rejects non-localhost `Host` headers, and starts

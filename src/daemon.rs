@@ -109,6 +109,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/memories/{id}", delete(forget))
         .route("/api/memories/{id}/supersede", post(supersede))
         .route("/api/memories/{id}/release", post(release))
+        .route("/api/sessions/{id}", get(session).delete(discard_session))
         .layer(axum::middleware::from_fn(check_host))
         .with_state(state.clone());
 
@@ -386,6 +387,11 @@ struct StopBody {
     /// asked about.
     #[serde(default)]
     cwd: Option<String>,
+    /// The session the hook fired in, so what its agent saves is linked to
+    /// its own stretch rather than to whichever session in the checkout was
+    /// asked last.
+    #[serde(default)]
+    session_id: Option<String>,
     /// Whether to count a portion and mark it asked. The Stop hook passes
     /// false: it only wants to know whether to tell the user to restart.
     #[serde(default = "yes")]
@@ -456,6 +462,7 @@ async fn stop(
         crate::watcher::record_agent_ask(
             &state.store.lock().unwrap(),
             &crate::project::resolve_str(cwd),
+            body.session_id.as_deref(),
             &format!("transcript:{}#{start}", resolved.display()),
         )
         .map_err(db)?;
@@ -757,6 +764,18 @@ async fn create(
     let mut new = body.new;
     new.validate()
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    // Said to the agent rather than dropped quietly, so it does not think it
+    // saved something, or try again.
+    if new
+        .session_id
+        .as_deref()
+        .is_some_and(|s| state.store.lock().unwrap().session_discarded(s))
+    {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "not saved: the user discarded this session, and nothing from it is kept",
+        ));
+    }
     let answer = match (body.relation.as_deref(), body.relates_to.as_deref()) {
         (Some(r), Some(id)) => {
             Some(crate::extract::verdict(r, id).map_err(|e| err(StatusCode::BAD_REQUEST, e))?)
@@ -886,6 +905,61 @@ async fn forget(
     } else {
         Err(err(StatusCode::NOT_FOUND, "no such memory"))
     }
+}
+
+/// One session, named by its id or at least eight characters of it.
+fn one_session(store: &crate::store::Store, id: &str) -> ApiResult<(String, i64)> {
+    if id.chars().count() < 8 {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "give at least 8 characters of the session id",
+        ));
+    }
+    let mut found = store.sessions_like(id).map_err(db)?;
+    // A whole id is that session, even if another happens to start with it.
+    if let Some(i) = found.iter().position(|(s, _)| s == id) {
+        return Ok(found.swap_remove(i));
+    }
+    match found.len() {
+        // A whole id with nothing saved yet can still be discarded: what is
+        // queued from it is then never read.
+        0 if id.len() >= 32 => Ok((id.to_string(), 0)),
+        0 => Err(err(StatusCode::NOT_FOUND, "no memories from that session")),
+        1 => Ok(found.remove(0)),
+        _ => Err(err(
+            StatusCode::CONFLICT,
+            "more than one session starts like that",
+        )),
+    }
+}
+
+/// What a session left in memory, and the session it was forked from.
+async fn session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let store = state.store.lock().unwrap();
+    let (session, active) = one_session(&store, &id)?;
+    let forked_from = store
+        .meta_get(&format!("{}{session}", crate::watcher::FORKED_FROM))
+        .map_err(db)?;
+    Ok(Json(serde_json::json!({
+        "session": session, "active": active, "forked_from": forked_from,
+    })))
+}
+
+/// Discard a branch: forget what one session saved, and give back what it
+/// replaced. See `Store::forget_session`.
+async fn discard_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let mut store = state.store.lock().unwrap();
+    let (session, _) = one_session(&store, &id)?;
+    let (forgotten, restored) = store.forget_session(&session).map_err(db)?;
+    Ok(Json(serde_json::json!({
+        "session": session, "forgotten": forgotten, "restored": restored,
+    })))
 }
 
 /// Let a memory the steering check held back be pushed after all.

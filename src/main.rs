@@ -140,6 +140,12 @@ enum Command {
         #[arg(short, long)]
         subject: Option<String>,
     },
+    /// Forget everything one session saved, and bring back what it replaced
+    /// (e.g. a fork that tried an idea you dropped)
+    Discard {
+        /// The session id, or at least its first 8 characters
+        session: String,
+    },
     /// Hide a memory; --hard deletes it and its whole version history
     Forget {
         id: String,
@@ -270,6 +276,7 @@ fn main() -> anyhow::Result<()> {
             subject,
         } => cli::edit(&config, id, content, subject),
         Command::Forget { id, hard } => cli::forget(&config, id, hard),
+        Command::Discard { session } => cli::discard(&config, &session),
     }
 }
 

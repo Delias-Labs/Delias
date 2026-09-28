@@ -716,6 +716,10 @@ fn run_job(
     llm: &dyn Extractor,
     vouch: Option<&(dyn crate::llm::Voucher + '_)>,
 ) -> Result<usize> {
+    // Discarded while it waited: not worth a call to find out what it said.
+    if discarded(store, job) {
+        return Ok(0);
+    }
     let parts = conversation_parts(&job.payload)?;
     let (prose, reports) = (&parts.prose, &parts.reports);
     // Both calls before either result is stored: if the second failed after
@@ -740,6 +744,14 @@ fn run_job(
     )
 }
 
+/// Is this job from a session the user discarded?
+fn discarded(store: &Arc<Mutex<Store>>, job: &crate::store::Job) -> bool {
+    job.payload
+        .get("session_id")
+        .and_then(|s| s.as_str())
+        .is_some_and(|s| store.lock().unwrap().session_discarded(s))
+}
+
 /// Everything after the model has spoken: weigh each candidate against what
 /// is already stored, and write what survives.
 ///
@@ -755,6 +767,11 @@ fn store_found(
     vouch: Option<&(dyn crate::llm::Voucher + '_)>,
     seen: Option<&Parts>,
 ) -> Result<usize> {
+    // A batch answered after the session was discarded: the answer is paid
+    // for, and still not kept.
+    if discarded(store, job) {
+        return Ok(0);
+    }
     let project = job.payload.get("project").and_then(|p| p.as_str());
     let session = job.payload.get("session_id").and_then(|s| s.as_str());
     let harness = job.payload.get("agent").and_then(|a| a.as_str());
@@ -871,12 +888,18 @@ pub fn prepare_saved(
 ) {
     let (source_ref, pauses) = {
         let store = store.lock().unwrap();
-        // Always the daemon's own answer, never the caller's: a `source_ref`
-        // in the request body could name any followed transcript at any
-        // offset, and a stretch where the user did type the host would then
-        // vouch for a memory from somewhere else entirely.
+        // Always the daemon's own record, never a `source_ref` from the
+        // caller: that could name any followed transcript at any offset, and
+        // a stretch where the user did type the host would then vouch for a
+        // memory from somewhere else entirely. Which record is picked is keyed
+        // by the session and project the caller names — a choice among
+        // stretches the daemon itself asked about in the last half hour.
+        // The session's own request first: keyed by project alone, two
+        // agents in one checkout take each other's stretch.
         let source_ref = match new.project.as_deref() {
-            Some(project) => crate::watcher::agent_ask_ref(&store, project),
+            Some(project) => {
+                crate::watcher::ask_ref_for(&store, new.session_id.as_deref(), project)
+            }
             None => crate::watcher::any_recent_ask_ref(&store),
         };
         (source_ref, crate::watcher::pause_windows(&store))
@@ -1309,6 +1332,11 @@ pub fn submit_batch(store: &Arc<Mutex<Store>>, llm: &dyn Extractor) -> Result<us
     while jobs.len() < BATCH_MAX {
         let claimed = store.lock().unwrap().claim_job("extract")?;
         let Some(job) = claimed else { break };
+        // Not sent at all: a batch answer is paid for whether it is kept.
+        if discarded(store, &job) {
+            store.lock().unwrap().finish_job(job.id, None)?;
+            continue;
+        }
         jobs.push(job);
     }
 
@@ -2765,6 +2793,46 @@ mod tests {
                 &serde_json::json!({"path": path, "start": 0, "end": end, "project": "/w"}),
             )
             .unwrap();
+    }
+
+    /// A session the user discarded while its jobs were still queued: they
+    /// are not read, and nothing from them is written.
+    #[test]
+    fn a_discarded_session_is_not_extracted() {
+        let s = Arc::new(Mutex::new(store()));
+        let path = transcript("gone.jsonl");
+        std::fs::write(
+            &path,
+            r#"{"type":"user","uuid":"u","sessionId":"gone","message":{"role":"user","content":"we deploy on fridays"}}"#.to_string() + "\n",
+        )
+        .unwrap();
+        let end = std::fs::metadata(&path).unwrap().len();
+        s.lock()
+            .unwrap()
+            .enqueue(
+                "extract",
+                &serde_json::json!({"path": path, "start": 0, "end": end, "project": "/w", "session_id": "gone"}),
+            )
+            .unwrap();
+        s.lock().unwrap().forget_session("gone").unwrap();
+        // Not read at all: a call to the model would be paid for nothing.
+        struct Unasked;
+        impl Extractor for Unasked {
+            fn extract(&self, _c: &str) -> Result<Vec<Extracted>> {
+                panic!("a discarded session was sent to the model")
+            }
+            fn describe(&self) -> String {
+                "unasked".into()
+            }
+        }
+        assert_eq!(drain_once(&s, &Unasked, None).unwrap(), 0);
+        assert!(
+            s.lock()
+                .unwrap()
+                .list(&ListFilter::default())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// The whole point: a memory nobody vouched for is kept, and is not put

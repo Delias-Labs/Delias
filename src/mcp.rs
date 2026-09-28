@@ -196,6 +196,10 @@ pub struct NoesisMcp {
     /// The project a stdio shim serves (its working directory). The HTTP
     /// endpoint has no single project, so callers there pass one explicitly.
     default_project: Option<String>,
+    /// The agent session a stdio shim was started for, so what it saves can
+    /// be traced back to that session — and forgotten with it. None over
+    /// HTTP, which serves no single session.
+    session: Option<String>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -204,6 +208,7 @@ impl NoesisMcp {
         Self {
             backend,
             default_project,
+            session: None,
             tool_router: Self::tool_router(),
         }
     }
@@ -342,6 +347,13 @@ impl NoesisMcp {
             given => self.project(given),
         };
         new.source = "mcp".into();
+        // Only where Claude Code started this shim: over HTTP, or under a
+        // harness that names no session, a file for the parent's pid would
+        // be someone else's.
+        new.session_id = self
+            .session
+            .as_ref()
+            .map(|named| current_session().unwrap_or_else(|| named.clone()));
         // Curated by the agent, so it outranks passively extracted memories.
         new.confidence = 0.95;
         let answer = match (p.relation, p.relates_to) {
@@ -457,6 +469,36 @@ impl ServerHandler for NoesisMcp {
     }
 }
 
+/// The session this shim was started for. Claude Code puts it in the
+/// environment of every MCP server it launches — not documented, but seen on
+/// every shim running on the machine it was found on, a fork's included, each
+/// with its own. Read once: a shim lives and dies with its session. Known
+/// limit: it is inherited too, so a shim started by hand from an agent's shell
+/// signs with that agent's session.
+fn own_session() -> Option<String> {
+    std::env::var("CLAUDE_CODE_SESSION_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// The session the process that started this shim is in now, from the file
+/// Claude Code keeps per process (`sessions/<pid>.json`). Read at each save,
+/// not once: should a process move to a new session without restarting its
+/// MCP servers, the environment would keep the old one, and this file is
+/// where the new one would show. Also not documented — whether it is
+/// rewritten then is not known; where it is missing, the environment is used.
+fn current_session() -> Option<String> {
+    let pid = std::os::unix::process::parent_id();
+    let path = crate::config::Config::claude_dir()
+        .join("sessions")
+        .join(format!("{pid}.json"));
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    v["sessionId"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+}
+
 /// stdio transport, spawned per agent by Claude Code (`noesis mcp`).
 pub fn serve_stdio(config: &Config) -> Result<()> {
     let api = ApiClient::new(config);
@@ -467,7 +509,8 @@ pub fn serve_stdio(config: &Config) -> Result<()> {
     let project = std::env::current_dir()
         .ok()
         .map(|p| crate::project::resolve(&p).to_string_lossy().into_owned());
-    let handler = NoesisMcp::new(Backend::Remote(Arc::new(api)), project);
+    let mut handler = NoesisMcp::new(Backend::Remote(Arc::new(api)), project);
+    handler.session = own_session();
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

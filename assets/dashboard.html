@@ -345,7 +345,7 @@ function card(m, reload) {
     details.classList.remove("hide");
     try {
       const { memory, chain } = await api(`/api/memories/${m.id}`);
-      details.replaceChildren(provenance(memory, chain));
+      details.replaceChildren(provenance(memory, chain, reload));
     } catch (e) {
       details.replaceChildren(el("div", "err", e.message));
     }
@@ -407,7 +407,7 @@ function card(m, reload) {
   return c;
 }
 
-function provenance(m, chain) {
+function provenance(m, chain, reload) {
   const box = el("div");
   const dl = el("dl");
   const row = (k, v) => { dl.append(el("dt", null, k), el("dd", null, v)); };
@@ -418,6 +418,7 @@ function provenance(m, chain) {
   row("created", day(m.created_at));
   row("version", String(m.version));
   box.append(dl);
+  if (m.session_id) box.append(sessionActions(m.session_id, reload));
 
   if (chain && chain.length > 1) {
     const wrap = el("div", "chain");
@@ -431,6 +432,29 @@ function provenance(m, chain) {
     box.append(wrap);
   }
   return box;
+}
+
+// A session's whole contribution, for when it was a branch that went
+// nowhere: a fork that tried an idea, a brainstorm that settled nothing.
+function sessionActions(id, reload) {
+  const wrap = el("div", "acts");
+  api(`/api/sessions/${encodeURIComponent(id)}`).then((s) => {
+    if (s.forked_from) {
+      wrap.append(el("div", null, `This session is a fork of ${s.forked_from.slice(0, 8)}.`));
+    }
+    const discard = el("button", "act danger", `Discard this session (${s.active})`);
+    discard.title = "Forget every memory this session saved. Anything it replaced " +
+      "from another session becomes current again.";
+    discard.onclick = async () => {
+      if (!confirm(`Forget all ${s.active} memories from session ${id.slice(0, 8)}? ` +
+        "What they replaced comes back, and nothing more from this session will be kept. " +
+        "There is no undo.")) return;
+      try { await api(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }); reload(); }
+      catch (e) { wrap.replaceChildren(el("div", "err", e.message)); }
+    };
+    if (s.active > 0) wrap.append(discard);
+  }).catch(() => {});
+  return wrap;
 }
 
 function emptyMemories(searching) {

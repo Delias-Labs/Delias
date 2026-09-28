@@ -222,11 +222,12 @@ pub const RESTART_TOLD: &str = "restart_told:";
 
 /// Per transcript: how far its agent has already been asked to save.
 pub const AGENT_MARK: &str = "agent_mark:";
-/// Per project: the stretch of transcript its agent was last asked about,
-/// so what it saves in answer can point back to it. (Known limit: two agents
-/// working in one checkout share the key, so the later request overwrites the
-/// earlier, and a memory saved by the first can be pointed at the second's
-/// transcript. The evidence is then wrong; the memory is not.)
+/// Per project, and per session where the hook says which: the stretch of
+/// transcript its agent was last asked about, so what it saves in answer can
+/// point back to it. (Known limit: where no session is known — Codex, whose
+/// MCP servers are not told theirs — two agents in one checkout share the
+/// project key, and a memory saved by the first can be pointed at the
+/// second's transcript. The evidence is then wrong; the memory is not.)
 pub const AGENT_ASK: &str = "agent_ask:";
 /// Should this session be told, once, that its agent has no way to save?
 ///
@@ -311,21 +312,35 @@ fn agent_batch_chars() -> usize {
 }
 
 /// Note that the agent working in `project` was just asked about the
-/// stretch `source_ref`.
-pub fn record_agent_ask(store: &Store, project: &str, source_ref: &str) -> rusqlite::Result<()> {
-    store.meta_set(
-        &format!("{AGENT_ASK}{project}"),
-        &serde_json::json!({ "ref": source_ref, "at": crate::store::now() }).to_string(),
-    )
+/// stretch `source_ref` — under its session too, when the hook said which,
+/// so two sessions in one checkout each find their own stretch.
+pub fn record_agent_ask(
+    store: &Store,
+    project: &str,
+    session: Option<&str>,
+    source_ref: &str,
+) -> rusqlite::Result<()> {
+    let v = serde_json::json!({ "ref": source_ref, "at": crate::store::now() }).to_string();
+    if let Some(session) = session {
+        store.meta_set(&format!("{AGENT_ASK}session:{session}"), &v)?;
+    }
+    store.meta_set(&format!("{AGENT_ASK}{project}"), &v)
 }
 
-/// The stretch the agent in `project` was asked about, if that was recent
-/// enough for what it saves now to be its answer.
-pub fn agent_ask_ref(store: &Store, project: &str) -> Option<String> {
-    let v: serde_json::Value =
-        serde_json::from_str(&store.meta_get(&format!("{AGENT_ASK}{project}")).ok()??).ok()?;
-    (crate::store::now() - v["at"].as_i64()? <= AGENT_ASK_TTL)
-        .then(|| v["ref"].as_str().map(str::to_string))?
+/// The stretch the agent saving now was asked about: its session's own
+/// request where it has one, the project's otherwise. Never another
+/// session's, however much newer — that is the other agent's stretch.
+pub fn ask_ref_for(store: &Store, session: Option<&str>, project: &str) -> Option<String> {
+    let read = |key: String| -> Option<(String, i64)> {
+        let v: serde_json::Value = serde_json::from_str(&store.meta_get(&key).ok()??).ok()?;
+        let at = v["at"].as_i64()?;
+        (crate::store::now() - at <= AGENT_ASK_TTL)
+            .then(|| Some((v["ref"].as_str()?.to_string(), at)))?
+    };
+    session
+        .and_then(|s| read(format!("{AGENT_ASK}session:{s}")))
+        .or_else(|| read(format!("{AGENT_ASK}{project}")))
+        .map(|(r, _)| r)
 }
 
 /// The most recent stretch any project was asked about, for a memory saved
@@ -763,48 +778,54 @@ fn codex_session(path: &Path) -> Option<CodexSession> {
 /// And a filesystem that keeps no birth time copies nothing here — but such a
 /// file already looks like history, and is followed from its end.
 fn copied_end(path: &Path, meta: &std::fs::Metadata) -> u64 {
+    copied_from(path, meta).0
+}
+
+/// `copied_end`, and the transcript the copy came from.
+fn copied_from(path: &Path, meta: &std::fs::Metadata) -> (u64, Option<PathBuf>) {
     // Remembered for the file as it is: until a new session's cursor moves,
     // every event would look again, and a file that opens with old lines but
     // is no copy makes each look read the whole directory.
-    static SEEN: Mutex<Vec<(PathBuf, Option<i64>, u64)>> = Mutex::new(Vec::new());
+    type Seen = (PathBuf, Option<i64>, u64, Option<PathBuf>);
+    static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
     let id = file_id(meta);
-    if let Some(end) = SEEN
+    if let Some(found) = SEEN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .find(|(p, i, _)| p == path && *i == id)
-        .map(|(_, _, e)| *e)
+        .find(|(p, i, _, _)| p == path && *i == id)
+        .map(|(_, _, e, from)| (*e, from.clone()))
     {
-        return end;
+        return found;
     }
-    let (end, settled) = copied_end_uncached(path, meta);
+    let (end, settled, from) = copied_end_uncached(path, meta);
     // Not while the file holds only its opening bookkeeping: the copy may
     // not be written yet, and a remembered "none" would never look again.
     if !settled {
-        return end;
+        return (end, from);
     }
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     // Bounded: the files met in one daemon's life, forgetting the oldest.
     if seen.len() >= 4096 {
         seen.remove(0);
     }
-    seen.push((path.to_path_buf(), id, end));
-    end
+    seen.push((path.to_path_buf(), id, end, from.clone()));
+    (end, from)
 }
 
 /// The copied length, and whether that is the final word on this file: it is
 /// once a line of its own has been reached, or a copy confirmed.
-fn copied_end_uncached(path: &Path, meta: &std::fs::Metadata) -> (u64, bool) {
+fn copied_end_uncached(path: &Path, meta: &std::fs::Metadata) -> (u64, bool, Option<PathBuf>) {
     use std::io::BufRead;
     let Ok(Ok(born)) = meta
         .created()
         .map(|t| t.duration_since(std::time::UNIX_EPOCH))
     else {
-        return (0, true);
+        return (0, true, None);
     };
     let cutoff = crate::store::iso(born.as_secs() as i64 - 60);
     let Ok(file) = std::fs::File::open(path) else {
-        return (0, false);
+        return (0, false, None);
     };
     let (mut pos, mut end, mut last, mut own) = (0u64, 0u64, None::<String>, false);
     for line in std::io::BufReader::new(file).split(b'\n') {
@@ -828,9 +849,9 @@ fn copied_end_uncached(path: &Path, meta: &std::fs::Metadata) -> (u64, bool) {
         end = pos.min(meta.len());
         last = Some(id.to_string());
     }
-    match last {
-        Some(id) if shared_with_a_sibling(path, &id) => (end, true),
-        _ => (0, own),
+    match last.and_then(|id| shared_with_a_sibling(path, &id)) {
+        Some(from) => (end, true, Some(from)),
+        None => (0, own, None),
     }
 }
 
@@ -843,19 +864,27 @@ fn copied_end_uncached(path: &Path, meta: &std::fs::Metadata) -> (u64, bool) {
 /// recognised, and its copy is read again, as before. And the test is
 /// symmetric: a late-written file forked after its old run, and first met
 /// once the fork exists, skips that run too.
-fn shared_with_a_sibling(path: &Path, id: &str) -> bool {
+fn shared_with_a_sibling(path: &Path, id: &str) -> Option<PathBuf> {
     let needle = format!(r#""uuid":"{id}""#).into_bytes();
-    let Some(dir) = path.parent() else {
-        return false;
-    };
-    let Ok(items) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    items.flatten().map(|i| i.path()).any(|p| {
-        p != path
-            && p.extension().is_some_and(|e| e == "jsonl")
-            && holds(&p, &needle).unwrap_or(false)
-    })
+    let dir = path.parent()?;
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|i| i.path())
+        .find(|p| {
+            p != path
+                && p.extension().is_some_and(|e| e == "jsonl")
+                && holds(p, &needle).unwrap_or(false)
+        })
+}
+
+/// Meta, per fork: the session it was copied from. Written when the copy is
+/// first stepped over, for the dashboard to say so.
+pub const FORKED_FROM: &str = "forked_from:";
+
+/// A Claude Code transcript is named for its session.
+fn session_of(path: &Path) -> Option<String> {
+    Some(path.file_stem()?.to_str()?.to_string())
 }
 
 /// Streamed, so a transcript of any size is searched in bounded memory; each
@@ -1075,9 +1104,15 @@ fn ingest_window(
     }
     // Copied from another session: stepped over the same way.
     if start == 0 && codex.is_none() {
-        let skip = copied_end(path, &meta);
+        let (skip, from) = copied_from(path, &meta);
         if skip > 0 {
-            store.lock().unwrap().set_cursor(
+            let s = store.lock().unwrap();
+            if let (Some(fork), Some(parent)) =
+                (session_of(path), from.as_deref().and_then(session_of))
+            {
+                s.meta_set(&format!("{FORKED_FROM}{fork}"), &parent)?;
+            }
+            s.set_cursor(
                 &path_str,
                 &Cursor {
                     inode,
@@ -2066,6 +2101,36 @@ mod tests {
         assert_eq!(counted, f.queued().len() as u64);
     }
 
+    /// Two agents in one checkout: each session's save points at its own
+    /// stretch, whichever was asked last; one with no request of its own
+    /// falls back to the project's.
+    #[test]
+    fn each_session_is_pointed_at_its_own_stretch() {
+        let s = Store::open(&crate::store::scratch("noesis-ask").join("t.db")).unwrap();
+        record_agent_ask(&s, "/p", Some("first"), "transcript:/a#0").unwrap();
+        let later = serde_json::json!({ "ref": "transcript:/b#0", "at": crate::store::now() + 1 });
+        s.meta_set(&format!("{AGENT_ASK}/p"), &later.to_string())
+            .unwrap();
+        s.meta_set(&format!("{AGENT_ASK}session:second"), &later.to_string())
+            .unwrap();
+        assert_eq!(
+            ask_ref_for(&s, Some("first"), "/p").as_deref(),
+            Some("transcript:/a#0")
+        );
+        assert_eq!(
+            ask_ref_for(&s, Some("second"), "/p").as_deref(),
+            Some("transcript:/b#0")
+        );
+        assert_eq!(
+            ask_ref_for(&s, Some("unasked"), "/p").as_deref(),
+            Some("transcript:/b#0")
+        );
+        assert_eq!(
+            ask_ref_for(&s, None, "/p").as_deref(),
+            Some("transcript:/b#0")
+        );
+    }
+
     /// A message line as Claude Code writes one, at a given time.
     fn said(id: &str, session: &str, at: &str, text: &str) -> String {
         format!(
@@ -2108,6 +2173,16 @@ mod tests {
             "the copied history counted towards a request"
         );
         f.ingest(true);
+        assert_eq!(
+            f.store
+                .lock()
+                .unwrap()
+                .meta_get(&format!("{FORKED_FROM}session"))
+                .unwrap()
+                .as_deref(),
+            Some("parent"),
+            "the fork does not know where it came from"
+        );
         let jobs = f.queued();
         assert!(!jobs.is_empty(), "the fork's own line was not read");
         for j in &jobs {

@@ -88,6 +88,16 @@ impl Daemon {
             .expect("response was not JSON")
     }
 
+    fn delete(&self, path: &str) -> serde_json::Value {
+        self.agent
+            .delete(self.url(path))
+            .call()
+            .unwrap_or_else(|e| panic!("DELETE {path}: {e}"))
+            .body_mut()
+            .read_json()
+            .expect("response was not JSON")
+    }
+
     fn post(&self, path: &str, body: serde_json::Value) -> serde_json::Value {
         self.agent
             .post(self.url(path))
@@ -1182,6 +1192,134 @@ fn a_long_turn_is_asked_to_save_from_inside_it() {
         out.is_empty(),
         "the next message asked about it again: {out}"
     );
+}
+
+/// What the agent saves through the MCP server carries the session that
+/// server was started for — Claude Code gives each its session in the
+/// environment — so a session's memories can be found, and discarded, as one.
+#[test]
+fn the_mcp_server_signs_what_it_saves_with_its_session() {
+    use std::io::{BufRead, Write};
+    let d = Daemon::start();
+    let mut shim = Command::new(env!("CARGO_BIN_EXE_noesis"))
+        .arg("mcp")
+        .env("NOESIS_HOME", &d.home)
+        .env("NOESIS_PORT", d.port.to_string())
+        .env("HOME", &d.home)
+        .env("CLAUDE_CODE_SESSION_ID", "cccccccc-3333")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .current_dir(&d.home)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut to = shim.stdin.take().unwrap();
+    let mut from = std::io::BufReader::new(shim.stdout.take().unwrap());
+    let mut say = |v: serde_json::Value| writeln!(to, "{v}").unwrap();
+    let mut hear = || {
+        let mut line = String::new();
+        from.read_line(&mut line).unwrap();
+        line
+    };
+    say(
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "test", "version": "0"}}}),
+    );
+    hear();
+    say(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    say(
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "remember", "arguments": {"content": "The team ships on Thursdays."}}}),
+    );
+    let reply = hear();
+    assert!(reply.contains("\"id\":2"), "{reply}");
+
+    // The process that started the shim moves to another session without
+    // restarting it: what is saved next is signed with where it is now.
+    let sessions = d.home.join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join(format!("{}.json", std::process::id())),
+        r#"{"sessionId":"dddddddd-4444"}"#,
+    )
+    .unwrap();
+    say(
+        serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+        "name": "remember", "arguments": {"content": "Releases are cut on Mondays."}}}),
+    );
+    let moved = hear();
+    assert!(moved.contains("\"id\":3"), "{moved}");
+    let _ = shim.kill();
+    let _ = shim.wait();
+
+    let about = d.get("/api/sessions/cccccccc");
+    assert_eq!(about["session"], "cccccccc-3333", "{about} after {reply}");
+    assert_eq!(about["active"], 1);
+    assert_eq!(
+        d.get("/api/sessions/dddddddd")["active"],
+        1,
+        "after {moved}"
+    );
+}
+
+/// Two sessions in one checkout, both asked to save: what each saves points
+/// at its own stretch, not at whichever was asked last. And a session can be
+/// discarded by the first eight characters of its id.
+#[test]
+fn each_session_saves_against_its_own_stretch_and_can_be_discarded() {
+    let d = Daemon::start();
+    d.post("/api/mcp-ready", serde_json::json!({}));
+    let long = "the deploy pipeline builds on every push to main ".repeat(40);
+    let first = d.write_transcript("aaaaaaaa-1111", &[long.as_str(), long.as_str()]);
+    let second = d.write_transcript("bbbbbbbb-2222", &[long.as_str(), long.as_str()]);
+    for (path, session) in [(&first, "aaaaaaaa-1111"), (&second, "bbbbbbbb-2222")] {
+        let asked = d.post(
+            "/api/stop",
+            serde_json::json!({"path": path, "cwd": "/test/project", "session_id": session}),
+        );
+        assert_eq!(asked["save"], true);
+    }
+    let saved = d.post(
+        "/api/memories",
+        serde_json::json!({
+            "content": "Deploys run on every push to main.",
+            "source": "mcp",
+            "project": "/test/project",
+            "session_id": "aaaaaaaa-1111",
+        }),
+    );
+    let reference = saved["source_ref"].as_str().unwrap_or_default();
+    assert!(
+        reference.contains("aaaaaaaa-1111"),
+        "took the other session's stretch: {saved}"
+    );
+
+    let about = d.get("/api/sessions/aaaaaaaa");
+    assert_eq!(about["session"], "aaaaaaaa-1111");
+    assert_eq!(about["active"], 1);
+    let gone = d.delete("/api/sessions/aaaaaaaa");
+    assert_eq!(gone["forgotten"], 1, "{gone}");
+    assert_eq!(d.get("/api/sessions/aaaaaaaa")["active"], 0);
+
+    // And it stays discarded: what that session's agent saves after this is
+    // refused, out loud.
+    let status = d
+        .agent
+        .post(d.url("/api/memories"))
+        .send_json(serde_json::json!({
+            "content": "Deploys moved to Thursdays.",
+            "source": "mcp",
+            "project": "/test/project",
+            "session_id": "aaaaaaaa-1111",
+        }))
+        .map(|r| r.status().as_u16())
+        .unwrap_or_else(|e| match e {
+            ureq::Error::StatusCode(c) => c,
+            e => panic!("{e}"),
+        });
+    assert_eq!(status, 409);
 }
 
 /// What the agent saves in answer to a request points back to the stretch

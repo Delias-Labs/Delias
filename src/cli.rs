@@ -245,6 +245,19 @@ pub fn forget(config: &Config, id: String, hard: bool) -> Result<()> {
     Ok(())
 }
 
+pub fn discard(config: &Config, session: &str) -> Result<()> {
+    let out = client(config)?.delete(&format!("/api/sessions/{}", encode(session)))?;
+    println!(
+        "· forgot {} memories from session {}",
+        out["forgotten"],
+        out["session"].as_str().unwrap_or(session)
+    );
+    if out["restored"].as_u64().unwrap_or(0) > 0 {
+        println!("  {} it had replaced are current again", out["restored"]);
+    }
+    Ok(())
+}
+
 /// Register the MCP server with Claude Code. Prefers the `claude` CLI (it owns
 /// its config format); falls back to editing ~/.claude.json in place.
 pub fn install(config: &Config) -> Result<()> {
