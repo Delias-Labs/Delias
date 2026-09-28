@@ -102,7 +102,10 @@ this way either.
 **See and correct everything.** `noesis dashboard` opens a local page listing every
 memory with where it came from, how a fact changed over time, and which transcripts are
 being followed and how far. Edit a wording, hide a memory that is wrong, retry a failed
-extraction. It is one file baked into the binary — no build step, no CDN, works offline.
+extraction. Memories belong to a project or to none — the global shelf, which every
+project's sessions are given — and the page shows one shelf at a time, the global one on
+its own, or a project with **+ global** ticked: everything a session there can recall.
+It is one file baked into the binary — no build step, no CDN, works offline.
 
 A **Map** tab draws what it knows as a radial tree over subjects, so "what does it think
 it knows about deploys" is a glance rather than a search. Clicking a branch takes you to

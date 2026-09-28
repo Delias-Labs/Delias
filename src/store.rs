@@ -408,6 +408,11 @@ pub struct ListFilter {
     pub status: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    /// Which shelf. `"global"`: only memories that belong to no project —
+    /// the ones every project's sessions see. `"with_global"`: `project` and
+    /// the global shelf together, which is what a session there is given.
+    /// Unset, `list` shows `project` alone.
+    pub scope: Option<String>,
 }
 
 /// How far a transcript file has been read. `inode` catches the file being
@@ -807,9 +812,17 @@ fn list_sql(f: &ListFilter) -> (String, Vec<Value>) {
             }
             None => sql.push_str(" AND status = 'active'"),
         }
-        if let Some(p) = &f.project {
-            sql.push_str(" AND project = ?");
-            args.push(Value::Text(p.clone()));
+        match (f.scope.as_deref(), &f.project) {
+            (Some("global"), _) => sql.push_str(" AND project IS NULL"),
+            (Some("with_global"), Some(p)) => {
+                sql.push_str(" AND (project = ? OR project IS NULL)");
+                args.push(Value::Text(p.clone()));
+            }
+            (_, Some(p)) => {
+                sql.push_str(" AND project = ?");
+                args.push(Value::Text(p.clone()));
+            }
+            (_, None) => {}
         }
         if let Some(k) = &f.kind {
             sql.push_str(" AND type = ?");
@@ -2066,6 +2079,42 @@ mod tests {
             .into_iter()
             .map(|h| h.memory.content)
             .collect()
+    }
+
+    /// The three shelves a list can show: one project's own, the global one,
+    /// and one project as its sessions see it.
+    #[test]
+    fn a_list_shows_one_shelf_at_a_time() {
+        let mut s = store();
+        let mut put = |content: &str, project: Option<&str>| {
+            let mut n = NewMemory::new(content);
+            n.project = project.map(str::to_string);
+            s.insert(n).unwrap();
+        };
+        put("uses pnpm", Some("/a"));
+        put("deploys on fridays", Some("/b"));
+        put("prefers short answers", None);
+        let shelf = |project: Option<&str>, scope: Option<&str>| {
+            let mut got: Vec<String> = s
+                .list(&ListFilter {
+                    project: project.map(str::to_string),
+                    scope: scope.map(str::to_string),
+                    ..Default::default()
+                })
+                .unwrap()
+                .into_iter()
+                .map(|m| m.content)
+                .collect();
+            got.sort();
+            got
+        };
+        assert_eq!(shelf(Some("/a"), None), vec!["uses pnpm"]);
+        assert_eq!(shelf(None, Some("global")), vec!["prefers short answers"]);
+        assert_eq!(
+            shelf(Some("/a"), Some("with_global")),
+            vec!["prefers short answers", "uses pnpm"]
+        );
+        assert_eq!(shelf(None, None).len(), 3);
     }
 
     /// Discarding a branch forgets what it saved and gives back what it had

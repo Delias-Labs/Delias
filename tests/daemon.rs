@@ -1194,6 +1194,43 @@ fn a_long_turn_is_asked_to_save_from_inside_it() {
     );
 }
 
+/// The dashboard's shelves through the API: search is recall by default (a
+/// project and the global shelf), and can be narrowed to either one.
+#[test]
+fn search_can_be_narrowed_to_one_shelf() {
+    let d = Daemon::start();
+    for (content, project) in [
+        ("the deploy runs on fridays", Some("/a")),
+        ("the deploy needs a reviewer", None),
+    ] {
+        let mut body = serde_json::json!({ "content": content });
+        if let Some(p) = project {
+            body["project"] = serde_json::json!(p);
+        }
+        d.post("/api/memories", body);
+    }
+    let found = |query: &str| -> Vec<String> {
+        let mut v: Vec<String> = d.get(&format!("/api/search?q=deploy{query}"))["memories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["content"].as_str().unwrap_or_default().to_string())
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(
+        found("&project=%2Fa").len(),
+        2,
+        "recall brings the global shelf"
+    );
+    assert_eq!(
+        found("&project=%2Fa&scope=only"),
+        vec!["the deploy runs on fridays"]
+    );
+    assert_eq!(found("&scope=global"), vec!["the deploy needs a reviewer"]);
+}
+
 /// What the agent saves through the MCP server carries the session that
 /// server was started for — Claude Code gives each its session in the
 /// environment — so a session's memories can be found, and discarded, as one.

@@ -245,6 +245,9 @@
     <div class="controls" id="controls">
       <input type="search" id="q" placeholder="Search memories…" autocomplete="off">
       <select id="project"><option value="">All projects</option></select>
+      <label id="with-global-box" class="hide" title="Add the memories that belong to no project: together, everything a session in this project can recall">
+        <input type="checkbox" id="with-global"> + global
+      </label>
       <select id="type">
         <option value="">All types</option>
         <option value="semantic">semantic</option>
@@ -489,10 +492,24 @@ function emptyMemories(searching) {
 
 // Both the list and the map read the same rows through here, so a filter set
 // on one is honoured by the other.
+// The project selector's value for the global shelf; not a path anyone has.
+const GLOBAL = "\u0000global";
+
 async function fetchMemories(limit) {
   const q = $("#q").value.trim();
   const p = new URLSearchParams();
-  if ($("#project").value) p.set("project", $("#project").value);
+  // A shelf: one project, the global one, or one project as its sessions
+  // see it — its own memories and the global ones together.
+  const project = $("#project").value;
+  const withGlobal = $("#with-global").checked;
+  if (project === GLOBAL) p.set("scope", "global");
+  else if (project) {
+    p.set("project", project);
+    // List and search default the other way round: a list shows one shelf,
+    // search is recall and brings the global shelf along.
+    if (q && !withGlobal) p.set("scope", "only");
+    if (!q && withGlobal) p.set("scope", "with_global");
+  }
   if ($("#type").value) p.set("type", $("#type").value);
   p.set("limit", String(limit));
   if (q) {
@@ -557,7 +574,7 @@ function drawMap(memories) {
   // a middle layer, subjects equal to memories means every fact stands alone.
   const chosen = $("#project").value;
   meta.textContent = [
-    chosen ? chosen.replace(/^.*\//, "") : "everything",
+    chosen === GLOBAL ? "global" : chosen ? chosen.replace(/^.*\//, "") : "everything",
     `${groups.length} subject${groups.length === 1 ? "" : "s"}`,
     `${memories.length} memories`,
   ].join(" · ");
@@ -780,6 +797,10 @@ async function loadStatus() {
     const chosen = sel.value;
     sel.replaceChildren(el("option", null, "All projects"));
     sel.firstChild.value = "";
+    const shelf = el("option", null, "Global — every project");
+    shelf.value = GLOBAL;
+    shelf.title = "Memories that belong to no project: every project's sessions are given them";
+    sel.append(shelf);
     for (const p of status.projects || []) {
       const o = el("option", null, p.replace(/^.*\//, "") || p);
       o.value = p;
@@ -819,7 +840,12 @@ addEventListener("hashchange", () => showTab(location.hash.slice(1)));
 const refresh = () => (state.tab === "map" ? loadMap() : loadMemories());
 let debounce;
 $("#q").oninput = () => { clearTimeout(debounce); debounce = setTimeout(refresh, 180); };
-for (const id of ["project", "type", "status"]) $(`#${id}`).onchange = refresh;
+for (const id of ["project", "type", "status", "with-global"]) $(`#${id}`).onchange = refresh;
+// Only meaningful with one project chosen.
+$("#project").addEventListener("change", () => {
+  const one = $("#project").value && $("#project").value !== GLOBAL;
+  $("#with-global-box").classList.toggle("hide", !one);
+});
 
 loadStatus().then(() => showTab(location.hash.slice(1)));
 setInterval(() => { loadStatus(); if (state.tab === "activity") loadActivity(); }, 10000);

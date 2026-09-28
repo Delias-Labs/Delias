@@ -1007,6 +1007,10 @@ async fn supersede(
 struct SearchQuery {
     q: String,
     project: Option<String>,
+    /// For the dashboard's shelves: `"global"` keeps only memories with no
+    /// project, `"only"` only `project`'s own. Unset, search is what recall
+    /// is — a project and the global shelf together.
+    scope: Option<String>,
     #[serde(rename = "type")]
     kind: Option<String>,
     limit: Option<i64>,
@@ -1069,6 +1073,15 @@ async fn search(
             &filter,
         )
         .map_err(db)?;
+    // Narrowed after the search, not in it: recall's ranking is the one the
+    // dashboard should show. Known limit: a narrowed page can hold fewer
+    // than `limit`.
+    let mut hits = hits;
+    match sq.scope.as_deref() {
+        Some("global") => hits.retain(|h| h.memory.project.is_none()),
+        Some("only") => hits.retain(|h| h.memory.project == filter.project),
+        _ => {}
+    }
     tracing::debug!(
         "search: embed {:?}, lock wait {waited:?}, hybrid {:?}, {} hits",
         t_embed.elapsed() - waited - t_search.elapsed(),
