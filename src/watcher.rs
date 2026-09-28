@@ -425,7 +425,11 @@ pub fn agent_save_due(store: &Arc<Mutex<Store>>, path: &Path) -> anyhow::Result<
             let end = import_end(&mut file)?;
             (end, 0, false, end)
         }
-        _ => (0, 0, false, 0),
+        // Nor is what was said in the session this one was copied from.
+        _ => {
+            let end = copied_end(&path, &meta);
+            (end, 0, false, end)
+        }
     };
     let (more, reached, paused) = salient_since(&mut file, from, window.as_ref())?;
     chars += more;
@@ -560,7 +564,7 @@ fn calls_for(paths: &[PathBuf]) -> u64 {
         };
         let mut pos = match codex_session(path) {
             Some(_) => import_end(&mut file).unwrap_or(0),
-            None => 0,
+            None => file.metadata().map(|m| copied_end(path, &m)).unwrap_or(0),
         };
         let mut chars = 0usize;
         loop {
@@ -731,6 +735,147 @@ fn codex_session(path: &Path) -> Option<CodexSession> {
         cwd: p.get("cwd").and_then(|c| c.as_str()).map(str::to_string),
         subagent: p.get("source").is_some_and(|s| s.get("subagent").is_some()),
     })
+}
+
+/// How many leading bytes of a Claude Code transcript were copied from
+/// another session.
+///
+/// A fork — or a session continued into a new file — opens with the other
+/// session's history: every line kept, message ids and times included, only
+/// the session id rewritten. That history was captured where it happened.
+/// Read again here it is extracted twice, and paid for twice; counted towards
+/// the agent's next request, a line from a pause in it silences the new
+/// session for good.
+///
+/// Two things together make a line copied, and neither alone is enough:
+/// - it is older than the file it sits in, by more than a minute — a new
+///   session's lines are written as they happen. But a transcript can also
+///   be written late (one session was measured with nine and a half hours
+///   between its first line and its file), so age alone would throw real
+///   conversation away;
+/// - the last such line's message id is in another transcript in the same
+///   directory. Claude Code writes no field naming the parent, but it keeps
+///   the ids, and a late-written session shares them with nobody.
+///
+/// Only the opening run counts: the copy is written when the file is made,
+/// before anything the new session says. Known limit: a copy written in more
+/// than one pass, with the watcher looking in between, is read in part.
+/// And a filesystem that keeps no birth time copies nothing here — but such a
+/// file already looks like history, and is followed from its end.
+fn copied_end(path: &Path, meta: &std::fs::Metadata) -> u64 {
+    // Remembered for the file as it is: until a new session's cursor moves,
+    // every event would look again, and a file that opens with old lines but
+    // is no copy makes each look read the whole directory.
+    static SEEN: Mutex<Vec<(PathBuf, Option<i64>, u64)>> = Mutex::new(Vec::new());
+    let id = file_id(meta);
+    if let Some(end) = SEEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(p, i, _)| p == path && *i == id)
+        .map(|(_, _, e)| *e)
+    {
+        return end;
+    }
+    let (end, settled) = copied_end_uncached(path, meta);
+    // Not while the file holds only its opening bookkeeping: the copy may
+    // not be written yet, and a remembered "none" would never look again.
+    if !settled {
+        return end;
+    }
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    // Bounded: the files met in one daemon's life, forgetting the oldest.
+    if seen.len() >= 4096 {
+        seen.remove(0);
+    }
+    seen.push((path.to_path_buf(), id, end));
+    end
+}
+
+/// The copied length, and whether that is the final word on this file: it is
+/// once a line of its own has been reached, or a copy confirmed.
+fn copied_end_uncached(path: &Path, meta: &std::fs::Metadata) -> (u64, bool) {
+    use std::io::BufRead;
+    let Ok(Ok(born)) = meta
+        .created()
+        .map(|t| t.duration_since(std::time::UNIX_EPOCH))
+    else {
+        return (0, true);
+    };
+    let cutoff = crate::store::iso(born.as_secs() as i64 - 60);
+    let Ok(file) = std::fs::File::open(path) else {
+        return (0, false);
+    };
+    let (mut pos, mut end, mut last, mut own) = (0u64, 0u64, None::<String>, false);
+    for line in std::io::BufReader::new(file).split(b'\n') {
+        let Ok(line) = line else { break };
+        pos += line.len() as u64 + 1;
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&line) else {
+            continue;
+        };
+        // Lines without a message id — titles, modes, queue bookkeeping —
+        // are the new file's own, and say nothing either way.
+        let (Some(id), Some(at)) = (
+            v.get("uuid").and_then(|u| u.as_str()),
+            v.get("timestamp").and_then(|t| t.as_str()),
+        ) else {
+            continue;
+        };
+        if at.get(..19).unwrap_or(at) >= cutoff.get(..19).unwrap_or(&cutoff) {
+            own = true;
+            break;
+        }
+        end = pos.min(meta.len());
+        last = Some(id.to_string());
+    }
+    match last {
+        Some(id) if shared_with_a_sibling(path, &id) => (end, true),
+        _ => (0, own),
+    }
+}
+
+/// Does another transcript in `path`'s directory hold a line with this
+/// message id? Read in full for a file that opens with old lines — a fork or
+/// a late-written session. Known limit: for a late-written one nothing
+/// matches, so the whole directory is read (hundreds of megabytes in a busy
+/// project) — once per file in a daemon's life, and again by every `install`
+/// that counts the history. A fork into another project's directory is not
+/// recognised, and its copy is read again, as before. And the test is
+/// symmetric: a late-written file forked after its old run, and first met
+/// once the fork exists, skips that run too.
+fn shared_with_a_sibling(path: &Path, id: &str) -> bool {
+    let needle = format!(r#""uuid":"{id}""#).into_bytes();
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    let Ok(items) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    items.flatten().map(|i| i.path()).any(|p| {
+        p != path
+            && p.extension().is_some_and(|e| e == "jsonl")
+            && holds(&p, &needle).unwrap_or(false)
+    })
+}
+
+/// Streamed, so a transcript of any size is searched in bounded memory; each
+/// chunk keeps the previous one's tail, so a match across the seam is found.
+fn holds(path: &Path, needle: &[u8]) -> std::io::Result<bool> {
+    let mut file = std::fs::File::open(path)?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut kept = 0;
+    loop {
+        let n = file.read(&mut buf[kept..])?;
+        if n == 0 {
+            return Ok(false);
+        }
+        let filled = kept + n;
+        if buf[..filled].windows(needle.len()).any(|w| w == needle) {
+            return Ok(true);
+        }
+        kept = (needle.len() - 1).min(filled);
+        buf.copy_within(filled - kept..filled, 0);
+    }
 }
 
 /// How many leading bytes of a rollout are sessions Codex imported from
@@ -923,6 +1068,21 @@ fn ingest_window(
                     inode,
                     offset: skip,
                     session_id: codex.as_ref().map(|c| c.id.clone()),
+                },
+            )?;
+            return Ok((0, skip < size));
+        }
+    }
+    // Copied from another session: stepped over the same way.
+    if start == 0 && codex.is_none() {
+        let skip = copied_end(path, &meta);
+        if skip > 0 {
+            store.lock().unwrap().set_cursor(
+                &path_str,
+                &Cursor {
+                    inode,
+                    offset: skip,
+                    session_id: None,
                 },
             )?;
             return Ok((0, skip < size));
@@ -1299,9 +1459,12 @@ pub fn distil_parked(store: &Arc<Mutex<Store>>) -> anyhow::Result<usize> {
         };
         let codex = codex_session(path);
         let mut file = file;
-        let mut pos = match codex {
-            Some(_) => import_end(&mut file)?.min(history_end),
-            None => 0,
+        let mut pos = match (&codex, &meta) {
+            (Some(_), _) => import_end(&mut file)?.min(history_end),
+            // A fork made before the install is parked like its parent, and
+            // the parent's history is distilled from the parent.
+            (None, Some(m)) => copied_end(path, m).min(history_end),
+            (None, None) => 0,
         };
         while pos < history_end {
             queued += distil_window(store, &path_str, &mut file, &codex, &mut pos, history_end)?;
@@ -1901,6 +2064,118 @@ mod tests {
         let counted = calls_for(std::slice::from_ref(&f.path));
         f.allow_history();
         assert_eq!(counted, f.queued().len() as u64);
+    }
+
+    /// A message line as Claude Code writes one, at a given time.
+    fn said(id: &str, session: &str, at: &str, text: &str) -> String {
+        format!(
+            r#"{{"type":"user","uuid":"{id}","sessionId":"{session}","timestamp":"{at}","cwd":"/tmp/p","message":{{"role":"user","content":{}}}}}"#,
+            serde_json::to_string(text).unwrap()
+        ) + "\n"
+    }
+
+    /// A fork opens with its parent's history — the same message ids, the
+    /// same times, a new session id — and neither extraction nor the agent's
+    /// next request should read that part again.
+    #[test]
+    fn a_fork_is_read_from_where_it_parts_from_its_parent() {
+        let f = Fixture::new();
+        let old = "2020-01-01T00:00:00.000Z";
+        let copied: String = (0..3)
+            .map(|i| {
+                said(
+                    &format!("p{i}"),
+                    "parent",
+                    old,
+                    &"we settled on postgres ".repeat(60),
+                )
+            })
+            .collect();
+        let parent = f.path.with_file_name("parent.jsonl");
+        std::fs::write(&parent, &copied).unwrap();
+
+        f.append_raw(r#"{"type":"ai-title","aiTitle":"t","sessionId":"fork"}"#);
+        f.append_raw("\n");
+        f.append_raw(&copied.replace(r#""sessionId":"parent""#, r#""sessionId":"fork""#));
+        let parted = f.size();
+        let now = crate::store::iso(crate::store::now());
+        f.append_raw(&said("f1", "fork", &now, "and then tried sqlite instead"));
+
+        // The agent is not asked about the copy: three thousand characters of
+        // it would be a portion due, and the fork's own line is not.
+        assert!(
+            agent_save_due(&f.store, &f.path).unwrap().is_none(),
+            "the copied history counted towards a request"
+        );
+        f.ingest(true);
+        let jobs = f.queued();
+        assert!(!jobs.is_empty(), "the fork's own line was not read");
+        for j in &jobs {
+            assert!(
+                j["start"].as_u64().unwrap() >= parted,
+                "the copied history was queued again: {j}"
+            );
+        }
+    }
+
+    /// A fork made before the install is history like its parent, and a yes
+    /// to history distils the copy once — from the parent.
+    #[test]
+    fn a_fork_from_before_the_install_is_distilled_past_its_copy() {
+        let f = Fixture::with_prior_history();
+        let old = "2020-01-01T00:00:00.000Z";
+        let copied: String = (0..3)
+            .map(|i| {
+                said(
+                    &format!("q{i}"),
+                    "parent",
+                    old,
+                    &"we settled on postgres ".repeat(60),
+                )
+            })
+            .collect();
+        std::fs::write(f.path.with_file_name("parent.jsonl"), &copied).unwrap();
+        f.append_raw(&copied.replace(r#""sessionId":"parent""#, r#""sessionId":"fork""#));
+        let parted = f.size();
+        // Its own lines are written after the file is made, however long ago.
+        let now = crate::store::iso(crate::store::now());
+        f.append_raw(&said("g1", "fork", &now, "and then tried sqlite"));
+        f.ingest(true);
+        // The count shown before the question is what the yes will queue.
+        let counted = calls_for(std::slice::from_ref(&f.path));
+        assert!(
+            f.allow_history() > 0,
+            "the fork's own history was not distilled"
+        );
+        assert_eq!(
+            counted,
+            f.queued().len() as u64,
+            "the count took in the copy"
+        );
+        for j in &f.queued() {
+            assert!(
+                j["start"].as_u64().unwrap() >= parted,
+                "the copy was distilled again: {j}"
+            );
+        }
+    }
+
+    /// Old lines alone are not a copy: a transcript can be written late, and
+    /// its lines then predate its file. With nobody sharing their ids, it is
+    /// read from the start.
+    #[test]
+    fn a_session_written_late_is_not_taken_for_a_copy() {
+        let f = Fixture::new();
+        f.append_raw(&said(
+            "only-here",
+            "late",
+            "2020-01-01T00:00:00.000Z",
+            "we deploy on fridays",
+        ));
+        f.ingest(true);
+        let jobs = f.queued();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0]["start"].as_u64(), Some(0));
     }
 
     /// Asked once per portion, never below it, and not at all once the user

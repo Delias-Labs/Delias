@@ -109,7 +109,10 @@ impl Daemon {
             .map(|(i, m)| {
                 serde_json::json!({
                     "type": "user",
-                    "uuid": format!("u{i}"),
+                    // Unique across sessions, as Claude Code's are: a
+                    // transcript opening with another's ids and older times
+                    // is a fork, and read from where it parts.
+                    "uuid": format!("{session}-u{i}"),
                     "sessionId": session,
                     "cwd": "/test/project",
                     "timestamp": "2026-01-01T00:00:00.000Z",
