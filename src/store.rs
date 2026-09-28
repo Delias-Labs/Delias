@@ -206,6 +206,12 @@ pub const SUBAGENT: &str = "subagent";
 /// itself in front of a session unasked.
 pub const UNVOUCHED: &str = "unvouched";
 
+/// The agent of a memory a decision model read as true only for the moment
+/// it was saved — what is open, pending, awaiting a choice — or as an account
+/// of the work rather than anything it settled. Held back the same way, and
+/// for the same reason: a filter's mistake should cost a recall, not a fact.
+pub const TRANSIENT: &str = "transient";
+
 /// Whether a memory with this agent is left out of session-start injection
 /// and the per-turn hook.
 ///
@@ -221,7 +227,7 @@ pub fn never_pushed(agent: &str) -> bool {
 /// as well as the predicate, and the test that guards them iterates this
 /// rather than a copy of it — so a fourth kind of held-back memory cannot be
 /// hidden by the hook and handed straight back by the button.
-pub const NEVER_PUSHED: [&str; 2] = [SUBAGENT, UNVOUCHED];
+pub const NEVER_PUSHED: [&str; 3] = [SUBAGENT, UNVOUCHED, TRANSIENT];
 
 /// `NEVER_PUSHED` as a SQL list, for the two statements that cannot call it.
 fn never_pushed_sql() -> String {
@@ -570,10 +576,10 @@ impl Store {
                    agent=CASE WHEN held_agent IN ({hidden}) THEN '' \
                               ELSE COALESCE(held_agent, '') END, \
                    held_agent=NULL, updated_at=?2 \
-                 WHERE id=?1 AND agent=?3 AND status='active'",
+                 WHERE id=?1 AND agent IN (?3, ?4) AND status='active'",
                 hidden = never_pushed_sql()
             ),
-            params![id, now(), UNVOUCHED],
+            params![id, now(), UNVOUCHED, TRANSIENT],
         )? > 0)
     }
 

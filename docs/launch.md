@@ -74,6 +74,10 @@ let one through. `noesis doctor` says what is answering that question.
 settles whether a memory your agent saves repeats or replaces one already
 stored — so your agent is no longer asked. Those two memories are sent to the
 decision model; the conversation is not, and extracted memories are not.
+It also reads each memory your agent saves and holds back the ones true only
+for the moment — "tasks remain open", "launched the run" — as "status note"
+in the dashboard, with **Let it through** to release one. The memory's text is
+sent for that, one short request each.
 
 ---
 

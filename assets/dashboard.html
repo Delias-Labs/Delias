@@ -314,6 +314,7 @@ function facets(m) {
   // Scannable, not just discoverable: a held memory is kept and searchable
   // but never offers itself, and that has to be visible down a list.
   if (m.agent === "unvouched") f.append(el("span", "state", "held back"));
+  if (m.agent === "transient") f.append(el("span", "state", "status note"));
   f.append(el("span", "tag", m.type));
   // "conf 0.91" is a number the extractor invented; "confirmed 4 times" is a
   // thing that happened, and it is what makes the number believable.
@@ -401,7 +402,12 @@ function card(m, reload) {
   };
 
   acts.append(info, edit);
-  if (m.agent === "unvouched" && m.status === "active") acts.append(release);
+  if (m.agent === "transient") {
+    release.title = "Read as true only for the moment it was saved, or as an account of " +
+      "the work, so it is kept but never offered to a session on its own. Release it to " +
+      "have it offered like any other.";
+  }
+  if ((m.agent === "unvouched" || m.agent === "transient") && m.status === "active") acts.append(release);
   if (m.status === "active") acts.append(forget);
   c.append(acts, details);
   return c;

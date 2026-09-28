@@ -1117,10 +1117,16 @@ fn steering(config: &Config, key: &str, model: Option<&str>) -> Result<()> {
                 config.steering_model()
             ),
         }
-        println!("Only memories the local rule flags are sent — about one in eight.");
+        println!(
+            "For the steering check, only memories the local rule flags are sent — about one in eight."
+        );
         println!(
             "It also settles whether a memory your agent saves repeats or replaces one \
              already stored, so the agent is not asked: those two memories are sent."
+        );
+        println!(
+            "And it reads each memory your agent saves, holding back notes true only for \
+             the moment: the memory's text is sent."
         );
     }
     restart_daemon(config);
@@ -1335,7 +1341,8 @@ fn print_steering(config: &Config, has_model: bool) {
         // seeing your conversation" is the same fact phrased as a warning,
         // and a warning is not what a key someone already uses deserves.
         println!("                 {var} is set here: faster at this, fewer tokens.");
-        println!("                 The conversation behind a flagged memory would go to it.");
+        println!("                 The conversation behind a flagged memory, and the text of");
+        println!("                 each memory your agent saves, would go to it.");
         println!("                   noesis setup --steering-key \"${var}\"");
     }
 }

@@ -29,8 +29,10 @@ pub struct AppState {
 /// way an unanswered check leaves it.
 ///
 /// The ceiling is what sets it: the client the stdio shim saves with waits
-/// 30 s, and the transcript read and the store work come out of that, so
-/// twenty leaves ten to spare. What keeps it from being smaller is the
+/// 30 s, and the transcript read and the store work come out of that. With
+/// a decision model, the kind check runs beside this (its own 5 s), and the
+/// same-or-update question after it (5 s more): twenty plus five leaves five
+/// to spare. What keeps it from being smaller is the
 /// setup this is slowest on, which is a model on the same machine rather
 /// than a hosted one — extraction is already asking it, and a model that
 /// has not been used lately has to load before it answers. Eight seconds
@@ -967,7 +969,8 @@ async fn discard_session(
     })))
 }
 
-/// Let a memory the steering check held back be pushed after all.
+/// Let a held-back memory — by the steering check, or as a status note — be
+/// pushed after all.
 ///
 /// Only the user can settle this — they are the one who knows whether they
 /// established it — so it is a button and not a heuristic.

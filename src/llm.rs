@@ -241,6 +241,13 @@ pub trait Voucher: Send + Sync {
         Ok(None)
     }
 
+    /// Is this memory true only for the moment it was written, or an account
+    /// of the work rather than anything settled? `None` when this answerer
+    /// does not take the question, and then it is kept as it is.
+    fn transient(&self, _memory: &str) -> Result<Option<bool>> {
+        Ok(None)
+    }
+
     /// Said once in the log at startup, and again if one of them fails, so
     /// a user can see who is being asked and in what order.
     fn describe(&self) -> String;
@@ -300,6 +307,17 @@ impl Voucher for Whoever {
             Some(then) => then.vouches(memory, conversation, said_by_user),
             None => Ok(None),
         }
+    }
+
+    fn transient(&self, memory: &str) -> Result<Option<bool>> {
+        for asked in [&self.first, &self.then].into_iter().flatten() {
+            match asked.transient(memory) {
+                Ok(Some(answer)) => return Ok(Some(answer)),
+                Ok(None) => {}
+                Err(e) => tracing::warn!("{} could not answer: {e}", asked.describe()),
+            }
+        }
+        Ok(None)
     }
 
     fn relate(&self, pairs: &[(String, String)]) -> Result<Option<Vec<Relation>>> {
@@ -454,6 +472,38 @@ fn relate_question() -> serde_json::Value {
     }})
 }
 
+/// What kind of note a memory is, asked as a choice among five rather than
+/// "is this worth keeping" — the choice was settled on a private run whose
+/// figures are not published here. Only the last two kinds are held back.
+fn kind_question() -> serde_json::Value {
+    serde_json::json!({ "kind": {
+        "type": "choice",
+        "instructions": "This note was saved by a coding agent as long-term memory about a \
+                         software project. What kind of note is it?",
+        "criteria": {
+            "decision": "Something was decided, with or without its reason: a choice made, an \
+                         approach adopted or rejected.",
+            "fact": "A lasting fact about the project, its code, its stack, or a measured result \
+                     and what it showed.",
+            "preference": "A preference, rule or constraint the user stated about how to work.",
+            "status": "A snapshot true only at the moment it was written: what is open, pending, \
+                       queued, awaiting a decision, or not yet started.",
+            "narration": "An account of the work being done: something was run, launched, read, \
+                          tried or retried, with no lasting conclusion.",
+        },
+    }})
+}
+
+/// Held back when the two passing kinds together reach this.
+const TRANSIENT_FLOOR: f64 = 0.7;
+
+/// Whether a reply reads the memory as transient; `None` if unreadable.
+fn transient_in(body: &serde_json::Value) -> Option<bool> {
+    let p = body.pointer("/answers/kind/probabilities")?;
+    let share = |k: &str| p.get(k).and_then(|v| v.as_f64());
+    Some(share("status")? + share("narration")? >= TRANSIENT_FLOOR)
+}
+
 /// The relation in a decision model's reply; `Unsure` below the floor.
 fn relation_in(body: &serde_json::Value) -> Option<Relation> {
     let answer = body.pointer("/answers/relation")?;
@@ -514,6 +564,25 @@ impl Voucher for TypedVoucher {
             return Ok(None);
         };
         Ok(Some(typed_verdict(steers, by_user)))
+    }
+
+    fn transient(&self, memory: &str) -> Result<Option<bool>> {
+        let resp = self
+            .agent
+            .post(TYPED_URL)
+            .header("authorization", format!("Bearer {}", self.key))
+            .header("content-type", "application/json")
+            .send_json(serde_json::json!({
+                "model": self.model,
+                "state": { "memory": memory },
+                "questions": kind_question(),
+            }))
+            .context("calling the decision model about a memory")?;
+        let answer = transient_in(&read_reply(resp, "kind")?);
+        if answer.is_none() {
+            tracing::warn!("the decision model answered in a shape this cannot read");
+        }
+        Ok(answer)
     }
 
     fn relate(&self, pairs: &[(String, String)]) -> Result<Option<Vec<Relation>>> {
@@ -2048,6 +2117,19 @@ pub mod mock {
 
 #[cfg(test)]
 mod tests {
+
+    /// Status snapshots and narration together past the floor are transient;
+    /// a decision or a fact is not; an unreadable reply is no answer.
+    #[test]
+    fn a_status_note_is_read_as_transient() {
+        let reply =
+            |p: serde_json::Value| serde_json::json!({"answers": {"kind": {"probabilities": p}}});
+        let passing = serde_json::json!({"decision": 0.1, "fact": 0.1, "preference": 0.0, "status": 0.5, "narration": 0.3});
+        let lasting = serde_json::json!({"decision": 0.8, "fact": 0.1, "preference": 0.0, "status": 0.05, "narration": 0.05});
+        assert_eq!(transient_in(&reply(passing)), Some(true));
+        assert_eq!(transient_in(&reply(lasting)), Some(false));
+        assert_eq!(transient_in(&serde_json::json!({"answers": {}})), None);
+    }
 
     /// A confident answer is acted on; a hesitant one, an "unsure" or a
     /// reply that cannot be read leaves the question to the usual route.

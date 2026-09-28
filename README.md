@@ -284,6 +284,17 @@ your agent as before. What is sent is those two memories, not the conversation. 
 extracted from your sessions are not sent for this: the model you connected for
 extraction settles them, as it always has.
 
+And a third. An agent saving its own memory keeps, alongside decisions and facts, notes
+that are true only for the moment — "three tasks remain open", "waiting on the user's
+choice" — and accounts of the work, "launched the run, restarted it once". With the key,
+each memory your agent saves is read for which of those it is, and the passing kinds are
+held back the way a steering-check memory is: stored, searchable, recalled when asked for,
+never put in front of a session on its own; the dashboard marks them "status note" and
+**Let it through** releases one. The one exception runs the other way: a status that
+replaces one your sessions already see is shown in its place, so a stale status is updated
+rather than left standing. The memory's text is what is sent — every one your agent
+saves, one short request each — and nothing else.
+
 **Fully local is a first-class option.** Point Noesis at Ollama and — unless you set a
 steering key, which is the one thing that reaches out — no conversation content ever
 leaves your machine.
