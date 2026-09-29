@@ -1214,9 +1214,9 @@ impl Store {
     /// A full scan, on purpose. Vectors are unit-length so similarity is a dot
     /// product, and at 384 dimensions a 50,000-memory store is 77 MB to read
     /// and a few million multiply-adds. Measured at 3.8 ms over 20,000
-    /// memories, against a 30 ms budget — cheaper than carrying a vector
-    /// index, which means a dependency and a second structure to keep
-    /// consistent with the rows.
+    /// memories, against a 50 ms budget for a whole recall — cheaper than
+    /// carrying a vector index, which means a dependency and a second
+    /// structure to keep consistent with the rows.
     ///
     /// Known limit: revisit at ~100k memories, where the scan stops being free.
     /// The answer then is probably `turbovec` (Rust, MIT, TurboQuant

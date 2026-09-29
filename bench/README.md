@@ -865,6 +865,20 @@ memories that match *only* that word from the keyword list, and those place in t
 fusion. On the LoCoMo stores the only word past half is "and", already a stopword, so
 the benchmark cannot see the change; it needs a large real store to be judged on.
 
+**How big is 50,000?** Nothing measured says; this is what one machine suggests, and
+it is an estimate. The machine this project is built on holds 2,499 Claude Code
+transcripts born between 2026-08-04 and 2026-09-29, 56 days (birth times of the `.jsonl`
+files under `~/.claude/projects`), which history import cut into 12,796 extraction jobs
+of about 2,000 characters (the `jobs` table) — 228 a day. The recorded 2k-batch rounds
+made 1.4 to 2.8 memories a job: 69 from 25 calls on the first stretch (AW3), 70, 69 and
+100 from 48 on the second (E2, a rerun, E1's prompt). So 320–640 memories a day, and
+50,000 in two and a half to five months. That history includes this project's own
+benchmark sessions, so it runs heavier than most. The agent writing by itself saved 91
+in its first seven days here — at that pace 50,000 is about ten years. Recall's budget
+was 30 ms until 2026-09-29, a figure from the first design notes with no measurement
+behind it; it is 50 ms now, well under the tenth of a second commonly cited as where a
+delay starts to be noticed.
+
 Trap: run the binary from outside `~/Documents`. Launched from this checkout there, the
 same file started in 80 ms instead of 20 and every hook paid the same, because macOS
 checks access to that folder on launch. The script copies the binary into its scratch

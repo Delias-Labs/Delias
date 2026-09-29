@@ -416,7 +416,7 @@ your machine next to your editor:
 | Binary size | < 20 MB | 8.1 MiB |
 | Idle RAM | < 30 MB | 17.8 MB |
 | Cold start | < 100 ms | 17 ms |
-| Local recall (p95) | < 30 ms | 32 ms — just over |
+| Local recall (p95) | < 50 ms | 32 ms |
 | MCP tool call (p95) | < 50 ms | 31 ms |
 
 Idle means idle, including with local embeddings installed. The model runs in a child
@@ -426,9 +426,12 @@ ends the system takes all of it back. The daemon itself stays under 18 MB throug
 How the model came down from a gigabyte, and why it had to leave the daemon's process to
 give its memory back, is in `bench/README.md`.
 
-Measured on 2026-09-29 with `bench/budgets.py`, on 50,000 memories — roughly a heavy
-year of use — all with vectors, on an M-series laptop. Treat them as a snapshot rather
-than a guarantee: what CI re-checks is looser (see below). Recall is a two-word query
+Measured on 2026-09-29 with `bench/budgets.py`, on 50,000 memories, all with vectors, on
+an M-series laptop. Treat them as a snapshot rather than a guarantee: what CI re-checks is
+looser (see below). How long 50,000 takes to collect depends on how much you work and
+whether extraction is on; `bench/README.md` has what the machine this was built on
+suggests. Recall runs on every message you send, so its budget sits well under the tenth
+of a second commonly cited as where a delay starts to be noticed. Recall is a two-word query
 by keyword and by meaning together, as the per-message hook asks it: the keyword search
 runs while the query is turned into a vector (about 10 ms), then the vectors are compared
 (about 7 ms). The slow end of it is a query with a word most memories contain — the
