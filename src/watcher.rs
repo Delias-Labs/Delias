@@ -303,6 +303,15 @@ pub fn mcp_reaches(store: &Store, process: Option<&str>) -> bool {
         .is_some()
 }
 
+/// Start the count again, for an install that had to register the server:
+/// a session begun while it was not registered must not pass for one that
+/// has the tool because a greeting from an earlier install is remembered.
+/// Processes' own marks are kept — a shim still running from before has the
+/// tool.
+pub fn forget_first_greeting(store: &Store) -> rusqlite::Result<()> {
+    store.meta_clear_prefix(MCP_SEEN_KEY).map(|_| ())
+}
+
 /// Remembered rather than counted: the first greeting is the one that
 /// changes anything, and writing on every one would be a row per tool call.
 /// A process's mark is written once, and that is when marks of processes

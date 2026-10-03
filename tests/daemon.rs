@@ -1153,6 +1153,48 @@ fn a_session_without_the_tool_is_told_even_after_another_connects() {
     );
 }
 
+/// Installing where the server was not registered starts the count again: a
+/// greeting remembered from an earlier install does not vouch for sessions
+/// opened while there was no server to give them the tool.
+#[test]
+fn installing_the_server_again_forgets_the_old_greeting() {
+    let d = Daemon::start();
+    d.post("/api/mcp-ready", serde_json::json!({}));
+    assert_eq!(d.get("/api/status")["mcp_seen"], true);
+
+    let install = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_noesis"))
+            .arg("install")
+            .env("NOESIS_HOME", &d.home)
+            .env("NOESIS_PORT", d.port.to_string())
+            .env("HOME", &d.home)
+            // No `claude` to call: the entry is written to the file instead.
+            .env("PATH", "/usr/bin:/bin")
+            .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("ANTHROPIC_API_KEY")
+            .env_remove("OPENAI_API_KEY")
+            .env("NOESIS_LOCAL_URL", "")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        out.status.success()
+    };
+    let first = install();
+    let status = d.get("/api/status");
+    // With the server registered, installing again forgets nothing.
+    d.post("/api/mcp-ready", serde_json::json!({}));
+    let second = install();
+    let again = d.get("/api/status");
+    d.post("/api/shutdown", serde_json::json!({}));
+    assert!(first && second, "install failed");
+    assert_eq!(status["mcp_seen"], false, "the old greeting survived");
+    assert_eq!(
+        again["mcp_seen"], true,
+        "a second install forgot the greeting"
+    );
+}
+
 /// What the prompt hook receives: a message typed in a session.
 fn prompt(id: &str, path: &std::path::Path, text: &str) -> serde_json::Value {
     serde_json::json!({

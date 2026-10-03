@@ -265,6 +265,14 @@ pub fn install(config: &Config) -> Result<()> {
     let exe = exe.canonicalize().unwrap_or(exe);
     let exe = exe.to_string_lossy().to_string();
     let path = Config::claude_json_path();
+    // No entry at all, as opposed to one pointing at an old path: the server
+    // was not there, so sessions opened since an earlier install had no tool,
+    // whatever greeting the store remembers from before (see below).
+    // Codex is asked too: a greeting may have come from there, and its
+    // sessions lean on the store-wide flag alone.
+    let was_missing = read_json(&path)?.pointer("/mcpServers/noesis").is_none()
+        && !std::fs::read_to_string(Config::codex_home().join("config.toml"))
+            .is_ok_and(|t| t.contains("[mcp_servers.noesis]"));
 
     if registered_with(&path, &exe)? {
         println!("· MCP server already registered");
@@ -290,6 +298,14 @@ pub fn install(config: &Config) -> Result<()> {
     // longer in, and say so on screen.
     let client = ApiClient::new(config);
     stop_daemon(config, &client);
+    // While the daemon is down, so nothing greets in between. Only a store
+    // that exists: a fresh one has no greeting to forget.
+    if was_missing
+        && config.db_path().exists()
+        && let Ok(store) = crate::store::Store::open(&config.db_path())
+    {
+        crate::watcher::forget_first_greeting(&store).ok();
+    }
     let daemon = client.ensure_daemon();
     let writes = agent_writes_on(config);
     let codex = install_codex(&exe, writes)?;

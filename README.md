@@ -368,8 +368,10 @@ other MCP-capable client.
 
 To undo: `claude mcp remove noesis`, remove `[mcp_servers.noesis]` from
 `~/.codex/config.toml`, take the Noesis hooks out of `~/.claude/settings.json` and
-`~/.codex/hooks.json` — they are written to fail quietly, so a leftover one costs
-nothing but does nothing — and delete `~/.noesis`.
+`~/.codex/hooks.json`, stop the daemon (`noesis daemon stop`), and delete `~/.noesis`.
+Remove the hooks together with the server, not one without the other: hooks left behind
+while the daemon still runs keep asking your agent to save, with no tool to save with.
+Once the daemon is gone they fail quietly and cost nothing.
 
 ### By hand
 
