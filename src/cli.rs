@@ -1240,9 +1240,11 @@ pub fn setup(
 
 fn agent_writes(config: &Config, on: bool) -> Result<()> {
     let body = client(config)?.post("/api/agent-writes", &json!({ "on": on }))?;
+    let was_on = body["was_on"].as_bool();
     // Codex asks before each remember unless told otherwise, and is told so
     // only while this mode is on.
     let codex = Config::codex_home();
+    let mut codex_changed = false;
     if codex.is_dir() {
         // The path install writes, or the two would keep rewriting each other.
         let exe = std::env::current_exe()?;
@@ -1252,6 +1254,7 @@ fn agent_writes(config: &Config, on: bool) -> Result<()> {
             .to_string_lossy()
             .to_string();
         if register_codex_mcp(&codex.join("config.toml"), &exe, Some(on))? {
+            codex_changed = true;
             println!(
                 "· Codex: remember {} without asking",
                 if on { "now runs" } else { "no longer runs" }
@@ -1261,6 +1264,16 @@ fn agent_writes(config: &Config, on: bool) -> Result<()> {
     if !on {
         println!("· the agent is no longer asked to save its own memories");
         println!("  Extraction still reads your sessions if a model is connected.");
+        if codex_changed {
+            println!("\nRestart Codex sessions open now so the remember setting applies to them.");
+        }
+        return Ok(());
+    }
+    if was_on == Some(true) {
+        println!("· already on: nothing changed");
+        if codex_changed {
+            println!("  Restart Codex for its remember setting to apply.");
+        }
         return Ok(());
     }
     println!("· your agent saves its own memories: once per portion of a session it is asked,");
@@ -1270,7 +1283,17 @@ fn agent_writes(config: &Config, on: bool) -> Result<()> {
         println!("· extraction keeps reading your sessions as well: the two miss different");
         println!("  things, and a store holding both answered more questions than either");
     }
+    // A session open now is followed from this point: what was said before
+    // the mode is history to it and is not read.
+    println!("· sessions open now are asked about what is said from here on, not before —");
+    println!("  once their Noesis tools have connected (one open since before install needs");
+    println!("  a restart)");
     println!("· run `noesis install` if you have not since updating, to add the hooks");
+    // Claude Code reads hooks live; whether Codex re-reads its config
+    // mid-session is unchecked, so a restart is advised.
+    if codex_changed {
+        println!("\nRestart Codex sessions open now so the remember setting applies to them.");
+    }
     Ok(())
 }
 

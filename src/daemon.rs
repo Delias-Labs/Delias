@@ -535,7 +535,7 @@ async fn agent_writes(
         .map_err(db)?;
     let extraction = !matches!(state.compute, crate::llm::Compute::None);
     Ok(Json(
-        serde_json::json!({ "on": body.on, "extraction": extraction }),
+        serde_json::json!({ "on": body.on, "was_on": !was_off, "extraction": extraction }),
     ))
 }
 

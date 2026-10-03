@@ -1195,6 +1195,36 @@ fn installing_the_server_again_forgets_the_old_greeting() {
     );
 }
 
+/// Turning the mode on says what it does to sessions already open, and
+/// turning it on again says that nothing changed.
+#[test]
+fn setup_says_what_turning_the_mode_on_changes() {
+    let d = Daemon::start();
+    let setup = |on: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_noesis"))
+            .args(["setup", "--agent-writes", on])
+            .env("NOESIS_HOME", &d.home)
+            .env("NOESIS_PORT", d.port.to_string())
+            .env("HOME", &d.home)
+            .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    setup("false");
+    let on = setup("true");
+    assert!(on.contains("from here on"), "{on}");
+    let again = setup("true");
+    assert!(again.contains("already on"), "{again}");
+    assert!(!again.contains("from here on"), "{again}");
+}
+
 /// What the prompt hook receives: a message typed in a session.
 fn prompt(id: &str, path: &std::path::Path, text: &str) -> serde_json::Value {
     serde_json::json!({
