@@ -90,7 +90,7 @@ def main():
     home = os.path.abspath(a.home) if a.home else tempfile.mkdtemp(prefix="noesis-budgets-")
     reuse = os.path.exists(os.path.join(home, ".noesis", "noesis.db"))
     env = dict(os.environ, HOME=home, NOESIS_HOME=os.path.join(home, ".noesis"), NOESIS_PORT=a.port,
-               NOESIS_LOG="debug")
+               NOESIS_LOG="debug", NOESIS_UPDATE_URL="")
     for k in list(env):
         if k.endswith("_API_KEY") or k.startswith("NOESIS_EXTRACT"):
             env.pop(k)

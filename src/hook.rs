@@ -382,6 +382,16 @@ fn tell_to_restart(config: &Config) -> anyhow::Result<()> {
                                   session. Restart your agent to fix that."
             })
         );
+    } else if let Some(version) = body["update"].as_str() {
+        // Once per version, decided by the daemon; seen by the user only.
+        println!(
+            "{}",
+            serde_json::json!({
+                "systemMessage": format!(
+                    "Noesis {version} is out. To install it: noesis update"
+                )
+            })
+        );
     }
     Ok(())
 }

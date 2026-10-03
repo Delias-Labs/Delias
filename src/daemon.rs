@@ -99,6 +99,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/stop", post(stop))
         .route("/api/mcp-ready", post(mcp_ready))
         .route("/api/agent-writes", post(agent_writes))
+        .route("/api/updates", post(updates))
         .route("/api/claude-dir", post(claude_dir))
         .route("/api/doctor", post(doctor))
         .route("/api/jobs/{id}/retry", post(retry_job))
@@ -126,6 +127,18 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     // Passive capture starts with the daemon and catches up on anything written
     // while it was down; extraction drains the queue behind it.
     crate::watcher::spawn(state.store.clone());
+    // A new version, looked for once a day (a minute in, so a start is never
+    // held up by the network), and installed only if the user said so.
+    {
+        let (store, log) = (state.store.clone(), config.log_path());
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            loop {
+                crate::update::tick(&store, &log);
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        });
+    }
     // The queue gets its own ladder: the same optional decision model in
     // front, and behind it the patient client rather than the save path's
     // impatient one — nobody is waiting on a batch.
@@ -234,6 +247,14 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
     counts["mcp_seen"] = {
         let store = state.store.lock().unwrap();
         serde_json::json!(crate::watcher::mcp_has_connected(&store))
+    };
+    counts["updates"] = {
+        let store = state.store.lock().unwrap();
+        serde_json::json!({
+            "check": crate::update::check_on(&store),
+            "auto": crate::update::auto_on(&store),
+            "available": crate::update::available(&store),
+        })
     };
     counts["capture_paused"] = {
         let store = state.store.lock().unwrap();
@@ -464,7 +485,13 @@ async fn stop(
         ));
     }
     if !body.ask {
-        return Ok(Json(serde_json::json!({ "save": false })));
+        // The Stop hook's question, and the one place the user reads a line
+        // from: a new version is mentioned there, once.
+        let update = body
+            .nudge
+            .then(|| crate::update::worth_telling(&state.store.lock().unwrap()))
+            .flatten();
+        return Ok(Json(serde_json::json!({ "save": false, "update": update })));
     }
     let store = state.store.clone();
     let path = resolved.clone();
@@ -494,6 +521,35 @@ async fn mcp_ready(
     let process = body.as_ref().and_then(|b| b["process"].as_str());
     crate::watcher::note_mcp_connected(&state.store.lock().unwrap(), process).map_err(db)?;
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct UpdatesBody {
+    check: Option<bool>,
+    auto: Option<bool>,
+}
+
+/// Whether to look for a new version, and whether to install one unasked.
+async fn updates(
+    State(state): State<AppState>,
+    Json(body): Json<UpdatesBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let store = state.store.lock().unwrap();
+    let word = |on: bool| if on { "on" } else { "off" };
+    if let Some(on) = body.check {
+        store
+            .meta_set(crate::update::CHECK_KEY, word(on))
+            .map_err(db)?;
+    }
+    if let Some(on) = body.auto {
+        store
+            .meta_set(crate::update::AUTO_KEY, word(on))
+            .map_err(db)?;
+    }
+    Ok(Json(serde_json::json!({
+        "check": crate::update::check_on(&store),
+        "auto": crate::update::auto_on(&store),
+    })))
 }
 
 #[derive(Deserialize)]

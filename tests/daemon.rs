@@ -38,6 +38,8 @@ impl Daemon {
             // Probe no local runtimes: otherwise the suite passes or fails
             // depending on whether the developer happens to have Ollama up.
             .env("NOESIS_LOCAL_URL", "")
+            // Nor GitHub, for a new version.
+            .env("NOESIS_UPDATE_URL", "")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -411,6 +413,8 @@ impl Daemon {
             .env_remove("GEMINI_API_KEY")
             .env_remove("GOOGLE_API_KEY")
             .env("NOESIS_LOCAL_URL", "")
+            // Nor GitHub, for a new version.
+            .env("NOESIS_UPDATE_URL", "")
             .output()
             .unwrap();
         (
@@ -1175,6 +1179,8 @@ fn installing_the_server_again_forgets_the_old_greeting() {
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("OPENAI_API_KEY")
             .env("NOESIS_LOCAL_URL", "")
+            // Nor GitHub, for a new version.
+            .env("NOESIS_UPDATE_URL", "")
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
@@ -1203,6 +1209,7 @@ fn setup_says_what_turning_the_mode_on_changes() {
     let setup = |on: &str| {
         let out = Command::new(env!("CARGO_BIN_EXE_noesis"))
             .args(["setup", "--agent-writes", on])
+            .env("NOESIS_UPDATE_URL", "")
             .env("NOESIS_HOME", &d.home)
             .env("NOESIS_PORT", d.port.to_string())
             .env("HOME", &d.home)
@@ -1223,6 +1230,163 @@ fn setup_says_what_turning_the_mode_on_changes() {
     let again = setup("true");
     assert!(again.contains("already on"), "{again}");
     assert!(!again.contains("from here on"), "{again}");
+}
+
+/// A stand-in for GitHub: answers every request with `body`, for as long as
+/// the test runs.
+fn serve(body: &'static str) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    url
+}
+
+/// `noesis update` with the release and the installer it would fetch
+/// pointed at stand-ins.
+fn update(d: &Daemon, release: &str, installer: &str, args: &[&str]) -> (String, bool) {
+    // A copy, so what an installer places replaces it and not the build.
+    let exe = d.home.join("bin/noesis");
+    if !exe.exists() {
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_noesis"), &exe).unwrap();
+    }
+    let out = Command::new(&exe)
+        .arg("update")
+        .args(args)
+        .env("NOESIS_HOME", &d.home)
+        .env("NOESIS_PORT", d.port.to_string())
+        .env("HOME", &d.home)
+        .env("PATH", "/usr/bin:/bin")
+        .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("OPENAI_API_KEY")
+        .env("NOESIS_LOCAL_URL", "")
+        .env("NOESIS_UPDATE_URL", release)
+        .env("NOESIS_INSTALLER_URL", installer)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr),
+        out.status.success(),
+    )
+}
+
+/// A new version is said to be out, installed only when asked, and the
+/// installer of that version is what places it; an older or equal release
+/// is not offered.
+#[test]
+fn update_installs_a_newer_version_only_when_asked() {
+    let d = Daemon::start();
+    let newer = serve(r#"{"tag_name": "v999.0.0"}"#);
+    let same = serve(concat!(
+        r#"{"tag_name": "v"#,
+        env!("CARGO_PKG_VERSION"),
+        r#""}"#
+    ));
+    let empty = serve("exit 0");
+    let broken = serve("exit 3");
+    // Places a stand-in for the new version where it was told to.
+    let fine = serve(concat!(
+        // Beside it and renamed over, as the real installer does: the file
+        // in place is the binary running this update.
+        "cat > \"$NOESIS_BIN_DIR/noesis.new\" <<'X'\n",
+        "#!/bin/sh\n",
+        "case \"$1\" in --version) echo 'noesis 999.0.0';; install) echo 'updated to 999.0.0';; esac\n",
+        "X\n",
+        "chmod +x \"$NOESIS_BIN_DIR/noesis.new\"\n",
+        "mv \"$NOESIS_BIN_DIR/noesis.new\" \"$NOESIS_BIN_DIR/noesis\"\n",
+    ));
+
+    let (out, ok) = update(&d, &same, &fine, &[]);
+    assert!(ok && out.contains("is the latest"), "{out}");
+
+    let (out, ok) = update(&d, &newer, &fine, &["--check"]);
+    assert!(
+        ok && out.contains("999.0.0 is out") && !out.contains("updated"),
+        "{out}"
+    );
+
+    // Nobody to ask: nothing is installed without --yes.
+    let (out, ok) = update(&d, &newer, &fine, &[]);
+    assert!(
+        ok && out.contains("--yes") && !out.contains("updated"),
+        "{out}"
+    );
+
+    let (out, ok) = update(&d, &newer, &broken, &["--yes"]);
+    assert!(
+        !ok && out.contains("installer for v999.0.0 failed"),
+        "{out}"
+    );
+    // An installer that succeeds without placing the version is no update.
+    let (out, ok) = update(&d, &newer, &empty, &["--yes"]);
+    assert!(!ok && out.contains("was not placed"), "{out}");
+
+    // The version placed is the one that registers afterwards.
+    let (out, ok) = update(&d, &newer, &fine, &["--yes"]);
+    assert!(ok && out.contains("updated to 999.0.0"), "{out}");
+}
+
+/// The user hears of a new version once, from the Stop hook, and not at all
+/// with looking turned off or with it set to install itself.
+#[test]
+fn a_new_version_is_mentioned_once_at_stop() {
+    let d = Daemon::start();
+    d.post("/api/mcp-ready", serde_json::json!({}));
+    let path = d.write_transcript("sess-update", &["hello"]);
+    let stop = || {
+        d.hook(
+            "stop",
+            serde_json::json!({
+                "session_id": "sess-update",
+                "transcript_path": path,
+                "hook_event_name": "Stop",
+                "stop_hook_active": false,
+            }),
+        )
+    };
+    let (out, ok) = stop();
+    assert!(ok && out.is_empty(), "{out}");
+
+    // What the daily look would have found.
+    let store = noesis::store::Store::open(&d.home.join("noesis.db")).unwrap();
+    store
+        .meta_set(noesis::update::LATEST_KEY, "v999.0.0")
+        .unwrap();
+    let (out, ok) = stop();
+    assert!(ok && out.contains("999.0.0 is out"), "{out}");
+    let (out, ok) = stop();
+    assert!(ok && out.is_empty(), "said twice: {out}");
+
+    store
+        .meta_set(noesis::update::LATEST_KEY, "v999.1.0")
+        .unwrap();
+    d.post("/api/updates", serde_json::json!({ "check": false }));
+    let (out, _) = stop();
+    assert!(out.is_empty(), "said with looking off: {out}");
+    d.post(
+        "/api/updates",
+        serde_json::json!({ "check": true, "auto": true }),
+    );
+    let (out, _) = stop();
+    assert!(out.is_empty(), "said of one that installs itself: {out}");
+    d.post("/api/updates", serde_json::json!({ "auto": false }));
+    let (out, _) = stop();
+    assert!(out.contains("999.1.0"), "{out}");
 }
 
 /// What the prompt hook receives: a message typed in a session.

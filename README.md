@@ -304,7 +304,9 @@ saves, one short request each — and nothing else.
 
 **Fully local is a first-class option.** Point Noesis at Ollama and — unless you set a
 steering key, which is the one thing that reaches out — no conversation content ever
-leaves your machine.
+leaves your machine. The only other request it makes on its own is the daily look for a
+new version (below), which carries nothing of yours but the version you run — though, like
+any request, it shows GitHub your address and that this machine runs Noesis.
 
 ## Try it
 
@@ -365,6 +367,24 @@ noesis setup --agent-writes false
 
 The daemon also serves MCP over Streamable HTTP at `http://127.0.0.1:5757/mcp` for any
 other MCP-capable client.
+
+### Updating
+
+```sh
+noesis update
+```
+
+says whether a newer version is out and, if you agree, installs it where the current one
+is, restarts the daemon, and keeps every registration pointing at it. Agent sessions
+already open keep the old version until you restart them. To be told without having to
+ask, the daemon looks once a day — one request to GitHub naming the version you run — and
+when there is one, a single line says so the next time an agent stops, once per version;
+`noesis doctor` shows it too. Nothing is installed without you:
+
+```sh
+noesis update --daily-check false   # never look
+noesis update --auto true           # install new versions without asking
+```
 
 To undo: `claude mcp remove noesis`, remove `[mcp_servers.noesis]` from
 `~/.codex/config.toml`, take the Noesis hooks out of `~/.claude/settings.json` and

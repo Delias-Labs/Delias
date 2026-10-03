@@ -22,4 +22,5 @@ pub mod spm;
 pub mod steer;
 pub mod store;
 pub mod transcript;
+pub mod update;
 pub mod watcher;

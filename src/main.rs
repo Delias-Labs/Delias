@@ -21,7 +21,29 @@ enum Command {
         action: DaemonAction,
     },
     /// Register Noesis with Claude Code and Codex, and start the daemon
-    Install,
+    Install {
+        /// Run by `noesis update` with the new binary: register, restart the
+        /// daemon, and leave out the first-install onboarding
+        #[arg(long, hide = true)]
+        after_update: bool,
+    },
+    /// Install a newer version if there is one, after asking. Also where
+    /// looking for one and installing it unasked are switched
+    Update {
+        /// Only say whether a newer version is out
+        #[arg(long)]
+        check: bool,
+        /// Install without asking
+        #[arg(long, short)]
+        yes: bool,
+        /// Whether the daemon looks for a new version once a day (on by
+        /// default; it sends one request to GitHub naming this version)
+        #[arg(long)]
+        daily_check: Option<bool>,
+        /// Whether a new version is installed without asking (off by default)
+        #[arg(long)]
+        auto: Option<bool>,
+    },
     /// Connect a model for extraction (a key, or one running locally)
     Setup {
         /// API key — the provider is inferred from its shape
@@ -217,7 +239,16 @@ fn main() -> anyhow::Result<()> {
                 Ok(())
             }
         },
-        Command::Install => cli::install(&config),
+        Command::Install { after_update } => cli::install(&config, after_update),
+        Command::Update {
+            check,
+            yes,
+            daily_check,
+            auto,
+        } => match (daily_check, auto) {
+            (None, None) => noesis::update::run(check, yes),
+            (daily_check, auto) => cli::update_settings(&config, daily_check, auto),
+        },
         Command::Setup {
             key,
             model,

@@ -260,7 +260,7 @@ pub fn discard(config: &Config, session: &str) -> Result<()> {
 
 /// Register the MCP server with Claude Code. Prefers the `claude` CLI (it owns
 /// its config format); falls back to editing ~/.claude.json in place.
-pub fn install(config: &Config) -> Result<()> {
+pub fn install(config: &Config, after_update: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
     let exe = exe.canonicalize().unwrap_or(exe);
     let exe = exe.to_string_lossy().to_string();
@@ -311,6 +311,13 @@ pub fn install(config: &Config) -> Result<()> {
     let codex = install_codex(&exe, writes)?;
     daemon?;
     println!("· daemon running on {}", config.base_url());
+    if after_update {
+        println!(
+            "\n· updated to {}. Agent sessions open now keep the old version until restarted.",
+            env!("CARGO_PKG_VERSION")
+        );
+        return Ok(());
+    }
     if codex {
         println!("\nIn Codex, approve Noesis's hooks once with /hooks.");
     }
@@ -635,6 +642,26 @@ pub fn doctor(config: &Config) -> Result<()> {
         found => println!("· extraction     {}", found.label()),
     }
     print_steering(config, !matches!(compute, crate::llm::Compute::None));
+    if let Ok(status) = client.get("/api/status") {
+        let u = &status["updates"];
+        match (u["check"].as_bool(), u["available"].as_str()) {
+            (Some(false), _) => println!(
+                "· updates        not looked for — noesis update --daily-check true, or noesis update"
+            ),
+            (_, Some(version)) => {
+                println!("· updates        Noesis {version} is out — noesis update")
+            }
+            (Some(true), None) => println!(
+                "· updates        looked for daily; {} installed by itself",
+                if u["auto"].as_bool() == Some(true) {
+                    "a new version is"
+                } else {
+                    "nothing is"
+                }
+            ),
+            _ => {}
+        }
+    }
 
     // Everything below needs the store, which belongs to the daemon.
     let Ok(report) = client.post("/api/doctor", &json!({})) else {
@@ -1293,6 +1320,36 @@ fn agent_writes(config: &Config, on: bool) -> Result<()> {
     // mid-session is unchecked, so a restart is advised.
     if codex_changed {
         println!("\nRestart Codex sessions open now so the remember setting applies to them.");
+    }
+    Ok(())
+}
+
+/// `noesis update --daily-check …` / `--auto …`: kept by the daemon, which
+/// is what looks and installs.
+pub fn update_settings(
+    config: &Config,
+    daily_check: Option<bool>,
+    auto: Option<bool>,
+) -> Result<()> {
+    let body = client(config)?.post(
+        "/api/updates",
+        &json!({ "check": daily_check, "auto": auto }),
+    )?;
+    let on = |k: &str| body[k].as_bool() == Some(true);
+    println!(
+        "· looking for a new version once a day: {}",
+        if on("check") { "on" } else { "off" }
+    );
+    println!(
+        "· installing it without asking: {}",
+        if on("auto") {
+            "on"
+        } else {
+            "off — `noesis update` installs it when you choose"
+        }
+    );
+    if on("auto") && !on("check") {
+        println!("  (nothing is installed by itself while looking is off)");
     }
     Ok(())
 }
