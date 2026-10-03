@@ -318,7 +318,7 @@ cd Noesis
 cargo build --release
 mkdir -p ~/.local/bin
 cp target/release/noesis ~/.local/bin/
-~/.local/bin/noesis install              # registers with Claude Code and Codex
+~/.local/bin/noesis install              # registers with Claude Code, Codex and the Claude app
 ```
 
 If `~/.local/bin` is not on your `PATH`, add it — the rest of this page calls the binary
@@ -335,6 +335,15 @@ too. Each such session says so, once, in one line, when it stops, and is not ask
 meanwhile — in Claude Code however many other sessions have connected since; in Codex,
 which does not tell its tools which session they serve, only until any agent's tools
 have first connected.
+
+On a Mac with the Claude desktop app, its chat gets `recall` and `remember` too (quit and
+reopen the app once): ask there what was decided in your coding sessions, and it searches
+every project. What you tell it to remember goes to the global shelf. The chat itself is
+not captured — the app keeps conversations on its servers, and its chat runs no hooks — so
+only what it is asked to remember is kept. Because none of that conversation reaches this
+machine, nothing you said there can vouch for a memory: one from the chat that names
+somewhere to send things is held back until you let it through — when a model is
+connected; without one it is kept as said. Its Code tab is Claude Code and works as above.
 
 One binary and nothing beside it: no Node, no Python, no Docker, no database to run —
 that is the whole reason this is written in Rust, and it is the difference you will
@@ -387,7 +396,8 @@ noesis update --auto true           # install new versions without asking
 ```
 
 To undo: `claude mcp remove noesis`, remove `[mcp_servers.noesis]` from
-`~/.codex/config.toml`, take the Noesis hooks out of `~/.claude/settings.json` and
+`~/.codex/config.toml` and `noesis` from `mcpServers` in
+`~/Library/Application Support/Claude/claude_desktop_config.json`, take the Noesis hooks out of `~/.claude/settings.json` and
 `~/.codex/hooks.json`, stop the daemon (`noesis daemon stop`), and delete `~/.noesis`.
 Remove the hooks together with the server, not one without the other: hooks left behind
 while the daemon still runs keep asking your agent to save, with no tool to save with.

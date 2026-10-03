@@ -212,6 +212,9 @@ pub const UNVOUCHED: &str = "unvouched";
 /// of the work rather than anything it settled. Held back the same way, and
 /// for the same reason: a filter's mistake should cost a recall, not a fact.
 pub const TRANSIENT: &str = "transient";
+/// Saved from the Claude desktop app's chat: an agent nobody asks to save,
+/// so its saves say nothing about whether the agents that are asked can.
+pub const DESKTOP_CHAT: &str = "claude-desktop";
 
 /// Whether a memory with this agent is left out of session-start injection
 /// and the per-turn hook.

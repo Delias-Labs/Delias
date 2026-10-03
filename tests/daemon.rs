@@ -1633,6 +1633,81 @@ fn the_mcp_server_signs_what_it_saves_with_its_session() {
     );
 }
 
+/// The server Claude Desktop's chat starts serves no project: what it saves
+/// goes to the global shelf, and what it recalls comes from every project —
+/// wherever the app happens to start it.
+#[test]
+fn a_chat_server_with_no_project_saves_globally_and_recalls_everywhere() {
+    use std::io::{BufRead, Write};
+    let d = Daemon::start();
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "the payments service deploys from the release branch", "source": "manual", "project": "/work/pay"}),
+    );
+    // A process file for the shim's parent, as a Claude Code session would
+    // have: a shim that greets finds it at once, so a greeting would land
+    // before the checks below rather than after a wait for the file.
+    let sessions = d.home.join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join(format!("{}.json", std::process::id())),
+        r#"{"pid": 1, "sessionId": "x", "startedAt": 1}"#,
+    )
+    .unwrap();
+    let mut shim = Command::new(env!("CARGO_BIN_EXE_noesis"))
+        .args(["mcp", "--no-project"])
+        .env("NOESIS_HOME", &d.home)
+        .env("NOESIS_PORT", d.port.to_string())
+        .env("HOME", &d.home)
+        .env("NOESIS_UPDATE_URL", "")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .current_dir(&d.home)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut to = shim.stdin.take().unwrap();
+    let mut from = std::io::BufReader::new(shim.stdout.take().unwrap());
+    let mut say = |v: serde_json::Value| writeln!(to, "{v}").unwrap();
+    let mut hear = || {
+        let mut line = String::new();
+        from.read_line(&mut line).unwrap();
+        line
+    };
+    say(
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "test", "version": "0"}}}),
+    );
+    hear();
+    say(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    say(
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "recall", "arguments": {"query": "how does payments deploy"}}}),
+    );
+    let found = hear();
+    say(
+        serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+        "name": "remember", "arguments": {"content": "The user prefers answers in Russian."}}}),
+    );
+    let saved = hear();
+    let _ = shim.kill();
+    let _ = shim.wait();
+
+    assert!(found.contains("release branch"), "{found}");
+    assert!(saved.contains("\"id\":3"), "{saved}");
+    // Nothing asks the chat to save, so neither its start nor its save tells
+    // the hooks that an agent which is asked has the tool.
+    assert_eq!(d.get("/api/status")["mcp_seen"], false);
+    let global = d.get("/api/memories?scope=global");
+    assert!(
+        global.to_string().contains("prefers answers in Russian"),
+        "not on the global shelf: {global}"
+    );
+}
+
 /// Two sessions in one checkout, both asked to save: what each saves points
 /// at its own stretch, not at whichever was asked last. And a session can be
 /// discarded by the first eight characters of its id.

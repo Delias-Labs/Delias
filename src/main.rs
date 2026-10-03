@@ -75,7 +75,12 @@ enum Command {
     },
     /// Run the MCP server over stdio (used by agents, not by humans)
     #[command(hide = true)]
-    Mcp,
+    Mcp {
+        /// Serve no single project: recall searches every one, and what is
+        /// remembered goes to the global shelf (Claude Desktop's chat)
+        #[arg(long)]
+        no_project: bool,
+    },
     /// The local embedding model, run as a child of the daemon (not for humans)
     #[command(hide = true)]
     EmbedWorker { dir: std::path::PathBuf },
@@ -269,7 +274,7 @@ fn main() -> anyhow::Result<()> {
         Command::Doctor => cli::doctor(&config),
         Command::Pause => cli::capture(&config, true),
         Command::Resume => cli::capture(&config, false),
-        Command::Mcp => mcp::serve_stdio(&config),
+        Command::Mcp { no_project } => mcp::serve_stdio(&config, no_project),
         Command::EmbedWorker { dir } => noesis::local_embed::serve_worker(&dir),
         // Always succeeds: a failing hook would break the user's agent.
         Command::Hook { event } => {

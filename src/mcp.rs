@@ -198,6 +198,10 @@ pub struct NoesisMcp {
     /// be traced back to that session — and forgotten with it. None over
     /// HTTP, which serves no single session.
     session: Option<String>,
+    /// Serving the Claude desktop app's chat (`--no-project`). Nothing asks
+    /// that chat to save, so it does not greet: its greeting would tell the
+    /// hooks that an agent which *is* asked has the tool.
+    chat: bool,
     tool_router: ToolRouter<Self>,
 }
 
@@ -207,6 +211,7 @@ impl NoesisMcp {
             backend,
             default_project,
             session: None,
+            chat: false,
             tool_router: Self::tool_router(),
         }
     }
@@ -345,6 +350,9 @@ impl NoesisMcp {
             given => self.project(given),
         };
         new.source = "mcp".into();
+        if self.chat {
+            new.agent = crate::store::DESKTOP_CHAT.into();
+        }
         // Only where Claude Code started this shim: over HTTP, or under a
         // harness that names no session, a file for the parent's pid would
         // be someone else's.
@@ -443,6 +451,7 @@ impl ServerHandler for NoesisMcp {
         // a read of one indexed row after the first, and says nothing
         // untrue.)
         match &self.backend {
+            _ if self.chat => {}
             Backend::Direct(store, _) => {
                 crate::watcher::note_mcp_connected(&store.lock().unwrap(), None).ok();
             }
@@ -515,17 +524,20 @@ fn current_session() -> Option<String> {
 }
 
 /// stdio transport, spawned per agent by Claude Code (`noesis mcp`).
-pub fn serve_stdio(config: &Config) -> Result<()> {
+pub fn serve_stdio(config: &Config, no_project: bool) -> Result<()> {
     let api = ApiClient::new(config);
     api.ensure_daemon()?;
     // Claude Code launches the shim inside the project directory, so the cwd
     // identifies the project — once a worktree has been resolved back to the
-    // repository it belongs to.
-    let project = std::env::current_dir()
-        .ok()
+    // repository it belongs to. A chat has no project, and wherever its app
+    // happens to start the shim is not one.
+    let project = (!no_project)
+        .then(|| std::env::current_dir().ok())
+        .flatten()
         .map(|p| crate::project::resolve(&p).to_string_lossy().into_owned());
     let mut handler = NoesisMcp::new(Backend::Remote(Arc::new(api)), project);
     handler.session = own_session();
+    handler.chat = no_project;
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

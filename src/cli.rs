@@ -288,6 +288,15 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
         0 => println!("· hooks already registered"),
         n => println!("· registered {n} hooks in {}", hooks.display()),
     }
+    if let Some(desktop) = desktop_config_path() {
+        match register_desktop(&desktop, &exe) {
+            Ok(false) => println!("· Claude Desktop chat: MCP server already registered"),
+            Ok(true) => println!(
+                "· registered MCP server for Claude Desktop chat — quit and reopen the app to use it"
+            ),
+            Err(e) => println!("· Claude Desktop chat: not registered: {e:#}"),
+        }
+    }
     // The daemon first: it knows whether the agent-writes mode is on, which
     // decides how Codex is registered. Codex is registered even if it failed
     // to start — with the mode unknown, its remember table left as it is.
@@ -581,6 +590,21 @@ pub fn doctor(config: &Config) -> Result<()> {
                 "· mcp server     could not be registered in {}",
                 mcp.display()
             );
+        }
+    }
+
+    if let Some(desktop) = desktop_config_path() {
+        match register_desktop(&desktop, &exe) {
+            Ok(false) => println!("· desktop chat   registered"),
+            Ok(true) => {
+                problems += 1;
+                fixed += 1;
+                println!("· desktop chat   was missing or stale — re-registered; reopen the app");
+            }
+            Err(e) => {
+                problems += 1;
+                println!("· desktop chat   could not be registered: {e:#}");
+            }
         }
     }
 
@@ -922,6 +946,38 @@ fn read_json(path: &std::path::Path) -> Result<serde_json::Value> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Claude Desktop's own settings, which its chat reads (its Code tab reads
+/// Claude Code's). Only where the app is installed, and only on macOS.
+fn desktop_config_path() -> Option<std::path::PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let dir = dirs::home_dir()?.join("Library/Application Support/Claude");
+    dir.is_dir().then(|| dir.join("claude_desktop_config.json"))
+}
+
+/// Point the chat's `noesis` server at this binary, serving no single
+/// project. Everything else in the file is left as it was. Returns whether
+/// anything changed.
+fn register_desktop(path: &std::path::Path, exe: &str) -> Result<bool> {
+    let mut root = read_json(path)?;
+    if !root.is_object() {
+        anyhow::bail!("{} is not a JSON object", path.display());
+    }
+    let want = json!({ "command": exe, "args": ["mcp", "--no-project"] });
+    if root.pointer("/mcpServers/noesis") == Some(&want) {
+        return Ok(false);
+    }
+    match root.get("mcpServers") {
+        None | Some(serde_json::Value::Null) => root["mcpServers"] = json!({}),
+        Some(v) if v.is_object() => {}
+        Some(_) => anyhow::bail!("mcpServers in {} is not an object", path.display()),
+    }
+    root["mcpServers"]["noesis"] = want;
+    write_atomic(path, &root)?;
+    Ok(true)
 }
 
 fn registered_with(path: &std::path::Path, exe: &str) -> Result<bool> {
@@ -1862,6 +1918,25 @@ mod tests {
         assert_eq!(read_json(&tmp_config("")).unwrap(), json!({}));
         assert_eq!(read_json(&tmp_config("   ")).unwrap(), json!({}));
         assert!(read_json(&tmp_config("{not json")).is_err());
+    }
+
+    #[test]
+    fn the_desktop_chat_entry_leaves_the_rest_of_its_file_alone() {
+        let path = tmp_config(r#"{"preferences":{"x":1},"mcpServers":{"other":{"command":"o"}}}"#);
+        assert!(register_desktop(&path, "/bin/noesis").unwrap());
+        let root = read_json(&path).unwrap();
+        assert_eq!(root["preferences"]["x"], 1);
+        assert_eq!(root["mcpServers"]["other"]["command"], "o");
+        assert_eq!(root["mcpServers"]["noesis"]["args"][1], "--no-project");
+        assert!(
+            !register_desktop(&path, "/bin/noesis").unwrap(),
+            "rewrote an entry in step"
+        );
+        assert!(
+            register_desktop(&path, "/elsewhere/noesis").unwrap(),
+            "kept a stale path"
+        );
+        assert!(register_desktop(&tmp_config(r#"{"mcpServers":[1]}"#), "/n").is_err());
     }
 
     #[test]
