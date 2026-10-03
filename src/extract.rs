@@ -113,7 +113,11 @@ pub fn remember(store: &mut Store, new: NewMemory, answer: Option<Verdict>) -> R
     // greeting at start-up is the ordinary signal; this is what covers a
     // greeting that was lost, and a client that arrived by some route
     // nobody thought to greet from.
-    crate::watcher::note_mcp_connected(store).ok();
+    let process = new
+        .session_id
+        .as_deref()
+        .and_then(crate::watcher::claude_process_of);
+    crate::watcher::note_mcp_connected(store, process.as_deref()).ok();
     let candidate = as_candidate(&new);
     if let Some(asked) = gray_question(store, &new)? {
         // An answer counts only for the memory the agent was shown: an id

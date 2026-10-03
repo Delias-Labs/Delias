@@ -356,7 +356,12 @@ fn tell_to_restart(config: &Config) -> anyhow::Result<()> {
         "/api/stop",
         // Only whether to tell: asking about a portion here would mark it
         // asked, and the prompt hook would never pass the request on.
-        &serde_json::json!({ "path": transcript, "cwd": payload.get("cwd"), "ask": false }),
+        &serde_json::json!({
+            "path": transcript,
+            "cwd": payload.get("cwd"),
+            "session_id": payload.get("session_id"),
+            "ask": false,
+        }),
     )?;
     // A hook is the only thing that reaches a session already open, so it is
     // the only thing that can say this where it is needed. `systemMessage`

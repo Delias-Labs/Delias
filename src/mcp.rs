@@ -444,14 +444,31 @@ impl ServerHandler for NoesisMcp {
         // untrue.)
         match &self.backend {
             Backend::Direct(store, _) => {
-                crate::watcher::note_mcp_connected(&store.lock().unwrap()).ok();
+                crate::watcher::note_mcp_connected(&store.lock().unwrap(), None).ok();
             }
             // Off this thread: the shim's runtime is single-threaded and
             // this is a request over a socket, however local.
             Backend::Remote(api) => {
                 let api = api.clone();
                 std::thread::spawn(move || {
-                    api.post("/api/mcp-ready", &serde_json::json!({})).ok();
+                    // Which agent this shim serves: Claude Code launches it
+                    // directly, so its parent is the agent's process. Its file
+                    // can be written after the shim starts (seen by 70 ms), so
+                    // it is waited for a little, and the session in the
+                    // environment is the fallback.
+                    let parent = std::os::unix::process::parent_id();
+                    let process = (0..15)
+                        .find_map(|attempt| {
+                            if attempt > 0 {
+                                std::thread::sleep(std::time::Duration::from_millis(200));
+                            }
+                            crate::watcher::claude_process_by_pid(parent)
+                        })
+                        .or_else(|| {
+                            own_session().and_then(|s| crate::watcher::claude_process_of(&s))
+                        });
+                    api.post("/api/mcp-ready", &serde_json::json!({ "process": process }))
+                        .ok();
                 });
             }
         }

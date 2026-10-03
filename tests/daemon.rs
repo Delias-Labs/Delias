@@ -1073,6 +1073,86 @@ fn the_stop_hook_asks_nothing_until_an_agent_could_answer() {
     );
 }
 
+/// The restart line is about one agent, not the machine: a session open
+/// since before install is still told after a newer session's MCP server has
+/// greeted, and is not asked to save meanwhile — while the newer one is, and
+/// stays so across `/clear`, which moves its process to another session
+/// without restarting its MCP server.
+#[test]
+fn a_session_without_the_tool_is_told_even_after_another_connects() {
+    let d = Daemon::start();
+    let long = "the deploy pipeline builds on every push to main ".repeat(40);
+    let messages: Vec<&str> = std::iter::repeat_n(long.as_str(), 20).collect();
+    // What Claude Code keeps per running process.
+    let sessions = d.home.join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let process = |pid: u32, session: &str| {
+        std::fs::write(
+            sessions.join(format!("{pid}.json")),
+            serde_json::json!({ "pid": pid, "sessionId": session, "startedAt": 1000 + pid })
+                .to_string(),
+        )
+        .unwrap();
+    };
+    process(111, "sess-before");
+    process(222, "sess-after");
+    let before = d.write_transcript("sess-before", &messages);
+    let after = d.write_transcript("sess-after", &messages);
+    let stop = |id: &str, path: &std::path::Path| {
+        serde_json::json!({
+            "session_id": id,
+            "transcript_path": path,
+            "hook_event_name": "Stop",
+            "stop_hook_active": false,
+        })
+    };
+
+    // Only the newer agent's MCP server greets.
+    d.post(
+        "/api/mcp-ready",
+        serde_json::json!({ "process": "222:1222" }),
+    );
+
+    let (out, ok) = d.hook("prompt", prompt("sess-before", &before, "go on"));
+    assert!(ok && out.is_empty(), "asked to save with no tools: {out}");
+    let (out, ok) = d.hook("stop", stop("sess-before", &before));
+    assert!(
+        ok && out.contains("Restart"),
+        "not told, because another session connected: {out}"
+    );
+
+    let (out, ok) = d.hook("stop", stop("sess-after", &after));
+    assert!(ok && out.is_empty(), "told to restart with the tool: {out}");
+
+    // A session started after that has the tool, even when its server could
+    // not name its process — a wrapper, the HTTP transport, a greeting that
+    // beat Claude Code's own file.
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 5_000;
+    std::fs::write(
+        sessions.join("333.json"),
+        serde_json::json!({ "pid": 333, "sessionId": "sess-later", "startedAt": started })
+            .to_string(),
+    )
+    .unwrap();
+    let later = d.write_transcript("sess-later", &messages);
+    let (out, ok) = d.hook("prompt", prompt("sess-later", &later, "go on"));
+    assert!(
+        ok && out.contains("`remember`"),
+        "a session begun after install was refused: {out}"
+    );
+    process(222, "sess-cleared");
+    let cleared = d.write_transcript("sess-cleared", &messages);
+    let (out, ok) = d.hook("prompt", prompt("sess-cleared", &cleared, "go on"));
+    assert!(
+        ok && out.contains("`remember`"),
+        "not asked after /clear: {out}"
+    );
+}
+
 /// What the prompt hook receives: a message typed in a session.
 fn prompt(id: &str, path: &std::path::Path, text: &str) -> serde_json::Value {
     serde_json::json!({

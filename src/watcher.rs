@@ -213,6 +213,13 @@ pub const AGENT_WRITES_KEY: &str = "agent_writes";
 /// saying nothing.
 pub const MCP_SEEN_KEY: &str = "mcp_seen_at";
 
+/// Per Claude Code process (`<pid>:<started at>`): its MCP server has
+/// greeted this daemon. The store-wide flag above cannot tell a session
+/// still running without the tool from one begun since: once any session
+/// had greeted, every session already open went from being told to restart
+/// to being asked to save with nothing to save with.
+pub const MCP_PROCESS: &str = "mcp_process:";
+
 /// Per transcript: that this session has been told once that its agent
 /// cannot save until it is restarted.
 ///
@@ -233,11 +240,12 @@ pub const AGENT_ASK: &str = "agent_ask:";
 ///
 /// Only where it is both true and worth acting on: the mode is on and not
 /// paused, this is not a subagent's thread (which is never asked anyway),
-/// nothing has ever greeted this daemon, and this transcript has not been
-/// told before. Records the telling, and says yes only if the record held —
-/// a store that cannot write would otherwise say it at every turn.
-pub fn restart_worth_saying(store: &Store, path: &Path) -> bool {
-    if !agent_writes(store) || capture_paused(store) || mcp_has_connected(store) {
+/// this session's agent has no MCP server that greeted (`mcp_reaches`), and
+/// this transcript has not been told before. Records the telling, and says
+/// yes only if the record held — a store that cannot write would otherwise
+/// say it at every turn.
+pub fn restart_worth_saying(store: &Store, path: &Path, process: Option<&str>) -> bool {
+    if !agent_writes(store) || capture_paused(store) || mcp_reaches(store, process) {
         return false;
     }
     let path = canonical(path);
@@ -255,25 +263,137 @@ pub fn restart_worth_saying(store: &Store, path: &Path) -> bool {
 
 /// Has an agent with the `remember` tool ever reached this daemon?
 ///
-/// One flag for the whole store, not one per session, because the MCP server
-/// has no session to report. It answers the question that matters on a fresh
-/// install — nobody can save yet — and cannot tell a restarted session from
-/// one still running without the tool.
+/// One flag for the whole store: what is known where no process can be
+/// named (Codex, whose MCP servers are not told their session, and Claude
+/// Code versions that keep no `sessions/` files). `doctor` reports it.
 pub fn mcp_has_connected(store: &Store) -> bool {
     store.meta_get(MCP_SEEN_KEY).ok().flatten().is_some()
 }
 
+/// Can this agent save? Where the process is known (`claude_process_of`): yes
+/// if it started after the first greeting this daemon ever had — the server
+/// was registered by then, so the process was launched with it — or if it
+/// greeted itself. So a session open since before install is still told to
+/// restart after a newer one has connected, while a session that has the
+/// tool is not refused for a greeting that lost a race with the file naming
+/// its process, came through a wrapper, or came from an older binary.
+/// Where the process is not known, the store-wide flag.
+pub fn mcp_reaches(store: &Store, process: Option<&str>) -> bool {
+    let Some(p) = process else {
+        return mcp_has_connected(store);
+    };
+    let first_greeting = store
+        .meta_get(MCP_SEEN_KEY)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<i64>().ok());
+    let started = p
+        .rsplit_once(':')
+        .and_then(|(_, ms)| ms.parse::<i64>().ok())
+        .map(|ms| ms / 1000);
+    if let (Some(first), Some(started)) = (first_greeting, started)
+        && started > first
+    {
+        return true;
+    }
+    store
+        .meta_get(&format!("{MCP_PROCESS}{p}"))
+        .ok()
+        .flatten()
+        .is_some()
+}
+
 /// Remembered rather than counted: the first greeting is the one that
 /// changes anything, and writing on every one would be a row per tool call.
-pub fn note_mcp_connected(store: &Store) -> rusqlite::Result<()> {
-    match mcp_has_connected(store) {
-        true => Ok(()),
-        false => {
-            store.meta_set(MCP_SEEN_KEY, &crate::store::now().to_string())?;
-            // Nothing reads them once a greeting has come.
-            store.meta_clear_prefix(RESTART_TOLD).map(|_| ())
-        }
+/// A process's mark is written once, and that is when marks of processes
+/// that have since exited are dropped, so the rows follow what is running.
+pub fn note_mcp_connected(store: &Store, process: Option<&str>) -> rusqlite::Result<()> {
+    note_mcp_in(store, process, &crate::config::Config::claude_dir())
+}
+
+fn note_mcp_in(store: &Store, process: Option<&str>, claude_dir: &Path) -> rusqlite::Result<()> {
+    if !mcp_has_connected(store) {
+        store.meta_set(MCP_SEEN_KEY, &crate::store::now().to_string())?;
     }
+    let Some(p) = process else {
+        return Ok(());
+    };
+    let key = format!("{MCP_PROCESS}{p}");
+    if store.meta_get(&key)?.is_some() {
+        return Ok(());
+    }
+    store.meta_set(&key, &crate::store::now().to_string())?;
+    let mut stmt = store
+        .conn
+        .prepare("SELECT key FROM meta WHERE substr(key, 1, length(?1)) = ?1")?;
+    let gone: Vec<String> = stmt
+        .query_map([MCP_PROCESS], |r| r.get::<_, String>(0))?
+        .filter_map(Result::ok)
+        .filter(|k| k != &key && has_exited(claude_dir, &k[MCP_PROCESS.len()..]))
+        .collect();
+    for k in gone {
+        store.conn.execute("DELETE FROM meta WHERE key = ?1", [k])?;
+    }
+    Ok(())
+}
+
+/// The Claude Code process a session is running in, as `<pid>:<started
+/// at>`, from the file Claude Code keeps per running process
+/// (`sessions/<pid>.json`, which names the session it is in now — `/clear`
+/// rewrites it without restarting the process or its MCP servers). The start
+/// time is there so a pid reused by a later process is not taken for it.
+/// `None` where no file names the session: Codex, a Claude Code that keeps
+/// no such files, a process that has exited. Not documented by Claude Code.
+pub fn claude_process_of(session: &str) -> Option<String> {
+    claude_process_in(&crate::config::Config::claude_dir(), session)
+}
+
+fn claude_process_in(claude_dir: &Path, session: &str) -> Option<String> {
+    std::fs::read_dir(claude_dir.join("sessions"))
+        .ok()?
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .find_map(|e| {
+            let v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok()?;
+            (v["sessionId"].as_str()? == session)
+                .then(|| process_key(&v))
+                .flatten()
+        })
+}
+
+/// The same key for the process with this pid, read by an MCP server about
+/// the agent that launched it.
+pub fn claude_process_by_pid(pid: u32) -> Option<String> {
+    let path = crate::config::Config::claude_dir()
+        .join("sessions")
+        .join(format!("{pid}.json"));
+    process_key(&serde_json::from_slice(&std::fs::read(path).ok()?).ok()?)
+}
+
+/// Has the process behind this key exited? Only when its file is gone, or
+/// names a later process with the same pid: a file caught half-rewritten
+/// says nothing, and dropping a live process's mark on it would leave that
+/// session unable to be asked until it saved of its own accord.
+fn has_exited(claude_dir: &Path, key: &str) -> bool {
+    let Some((pid, _)) = key.split_once(':') else {
+        return true;
+    };
+    match std::fs::read(claude_dir.join("sessions").join(format!("{pid}.json"))) {
+        Err(_) => true,
+        Ok(raw) => serde_json::from_slice::<serde_json::Value>(&raw)
+            .ok()
+            .and_then(|v| process_key(&v))
+            .is_some_and(|now| now != key),
+    }
+}
+
+fn process_key(v: &serde_json::Value) -> Option<String> {
+    Some(format!(
+        "{}:{}",
+        v["pid"].as_u64()?,
+        v["startedAt"].as_u64()?
+    ))
 }
 
 /// How long after a request what the agent saves is taken as its answer.
@@ -2955,5 +3075,57 @@ mod tests {
         f.ingest(true);
         assert_eq!(f.queued().len(), 1);
         assert!(f.cursor().is_some());
+    }
+
+    /// A greeting names one running process; a pid reused by a later one is
+    /// a different process, and the marks of processes that have exited go
+    /// when the next greeting comes.
+    #[test]
+    fn a_greeting_counts_for_its_own_process_only() {
+        let root = crate::store::scratch("noesis-mcp-process");
+        let s = Store::open(&root.join("t.db")).unwrap();
+        let sessions = root.join("claude/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let process = |pid: u32, started: u64, session: &str| {
+            std::fs::write(
+                sessions.join(format!("{pid}.json")),
+                serde_json::json!({ "pid": pid, "sessionId": session, "startedAt": started })
+                    .to_string(),
+            )
+            .unwrap();
+        };
+        let claude = root.join("claude");
+        process(7, 100, "a");
+        process(8, 100, "b");
+        assert_eq!(claude_process_in(&claude, "a").as_deref(), Some("7:100"));
+        assert_eq!(claude_process_in(&claude, "nobody"), None);
+
+        note_mcp_in(&s, Some("7:100"), &claude).unwrap();
+        assert!(mcp_reaches(&s, Some("7:100")));
+        assert!(!mcp_reaches(&s, Some("8:100")));
+        assert!(mcp_reaches(&s, None), "the store-wide flag is set too");
+
+        // Process 7 exits and its pid is reused.
+        process(7, 900, "c");
+        assert_eq!(claude_process_in(&claude, "c").as_deref(), Some("7:900"));
+        assert!(!mcp_reaches(&s, Some("7:900")));
+
+        // A process started after the first greeting was launched with the
+        // server registered: it can save whether or not its own greeting
+        // named it.
+        let later = (crate::store::now() + 5) * 1000;
+        assert!(mcp_reaches(&s, Some(&format!("9:{later}"))));
+
+        note_mcp_in(&s, Some("8:100"), &claude).unwrap();
+        // A file caught half-written says nothing about its process.
+        std::fs::write(sessions.join("8.json"), r#"{"pid": 8, "sess"#).unwrap();
+        note_mcp_in(&s, Some("5:100"), &claude).unwrap();
+        assert!(mcp_reaches(&s, Some("8:100")), "a live mark was dropped");
+        assert!(
+            s.meta_get(&format!("{MCP_PROCESS}7:100"))
+                .unwrap()
+                .is_none(),
+            "an exited process kept its mark"
+        );
     }
 }

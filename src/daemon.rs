@@ -434,7 +434,11 @@ async fn stop(
     // Nobody has the tool to answer with yet: asking would spend the agent's
     // turn on something impossible. Silence until an MCP client has reached
     // this daemon at least once.
-    if !crate::watcher::mcp_has_connected(&state.store.lock().unwrap()) {
+    let process = body
+        .session_id
+        .as_deref()
+        .and_then(crate::watcher::claude_process_of);
+    if !crate::watcher::mcp_reaches(&state.store.lock().unwrap(), process.as_deref()) {
         // Silent, but not always silent: the first time a session reaches
         // here the user is told why nothing is being asked of their agent,
         // since a hook is the only thing that reaches a session already
@@ -444,7 +448,14 @@ async fn stop(
             && tokio::task::spawn_blocking({
                 let store = state.store.clone();
                 let path = resolved.clone();
-                move || crate::watcher::restart_worth_saying(&store.lock().unwrap(), &path)
+                let process = process.clone();
+                move || {
+                    crate::watcher::restart_worth_saying(
+                        &store.lock().unwrap(),
+                        &path,
+                        process.as_deref(),
+                    )
+                }
             })
             .await
             .unwrap_or(false);
@@ -473,10 +484,15 @@ async fn stop(
     Ok(Json(serde_json::json!({ "save": start.is_some() })))
 }
 
-/// An MCP client saying hello, so the hooks know an agent somewhere can
-/// answer it. See `watcher::MCP_SEEN_KEY`.
-async fn mcp_ready(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
-    crate::watcher::note_mcp_connected(&state.store.lock().unwrap()).map_err(db)?;
+/// An MCP client saying hello, so the hooks know an agent can answer them —
+/// the agent process it names, when it can name one (`watcher::MCP_PROCESS`),
+/// and some agent somewhere in any case (`watcher::MCP_SEEN_KEY`).
+async fn mcp_ready(
+    State(state): State<AppState>,
+    body: Option<Json<serde_json::Value>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let process = body.as_ref().and_then(|b| b["process"].as_str());
+    crate::watcher::note_mcp_connected(&state.store.lock().unwrap(), process).map_err(db)?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
