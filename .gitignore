@@ -24,3 +24,9 @@ bench/prov_answers.json
 # publishing benchmarks of it, so they stay on disk and out of the repository.
 bench/prov_typed.py
 bench/prov_compare.py
+
+# Per-machine Claude Code settings (permissions granted on this machine).
+.claude/settings.local.json
+
+# macOS folder metadata.
+.DS_Store

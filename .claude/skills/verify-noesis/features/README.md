@@ -1,0 +1,30 @@
+# Noesis verification map
+
+The maintained source for verifying what agents and users meet in Noesis. Read this
+index, then use the matching feature file as the recipe.
+
+## Baseline preconditions
+
+- `NV=.claude/skills/verify-noesis/nv`, run from the repository root.
+- `$NV up` then `$NV doctor` report the instance's own pid, port and version.
+- The instance has no keys and no embedding model: keyword recall, no extraction.
+- Never drive port 5757 or `~/.noesis`.
+- An MCP `remember` counts as an agent having connected (the daemon treats a save as proof); `recall` and `list` do not. Journeys that need no agent connected (restart line, save request) run on their own `RUN_ID` or before any `remember`.
+
+## Driving conventions
+
+- One `RUN_ID` per verification; `$NV down` at the end, also after failures.
+- Use a fresh session id per journey (`s1`, `s2` …) so marks from one do not leak into another.
+- Keep commands literal; quoted JSON goes in single quotes.
+
+## Proof and skip reporting
+
+- Every claim cites a file under `target/verify-evidence/$RUN_ID/`.
+- Report an entry point you could not reach with the command tried and the unmet precondition.
+
+## Features
+
+- [Remember and recall](./remember-recall.md) — the agent saves and finds memories over MCP.
+- [Session start context](./session-start.md) — a new session opens with what the project already knows.
+- [Save request](./save-request.md) — the agent is asked, invisibly, to save after a portion of work.
+- [Restart line](./restart-line.md) — a session that cannot save is told once to restart.

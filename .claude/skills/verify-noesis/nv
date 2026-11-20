@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# nv — drive a disposable Noesis instance the way an agent harness does.
+#   nv up | doctor | api METHOD PATH [JSON] | transcript SESSION MSG... |
+#   hook EVENT SESSION [PROMPT] | mcp TOOL JSON_ARGS | cli ARGS... | evidence NAME CMD... | down
+# RUN_ID selects the instance (default: verify). State: $TMPDIR/noesis-verify-$RUN_ID.
+# Evidence survives `down`: <repo>/target/verify-evidence/$RUN_ID.
+set -euo pipefail
+REPO=$(cd "$(dirname "$0")/../../.." && pwd)
+RUN_ID=${RUN_ID:-verify}
+RUN=${TMPDIR:-/tmp}/noesis-verify-$RUN_ID
+EVIDENCE=$REPO/target/verify-evidence/$RUN_ID
+STATE=$RUN/instance.env
+
+die() { echo "nv: $*" >&2; exit 1; }
+load() { [ -f "$STATE" ] || die "no instance for RUN_ID=$RUN_ID — run: nv up"; . "$STATE"; }
+# Everything Noesis reads from the environment, pinned to this instance. An
+# allowlist, not a denylist: any key or NOESIS_* setting in the caller's shell
+# would otherwise make the "bare" instance call a paid provider.
+envrun() {
+  load
+  ${NV_EXEC:+exec} env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" TERM="${TERM:-dumb}" \
+      LANG="${LANG:-C}" USER="${USER:-}" \
+      HOME="$HOME_DIR" NOESIS_HOME="$HOME_DIR/.noesis" NOESIS_PORT="$PORT" \
+      NOESIS_LOCAL_URL="" NOESIS_UPDATE_URL="" "$@"
+}
+# Is this pid one of ours — a process running this instance's binary?
+ours() { ps -o command= -p "$1" 2>/dev/null | grep -qF "$RUN/noesis"; }
+
+case "${1:-}" in
+up)
+  [ -f "$STATE" ] && die "instance $RUN_ID already exists ($STATE) — nv down first"
+  (cd "$REPO" && cargo build --release -q) || die "build failed"
+  # project/ is the checkout the simulated agent works in.
+  mkdir -p "$RUN/home/.claude/projects" "$RUN/home/project" "$EVIDENCE"
+  # A copy outside ~/Documents: macOS adds ~50 ms to every launch from there,
+  # and a rebuild mid-run must not swap the binary under the instance.
+  cp "$REPO/target/release/noesis" "$RUN/noesis"
+  PORT=$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+  printf 'BIN=%q\nHOME_DIR=%q\nPORT=%s\n' "$RUN/noesis" "$RUN/home" "$PORT" > "$STATE"
+  # exec, so the pid recorded is the daemon's own and `down` stops exactly it.
+  ( NV_EXEC=1 envrun "$RUN/noesis" daemon run ) > "$RUN/daemon.log" 2>&1 &
+  echo "PID=$!" >> "$STATE"
+  for _ in $(seq 100); do
+    curl -fsS "http://127.0.0.1:$PORT/api/status" >/dev/null 2>&1 && { echo "up: http://127.0.0.1:$PORT  home=$RUN/home  evidence=$EVIDENCE"; exit 0; }
+    sleep 0.1
+  done
+  cat "$RUN/daemon.log" >&2; die "daemon did not answer /api/status within 10 s"
+  ;;
+doctor)
+  load
+  kill -0 "$PID" 2>/dev/null || die "daemon pid $PID is not running"
+  owner=$(lsof -nP -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -1)
+  [ "$owner" = "$PID" ] || die "port $PORT is owned by '${owner:-nobody}', not our pid $PID"
+  health=$(curl -fsS "http://127.0.0.1:$PORT/api/health") || die "/api/health failed"
+  want=$("$BIN" --version | awk '{print $2}')
+  echo "$health" | grep -q "\"version\":\"$want\"" || die "daemon reports $health, binary is $want"
+  status=$(curl -fsS "http://127.0.0.1:$PORT/api/status")
+  echo "ok  pid=$PID port=$PORT version=$want home=$HOME_DIR"
+  echo "    status=$status"
+  ;;
+api)
+  load; m=$2; p=$3; body=${4:-}
+  if [ -n "$body" ]; then
+    curl -sS -X "$m" -H 'content-type: application/json' -d "$body" "http://127.0.0.1:$PORT$p"
+  else
+    curl -sS -X "$m" "http://127.0.0.1:$PORT$p"
+  fi; echo
+  ;;
+transcript)
+  # Append user turns to a Claude Code transcript the watcher follows.
+  load; s=$2; shift 2
+  f="$HOME_DIR/.claude/projects/-verify-project/$s.jsonl"; mkdir -p "$(dirname "$f")"
+  n=$( [ -f "$f" ] && wc -l < "$f" || echo 0 )
+  for m in "$@"; do
+    python3 -I -c 'import json,sys;print(json.dumps({"type":"user","uuid":f"{sys.argv[1]}-u{sys.argv[2]}","sessionId":sys.argv[1],"cwd":sys.argv[4],"timestamp":"2026-01-01T00:00:00.000Z","message":{"role":"user","content":sys.argv[3]}}))' "$s" "$n" "$m" "$HOME_DIR/project" >> "$f"
+    n=$((n+1))
+  done
+  echo "$f"
+  ;;
+hook)
+  # Run a hook exactly as Claude Code does: a fresh process, JSON on stdin.
+  load; ev=$2; s=$3; prompt=${4:-}
+  f="$HOME_DIR/.claude/projects/-verify-project/$s.jsonl"
+  case "$ev" in session-start) name=SessionStart;; prompt) name=UserPromptSubmit;; tool-done) name=PostToolUse;;
+    stop) name=Stop;; pre-compact) name=PreCompact;; session-end) name=SessionEnd;; *) die "unknown event $ev";; esac
+  python3 -I -c 'import json,sys;print(json.dumps({"session_id":sys.argv[1],"transcript_path":sys.argv[2],"cwd":sys.argv[5],"hook_event_name":sys.argv[3],"prompt":sys.argv[4],"tool_name":"Bash","stop_hook_active":False}))' \
+    "$s" "$f" "$name" "$prompt" "$HOME_DIR/project" | envrun "$BIN" hook "$ev"
+  ;;
+mcp)
+  # One MCP tool call over stdio, the transport Claude Code and Codex use,
+  # started in the verify project's directory as an agent would start it.
+  load; tool=$2; args=$3
+  cd "$HOME_DIR/project"
+  envrun python3 -I - "$BIN" "$tool" "$args" <<'PY'
+import json, subprocess, sys
+p = subprocess.Popen([sys.argv[1], "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+def say(m): p.stdin.write(json.dumps(m) + "\n"); p.stdin.flush()
+say({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18",
+     "capabilities": {}, "clientInfo": {"name": "nv", "version": "0"}}})
+p.stdout.readline()
+say({"jsonrpc": "2.0", "method": "notifications/initialized"})
+say({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": sys.argv[2], "arguments": json.loads(sys.argv[3])}})
+for line in p.stdout:
+    m = json.loads(line)
+    if m.get("id") == 2:
+        r = m.get("result") or {}
+        print("\n".join(c.get("text", "") for c in r.get("content", [])) or json.dumps(m))
+        break
+p.stdin.close(); p.wait(timeout=5)
+PY
+  ;;
+cli) load; shift; envrun "$BIN" "$@";;
+evidence)
+  # nv evidence NAME CMD... — run a command, keep command, stdout, stderr, exit code.
+  load; name=$2; shift 2; mkdir -p "$EVIDENCE"; out="$EVIDENCE/$name.txt"
+  { echo "\$ $*"; } > "$out"
+  set +e; "$0" "$@" > "$out.stdout" 2> "$out.stderr"; code=$?; set -e
+  { cat "$out.stdout"; echo "--- stderr"; cat "$out.stderr"; echo "--- exit $code"; } >> "$out"; rm -f "$out.stdout" "$out.stderr"
+  cat "$out"; exit $code
+  ;;
+down)
+  [ -f "$STATE" ] || { echo "nothing to stop for RUN_ID=$RUN_ID"; exit 0; }
+  . "$STATE"
+  # Whatever runs this instance's binary: the daemon `up` started, and any
+  # daemon that replaced it under a new pid (`nv cli install` bounces it).
+  for p in "$PID" $(lsof -nP -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null); do
+    ours "$p" || continue
+    kill "$p" 2>/dev/null || true
+    for _ in $(seq 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+    kill -0 "$p" 2>/dev/null && kill -9 "$p"
+  done
+  for p in $(pgrep -f noesis-verify- 2>/dev/null); do ours "$p" && kill -9 "$p" 2>/dev/null; done; true
+  mkdir -p "$EVIDENCE"; cp "$RUN/daemon.log" "$EVIDENCE/daemon.log" 2>/dev/null || true
+  rm -rf "$RUN"; echo "down: $RUN_ID removed; evidence kept in $EVIDENCE"
+  ;;
+*) sed -n 2,6p "$0"; exit 2;;
+esac
