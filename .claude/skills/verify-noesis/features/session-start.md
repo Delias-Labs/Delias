@@ -23,4 +23,5 @@ Preconditions:
 
 ## Gotchas
 
-- The hook takes the project from `cwd`; `nv hook` sends `home/project`, the same directory `nv mcp` runs in. A memory saved under another project does not appear.
+- The hook takes the project from `cwd`; `nv hook` sends `home/project`, the same directory `nv mcp` runs in. A memory saved under another project does not appear; a global one (saved with `"project":""`) does, in every project.
+- With the daemon down the hook prints nothing on stdout (one line on stderr) and exits 0 (it never breaks the agent); run `$NV doctor` before reading silence as a result.

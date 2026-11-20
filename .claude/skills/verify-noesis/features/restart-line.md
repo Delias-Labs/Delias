@@ -24,4 +24,5 @@ Preconditions:
 ## Gotchas
 
 - With real Claude Code process files (`~/.claude/sessions/<pid>.json`) the decision is per process; the instance has none, so it falls back to the store-wide flag. Per-process behaviour is covered by `tests/daemon.rs`, not here.
+- The line is also never said while the agent-writes mode is off (`$NV cli setup --agent-writes false`) or capture is paused (`$NV cli pause`); a silent stop proves nothing unless `/api/status` shows `"agent_writes":true` and `"capture_paused":false`.
 - In the Claude desktop app's Code tab a `systemMessage` may not be shown at all; this recipe proves what the hook prints, not that a given interface draws it.
