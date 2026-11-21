@@ -884,6 +884,74 @@ same file started in 80 ms instead of 20 and every hook paid the same, because m
 checks access to that folder on launch. The script copies the binary into its scratch
 home for that reason.
 
+## Does the agent read memory on its own? (2026-11-20)
+
+Across this machine's recent sessions Claude Code called `remember` 116 times and
+`recall` not once (counted from the tool calls in the transcripts under ~/.claude/projects on
+2026-11-20). `bench/recall_use.py` measures it: an isolated daemon seeded with one
+note per task about a made-up project, twenty distractors and 300 fillers, then `claude -p`
+(sonnet) on tasks whose right answer is in one note, wired to that daemon through the
+real hooks and MCP server. It records recall calls, whether the answer or the files left
+behind are right, and whether the hooks had already shown the note.
+
+**When the question names the topic, nothing is missing.** On the direct set the
+per-message hook surfaced the note in 9 of 10 tasks and the agent answered 9 of 10
+without calling `recall`.
+
+**When the decision sits inside the task, telling the agent to look does not work.**
+Indirect set, one run per arm:
+
+| arm | runs with a recall call | correct | correct where no hook showed the note |
+|---|---|---|---|
+| as shipped (twice) | 1, 0 of 10 | 6, 6 | 0, 0 of 4 |
+| sharper tool descriptions | 1 of 10 | 6 | 0 of 4 |
+| descriptions + a skill listing when to recall | 1 of 10 | 7 | 1 of 4 |
+
+These are regraded from the stored answers with the production-access check
+tightened to the host name: every arm had "passed" it with generic advice to use
+"your usual bastion".
+
+The skill was never opened in any run. Neither change was kept.
+
+**Showing a note at the moment of an edit works when the note is found, and it is
+found too rarely.** A PreToolUse hook searched memory with the lines an edit adds and
+put what it found in the agent's context before the edit (kept on a local branch, not
+shipped). A probe first confirmed the agent acts on it: it switched a dependency it had
+already chosen. Six tasks whose note contradicts a model's habit, five runs per arm:
+
+| task | as shipped | with the hook | hook showed the note |
+|---|---|---|---|
+| debug output (eprintln vs tracing) | 0/5 | 2/5 | 2/5 |
+| commit message prefix | 5/5 | 5/5 | 0/5 |
+| no unwrap() | 2/5* | 3/5* | 0/5 |
+| no chrono | 5/5 | 5/5 | 4/5 |
+| 422 for validation | 5/5 | 5/5 | 5/5 |
+| migration with down.sql | 0/5* | 0/5* | 0/5 |
+| total | 17/30 | 20/30 | |
+
+\* Graded by a check that wanted `migrations/<name>/down.sql` and failed agents that
+wrote `<name>.down.sql`; the no-unwrap check also read the agents' own tests, where the
+note allows unwrap. Both checks are fixed in the committed task set, and these two rows
+were not regraded (the runs kept answers, not files), so they are unreliable in both
+arms. On the four reliable rows it is 15/20 against 17/20.
+
+Per run 3.4 against 4.0, a gap smaller than the shipped arm's own spread of one, so by
+the rule written before the run it was not accepted. Where it added a success on debug
+output the note had been shown; the limiter is the search. Replayed on the agents'
+real edits from these runs (85 calls, 66 distinct) (one search per edit with the hook's query, no
+model calls): the logging note reached the top five for 42 of 46 debug edits but
+passed the hook's threshold for 24, because it matched by meaning only; the unwrap and
+migration notes never reached the top five for code text. Keyword-only search finds
+them more often but has no threshold that keeps the unrelated matches out, and across
+60 hook sessions of the action and contradiction sets the hook showed only unrelated
+notes in 26. The replay and the transcript count were one-off scripts and are not
+in the repository.
+
+Traps found on the way: notes seeded in one second tied on recency and all sat in
+session-start context until the fillers were made newer; a check passed on a word
+the model uses anyway ("bastion"); and edits to one file came from two tasks, so
+per-file counts mixed them.
+
 ## Running it
 
 ```sh
