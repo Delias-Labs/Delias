@@ -27,8 +27,10 @@ is most of the design.
 What it is not: a service. One binary, SQLite file under
 `~/.noesis`, daemon bound to localhost. Extraction needs a model — any
 OpenAI-shaped key, a free Gemini key, or Ollama on the same machine — and
-that request is the only thing that leaves. Embeddings can be fully local
-(a multilingual model on the CPU — 471 MB fetched, 235 MB kept).
+that request is the only one that carries your conversations. Embeddings
+can be fully local (a multilingual model on the CPU, fetched once from Hugging
+Face: 471 MB over the wire, 235 MB kept), and are by default when the
+provider has no embeddings API.
 `<private>…</private>` in a prompt is
 stripped before anything is stored or sent. `noesis export` works with the
 daemon stopped and no key at all, because getting your memory out must never
@@ -51,7 +53,7 @@ keeps something it should not have.
 
 ## Upgrading from an earlier build
 
-Two things change by themselves, and both are worth knowing before they
+Some things change by themselves, and all are worth knowing before they
 surprise you.
 
 **Your agent starts writing memories of its own.** A store made before this
@@ -78,6 +80,15 @@ It also reads each memory your agent saves and holds back the ones true only
 for the moment — "tasks remain open", "launched the run" — as "status note"
 in the dashboard, with **Let it through** to release one. The memory's text is
 sent for that, one short request each.
+
+**Recall by meaning arrives without a provider that makes vectors.** With an
+Anthropic key or no key at all, the update says in one line that a local model
+will download in the background (471 MB fetched, 235 MB kept) and, in a
+terminal, asks with yes as the default — once, and not at all if you had
+already downloaded it. An update installed with no terminal, such as an
+automatic one, asks nothing: the download goes ahead and `noesis doctor`
+shows it. `noesis setup --local-embeddings false` stops using it and
+deletes it.
 
 ---
 

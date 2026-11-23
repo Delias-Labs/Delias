@@ -18,6 +18,10 @@ struct Daemon {
 
 impl Daemon {
     fn start() -> Self {
+        Self::start_with(&[])
+    }
+
+    fn start_with(extra: &[(&str, &str)]) -> Self {
         let port = free_port();
         let home = std::env::temp_dir().join(format!("noesis-it-{}-{port}", std::process::id()));
         std::fs::remove_dir_all(&home).ok();
@@ -25,6 +29,8 @@ impl Daemon {
         let child = Command::new(env!("CARGO_BIN_EXE_noesis"))
             .args(["daemon", "run"])
             .env("NOESIS_HOME", &home)
+            // Never download the local embedding model: 471 MB, and online.
+            .env("NOESIS_MODEL_URL", "")
             .env("NOESIS_PORT", port.to_string())
             // Point capture at an empty tree so the test never reads the
             // developer's own transcripts.
@@ -35,11 +41,16 @@ impl Daemon {
             // must never spend a real key, and the keyless path is the one
             // most users are on anyway.
             .env_remove("ANTHROPIC_API_KEY")
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("GEMINI_API_KEY")
+            .env_remove("GOOGLE_API_KEY")
+            .env_remove("NOESIS_EXTRACT_BASE_URL")
             // Probe no local runtimes: otherwise the suite passes or fails
             // depending on whether the developer happens to have Ollama up.
             .env("NOESIS_LOCAL_URL", "")
             // Nor GitHub, for a new version.
             .env("NOESIS_UPDATE_URL", "")
+            .envs(extra.iter().copied())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -296,6 +307,7 @@ impl Daemon {
         let mut child = Command::new(env!("CARGO_BIN_EXE_noesis"))
             .args(["hook", event])
             .env("NOESIS_HOME", &self.home)
+            .env("NOESIS_MODEL_URL", "")
             .env("NOESIS_PORT", self.port.to_string())
             .env("HOME", &self.home)
             .env_remove("CODEX_HOME")
@@ -404,6 +416,7 @@ impl Daemon {
         let out = Command::new(env!("CARGO_BIN_EXE_noesis"))
             .args(args)
             .env("NOESIS_HOME", &self.home)
+            .env("NOESIS_MODEL_URL", "")
             .env("NOESIS_PORT", self.port.to_string())
             .env("HOME", &self.home)
             .env_remove("CODEX_HOME")
@@ -887,6 +900,7 @@ fn memory_survives_a_daemon_restart() {
         Command::new(env!("CARGO_BIN_EXE_noesis"))
             .args(["daemon", "run"])
             .env("NOESIS_HOME", &home)
+            .env("NOESIS_MODEL_URL", "")
             .env("NOESIS_PORT", port.to_string())
             .env("HOME", &home)
             .env_remove("CODEX_HOME")
@@ -1170,6 +1184,7 @@ fn installing_the_server_again_forgets_the_old_greeting() {
         let out = Command::new(env!("CARGO_BIN_EXE_noesis"))
             .arg("install")
             .env("NOESIS_HOME", &d.home)
+            .env("NOESIS_MODEL_URL", "")
             .env("NOESIS_PORT", d.port.to_string())
             .env("HOME", &d.home)
             // No `claude` to call: the entry is written to the file instead.
@@ -1211,6 +1226,7 @@ fn setup_says_what_turning_the_mode_on_changes() {
             .args(["setup", "--agent-writes", on])
             .env("NOESIS_UPDATE_URL", "")
             .env("NOESIS_HOME", &d.home)
+            .env("NOESIS_MODEL_URL", "")
             .env("NOESIS_PORT", d.port.to_string())
             .env("HOME", &d.home)
             .env_remove("CODEX_HOME")
@@ -1266,6 +1282,7 @@ fn update(d: &Daemon, release: &str, installer: &str, args: &[&str]) -> (String,
         .arg("update")
         .args(args)
         .env("NOESIS_HOME", &d.home)
+        .env("NOESIS_MODEL_URL", "")
         .env("NOESIS_PORT", d.port.to_string())
         .env("HOME", &d.home)
         .env("PATH", "/usr/bin:/bin")
@@ -1573,6 +1590,7 @@ fn the_mcp_server_signs_what_it_saves_with_its_session() {
     let mut shim = Command::new(env!("CARGO_BIN_EXE_noesis"))
         .arg("mcp")
         .env("NOESIS_HOME", &d.home)
+        .env("NOESIS_MODEL_URL", "")
         .env("NOESIS_PORT", d.port.to_string())
         .env("HOME", &d.home)
         .env("CLAUDE_CODE_SESSION_ID", "cccccccc-3333")
@@ -1657,6 +1675,7 @@ fn a_chat_server_with_no_project_saves_globally_and_recalls_everywhere() {
     let mut shim = Command::new(env!("CARGO_BIN_EXE_noesis"))
         .args(["mcp", "--no-project"])
         .env("NOESIS_HOME", &d.home)
+        .env("NOESIS_MODEL_URL", "")
         .env("NOESIS_PORT", d.port.to_string())
         .env("HOME", &d.home)
         .env("NOESIS_UPDATE_URL", "")
@@ -1802,6 +1821,258 @@ fn what_the_agent_saves_when_asked_points_to_the_stretch() {
             .unwrap()
             .contains("deploy pipeline"),
         "{evidence}"
+    );
+}
+
+impl Daemon {
+    /// `noesis install` against this daemon's home as `curl | sh` without a
+    /// terminal runs it: stdin closed, no `claude`, no ambient keys, nothing
+    /// downloaded. `extra` adds to the environment.
+    fn install(&self, extra: &[(&str, &str)]) -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_noesis"))
+            .arg("install")
+            .env("NOESIS_HOME", &self.home)
+            .env("NOESIS_MODEL_URL", "")
+            .env("NOESIS_PORT", self.port.to_string())
+            .env("HOME", &self.home)
+            .env("PATH", "/usr/bin:/bin")
+            .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("ANTHROPIC_API_KEY")
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("GEMINI_API_KEY")
+            .env_remove("GOOGLE_API_KEY")
+            .env_remove("NOESIS_EXTRACT_BASE_URL")
+            .env_remove("NOESIS_EMBED_MODEL")
+            .env("NOESIS_LOCAL_URL", "")
+            .env("NOESIS_UPDATE_URL", "")
+            .envs(extra.iter().copied())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "install failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// `local_embeddings` from /api/status once any download has ended.
+    fn local_embeddings_settled(&self) -> String {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let s = self.get("/api/status")["local_embeddings"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            if s != "downloading" || Instant::now() > deadline {
+                return s;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+const NO_DOWNLOADS: &str = "failed: downloads disabled (NOESIS_MODEL_URL is empty)";
+
+/// Nothing is downloaded until someone decides; on, the daemon tries (and
+/// here, offline, says why it could not); off is off.
+#[test]
+fn local_embeddings_wait_for_a_decision_and_follow_it() {
+    let d = Daemon::start();
+    assert_eq!(d.get("/api/status")["local_embeddings"], "unset");
+    d.post("/api/local-embeddings", serde_json::json!({"on": true}));
+    assert_eq!(d.local_embeddings_settled(), NO_DOWNLOADS);
+    let off = d.post("/api/local-embeddings", serde_json::json!({"on": false}));
+    assert_eq!(off["status"], "off");
+    assert_eq!(d.get("/api/status")["local_embeddings"], "off");
+}
+
+/// The `curl | sh` route: no terminal, no provider that makes vectors. The
+/// local model is turned on, announced with its opt-out, and announced once.
+#[test]
+fn install_without_a_terminal_turns_local_embeddings_on_once() {
+    let d = Daemon::start();
+    let first = d.install(&[]);
+    let status = d.local_embeddings_settled();
+    let second = d.install(&[]);
+    d.post("/api/shutdown", serde_json::json!({}));
+    assert_eq!(status, NO_DOWNLOADS, "install did not turn it on");
+    assert!(
+        first.contains("noesis setup --local-embeddings false"),
+        "no opt-out named: {first}"
+    );
+    assert!(
+        !second.contains("noesis setup --local-embeddings false"),
+        "announced a second time: {second}"
+    );
+}
+
+/// A provider with an embeddings API needs no local model: install neither
+/// announces nor decides anything.
+#[test]
+fn install_with_an_embedding_provider_leaves_local_embeddings_alone() {
+    let d = Daemon::start();
+    let out = d.install(&[
+        // Nothing listens there, and nothing here calls it.
+        ("NOESIS_EXTRACT_BASE_URL", "http://127.0.0.1:9"),
+        ("NOESIS_EMBED_MODEL", "test-embed"),
+    ]);
+    let status = d.get("/api/status")["local_embeddings"].clone();
+    d.post("/api/shutdown", serde_json::json!({}));
+    assert_eq!(status, "not_needed");
+    assert!(!out.contains("--local-embeddings"), "{out}");
+    let store = noesis::store::Store::open(&d.home.join("noesis.db")).unwrap();
+    assert_eq!(
+        store.meta_get(noesis::local_embed::META_KEY).unwrap(),
+        None,
+        "decided for the user"
+    );
+}
+
+/// `setup --local-embeddings` waits for the daemon's download and fails
+/// with its reason; `false` turns it off.
+#[test]
+fn setup_local_embeddings_reports_the_download_and_turns_it_off() {
+    let d = Daemon::start();
+    let out = Command::new(env!("CARGO_BIN_EXE_noesis"))
+        .args(["setup", "--local-embeddings"])
+        .env("NOESIS_HOME", &d.home)
+        .env("NOESIS_MODEL_URL", "")
+        .env("NOESIS_PORT", d.port.to_string())
+        .env("HOME", &d.home)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("downloads disabled"), "{err}");
+    let (out, ok) = d.cli(&["setup", "--local-embeddings", "false"]);
+    assert!(ok && out.contains("local embeddings off"), "{out}");
+    assert_eq!(d.get("/api/status")["local_embeddings"], "off");
+}
+
+/// Switching to a provider with no embeddings asks the same question
+/// install does; a provider with them needs nothing.
+#[test]
+fn switching_to_a_provider_without_embeddings_turns_local_embeddings_on() {
+    let d = Daemon::start();
+    let (with, ok) = d.cli(&["setup", "--key", "sk-test-not-a-real-key"]);
+    assert!(ok, "{with}");
+    let before = d.get("/api/status")["local_embeddings"].clone();
+    let (without, ok) = d.cli(&["setup", "--key", "sk-ant-test-not-a-real-key"]);
+    assert!(ok, "{without}");
+    let after = d.local_embeddings_settled();
+    d.post("/api/shutdown", serde_json::json!({}));
+    assert_eq!(before, "not_needed");
+    assert!(!with.contains("--local-embeddings"), "{with}");
+    assert!(
+        without.contains("noesis setup --local-embeddings false"),
+        "{without}"
+    );
+    assert_eq!(after, NO_DOWNLOADS);
+}
+
+/// A stand-in for the model host: the three files a download asks for, the
+/// weights a two-number f32 tensor.
+fn model_host() -> String {
+    use std::io::{Read, Write};
+    let mut header = br#"{"w":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}}"#.to_vec();
+    while !header.len().is_multiple_of(8) {
+        header.push(b' ');
+    }
+    let mut weights = (header.len() as u64).to_le_bytes().to_vec();
+    weights.extend_from_slice(&header);
+    weights.extend_from_slice(&1.0f32.to_le_bytes());
+    weights.extend_from_slice(&2.0f32.to_le_bytes());
+    let tokenizer = br#"{"model":{"vocab":[["a",-1.0]]},"normalizer":{"normalizers":[{"type":"Precompiled","precompiled_charsmap":"AAAA"}]}}"#;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]);
+            let path = request.split_whitespace().nth(1).unwrap_or_default();
+            let body: &[u8] = if path.ends_with("/model.safetensors") {
+                &weights
+            } else if path.ends_with("/tokenizer.json") {
+                tokenizer
+            } else {
+                b"{}"
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(body);
+        }
+    });
+    url
+}
+
+/// The f32 to f16 conversion holds the whole model in memory, so it runs in
+/// the worker's process: with no worker to start it fails, which it could not
+/// if the daemon did it itself; with one, the f16 file is what stays.
+#[test]
+fn a_fresh_download_is_halved_by_the_worker_not_the_daemon() {
+    let host = model_host();
+    let d = Daemon::start_with(&[
+        ("NOESIS_MODEL_URL", &host),
+        ("NOESIS_WORKER_EXE", "/nonexistent/noesis"),
+    ]);
+    d.post("/api/local-embeddings", serde_json::json!({"on": true}));
+    let without = d.local_embeddings_settled();
+    drop(d);
+    assert!(without.contains("embed-worker --halve"), "{without}");
+
+    let d = Daemon::start_with(&[("NOESIS_MODEL_URL", &host)]);
+    d.post("/api/local-embeddings", serde_json::json!({"on": true}));
+    assert_eq!(d.local_embeddings_settled(), "ready");
+    let dir = d.home.join("models/multilingual-e5-small");
+    assert!(!dir.join("model.f32.safetensors").exists());
+    let weights = std::fs::read(dir.join("model.safetensors")).unwrap();
+    let len = u64::from_le_bytes(weights[..8].try_into().unwrap()) as usize;
+    let header: serde_json::Value = serde_json::from_slice(&weights[8..8 + len]).unwrap();
+    assert_eq!(header["w"]["dtype"], "F16");
+}
+
+/// A second daemon that finds the port taken leaves without touching the
+/// network: resuming a download comes after the port, like everything else.
+#[test]
+fn a_daemon_that_loses_the_port_starts_no_download() {
+    let d = Daemon::start();
+    let home = d.home.join("second");
+    std::fs::create_dir_all(&home).unwrap();
+    noesis::store::Store::open(&home.join("noesis.db"))
+        .unwrap()
+        .meta_set(noesis::local_embed::META_KEY, "on")
+        .unwrap();
+    let models = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_noesis"))
+        .args(["daemon", "run"])
+        .env("NOESIS_HOME", &home)
+        .env(
+            "NOESIS_MODEL_URL",
+            format!("http://{}", models.local_addr().unwrap()),
+        )
+        .env("NOESIS_PORT", d.port.to_string())
+        .env("HOME", &home)
+        .env("NOESIS_LOCAL_URL", "")
+        .env("NOESIS_UPDATE_URL", "")
+        .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("GEMINI_API_KEY")
+        .env_remove("GOOGLE_API_KEY")
+        .env_remove("NOESIS_EXTRACT_BASE_URL")
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "the second daemon took the port");
+    models.set_nonblocking(true).unwrap();
+    assert!(
+        models.accept().is_err(),
+        "the losing daemon started a download"
     );
 }
 

@@ -320,12 +320,14 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     let codex = install_codex(&exe, writes)?;
     daemon?;
     println!("· daemon running on {}", config.base_url());
+    // Held like history below: optional, and must not skip what follows.
+    let local = offer_local_embeddings(&client);
     if after_update {
         println!(
             "\n· updated to {}. Agent sessions open now keep the old version until restarted.",
             env!("CARGO_PKG_VERSION")
         );
-        return Ok(());
+        return local;
     }
     if codex {
         println!("\nIn Codex, approve Noesis's hooks once with /hooks.");
@@ -354,7 +356,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     // not optional, and offering to distil history is. Letting the optional
     // one's error skip the necessary one leaves the user on a machine where
     // the hooks are registered, the tools are not, and nothing has said so.
-    let history = offer_history(config);
+    let history = offer_history(config).and(local);
 
     // And this is the last word, under everything else, because it is the
     // one step that is not optional. A hook reaches a session that is
@@ -712,15 +714,32 @@ pub fn doctor(config: &Config) -> Result<()> {
     }
 
     let sem = &report["semantic"];
+    let local = client
+        .get("/api/status")
+        .ok()
+        .and_then(|s| s["local_embeddings"].as_str().map(str::to_string))
+        .unwrap_or_default();
     if let (Some(e), Some(t)) = (sem["embedded"].as_i64(), sem["total"].as_i64()) {
-        let line = match (e, t) {
-            (_, 0) => "nothing stored yet".to_string(),
-            (0, t) => format!(
+        let line = match (e, t, local.as_str()) {
+            (_, _, "downloading") => {
+                "local model downloading in the background; keyword-only until it is in".to_string()
+            }
+            (_, _, l) if l.starts_with("failed") => {
+                problems += 1;
+                format!("local model {l} — to try again: noesis setup --local-embeddings")
+            }
+            (_, _, "off") => "off — the local model is turned off, so recall is keyword-only. \
+                 `noesis setup --local-embeddings` turns it on"
+                .to_string(),
+            (_, 0, _) => "nothing stored yet".to_string(),
+            (0, t, _) => format!(
                 "off — {t} memories have no vector. \
                  `noesis setup --local-embeddings` turns it on without a provider"
             ),
-            (e, t) if e < t => format!("{e} of {t} memories have vectors, the rest catching up"),
-            (_, t) => format!("all {t} memories searchable by meaning"),
+            (e, t, _) if e < t => {
+                format!("{e} of {t} memories have vectors, the rest catching up")
+            }
+            (_, t, _) => format!("all {t} memories searchable by meaning"),
         };
         println!("· semantic       {line}");
     }
@@ -786,38 +805,114 @@ pub fn doctor(config: &Config) -> Result<()> {
     Ok(())
 }
 
-/// Download the local embedding model, so recall works by meaning without a
-/// provider that offers embeddings.
-pub fn local_embeddings(config: &Config) -> Result<()> {
-    if crate::local_embed::LocalEmbedder::is_present(&config.home) {
-        println!("· local embeddings are already installed");
+/// Turn the local embedding model on or off. The daemon does the work —
+/// it is the only writer of the model's directory — so this asks it, and
+/// when turning on, watches until the model is in or has failed.
+pub fn local_embeddings(config: &Config, on: bool) -> Result<()> {
+    let client = client(config)?;
+    let body = json!({ "on": on });
+    if !on {
+        let mut out = client.post("/api/local-embeddings", &body)?;
+        if out["restart"].as_bool() == Some(true) {
+            // Loaded in this daemon, so in use: the files go once it is not.
+            restart_daemon(config);
+            out = client.post("/api/local-embeddings", &body)?;
+        }
+        if out["stopping"].as_bool() == Some(true) {
+            println!("· local embeddings off; the download in progress stops and is deleted");
+        } else {
+            match out["removed"].as_u64().unwrap_or(0) {
+                0 => println!("· local embeddings off; nothing was on disk"),
+                n => println!(
+                    "· local embeddings off; removed the model ({})",
+                    human_size(n)
+                ),
+            }
+        }
+        println!("  Recall is keyword-only unless your provider makes vectors.");
+        println!("  To turn it back on:  noesis setup --local-embeddings");
         return Ok(());
     }
-    config.ensure_home()?;
-    println!("Local embeddings let recall find a memory that shares no words with");
-    println!("your question, without sending anything anywhere.\n");
-    println!("  model   multilingual-e5-small — a small transformer, a hundred languages");
-    println!("  size    471 MB downloaded once from huggingface.co, kept as 235 MB");
-    println!("  cost    ~140 MB of memory while in use, freed after ten idle minutes");
-    println!("  after   nothing leaves this machine\n");
 
-    if std::io::stdin().is_terminal() && !confirm("  Download it now?")? {
-        println!("\n· left alone; recall stays keyword-only");
-        return Ok(());
+    let mut status = client.post("/api/local-embeddings", &body)?["status"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let started = Instant::now();
+    let mut said = false;
+    loop {
+        match status.as_str() {
+            "not_needed" => {
+                println!("· your provider makes vectors itself; there is nothing to download");
+                return Ok(());
+            }
+            "ready" => {
+                if said {
+                    println!();
+                }
+                println!(
+                    "· local embeddings ready; what is stored is vectorised in the background"
+                );
+                return Ok(());
+            }
+            s if s.starts_with("failed") => {
+                if said {
+                    println!();
+                }
+                anyhow::bail!(
+                    "local embeddings {s}\n  To try again:  noesis setup --local-embeddings"
+                );
+            }
+            _ => {
+                use std::io::Write;
+                if !said {
+                    println!("  {LOCAL_MODEL_SIZES}");
+                    println!("  Ctrl-C leaves it downloading in the background.");
+                    said = true;
+                }
+                print!("\r· downloading… {}s", started.elapsed().as_secs());
+                std::io::stdout().flush()?;
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+        status = client.get("/api/status")?["local_embeddings"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
     }
+}
 
-    println!("\n· downloading…");
-    crate::local_embed::LocalEmbedder::load(&config.home)?;
-    println!("· installed");
+const LOCAL_MODEL_SIZES: &str = "multilingual-e5-small: 471 MB downloaded once, 235 MB kept, \
+     ~140 MB of memory while in use";
 
-    // The daemon resolved its embedder at startup and will not notice a model
-    // that appeared afterwards. Through the shared bounce, which waits: this
-    // had its own copy of the flat pause, and the worse half of the race —
-    // `ensure_daemon` finding the *old* daemon still healthy and reporting a
-    // restart that had not happened, to a daemon with no embedder in it.
-    if ApiClient::new(config).healthy() {
-        restart_daemon(config);
-        println!("· what is already stored will be vectorised in the background");
+/// The local model, where nothing else can make vectors and nobody has said
+/// yes or no yet: one line, a question with yes as the default in a
+/// terminal, and yes without one. Said once — after that the store knows.
+fn offer_local_embeddings(client: &ApiClient) -> Result<()> {
+    let Ok(status) = client.get("/api/status") else {
+        return Ok(());
+    };
+    match status["local_embeddings"].as_str().unwrap_or_default() {
+        "unset" => {}
+        "downloading" => {
+            println!("· local embeddings downloading in the background");
+            return Ok(());
+        }
+        s if s.starts_with("failed") => {
+            println!("· local embeddings {s}");
+            println!("  To try again:  noesis setup --local-embeddings");
+            return Ok(());
+        }
+        _ => return Ok(()),
+    }
+    println!(
+        "\n· your provider makes no vectors, so recall by meaning downloads a local model in \
+         the background\n  ({LOCAL_MODEL_SIZES}). To turn it off: noesis setup --local-embeddings false"
+    );
+    let yes = !std::io::stdin().is_terminal() || confirm_yes("  Download it?")?;
+    client.post("/api/local-embeddings", &json!({ "on": yes }))?;
+    if !yes {
+        println!("· left off; recall stays keyword-only. Later:  noesis setup --local-embeddings");
     }
     Ok(())
 }
@@ -845,6 +940,16 @@ fn confirm(question: &str) -> Result<bool> {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
     Ok(matches!(line.trim(), "y" | "Y" | "yes"))
+}
+
+/// A yes/no question with "yes" as the answer to a bare Enter.
+fn confirm_yes(question: &str) -> Result<bool> {
+    use std::io::Write;
+    print!("{question} [Y/n] ");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(!matches!(line.trim(), "n" | "N" | "no"))
 }
 
 /// Add our hook commands to `~/.claude/settings.json`, leaving every other hook
@@ -1241,13 +1346,13 @@ pub fn setup(
     config: &Config,
     key: Option<String>,
     model: Option<String>,
-    local_embeddings: bool,
+    local_embeddings: Option<bool>,
     agent_writes: Option<bool>,
     steering_key: Option<String>,
     steering_model: Option<String>,
 ) -> Result<()> {
-    if local_embeddings {
-        return self::local_embeddings(config);
+    if let Some(on) = local_embeddings {
+        return self::local_embeddings(config, on);
     }
     if steering_key.is_none()
         && let Some(steering_model) = &steering_model
@@ -1300,7 +1405,9 @@ pub fn setup(
         println!("· extraction will use {}", compute.label());
         println!("· saved to {}", config.config_path().display());
         restart_daemon(config);
-        return Ok(());
+        // A provider with no embeddings needs the local model as much as a
+        // first install does.
+        return offer_local_embeddings(&ApiClient::new(config));
     }
 
     match Compute::detect(config.saved_compute()) {

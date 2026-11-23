@@ -1016,14 +1016,14 @@ impl Compute {
     /// Whatever can make vectors here.
     ///
     /// The provider's own endpoint when it has one, since it is better and
-    /// costs nothing extra. Otherwise the local table, but only once it has
-    /// been downloaded — 235 MB is not something to fetch behind someone's
-    /// back, so `noesis setup --local-embeddings` is what puts it there.
-    pub fn any_embedder(&self, home: &std::path::Path) -> Option<AnyEmbedder> {
+    /// costs nothing extra. Otherwise the local model, if it is on disk and
+    /// `local` says the user has not turned it off. Fetching it is not done
+    /// here: that is `local_embed::LocalModel`, in the background.
+    pub fn any_embedder(&self, home: &std::path::Path, local: bool) -> Option<AnyEmbedder> {
         if let Some(api) = self.embedder() {
             return Some(AnyEmbedder::Api(Box::new(api)));
         }
-        if !crate::local_embed::LocalEmbedder::is_present(home) {
+        if !local || !crate::local_embed::LocalEmbedder::is_present(home) {
             return None;
         }
         match crate::local_embed::LocalEmbedder::load(home) {

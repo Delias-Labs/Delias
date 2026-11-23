@@ -21,7 +21,7 @@ envrun() {
   ${NV_EXEC:+exec} env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" TERM="${TERM:-dumb}" \
       LANG="${LANG:-C}" USER="${USER:-}" \
       HOME="$HOME_DIR" NOESIS_HOME="$HOME_DIR/.noesis" NOESIS_PORT="$PORT" \
-      NOESIS_LOCAL_URL="" NOESIS_UPDATE_URL="" "$@"
+      NOESIS_LOCAL_URL="" NOESIS_UPDATE_URL="" NOESIS_MODEL_URL="" "$@"
 }
 # Is this pid one of ours — a process running this instance's binary?
 ours() { ps -o command= -p "$1" 2>/dev/null | grep -qF "$RUN/noesis"; }

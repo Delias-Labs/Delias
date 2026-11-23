@@ -21,8 +21,11 @@ pub struct AppState {
     /// the extraction queue can wait two minutes, an agent holding a tool
     /// call open cannot.
     pub saver: Arc<Option<Box<dyn crate::llm::Voucher>>>,
-    /// Turns a search query into a vector, when the provider has embeddings.
-    pub embedder: Arc<Option<crate::llm::AnyEmbedder>>,
+    /// Turns a search query into a vector: set at startup when something can,
+    /// or later, once, when the local model finishes downloading.
+    pub embedder: Arc<std::sync::OnceLock<crate::llm::AnyEmbedder>>,
+    /// The local model's switch and its download; owns `embedder`.
+    pub local: Arc<crate::local_embed::LocalModel>,
 }
 
 /// How long a save may wait on the steering check before it is stored the
@@ -68,11 +71,19 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     // Resolved once at startup: saved settings first, then whatever key or
     // local model the environment already offers.
     let compute = crate::llm::Compute::detect(config.saved_compute());
+    let local_off = store
+        .meta_get(crate::local_embed::META_KEY)?
+        .is_some_and(|v| v == "off");
+    let local = crate::local_embed::LocalModel::new(
+        &config.home,
+        compute.any_embedder(&config.home, !local_off),
+    );
     let state = AppState {
         store: Arc::new(Mutex::new(store)),
         shutdown: shutdown_tx,
         compute: compute.clone(),
-        embedder: Arc::new(compute.any_embedder(&config.home)),
+        embedder: local.embedder.clone(),
+        local,
         extractor: Arc::new(compute.clone().extractor()),
         saver: Arc::new(crate::llm::who_vouches(
             compute.clone(),
@@ -99,6 +110,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/stop", post(stop))
         .route("/api/mcp-ready", post(mcp_ready))
         .route("/api/agent-writes", post(agent_writes))
+        .route("/api/local-embeddings", post(local_embeddings))
         .route("/api/updates", post(updates))
         .route("/api/claude-dir", post(claude_dir))
         .route("/api/doctor", post(doctor))
@@ -123,6 +135,10 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     // back by the extraction loop, once they are older than any job runs.)
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
+
+    // A download a restart interrupted carries on — after the port, so a
+    // daemon that lost the race never starts one.
+    state.local.resume(&state.store.lock().unwrap());
 
     // Passive capture starts with the daemon and catches up on anything written
     // while it was down; extraction drains the queue behind it.
@@ -243,6 +259,10 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
     counts["agent_writes"] = {
         let store = state.store.lock().unwrap();
         serde_json::json!(crate::watcher::agent_writes(&store))
+    };
+    counts["local_embeddings"] = {
+        let store = state.store.lock().unwrap();
+        serde_json::json!(state.local.status(&store).to_string())
     };
     counts["mcp_seen"] = {
         let store = state.store.lock().unwrap();
@@ -593,6 +613,37 @@ async fn agent_writes(
     Ok(Json(
         serde_json::json!({ "on": body.on, "was_on": !was_off, "extraction": extraction }),
     ))
+}
+
+#[derive(Deserialize)]
+struct LocalEmbeddingsBody {
+    on: bool,
+}
+
+/// Turn the local embedding model on (download in the background) or off
+/// (stop using it and delete it). The daemon is the only writer of the
+/// model's directory; the CLI only asks.
+async fn local_embeddings(
+    State(state): State<AppState>,
+    Json(body): Json<LocalEmbeddingsBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let store = state.store.lock().unwrap();
+    if body.on {
+        let status = state.local.turn_on(&store).map_err(db)?;
+        return Ok(Json(serde_json::json!({ "status": status.to_string() })));
+    }
+    use crate::local_embed::Off;
+    let (removed, stopping, restart) = match state.local.turn_off(&store).map_err(db)? {
+        Off::Removed(bytes) => (bytes, false, false),
+        Off::Stopping => (0, true, false),
+        Off::RestartFirst => (0, false, true),
+    };
+    Ok(Json(serde_json::json!({
+        "status": state.local.status(&store).to_string(),
+        "removed": removed,
+        "stopping": stopping,
+        "restart": restart,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1134,22 +1185,19 @@ async fn search(
     // failure is not the caller's problem: keyword search alone still answers.
     // The keyword half runs meanwhile rather than after: it needs no vector,
     // and each of the two was about half a recall.
-    let embedding = state.embedder.as_ref().as_ref().map(|_| {
+    let embedding = state.embedder.get().map(|_| {
         let embedder = state.embedder.clone();
         let q = sq.q.clone();
         tokio::task::spawn_blocking(move || {
-            embedder
-                .as_ref()
-                .as_ref()
-                .and_then(|e| match e.embed_query(&q) {
-                    // The floor travels with the vector: the two backends
-                    // do not share a similarity scale.
-                    Ok(v) => Some((v, e.floor())),
-                    Err(e) => {
-                        tracing::warn!("could not embed the query, falling back to keywords: {e}");
-                        None
-                    }
-                })
+            embedder.get().and_then(|e| match e.embed_query(&q) {
+                // The floor travels with the vector: the two backends
+                // do not share a similarity scale.
+                Ok(v) => Some((v, e.floor())),
+                Err(e) => {
+                    tracing::warn!("could not embed the query, falling back to keywords: {e}");
+                    None
+                }
+            })
         })
     });
 

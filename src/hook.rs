@@ -254,7 +254,8 @@ const RECALL_SPEAK: usize = 3;
 /// so nothing passes and the hook says nothing. Deliberate: without a second
 /// opinion there is no agreement to require, and speaking on keywords alone
 /// would be exactly the noise this filter exists to prevent.
-/// `noesis setup --local-embeddings` turns it on.
+/// Without a provider that makes vectors, the local model is what turns it
+/// on — downloaded by default after install (see `local_embed`).
 fn agreed(hits: &[crate::store::Hit]) -> Vec<&crate::store::Hit> {
     const ONE_RANKER: f64 = 1.0 / 61.0;
     hits.iter()

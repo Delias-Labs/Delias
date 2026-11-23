@@ -7,7 +7,7 @@
 
 use crate::llm::AnyEmbedder;
 use crate::store::Store;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// One request per batch, sized so a backlog drains in tens of calls rather
@@ -20,19 +20,25 @@ const MODEL_KEY: &str = "embed_model";
 /// Nothing to do most of the time; this is the interval between looks.
 const IDLE: Duration = Duration::from_secs(20);
 
-pub fn spawn(store: Arc<Mutex<Store>>, shared: Arc<Option<AnyEmbedder>>) {
-    if shared.is_none() {
+/// How often a loop with no embedder yet looks for one: the local model
+/// may finish downloading at any moment after startup.
+const WAIT: Duration = Duration::from_secs(2);
+
+pub fn spawn(store: Arc<Mutex<Store>>, shared: Arc<OnceLock<AnyEmbedder>>) {
+    if shared.get().is_none() {
         tracing::info!(
-            "semantic recall is off: this provider has no embeddings API and no local \
-             model is downloaded. Recall stays keyword-only, which works — it just \
-             cannot find a memory that shares no words with the question. \
-             `noesis setup --local-embeddings` fixes that without any provider."
+            "no embedder yet: recall is keyword-only until the provider or the local \
+             model can make vectors. `noesis doctor` says which it is waiting for."
         );
-        return;
     }
 
     std::thread::spawn(move || {
-        let embedder = shared.as_ref().as_ref().expect("checked above");
+        let embedder = loop {
+            if let Some(e) = shared.get() {
+                break e;
+            }
+            std::thread::sleep(WAIT);
+        };
         tracing::info!("embedding via {}", embedder.describe());
 
         // Vectors from one model cannot be compared with vectors from another,

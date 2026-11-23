@@ -128,4 +128,7 @@ esac
 # Skipped when something else is going to do it — the plugin bootstrap runs
 # this script only to place the binary, then calls install itself.
 [ -n "${NOESIS_SKIP_INSTALL:-}" ] && exit 0
+# Piped into sh, this script's stdin is the pipe, so install could ask
+# nothing. Its questions go to the terminal when there is one.
+if (exec </dev/tty) 2>/dev/null; then exec "$BIN/noesis" install </dev/tty; fi
 exec "$BIN/noesis" install

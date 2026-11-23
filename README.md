@@ -117,11 +117,19 @@ those memories — the map is navigation, not a picture. Drawn as plain SVG for 
 reason the rest of the page has no dependencies.
 
 **Semantic recall with no provider at all.** If your setup has no embeddings API — an
-Anthropic key, or a Claude subscription with no key — `noesis setup --local-embeddings`
-downloads a small multilingual transformer (471 MB over the wire, 235 MB kept) that does
-the job on your machine. No GPU and no model server: it runs in a child process that
-loads on demand and unloads when idle, costs about 140 MB while it is up and tens of
-milliseconds a query, and nothing leaves the machine.
+Anthropic key, or a Claude subscription with no key — `noesis install` says so in one
+line and the daemon downloads a small multilingual transformer in the background (471 MB
+over the wire, 235 MB kept, under `~/.noesis/models`). In a terminal it asks first, with
+yes as the default; run without one, it goes ahead. Until the download is in, recall is
+keyword-only; `noesis doctor` shows how it is going. No GPU and no model server: it runs
+in a child process that loads on demand and unloads when idle, costs about 140 MB while
+it is up and tens of milliseconds a query, and nothing leaves the machine. To turn it off
+and delete it, or back on:
+
+```sh
+noesis setup --local-embeddings false   # stop using it and remove it
+noesis setup --local-embeddings         # download it (again) and wait until it is in
+```
 
 **Recall by meaning, not only by word.** Ask "how do we ship code" and it finds "the
 deploy pipeline runs on GitHub Actions" — no shared words. Keyword and vector results
@@ -132,9 +140,9 @@ of handing over the least-unrelated rows.
 Vectors are computed by whichever model you already connected, in the background. That
 covers Ollama and LM Studio locally as well as the hosted providers, and it means there
 is no second model for Noesis to download, version and keep in step. An Anthropic key is
-the exception — there is no embeddings API — so recall stays keyword-only there unless
-you turn on the local embedder above, and `noesis doctor` says so rather than leaving
-you to wonder.
+the exception — there is no embeddings API — so there, and with no key at all, the local
+embedder above does it instead; turned off, recall is keyword-only, and `noesis doctor`
+says so rather than leaving you to wonder.
 
 **Tuned for code, and adjustable.** The default extraction prompt is written for a
 developer working with a coding agent. If you use your agent for planning, writing or
@@ -304,9 +312,14 @@ saves, one short request each — and nothing else.
 
 **Fully local is a first-class option.** Point Noesis at Ollama and — unless you set a
 steering key, which is the one thing that reaches out — no conversation content ever
-leaves your machine. The only other request it makes on its own is the daily look for a
-new version (below), which carries nothing of yours but the version you run — though, like
-any request, it shows GitHub your address and that this machine runs Noesis.
+leaves your machine. The only other requests it makes on its own carry nothing of yours.
+One is the daily look for a new version (below), which sends the version you run. The other
+is a one-time fetch of the local embedding model from huggingface.co, made only where
+nothing you connected makes vectors — an Anthropic key, no key, or an Ollama with no
+embedding model pulled or not running when you install — and started again if a restart
+interrupts it; `noesis setup --local-embeddings false` turns it off. Like any request,
+each shows its server your address: GitHub that this machine runs Noesis, Hugging Face
+that it fetched that model.
 
 ## Try it
 
@@ -453,10 +466,11 @@ your machine next to your editor:
 | Local recall (p95) | < 50 ms | 32 ms |
 | MCP tool call (p95) | < 50 ms | 31 ms |
 
-Idle means idle, including with local embeddings installed. The model runs in a child
+Idle means idle, including with local embeddings downloaded. The model runs in a child
 process that starts on the first query and ends ten minutes after the last one; while it
 lives it costs ~140 MB (~190 MB right after re-embedding a large backlog), and when it
-ends the system takes all of it back. The daemon itself stays under 18 MB throughout.
+ends the system takes all of it back. The daemon itself stays under 18 MB throughout;
+even the one-time conversion of a fresh download to half precision runs in that child.
 How the model came down from a gigabyte, and why it had to leave the daemon's process to
 give its memory back, is in `bench/README.md`.
 

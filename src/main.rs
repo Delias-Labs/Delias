@@ -52,10 +52,11 @@ enum Command {
         /// Override the model to use
         #[arg(short, long)]
         model: Option<String>,
-        /// Download the local embedding model, for recall by meaning without
-        /// a provider that offers embeddings
-        #[arg(long)]
-        local_embeddings: bool,
+        /// The local embedding model, for recall by meaning without a
+        /// provider that offers embeddings: downloads it (the default where
+        /// it is needed), or with `false` stops using it and deletes it
+        #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+        local_embeddings: Option<bool>,
         /// Whether the agent you already use is asked to save its own
         /// memories, once per portion of a session. On by default; `false`
         /// stops it being asked
@@ -83,7 +84,12 @@ enum Command {
     },
     /// The local embedding model, run as a child of the daemon (not for humans)
     #[command(hide = true)]
-    EmbedWorker { dir: std::path::PathBuf },
+    EmbedWorker {
+        dir: std::path::PathBuf,
+        /// Convert a fresh download to f16 and exit
+        #[arg(long)]
+        halve: bool,
+    },
     /// Claude Code hook entrypoint (not for humans)
     #[command(hide = true)]
     Hook {
@@ -275,7 +281,8 @@ fn main() -> anyhow::Result<()> {
         Command::Pause => cli::capture(&config, true),
         Command::Resume => cli::capture(&config, false),
         Command::Mcp { no_project } => mcp::serve_stdio(&config, no_project),
-        Command::EmbedWorker { dir } => noesis::local_embed::serve_worker(&dir),
+        Command::EmbedWorker { dir, halve: true } => noesis::local_embed::halve(&dir),
+        Command::EmbedWorker { dir, .. } => noesis::local_embed::serve_worker(&dir),
         // Always succeeds: a failing hook would break the user's agent.
         Command::Hook { event } => {
             hook::run(&event, &config);

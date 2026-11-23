@@ -16,9 +16,13 @@
 //! right note reaches the top thirty for 90% of one benchmark conversation's
 //! questions instead of 83%, and 79% of another's instead of 72%.
 //!
-//! The cost is real and is paid only by whoever turns it on: a 471 MB
-//! download kept as 235 MB, ~140 MB resident while loaded, ten to thirty
-//! milliseconds a query.
+//! The cost is real: a 471 MB download kept as 235 MB, ~140 MB resident
+//! while loaded, ten to thirty milliseconds a query. It is paid by default
+//! where nothing else can make vectors — `install` says so in one line and
+//! names the opt-out — because recall by meaning is most of what this
+//! product is for, and a feature behind a command nobody runs is not one.
+//! The daemon owns the download (see `LocalModel`): one writer for the
+//! model directory, in the background, resumed after a restart.
 //!
 //! The model runs in a child process — the same binary, `noesis embed-worker`
 //! — started on the first query and ended after ten idle minutes. Not for
@@ -30,10 +34,14 @@
 //! on or not, and the price is a pipe: about a millisecond a call.
 
 use crate::bert::{BertModel, Config, VocabTable};
+use crate::llm::AnyEmbedder;
+use crate::store::Store;
 use anyhow::{Context, Result};
 use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const MODEL: &str = "intfloat/multilingual-e5-small";
 
@@ -165,14 +173,15 @@ fn worker_exe() -> Result<PathBuf> {
 }
 
 impl LocalEmbedder {
-    /// Prepare the embedder, downloading the model once if it is not here yet.
+    /// Prepare the embedder from the model on disk. Downloading is
+    /// `LocalModel`'s job, so a model that is not here is an error.
     ///
     /// Does not start the worker: that happens on first use, so a daemon that
     /// never searches never pays for it.
     pub fn load(home: &Path) -> Result<Self> {
         let dir = model_dir(home);
         if !dir.join("model.safetensors").exists() {
-            download(&dir)?;
+            anyhow::bail!("the local embedding model is not downloaded");
         } else if !dir.join("pieces.tsv").exists() {
             // Downloaded before the compact tokenizer existed.
             crate::spm::convert(&dir)?;
@@ -197,8 +206,7 @@ impl LocalEmbedder {
         }
     }
 
-    /// Is the model already on disk? Used to decide whether to offer the
-    /// download rather than perform it behind the user's back.
+    /// Is the model already on disk?
     pub fn is_present(home: &Path) -> bool {
         model_dir(home).join("model.safetensors").exists()
     }
@@ -390,9 +398,11 @@ pub(crate) fn model_dir(home: &Path) -> PathBuf {
 /// Fetch the model, and halve it.
 ///
 /// The published weights are f32, 471 MB, and nearly all of that is a
-/// 250,000-word vocabulary table. They are converted to f16 here, once, and
-/// the f32 file is removed: 235 MB on disk for the same vectors.
-fn download(dir: &Path) -> Result<()> {
+/// 250,000-word vocabulary table. They are converted to f16 once, and the
+/// f32 file is removed: 235 MB on disk for the same vectors. The conversion
+/// holds the whole model in memory, so it runs in the worker's process, not
+/// the daemon's, for the reason the worker exists at all.
+fn download(dir: &Path, base: &str, stop: &AtomicBool) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(1800)))
@@ -400,7 +410,7 @@ fn download(dir: &Path) -> Result<()> {
         .into();
 
     for name in ["config.json", "tokenizer.json", "model.safetensors"] {
-        let url = format!("https://huggingface.co/{}/resolve/main/{name}", model());
+        let url = format!("{base}/{}/resolve/main/{name}", model());
         tracing::info!("downloading {name} for local embeddings");
         let mut resp = agent
             .get(&url)
@@ -410,8 +420,11 @@ fn download(dir: &Path) -> Result<()> {
         // half-file that looks complete on the next start.
         let tmp = dir.join(format!("{name}.part"));
         let mut file = std::fs::File::create(&tmp)?;
-        std::io::copy(&mut resp.body_mut().as_reader(), &mut file)
-            .with_context(|| format!("writing {name}"))?;
+        let mut body = Stoppable {
+            inner: resp.body_mut().as_reader(),
+            stop,
+        };
+        std::io::copy(&mut body, &mut file).with_context(|| format!("writing {name}"))?;
         let target = if name == "model.safetensors" {
             dir.join("model.f32.safetensors")
         } else {
@@ -420,6 +433,23 @@ fn download(dir: &Path) -> Result<()> {
         std::fs::rename(&tmp, &target)?;
     }
 
+    let exe = worker_exe()?;
+    let status = std::process::Command::new(&exe)
+        .args(["embed-worker", "--halve"])
+        .arg(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        // The daemon's own stderr, which is its log file.
+        .stderr(std::process::Stdio::inherit())
+        .status()
+        .with_context(|| format!("starting {} embed-worker --halve", exe.display()))?;
+    anyhow::ensure!(status.success(), "converting the model failed ({status})");
+    Ok(())
+}
+
+/// `noesis embed-worker --halve <model dir>`: the f32 weights to f16, and
+/// the tokenizer to its compact form, in a process that ends afterwards.
+pub fn halve(dir: &Path) -> Result<()> {
     let f32_path = dir.join("model.f32.safetensors");
     let tensors = candle_core::safetensors::load(&f32_path, &Device::Cpu)?;
     let halved: std::collections::HashMap<String, Tensor> = tensors
@@ -427,7 +457,9 @@ fn download(dir: &Path) -> Result<()> {
         .filter(|(_, t)| t.dtype() == DType::F32)
         .map(|(k, t)| t.to_dtype(DType::F16).map(|t| (k, t)))
         .collect::<candle_core::Result<_>>()?;
-    let tmp = dir.join("model.safetensors.part");
+    // Not the download's own `.part` name: a conversion orphaned by a daemon
+    // restart must not share a file with the download that restart begins.
+    let tmp = dir.join("model.f16.part");
     candle_core::safetensors::save(&halved, &tmp)?;
     std::fs::rename(&tmp, dir.join("model.safetensors"))?;
     std::fs::remove_file(&f32_path)?;
@@ -435,6 +467,22 @@ fn download(dir: &Path) -> Result<()> {
     // what is loaded every day should be the small thing.
     crate::spm::convert(dir)?;
     Ok(())
+}
+
+/// A download body that gives up as soon as the user turns the model off,
+/// rather than finishing 471 MB that is about to be deleted.
+struct Stoppable<'a, R> {
+    inner: R,
+    stop: &'a AtomicBool,
+}
+
+impl<R: std::io::Read> std::io::Read for Stoppable<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.stop.load(Ordering::SeqCst) {
+            return Err(std::io::Error::other("turned off"));
+        }
+        self.inner.read(buf)
+    }
 }
 
 fn normalise(mut v: Vec<f32>) -> Vec<f32> {
@@ -447,13 +495,427 @@ fn normalise(mut v: Vec<f32>) -> Vec<f32> {
     v
 }
 
+/// Where the user stands on the local model, in the store's meta table:
+/// absent until `install` (or `setup`) has decided, then "on" or "off".
+///
+/// Absent is not "on": a daemon never downloads anything nobody decided
+/// on — which is also what keeps a test suite or an old store offline.
+pub const META_KEY: &str = "local_embeddings";
+
+/// What `/api/status` reports as `local_embeddings`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Status {
+    /// The provider makes vectors itself.
+    NotNeeded,
+    /// Nobody has decided yet.
+    Unset,
+    Off,
+    Downloading,
+    Ready,
+    Failed(String),
+}
+
+impl std::fmt::Display for Status {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotNeeded => f.write_str("not_needed"),
+            Self::Unset => f.write_str("unset"),
+            Self::Off => f.write_str("off"),
+            Self::Downloading => f.write_str("downloading"),
+            Self::Ready => f.write_str("ready"),
+            Self::Failed(reason) => write!(f, "failed: {reason}"),
+        }
+    }
+}
+
+/// What turning the model off did.
+pub enum Off {
+    /// The model was not in use; its files are gone (this many bytes).
+    Removed(u64),
+    /// A download was running; it stops and removes what it wrote.
+    Stopping,
+    /// This daemon has the model loaded: restart it, then ask again.
+    RestartFirst,
+}
+
+enum Job {
+    Idle,
+    /// `again`: turned back on after `stop` was set, before the thread saw
+    /// it. The thread removes what it wrote and starts over, so the files
+    /// never mix a stopped download with a new one.
+    Running {
+        stop: Arc<AtomicBool>,
+        again: bool,
+    },
+    Failed(String),
+}
+
+/// The daemon's half of local embeddings: the embedder search and the
+/// vectorising loop share, and the one download allowed to fill it.
+pub struct LocalModel {
+    home: PathBuf,
+    /// Where models are fetched from; `None` when `NOESIS_MODEL_URL` is set
+    /// empty, which is how tests and offline machines say "never".
+    base: Option<String>,
+    pub embedder: Arc<OnceLock<AnyEmbedder>>,
+    job: Mutex<Job>,
+}
+
+const DEFAULT_MODEL_URL: &str = "https://huggingface.co";
+
+impl LocalModel {
+    /// `resolved` is whatever could make vectors at startup.
+    pub fn new(home: &Path, resolved: Option<AnyEmbedder>) -> Arc<Self> {
+        let base = std::env::var("NOESIS_MODEL_URL")
+            .unwrap_or_else(|_| DEFAULT_MODEL_URL.to_string())
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        Self::with_base(home, resolved, Some(base).filter(|b| !b.is_empty()))
+    }
+
+    fn with_base(home: &Path, resolved: Option<AnyEmbedder>, base: Option<String>) -> Arc<Self> {
+        let embedder = OnceLock::new();
+        if let Some(e) = resolved {
+            let _ = embedder.set(e);
+        }
+        Arc::new(Self {
+            home: home.to_path_buf(),
+            base,
+            embedder: Arc::new(embedder),
+            job: Mutex::new(Job::Idle),
+        })
+    }
+
+    /// At startup: pick up a download a restart interrupted. A model already
+    /// on disk from before there was a switch counts as a yes, so nobody is
+    /// offered a download of what they have.
+    pub fn resume(self: &Arc<Self>, store: &Store) {
+        match store.meta_get(META_KEY).ok().flatten().as_deref() {
+            Some("on") => self.fetch(),
+            None if matches!(self.embedder.get(), Some(AnyEmbedder::Local(_))) => {
+                if let Err(e) = store.meta_set(META_KEY, "on") {
+                    tracing::warn!("could not record local embeddings as on: {e}");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn status(&self, store: &Store) -> Status {
+        if matches!(self.embedder.get(), Some(AnyEmbedder::Api(_))) {
+            return Status::NotNeeded;
+        }
+        let meta = store.meta_get(META_KEY).ok().flatten();
+        if meta.as_deref() == Some("off") {
+            return Status::Off;
+        }
+        if self.embedder.get().is_some() {
+            return Status::Ready;
+        }
+        match &*self.job.lock().unwrap() {
+            Job::Running { .. } => Status::Downloading,
+            Job::Failed(reason) => Status::Failed(reason.clone()),
+            Job::Idle if meta.is_none() => Status::Unset,
+            // On, in the moment before the download starts.
+            Job::Idle => Status::Downloading,
+        }
+    }
+
+    pub fn turn_on(self: &Arc<Self>, store: &Store) -> rusqlite::Result<Status> {
+        store.meta_set(META_KEY, "on")?;
+        self.fetch();
+        Ok(self.status(store))
+    }
+
+    pub fn turn_off(&self, store: &Store) -> rusqlite::Result<Off> {
+        store.meta_set(META_KEY, "off")?;
+        // Under the job's lock, which is where the download thread sets the
+        // embedder: checked before it, a model loaded in between would have
+        // its files deleted from under it.
+        let mut job = self.job.lock().unwrap();
+        if matches!(self.embedder.get(), Some(AnyEmbedder::Local(_))) {
+            return Ok(Off::RestartFirst);
+        }
+        if let Job::Running { stop, again } = &mut *job {
+            stop.store(true, Ordering::SeqCst);
+            *again = false;
+            return Ok(Off::Stopping);
+        }
+        *job = Job::Idle;
+        Ok(Off::Removed(remove_model(&self.home).unwrap_or_else(|e| {
+            tracing::warn!("could not remove the local embedding model: {e}");
+            0
+        })))
+    }
+
+    /// Download (unless already here) and load, in the background; at most
+    /// one at a time, and never once something can make vectors.
+    fn fetch(self: &Arc<Self>) {
+        if self.embedder.get().is_some() {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let mut job = self.job.lock().unwrap();
+            if let Job::Running { stop, again } = &mut *job {
+                // Turned off and on again before the thread noticed: left
+                // alone it would delete the files and go idle with the
+                // switch on, and nothing would ever fetch them.
+                if stop.load(Ordering::SeqCst) {
+                    *again = true;
+                }
+                return;
+            }
+            *job = Job::Running {
+                stop: stop.clone(),
+                again: false,
+            };
+        }
+        let me = self.clone();
+        std::thread::spawn(move || {
+            loop {
+                let result = me.download_and_load(&stop);
+                // Under the job's lock, so a `turn_off` either lands before this
+                // looks (and the files go) or after (and finds the model loaded).
+                let mut job = me.job.lock().unwrap();
+                *job = if stop.load(Ordering::SeqCst) {
+                    remove_model(&me.home).ok();
+                    if let Job::Running {
+                        again: again @ true,
+                        ..
+                    } = &mut *job
+                    {
+                        *again = false;
+                        stop.store(false, Ordering::SeqCst);
+                        continue;
+                    }
+                    Job::Idle
+                } else {
+                    match result {
+                        Ok(local) => {
+                            tracing::info!("local embeddings ready");
+                            let _ = me.embedder.set(AnyEmbedder::Local(Box::new(local)));
+                            Job::Idle
+                        }
+                        Err(e) => {
+                            tracing::warn!("local embeddings failed: {e:#}");
+                            Job::Failed(format!("{e:#}"))
+                        }
+                    }
+                };
+                return;
+            }
+        });
+    }
+
+    fn download_and_load(&self, stop: &AtomicBool) -> Result<LocalEmbedder> {
+        if !LocalEmbedder::is_present(&self.home) {
+            let base = self
+                .base
+                .as_deref()
+                .context("downloads disabled (NOESIS_MODEL_URL is empty)")?;
+            download(&model_dir(&self.home), base, stop)?;
+        }
+        LocalEmbedder::load(&self.home)
+    }
+}
+
+/// Delete the model directory; how many bytes it held.
+fn remove_model(home: &Path) -> std::io::Result<u64> {
+    let dir = model_dir(home);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok(0);
+    };
+    let bytes = entries
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum();
+    std::fs::remove_dir_all(&dir)?;
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const DISABLED: &str = "downloads disabled (NOESIS_MODEL_URL is empty)";
+
+    fn fixture() -> (PathBuf, Store) {
+        let home = crate::store::scratch("noesis-local");
+        let store = Store::open(&home.join("t.db")).unwrap();
+        (home, store)
+    }
+
+    /// Files that pass for a downloaded model: enough for `load`, which
+    /// starts no worker.
+    fn fake_model(home: &Path) {
+        let dir = model_dir(home);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("model.safetensors"), "weights").unwrap();
+        std::fs::write(dir.join("pieces.tsv"), "pieces").unwrap();
+    }
+
+    /// The status once a background download has had time to end.
+    fn settled(m: &LocalModel, store: &Store) -> Status {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let s = m.status(store);
+            if s != Status::Downloading || std::time::Instant::now() > deadline {
+                return s;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn an_undecided_store_never_downloads() {
+        let (home, store) = fixture();
+        let m = LocalModel::with_base(&home, None, None);
+        m.resume(&store);
+        assert_eq!(m.status(&store), Status::Unset);
+    }
+
+    #[test]
+    fn a_model_already_on_disk_counts_as_a_yes() {
+        let (home, store) = fixture();
+        fake_model(&home);
+        let local = crate::llm::Compute::None.any_embedder(&home, true);
+        let m = LocalModel::with_base(&home, local, None);
+        m.resume(&store);
+        assert_eq!(store.meta_get(META_KEY).unwrap().as_deref(), Some("on"));
+        assert_eq!(m.status(&store), Status::Ready);
+    }
+
+    #[test]
+    fn turned_on_with_downloads_disabled_it_fails_and_says_why() {
+        let (home, store) = fixture();
+        let m = LocalModel::with_base(&home, None, None);
+        m.turn_on(&store).unwrap();
+        let s = settled(&m, &store);
+        assert_eq!(s, Status::Failed(DISABLED.into()));
+        assert_eq!(s.to_string(), format!("failed: {DISABLED}"));
+    }
+
+    #[test]
+    fn a_store_left_on_resumes_the_download_at_startup() {
+        let (home, store) = fixture();
+        store.meta_set(META_KEY, "on").unwrap();
+        let m = LocalModel::with_base(&home, None, None);
+        m.resume(&store);
+        assert_eq!(settled(&m, &store), Status::Failed(DISABLED.into()));
+    }
+
+    /// Off then on again while the download is still out: the thread must
+    /// not settle into "on, idle, nothing fetching", which reads as
+    /// downloading for ever.
+    #[test]
+    fn turned_off_and_on_again_mid_download_it_starts_over() {
+        let (home, store) = fixture();
+        // Holds the first connection until told, so the download is
+        // demonstrably in flight when the switch flips; refuses the rest.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let first = listener.accept();
+            let _ = held.recv();
+            drop(first);
+            for stream in listener.incoming() {
+                drop(stream);
+            }
+        });
+        let m = LocalModel::with_base(&home, None, Some(base));
+        m.turn_on(&store).unwrap();
+        assert!(matches!(m.turn_off(&store).unwrap(), Off::Stopping));
+        m.turn_on(&store).unwrap();
+        release.send(()).unwrap();
+        let s = settled(&m, &store);
+        assert!(
+            matches!(&s, Status::Failed(reason) if reason.contains("downloading")),
+            "expected a fresh attempt that fails, got {s}"
+        );
+    }
+
+    /// Off at the moment the download finishes: the model the thread is
+    /// loading must not have its files deleted from under it.
+    #[test]
+    fn turned_off_as_the_download_finishes_the_model_keeps_its_files() {
+        let (home, store) = fixture();
+        fake_model(&home);
+        let m = LocalModel::with_base(&home, None, None);
+        // The download thread at its last step: holding the job's lock,
+        // about to hand over the embedder.
+        let job = m.job.lock().unwrap();
+        let off = {
+            let m = m.clone();
+            std::thread::spawn(move || matches!(m.turn_off(&store).unwrap(), Off::RestartFirst))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let loaded = LocalEmbedder::load(&home).unwrap();
+        let _ = m.embedder.set(AnyEmbedder::Local(Box::new(loaded)));
+        drop(job);
+        assert!(
+            off.join().unwrap(),
+            "turned off a loaded model without a restart"
+        );
+        assert!(LocalEmbedder::is_present(&home), "deleted a loaded model");
+    }
+
+    #[test]
+    fn a_provider_with_embeddings_needs_nothing_downloaded() {
+        let (home, store) = fixture();
+        let api = crate::llm::Compute::OpenAiCompatible {
+            label: "openai".into(),
+            base_url: "http://127.0.0.1:9".into(),
+            key: String::new(),
+            model: "m".into(),
+        }
+        .any_embedder(&home, true);
+        assert!(matches!(api, Some(AnyEmbedder::Api(_))));
+        let m = LocalModel::with_base(&home, api, None);
+        assert_eq!(m.turn_on(&store).unwrap(), Status::NotNeeded);
+        assert!(
+            matches!(*m.job.lock().unwrap(), Job::Idle),
+            "started a download"
+        );
+    }
+
+    #[test]
+    fn turned_off_the_model_is_removed_and_never_loaded() {
+        let (home, store) = fixture();
+        let none = crate::llm::Compute::None;
+        fake_model(&home);
+        assert!(matches!(
+            none.any_embedder(&home, true),
+            Some(AnyEmbedder::Local(_))
+        ));
+
+        // Loaded in this daemon: it has to restart before the files go.
+        let loaded = LocalModel::with_base(&home, none.any_embedder(&home, true), None);
+        assert_eq!(loaded.status(&store), Status::Ready);
+        assert!(matches!(
+            loaded.turn_off(&store).unwrap(),
+            Off::RestartFirst
+        ));
+        assert!(LocalEmbedder::is_present(&home));
+
+        // After the restart, off keeps it out even while it is on disk...
+        assert!(none.any_embedder(&home, false).is_none());
+        // ...and asking again deletes it.
+        let fresh = LocalModel::with_base(&home, None, None);
+        match fresh.turn_off(&store).unwrap() {
+            Off::Removed(bytes) => assert!(bytes > 0),
+            _ => panic!("expected the files removed"),
+        }
+        assert!(!model_dir(&home).exists());
+        assert_eq!(fresh.status(&store), Status::Off);
+    }
+
     /// Needs the model on disk, so it is not part of the normal run: this
     /// suite must not depend on a 235 MB download or on being online.
-    /// `cargo test -- --ignored` after `noesis setup --local-embeddings`.
+    /// `cargo test -- --ignored` once the model is downloaded.
     #[test]
     #[ignore]
     fn ranks_a_paraphrase_above_an_unrelated_memory() {
