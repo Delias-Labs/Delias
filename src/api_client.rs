@@ -159,13 +159,18 @@ impl ApiClient {
         // It used to go to /dev/null, which meant a daemon that failed after
         // starting left nothing behind to read.
         let log = open_log(&self.log).with_context(|| format!("opening {}", self.log.display()))?;
-        std::process::Command::new(exe)
+        let mut daemon = std::process::Command::new(exe);
+        daemon
             .args(["daemon", "run"])
             .stdin(std::process::Stdio::null())
             .stdout(log.try_clone()?)
-            .stderr(log)
-            .spawn()
-            .context("spawning daemon")?;
+            .stderr(log);
+        // Its own process group: a terminal that closes, or a Ctrl-C at the
+        // command that started it, signals that command's group, and the
+        // daemon has to outlive both.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut daemon, 0);
+        daemon.spawn().context("spawning daemon")?;
         for _ in 0..50 {
             std::thread::sleep(std::time::Duration::from_millis(100));
             if self.healthy() {
