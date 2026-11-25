@@ -174,6 +174,25 @@ const MIGRATIONS: &[&str] = &[
     // but `release`: the question "is this pushed" stays exactly where it
     // was, so a column cannot quietly become a second answer to it.
     "ALTER TABLE memories ADD COLUMN held_agent TEXT;",
+    // v14: what the user typed, a sentence at a time, with its vector — so
+    // that a sentence meaning the same as one typed in another session, or
+    // hours before, can be noticed as the user having to say it again (see
+    // `crate::retell`). Only sentences that could be a rule are kept, and
+    // only while the local model can give them a vector: the comparison is
+    // the whole reason the row exists. Unique on where and when it was said,
+    // so a transcript read twice does not count as the user repeating
+    // themselves.
+    "CREATE TABLE user_sentences (
+       id         INTEGER PRIMARY KEY,
+       project    TEXT NOT NULL,
+       session    TEXT NOT NULL,
+       said_at    INTEGER NOT NULL,
+       text       TEXT NOT NULL,
+       vector     BLOB NOT NULL,
+       source_ref TEXT,
+       UNIQUE (session, said_at, text)
+     );
+     CREATE INDEX idx_sentences_project ON user_sentences(project, said_at);",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
@@ -216,6 +235,16 @@ pub const TRANSIENT: &str = "transient";
 /// so its saves say nothing about whether the agents that are asked can.
 pub const DESKTOP_CHAT: &str = "claude-desktop";
 
+/// The agent of a pin: a sentence the user typed again, in their own words,
+/// shown in its own block at every session start (see `crate::retell`).
+/// Kept out of the notes block, which would otherwise show it twice.
+pub const RETOLD: &str = "retold";
+
+/// A re-telling nobody has confirmed is a rule yet: held back like the
+/// others until the decision model or the user (`noesis rules --pin`) lets
+/// it through, which turns it into a `RETOLD` pin.
+pub const RETOLD_CANDIDATE: &str = "retold-candidate";
+
 /// Whether a memory with this agent is left out of session-start injection
 /// and the per-turn hook.
 ///
@@ -231,7 +260,7 @@ pub fn never_pushed(agent: &str) -> bool {
 /// as well as the predicate, and the test that guards them iterates this
 /// rather than a copy of it — so a fourth kind of held-back memory cannot be
 /// hidden by the hook and handed straight back by the button.
-pub const NEVER_PUSHED: [&str; 3] = [SUBAGENT, UNVOUCHED, TRANSIENT];
+pub const NEVER_PUSHED: [&str; 4] = [SUBAGENT, UNVOUCHED, TRANSIENT, RETOLD_CANDIDATE];
 
 /// `NEVER_PUSHED` as a SQL list, for the two statements that cannot call it.
 fn never_pushed_sql() -> String {
@@ -263,7 +292,7 @@ fn context_sql() -> String {
          source_ref, confidence, status, superseded_by, version, event_at, created_at, \
          updated_at, embedded, corroborations, said_at FROM memories \
          WHERE status='active' AND (project = ?1 OR project IS NULL) \
-         AND agent NOT IN ({}) ORDER BY updated_at DESC LIMIT 300",
+         AND agent NOT IN ({}, '{RETOLD}') ORDER BY updated_at DESC LIMIT 300",
         never_pushed_sql()
     )
 }
@@ -583,8 +612,14 @@ impl Store {
     /// there was nowhere to have kept it; one held since comes back as it
     /// went in. So does one that has been through export and import, which
     /// carry the columns in `COLS` and not this one.
-    pub fn release(&self, id: &str) -> rusqlite::Result<bool> {
-        Ok(self.conn.execute(
+    ///
+    /// A re-telling let through takes the place of the pins it re-words
+    /// (see `pins_reworded_by`), as one said with a key would have:
+    /// approving the newest wording never leaves the older one shown beside it.
+    pub fn release(&mut self, id: &str) -> rusqlite::Result<bool> {
+        let reworded = self.pins_reworded_by(id)?;
+        let tx = self.conn.transaction()?;
+        let released = tx.execute(
             // Active only: a superseded or forgotten row is kept out of a
             // session by its status whatever its agent says, so releasing
             // one would report a change that did not happen.
@@ -595,16 +630,74 @@ impl Store {
             // by a local caller — including to a value `never_pushed` also
             // covers. Restoring one would report a release and leave the
             // memory exactly as hidden, so those come back blank instead.
+            //
+            // A re-telling let through becomes a pin, whatever it was held
+            // under: that is what approving one means.
             &format!(
                 "UPDATE memories SET \
-                   agent=CASE WHEN held_agent IN ({hidden}) THEN '' \
+                   agent=CASE WHEN agent = ?5 THEN '{RETOLD}' \
+                              WHEN held_agent IN ({hidden}) THEN '' \
                               ELSE COALESCE(held_agent, '') END, \
                    held_agent=NULL, updated_at=?2 \
-                 WHERE id=?1 AND agent IN (?3, ?4) AND status='active'",
+                 WHERE id=?1 AND agent IN (?3, ?4, ?5) AND status='active'",
                 hidden = never_pushed_sql()
             ),
-            params![id, now(), UNVOUCHED, TRANSIENT],
-        )? > 0)
+            params![id, now(), UNVOUCHED, TRANSIENT, RETOLD_CANDIDATE],
+        )? > 0;
+        if released {
+            supersede_rows(&tx, id, &reworded)?;
+            tx.execute("DELETE FROM meta WHERE key = ?1", [rewords_key(id)])?;
+        }
+        tx.commit()?;
+        Ok(released)
+    }
+
+    /// The shown pins a waiting re-telling `id` re-words: those within
+    /// `SAME_PIN` of its own wording, and those `observe` found beside it
+    /// through the earlier sentence it repeats (a reversal can sit just under
+    /// the threshold of the pin it reverses). Empty unless it is a current
+    /// candidate with a project; only active pins of that project count.
+    fn pins_reworded_by(&self, id: &str) -> rusqlite::Result<Vec<String>> {
+        let row: Option<(Option<String>, Option<Vec<u8>>)> = self
+            .conn
+            .query_row(
+                "SELECT project, embedding FROM memories \
+                 WHERE id=?1 AND agent=?2 AND status='active'",
+                params![id, RETOLD_CANDIDATE],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((Some(project), blob)) = row else {
+            return Ok(Vec::new());
+        };
+        let mut out: Vec<String> = match blob {
+            Some(blob) => self
+                .pins_near(
+                    &project,
+                    &decode_vector(&blob),
+                    crate::retell::SAME_PIN,
+                    "active",
+                )?
+                .into_iter()
+                .filter(|(pin, agent)| agent == RETOLD && pin != id)
+                .map(|(pin, _)| pin)
+                .collect(),
+            None => Vec::new(),
+        };
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id FROM memories m, meta WHERE meta.key = ?1 \
+             AND m.status='active' AND m.agent=?2 AND m.project=?3 \
+             AND instr(',' || meta.value || ',', ',' || m.id || ',') > 0",
+        )?;
+        for pin in stmt.query_map(params![rewords_key(id), RETOLD, project], |r| {
+            r.get::<_, String>(0)
+        })? {
+            let pin = pin?;
+            if !out.contains(&pin) {
+                out.push(pin);
+            }
+        }
+        Ok(out)
     }
 
     /// Soft forget hides the memory; hard forget deletes it and its whole
@@ -630,12 +723,16 @@ impl Store {
                 &format!("DELETE FROM memories WHERE id IN ({holes})"),
                 params_from_iter(ids.iter()),
             )?;
+            for r in &chain {
+                tx.execute("DELETE FROM meta WHERE key = ?1", [rewords_key(&r.id)])?;
+            }
         } else {
             tx.execute(
                 "UPDATE memories SET status='forgotten', updated_at=?1 WHERE id=?2",
                 params![now(), id],
             )?;
             row.unindex(&tx)?;
+            tx.execute("DELETE FROM meta WHERE key = ?1", [rewords_key(id)])?;
         }
         tx.commit()?;
         Ok(true)
@@ -676,6 +773,8 @@ impl Store {
             "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
             params![format!("{DISCARDED}{session}"), now().to_string()],
         )?;
+        // What the user typed there is no longer something they said before.
+        tx.execute("DELETE FROM user_sentences WHERE session=?1", [session])?;
         let ids: Vec<String> = {
             let mut stmt =
                 tx.prepare("SELECT id FROM memories WHERE session_id=?1 AND status='active'")?;
@@ -1208,6 +1307,9 @@ impl Store {
     /// Drop every vector, for when the embedding model changes and the old
     /// ones stop being comparable to the new ones.
     pub fn clear_embeddings(&self) -> rusqlite::Result<usize> {
+        // A typed sentence is kept only to be compared by its vector, so it
+        // goes with it rather than being compared across two models.
+        self.conn.execute("DELETE FROM user_sentences", [])?;
         self.conn
             .execute("UPDATE memories SET embedding = NULL, embedded = 0", [])
     }
@@ -1806,9 +1908,205 @@ impl Store {
             "jobs": { "queued": queued, "batched": batched, "error": errors },
         }))
     }
+
+    // ---- re-tellings (see `crate::retell`) -------------------------------
+
+    /// Keep one sentence the user typed. False when it was already kept —
+    /// the same words in the same session in the same second are a
+    /// transcript read twice, not the user saying it again.
+    pub fn add_sentence(
+        &self,
+        project: &str,
+        session: &str,
+        said_at: i64,
+        text: &str,
+        vector: &[f32],
+        source_ref: Option<&str>,
+    ) -> rusqlite::Result<bool> {
+        Ok(self.conn.execute(
+            "INSERT OR IGNORE INTO user_sentences \
+             (project, session, said_at, text, vector, source_ref) VALUES (?1,?2,?3,?4,?5,?6)",
+            params![
+                project,
+                session,
+                said_at,
+                text,
+                encode_vector(vector),
+                source_ref
+            ],
+        )? > 0)
+    }
+
+    /// Is this sentence already kept? See `add_sentence`.
+    pub fn has_sentence(&self, session: &str, said_at: i64, text: &str) -> rusqlite::Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT 1 FROM user_sentences WHERE session=?1 AND said_at=?2 AND text=?3",
+                params![session, said_at, text],
+                |_| Ok(()),
+            )
+            .optional()
+            .map(|r| r.is_some())
+    }
+
+    /// The sentence of this project closest in meaning to `vector`, if one
+    /// reaches `floor`, among those said strictly before `said_at` in another
+    /// session or at least `apart` seconds before it. The earliest wins a tie.
+    pub fn said_before(
+        &self,
+        project: &str,
+        session: &str,
+        said_at: i64,
+        vector: &[f32],
+        floor: f32,
+        apart: i64,
+    ) -> rusqlite::Result<Option<Earlier>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT text, source_ref, vector FROM user_sentences \
+             WHERE project=?1 AND said_at < ?3 AND (session != ?2 OR said_at <= ?3 - ?4) \
+             ORDER BY said_at, id",
+        )?;
+        let mut rows = stmt.query(params![project, session, said_at, apart])?;
+        let mut best: Option<Earlier> = None;
+        while let Some(row) = rows.next()? {
+            let blob = row.get_ref(2)?.as_blob()?;
+            let score = dot_bytes(vector, blob);
+            if score >= floor && best.as_ref().is_none_or(|b| score > b.score) {
+                best = Some(Earlier {
+                    text: row.get(0)?,
+                    source_ref: row.get(1)?,
+                    vector: decode_vector(blob),
+                    score,
+                });
+            }
+        }
+        Ok(best)
+    }
+
+    /// The pins and candidates of a project with this `status` whose wording
+    /// is at least `floor` close to `vector`: (id, agent).
+    ///
+    /// Not one forgotten by `forget_session`: a dropped branch takes back
+    /// what it said, which is not the user deciding a rule should go.
+    pub fn pins_near(
+        &self,
+        project: &str,
+        vector: &[f32],
+        floor: f32,
+        status: &str,
+    ) -> rusqlite::Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, agent, embedding FROM memories m WHERE status=?4 AND project=?1 \
+             AND agent IN (?2, ?3) AND embedding IS NOT NULL \
+             AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?5 || m.session_id)",
+        )?;
+        let mut rows = stmt.query(params![
+            project,
+            RETOLD,
+            RETOLD_CANDIDATE,
+            status,
+            DISCARDED
+        ])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            if dot_bytes(vector, row.get_ref(2)?.as_blob()?) >= floor {
+                out.push((row.get(0)?, row.get(1)?));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Store a pin with its vector, replacing the pins it repeats: they
+    /// become its history, as a superseded memory does.
+    ///
+    /// A candidate also keeps `rewords`, the shown pins it re-words but may
+    /// not replace until approved (`release`), plus those of the candidates
+    /// it replaces: a reversal said a third time still re-words the pin the
+    /// second one did, though it may sit too far from that pin to find it.
+    pub fn pin(
+        &mut self,
+        new: NewMemory,
+        vector: &[f32],
+        replaces: &[String],
+        rewords: &[String],
+    ) -> rusqlite::Result<Memory> {
+        let candidate = new.agent == RETOLD_CANDIDATE;
+        let tx = self.conn.transaction()?;
+        let m = insert_tx(&tx, new)?;
+        tx.execute(
+            "UPDATE memories SET embedding = ?2, embedded = 1 WHERE id = ?1",
+            params![m.id, encode_vector(vector)],
+        )?;
+        supersede_rows(&tx, &m.id, replaces)?;
+        let mut kept: Vec<String> = rewords.to_vec();
+        for old in replaces {
+            let key = rewords_key(old);
+            let had: Option<String> = tx
+                .query_row("SELECT value FROM meta WHERE key = ?1", [&key], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            for pin in had.iter().flat_map(|v| v.split(',')) {
+                if !kept.iter().any(|k| k == pin) {
+                    kept.push(pin.to_string());
+                }
+            }
+            tx.execute("DELETE FROM meta WHERE key = ?1", [key])?;
+        }
+        kept.retain(|k| !replaces.contains(k));
+        if candidate && !kept.is_empty() {
+            tx.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                params![rewords_key(&m.id), kept.join(",")],
+            )?;
+        }
+        tx.commit()?;
+        Ok(m)
+    }
+
+    /// Current pins and candidates, newest re-telling first: a project's and
+    /// the global shelf's (where one is put by hand), or every project's.
+    pub fn rules(&self, project: Option<&str>) -> rusqlite::Result<Vec<Memory>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {COLS} FROM memories WHERE status='active' AND agent IN (?1, ?2) \
+             AND (?3 IS NULL OR project = ?3 OR project IS NULL) \
+             ORDER BY said_at DESC, rowid DESC"
+        ))?;
+        stmt.query_map(params![RETOLD, RETOLD_CANDIDATE, project], Memory::from_row)?
+            .collect()
+    }
+}
+
+/// An earlier sentence a new one repeats: see `Store::said_before`.
+#[derive(Debug, Clone)]
+pub struct Earlier {
+    pub text: String,
+    pub source_ref: Option<String>,
+    pub vector: Vec<f32>,
+    pub score: f32,
 }
 
 // ---- internals -----------------------------------------------------------
+
+/// Meta key holding the pins a waiting re-telling re-words: see `Store::pin`.
+fn rewords_key(candidate: &str) -> String {
+    format!("retold_near:{candidate}")
+}
+
+/// Mark the still-active rows of `olds` superseded by `by`, out of the index.
+fn supersede_rows(tx: &Connection, by: &str, olds: &[String]) -> rusqlite::Result<()> {
+    for old in olds {
+        if let Some(row) = indexed_row(tx, old)?.filter(|r| r.active) {
+            tx.execute(
+                "UPDATE memories SET status='superseded', superseded_by=?1, updated_at=?2 \
+                 WHERE id=?3",
+                params![by, now(), old],
+            )?;
+            row.unindex(tx)?;
+        }
+    }
+    Ok(())
+}
 
 /// A row's identity in the FTS index: what must be handed back to FTS5 to
 /// delete it (external-content tables cannot look the old values up).
@@ -2061,6 +2359,15 @@ fn floor_override() -> Option<f32> {
 
 fn encode_vector(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+fn decode_vector(bytes: &[u8]) -> Vec<f32> {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|q| f32::from_le_bytes(*q))
+        .collect()
 }
 
 /// Cosine similarity against a vector still in its stored bytes, given both
@@ -3148,5 +3455,16 @@ mod tests {
         assert_eq!(iso(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso(951_782_400), "2000-02-29T00:00:00Z"); // leap day
         assert_eq!(iso(1_787_097_600), "2026-08-19T00:00:00Z");
+    }
+
+    #[test]
+    fn a_new_embedding_model_takes_the_typed_sentences_with_the_vectors() {
+        let s = Store::open(std::path::Path::new(":memory:")).unwrap();
+        assert!(
+            s.add_sentence("/w", "s1", 5, "always use pnpm", &[1.0, 0.0], None)
+                .unwrap()
+        );
+        s.clear_embeddings().unwrap();
+        assert!(!s.has_sentence("s1", 5, "always use pnpm").unwrap());
     }
 }

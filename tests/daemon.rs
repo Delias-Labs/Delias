@@ -2362,3 +2362,83 @@ fn discard_refuses_an_id_that_is_not_one_id() {
     assert!(ok, "{out}");
     assert_eq!(discarded(), 1);
 }
+
+/// What the user had to say twice is put in front of every session start —
+/// after a compaction too — in their words and above the notes, newest
+/// first; a candidate is not, until `noesis rules --pin` lets it through,
+/// and `noesis rules forget` takes a pin away.
+#[test]
+fn rules_you_retold_open_every_session_and_the_cli_manages_them() {
+    let d = Daemon::start();
+    let id = |v: serde_json::Value| v["id"].as_str().unwrap().to_string();
+    let save = |content: &str, agent: &str, said_at: i64| {
+        id(d.post(
+            "/api/memories",
+            serde_json::json!({"content": content, "type": "procedural", "agent": agent,
+                               "project": "/work/demo", "said_at": said_at}),
+        ))
+    };
+    let older = save("всегда отвечай по-русски", "retold", 1_700_000_000);
+    let newer = save("never push to main without asking", "retold", 1_700_100_000);
+    let waiting = save(
+        "use the shared fixtures in every test",
+        "retold-candidate",
+        1_700_200_000,
+    );
+    let note = id(d.post(
+        "/api/memories",
+        serde_json::json!({"content": "the deploy pipeline runs on GitHub Actions",
+                           "project": "/work/demo"}),
+    ));
+
+    let (context, ok) = d.hook(
+        "session-start",
+        serde_json::json!({"cwd": "/work/demo", "source": "compact"}),
+    );
+    assert!(ok);
+    let rules = context
+        .find("Rules you set, in your words:")
+        .expect(&context);
+    let notes = context.find("## Noesis memory").expect(&context);
+    assert!(rules < notes, "the rules come first: {context}");
+    let (at_newer, at_older) = (
+        context.find("never push to main").unwrap(),
+        context.find("всегда отвечай").unwrap(),
+    );
+    assert!(at_newer < at_older, "newest first: {context}");
+    assert_eq!(
+        context.matches("never push to main").count(),
+        1,
+        "shown once"
+    );
+    assert!(
+        context.contains("GitHub Actions"),
+        "the notes are still there"
+    );
+    assert!(
+        !context.contains("shared fixtures"),
+        "a candidate is not shown"
+    );
+
+    let (list, ok) = d.cli(&["rules"]);
+    assert!(ok, "{list}");
+    assert!(list.contains(&newer) && list.contains(&waiting), "{list}");
+    let (pinned, waits) = (list.find("Pinned").unwrap(), list.find("Waiting").unwrap());
+    assert!(pinned < list.find(&older).unwrap() && list.find(&waiting).unwrap() > waits);
+
+    let (_, ok) = d.cli(&["rules", "--pin", &note]);
+    assert!(!ok, "an ordinary memory is not a rule to pin");
+    let (out, ok) = d.cli(&["rules", "--pin", &waiting]);
+    assert!(ok, "{out}");
+    let (out, ok) = d.cli(&["rules", "forget", &older]);
+    assert!(ok, "{out}");
+
+    let (context, _) = d.hook("session-start", serde_json::json!({"cwd": "/work/demo"}));
+    assert!(context.contains("shared fixtures"), "pinned now: {context}");
+    assert!(!context.contains("всегда отвечай"), "forgotten: {context}");
+    let (other, _) = d.hook("session-start", serde_json::json!({"cwd": "/work/other"}));
+    assert!(
+        !other.contains("Rules you set"),
+        "a project's rules stay in it"
+    );
+}

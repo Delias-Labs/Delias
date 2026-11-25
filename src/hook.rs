@@ -279,6 +279,26 @@ fn render_recall(hits: &[&crate::store::Hit]) -> String {
 }
 
 /// Render memories as the block the agent sees.
+/// The pins (`crate::retell`), newest first, as many as fit in about
+/// `BLOCK_CHARS`: what the user had to tell an agent more than once, in
+/// their own words. Empty when there are none.
+pub fn render_rules(pins: &[crate::store::Memory]) -> String {
+    let mut lines = String::new();
+    let mut used = 0;
+    for m in pins {
+        let cost = m.content.chars().count() + 3;
+        if used + cost > crate::retell::BLOCK_CHARS {
+            continue;
+        }
+        used += cost;
+        lines.push_str(&format!("- {}\n", m.content));
+    }
+    if lines.is_empty() {
+        return lines;
+    }
+    format!("## Noesis rules\n\nRules you set, in your words:\n\n{lines}\n")
+}
+
 pub fn render_context(memories: &[crate::store::Memory]) -> String {
     if memories.is_empty() {
         return String::new();
@@ -458,6 +478,27 @@ mod tests {
         let mut reported = hit(2.0 / 61.0);
         reported.memory.agent = crate::store::SUBAGENT.into();
         assert!(agreed(&[reported]).is_empty());
+    }
+
+    /// The pins fill about BLOCK_CHARS in the order given (newest first),
+    /// passing over one that does not fit rather than stopping at it.
+    #[test]
+    fn rules_fill_their_budget_and_none_render_as_nothing() {
+        let pin = |chars: usize| {
+            let mut m = hit(1.0).memory;
+            m.content = "a".repeat(chars);
+            m
+        };
+        let budget = crate::retell::BLOCK_CHARS;
+        let out = render_rules(&[pin(budget - 103), pin(200), pin(97)]);
+        assert!(out.starts_with("## Noesis rules\n\nRules you set, in your words:\n\n- "));
+        assert_eq!(
+            out.matches("\n- ").count(),
+            2,
+            "the 200 does not fit, the 97 does"
+        );
+        assert!(out.contains(&format!("- {}\n", "a".repeat(97))));
+        assert_eq!(render_rules(&[]), "");
     }
 
     #[test]

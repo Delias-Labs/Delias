@@ -1309,6 +1309,16 @@ fn ingest_window(
                 .find(|s| !s.is_empty())
                 .or_else(|| prior.as_ref().and_then(|c| c.session_id.clone()));
             let s = store.lock().unwrap();
+            offer_typed(
+                &path_str,
+                start,
+                &buf,
+                entries
+                    .iter()
+                    .zip(&flags)
+                    .filter(|(_, m)| !**m)
+                    .map(|(e, _)| e),
+            );
             let queued =
                 enqueue_outside_pause(&s, &path_str, &session, agent, start, entries, &flags)?;
             // While paused, the file's tail is being written during the
@@ -1332,6 +1342,7 @@ fn ingest_window(
         }
     }
 
+    offer_typed(&path_str, start, &buf, entries.iter());
     let end = start + consumed as u64;
     let session = entries
         .iter()
@@ -1378,6 +1389,38 @@ fn ingest_window(
         )?;
     }
     Ok((queued, capped && cursor_at > start))
+}
+
+/// Hand what the user typed in these entries to the thread that notices a
+/// re-telling (`crate::retell`). A stretch read again, because its batch is
+/// still waiting for more words, is offered again; the thread knows it.
+fn offer_typed<'a>(
+    path: &str,
+    start: u64,
+    buf: &[u8],
+    entries: impl Iterator<Item = &'a (usize, Entry)>,
+) {
+    crate::retell::offer(typed_in(path, start, buf, entries));
+}
+
+/// The typed sentences of these entries, each pointing at the start of its
+/// own line: `buf` was read from `start`, and an entry's offset is the end of
+/// its line within it.
+fn typed_in<'a>(
+    path: &str,
+    start: u64,
+    buf: &[u8],
+    entries: impl Iterator<Item = &'a (usize, Entry)>,
+) -> Vec<crate::retell::Said> {
+    entries
+        .flat_map(|(end, e)| {
+            let line_at = buf[..end.saturating_sub(1)]
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map_or(0, |i| i + 1);
+            crate::retell::said_in(e, path, start + line_at as u64)
+        })
+        .collect()
 }
 
 /// The offset just past the first newline at or after `from`, or `None` if
@@ -1508,7 +1551,7 @@ fn enqueue_batches(
 
 /// A line's time, to the second: a correction made seconds after something
 /// was saved must count as later than it, and minutes would say otherwise.
-fn said_at(timestamp: &str) -> Option<i64> {
+pub(crate) fn said_at(timestamp: &str) -> Option<i64> {
     let base = crate::llm::parse_iso_date(timestamp)?;
     let secs = timestamp
         .get(17..19)
@@ -2458,13 +2501,14 @@ mod tests {
                 .unwrap();
             // Winding the version back means every migration after it runs
             // again, so what those migrations added has to go too. One line
-            // per column added since v10.
+            // per column or table added since v10.
             s.conn
                 .execute("ALTER TABLE jobs DROP COLUMN batch_ref", [])
                 .unwrap();
             s.conn
                 .execute("ALTER TABLE memories DROP COLUMN held_agent", [])
                 .unwrap();
+            s.conn.execute("DROP TABLE user_sentences", []).unwrap();
             s.conn.execute("PRAGMA user_version = 10", []).unwrap();
         }
         let s = Store::open(&db).unwrap();
@@ -2686,6 +2730,53 @@ mod tests {
         assert!(f.store.lock().unwrap().parked_history().unwrap().is_empty());
     }
 
+    /// What the user typed while capture was paused is not kept to be
+    /// compared either: it never reaches the thread that notices re-tellings.
+    #[test]
+    fn what_was_typed_during_a_pause_is_not_offered_as_a_rule() {
+        let f = Fixture::new();
+        let line = |when: &str, text: &str| {
+            format!(
+                "{{\"type\":\"user\",\"uuid\":\"u{}\",\"sessionId\":\"s1\",\"cwd\":\"/tmp/p\",\"timestamp\":\"{when}\",\"message\":{{\"role\":\"user\",\"content\":{}}}}}\n",
+                N.fetch_add(1, Ordering::SeqCst),
+                serde_json::to_string(text).unwrap()
+            )
+        };
+        f.append_raw(&line(
+            "2026-09-19T10:00:00.000Z",
+            "always deploy through GitHub Actions",
+        ));
+        f.append_raw(&line(
+            "2026-09-19T10:05:00.000Z",
+            "never use the password hunter2",
+        ));
+        f.append_raw(&line(
+            "2026-09-19T10:20:00.000Z",
+            "always run the tests first",
+        ));
+        {
+            let s = f.store.lock().unwrap();
+            s.meta_set(PAUSED_AT_KEY, "2026-09-19T10:01:00Z").unwrap();
+            s.meta_set(RESUMED_AT_KEY, "2026-09-19T10:10:00Z").unwrap();
+        }
+        f.ingest(true);
+        let path = canonical(&f.path).to_string_lossy().to_string();
+        let offered: Vec<String> = crate::retell::OFFERED
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.source_ref.contains(&path))
+            .map(|s| s.text.clone())
+            .collect();
+        assert_eq!(
+            offered,
+            vec![
+                "always deploy through GitHub Actions",
+                "always run the tests first"
+            ]
+        );
+    }
+
     /// A pause keeps what was said before it and skips the rest, by the time
     /// each line carries — no flush, nothing to fail.
     #[test]
@@ -2852,6 +2943,22 @@ mod tests {
             "reported twice, followed once"
         );
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A re-told sentence points at its own line, which is where the
+    /// agent's previous words are looked for behind it.
+    #[test]
+    fn a_typed_sentence_points_at_the_start_of_its_line() {
+        let agent = r#"{"type":"assistant","uuid":"a1","sessionId":"s1","message":{"role":"assistant","content":[{"type":"text","text":"Pushed the branch and opened the review for you."}]}}"#;
+        let user = r#"{"type":"user","uuid":"u1","sessionId":"s1","cwd":"/w","timestamp":"2026-11-01T10:00:00Z","message":{"role":"user","content":"never push to main without asking me"}}"#;
+        let buf = format!("{agent}\n{user}\n");
+        let (_, entries) = parse_chunk(buf.as_bytes());
+        let said = typed_in("/t.jsonl", 100, buf.as_bytes(), entries.iter());
+        assert_eq!(said.len(), 1);
+        assert_eq!(
+            said[0].source_ref,
+            format!("transcript:/t.jsonl#{}", 100 + agent.len() + 1)
+        );
     }
 
     #[test]

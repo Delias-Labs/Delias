@@ -318,6 +318,8 @@ function facets(m) {
   // but never offers itself, and that has to be visible down a list.
   if (m.agent === "unvouched") f.append(el("span", "state", "held back"));
   if (m.agent === "transient") f.append(el("span", "state", "status note"));
+  if (m.agent === "retold") f.append(el("span", "state", "rule you set"));
+  if (m.agent === "retold-candidate") f.append(el("span", "state", "waiting rule"));
   f.append(el("span", "tag", m.type));
   // "conf 0.91" is a number the extractor invented; "confirmed 4 times" is a
   // thing that happened, and it is what makes the number believable.
@@ -443,7 +445,11 @@ function card(m, reload) {
       "the work, so it is kept but never offered to a session on its own. Release it to " +
       "have it offered like any other.";
   }
-  if ((m.agent === "unvouched" || m.agent === "transient") && m.status === "active") acts.append(release);
+  if (m.agent === "retold-candidate") {
+    release.title = "You said this twice, but nothing has said it is a rule yet, so it is " +
+      "kept but not shown. Release it to open every session of the project with it.";
+  }
+  if (["unvouched", "transient", "retold-candidate"].includes(m.agent) && m.status === "active") acts.append(release);
   if (m.status === "active") acts.append(forget);
   c.append(acts, details);
   return c;

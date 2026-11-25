@@ -66,7 +66,9 @@ enum Command {
         /// and cheaper than the model doing extraction, which answers it
         /// otherwise. Optional: with no key nothing about the check changes.
         /// Setting it sends the conversation behind a flagged memory to that
-        /// service; `""` takes it back out
+        /// service, and each sentence you re-tell with your earlier wording
+        /// of it and the last 400 characters of the agent's message before
+        /// it; `""` takes it back out
         #[arg(long)]
         steering_key: Option<String>,
         /// Which decision model answers the steering check, when a key for
@@ -179,12 +181,27 @@ enum Command {
         /// The session id, or at least its first 8 characters
         session: String,
     },
+    /// Rules you had to tell your agent twice: those pinned, shown at every
+    /// session start, and candidates waiting for you
+    Rules {
+        /// Pin a waiting candidate, so sessions are shown it
+        #[arg(long, value_name = "ID")]
+        pin: Option<String>,
+        #[command(subcommand)]
+        action: Option<RulesAction>,
+    },
     /// Hide a memory; --hard deletes it and its whole version history
     Forget {
         id: String,
         #[arg(long)]
         hard: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum RulesAction {
+    /// Remove a pin or a candidate
+    Forget { id: String },
 }
 
 #[derive(Subcommand)]
@@ -318,6 +335,9 @@ fn main() -> anyhow::Result<()> {
             content,
             subject,
         } => cli::edit(&config, id, content, subject),
+        Command::Rules { pin, action } => {
+            cli::rules(&config, pin, action.map(|RulesAction::Forget { id }| id))
+        }
         Command::Forget { id, hard } => cli::forget(&config, id, hard),
         Command::Discard { session } => cli::discard(&config, &session),
     }

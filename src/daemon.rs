@@ -104,6 +104,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/ingest", post(ingest))
         .route("/api/jobs", get(jobs))
         .route("/api/context", get(context))
+        .route("/api/rules", get(rules))
         .route("/api/cursors", get(cursors))
         .route("/api/history", post(history))
         .route("/api/capture", post(capture))
@@ -171,6 +172,19 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     // The same embedder the search uses, not a second one: with the local
     // model that was two workers and twice the memory.
     crate::embed::spawn(state.store.clone(), state.embedder.clone());
+    // What the user has to say twice. The decision model is asked only with
+    // the user's own key for it; without one every re-telling waits for them.
+    crate::retell::spawn(
+        state.store.clone(),
+        state.embedder.clone(),
+        config.steering_key().map(|key| {
+            Box::new(crate::llm::TypedVoucher::new(
+                key,
+                config.steering_model(),
+                std::time::Duration::from_secs(15),
+            )) as Box<dyn crate::llm::Voucher>
+        }),
+    );
 
     std::fs::write(config.pid_path(), std::process::id().to_string())?;
     tracing::info!("noesisd listening on {addr}");
@@ -409,16 +423,24 @@ async fn doctor(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
         }
 
         let (embedded, total) = store.lock().unwrap().embedding_coverage()?;
+        let rules = store.lock().unwrap().rules(None)?;
+        let pinned = rules
+            .iter()
+            .filter(|m| m.agent == crate::store::RETOLD)
+            .count();
 
         Ok(serde_json::json!({
             "index": { "active": active, "indexed": indexed, "repaired": repaired },
             "semantic": { "embedded": embedded, "total": total },
             "cursors": { "followed": cursors.len(), "missing": missing, "ahead": ahead },
+            "rules": { "pinned": pinned, "candidates": rules.len() - pinned },
         }))
     })
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
     .map_err(db)?;
+    let mut report = report;
+    report["rules"]["noticing"] = crate::retell::noticing(&state.embedder).into();
 
     Ok(Json(report))
 }
@@ -857,10 +879,36 @@ async fn context(
     let budget = q.budget.unwrap_or(4800).clamp(200, 40_000);
     let store = state.store.lock().unwrap();
     let memories = store.context_for(&q.project, budget).map_err(db)?;
+    // What the user had to say twice, in their words, ahead of the notes.
+    let pins: Vec<Memory> = store
+        .rules(Some(&q.project))
+        .map_err(db)?
+        .into_iter()
+        .filter(|m| m.agent == crate::store::RETOLD)
+        .collect();
     Ok(Json(serde_json::json!({
-        "markdown": crate::hook::render_context(&memories),
+        "markdown": format!(
+            "{}{}",
+            crate::hook::render_rules(&pins),
+            crate::hook::render_context(&memories)
+        ),
         "memories": memories,
     })))
+}
+
+#[derive(Deserialize)]
+struct RulesQuery {
+    project: Option<String>,
+}
+
+/// Pins and candidates, newest re-telling first, for `noesis rules`.
+async fn rules(
+    State(state): State<AppState>,
+    Query(q): Query<RulesQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let store = state.store.lock().unwrap();
+    let rules = store.rules(q.project.as_deref()).map_err(db)?;
+    Ok(Json(serde_json::json!({ "rules": rules })))
 }
 
 async fn list(
@@ -1133,7 +1181,7 @@ async fn release(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let store = state.store.lock().unwrap();
+    let mut store = state.store.lock().unwrap();
     match store.release(&id).map_err(db)? {
         true => Ok(Json(serde_json::json!({ "ok": true }))),
         false => Err(err(

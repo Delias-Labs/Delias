@@ -1,0 +1,1596 @@
+//! What the user has to say twice stays in front of the agent, in their words.
+//!
+//! A sentence the user types that means the same as one they typed in another
+//! session, or hours earlier, is the user re-telling the agent something it
+//! should have kept. That sentence becomes a pin: a memory holding the user's
+//! own wording, shown in a block of its own at every session start, after a
+//! compaction too. Nothing here asks a model to write anything — the
+//! detector is the local embedding model and a handful of word rules, and
+//! the pin is what the user typed.
+//!
+//! Most re-tellings are not rules: questions, complaints about the state of
+//! the work, one-off tasks. With a key for the decision model each one is
+//! asked about, with the end of the agent's message the user was answering,
+//! and only a standing rule is pinned; the rest — and everything, without a
+//! key — waits as a candidate the user approves with `noesis rules --pin`.
+//! Without a key a shown pin is never changed by what is typed: a re-telling
+//! of it, the reverse of it too, waits beside it, and approving that takes
+//! the pin's place.
+//!
+//! The rules, cue words and thresholds are ported from an offline run over
+//! the owner's own transcripts and its filter rounds, not tuned here.
+//! Known limit: the cue words and both thresholds were set on one owner's
+//! Russian and English; other languages are matched by the English cues alone.
+
+use crate::llm::{AnyEmbedder, Voucher};
+use crate::store::{NewMemory, RETOLD, RETOLD_CANDIDATE, Store};
+use crate::transcript::{Entry, Role};
+use std::io::{Read, Seek, SeekFrom};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+
+/// A sentence shorter than this is not compared: "делай как раньше" says
+/// nothing that stands on its own.
+const MIN_WORDS: usize = 4;
+/// Cosine at or above which a new sentence repeats an earlier one.
+const RETOLD_AT: f32 = 0.88;
+/// Cosine at or above which two pins are one rule, and the newer wording wins.
+pub const SAME_PIN: f32 = 0.92;
+/// Within one session, a sentence this long ago counts as said before.
+const APART: i64 = 2 * 3600;
+/// How much of the agent's previous message the decision model is shown.
+const CONTEXT_CHARS: usize = 400;
+/// How far back in a transcript that message is looked for.
+const LOOKBACK: u64 = 2 << 20;
+/// The longest stretch of a sentence that is embedded.
+const EMBED_CHARS: usize = 1900;
+/// About how much of a session start the pins may take.
+pub const BLOCK_CHARS: usize = 6000;
+
+/// One sentence the user typed, and where.
+#[derive(Debug, Clone)]
+pub struct Said {
+    pub project: String,
+    pub session: String,
+    pub said_at: i64,
+    pub text: String,
+    /// `transcript:<path>#<offset of the line>`, the form evidence reads.
+    pub source_ref: String,
+}
+
+/// What became of one sentence.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Seen {
+    /// Kept; it repeats nothing.
+    New,
+    /// Already kept: the same line read twice.
+    Again,
+    /// A re-telling. `asked`: whether the decision model was asked about it;
+    /// `active`: pinned (shown), else a candidate; `merged`: earlier pins and
+    /// candidates it replaced; `covered`: not stored, because a pin stands
+    /// that this line does not change — a question about it, or a line the
+    /// decision model turned down or did not answer about.
+    Retold {
+        asked: bool,
+        active: bool,
+        merged: usize,
+        covered: bool,
+    },
+    /// A re-telling of a rule the user forgot: not stored again.
+    Forgotten,
+}
+
+// ---------------------------------------------------------------- the words
+
+/// The sentences of a typed turn that could be a rule: split, cleaned, and
+/// put through the word rules.
+pub fn sentences(text: &str) -> Vec<String> {
+    split(&clean(text))
+        .into_iter()
+        .filter(|s| keep(s))
+        .collect()
+}
+
+fn keep(s: &str) -> bool {
+    words(s).len() >= MIN_WORDS && !junk(s) && has_cue(s)
+}
+
+/// The user's own words: no shell command typed in bash mode, no paste, no
+/// image marker, no URL.
+fn clean(text: &str) -> String {
+    if text.trim_start().starts_with("<bash-input") {
+        return String::new();
+    }
+    let mut t = strip_pastes(text);
+    t = strip_images(&t);
+    strip_urls(&t).trim().to_string()
+}
+
+fn strip_pastes(text: &str) -> String {
+    const OPEN: &str = "<pasted_content";
+    const CLOSE: &str = "</pasted_content";
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(s) = rest.find(OPEN) {
+        let after = &rest[s..];
+        let closed = after.find('>').and_then(|o| {
+            let body = &after[o + 1..];
+            let c = body.find(CLOSE)?;
+            let end = body[c..].find('>')?;
+            Some(o + 1 + c + end + 1)
+        });
+        let Some(len) = closed else { break };
+        out.push_str(&rest[..s]);
+        out.push(' ');
+        rest = &rest[s + len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_images(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(s) = rest.find("[Image #") {
+        let digits = rest[s + 8..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .count();
+        if digits > 0 && rest[s + 8 + digits..].starts_with(']') {
+            out.push_str(&rest[..s]);
+            out.push(' ');
+            rest = &rest[s + 9 + digits..];
+        } else {
+            out.push_str(&rest[..s + 1]);
+            rest = &rest[s + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_urls(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    loop {
+        let at = [rest.find("http://"), rest.find("https://")]
+            .into_iter()
+            .flatten()
+            .min();
+        let Some(s) = at else { break };
+        out.push_str(&rest[..s]);
+        out.push(' ');
+        let len = rest[s..]
+            .find(char::is_whitespace)
+            .unwrap_or(rest.len() - s);
+        rest = &rest[s + len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// One sentence per line, list item, `;`-clause, or sentence-ending
+/// punctuation followed by a space.
+fn split(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |part: &str| {
+        let p = part
+            .trim_start_matches(|c: char| c.is_whitespace() || "-*•>+".contains(c))
+            .trim();
+        if !p.is_empty() {
+            out.push(p.to_string());
+        }
+    };
+    for line in text.split('\n') {
+        let chars: Vec<char> = items_to_lines(line).chars().collect();
+        let mut part = String::new();
+        for (i, &c) in chars.iter().enumerate() {
+            let after_stop = i > 0 && ".!?…".contains(chars[i - 1]);
+            if c == '\n' || c == ';' || (c.is_whitespace() && after_stop) {
+                push(&part);
+                part.clear();
+            } else {
+                part.push(c);
+            }
+        }
+        push(&part);
+    }
+    out
+}
+
+/// "1) a 2) b" → a line per item: a one- or two-digit number with `)` or
+/// `.`, at the start or after a space, and a space after it.
+fn items_to_lines(line: &str) -> String {
+    let c: Vec<char> = line.chars().collect();
+    let item = |at: &[char]| {
+        [2, 1].into_iter().find_map(|d| {
+            (at.len() > d + 1
+                && at[..d].iter().all(char::is_ascii_digit)
+                && matches!(at[d], ')' | '.')
+                && at[d + 1].is_whitespace())
+            .then_some(d + 2)
+        })
+    };
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < c.len() {
+        if (i == 0 || c[i - 1].is_whitespace())
+            && let Some(n) = item(&c[i..])
+        {
+            out.push('\n');
+            i += n;
+            continue;
+        }
+        out.push(c[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Runs of letters, lowercased.
+fn words(t: &str) -> Vec<String> {
+    t.split(|c: char| !c.is_alphabetic())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Words that mark a line as possibly a rule: (text, whether it is a stem
+/// that may run on into a longer word).
+const CUES: &[(&str, bool)] = &[
+    ("всегда", false),
+    ("никогда", false),
+    ("только", false),
+    ("не надо", false),
+    ("не нужно", false),
+    ("нельзя", false),
+    ("используй", true),
+    ("используем", false),
+    ("должн", true),
+    ("обязательно", false),
+    ("запрещ", true),
+    ("не делай", false),
+    ("не пиши", false),
+    ("пиши", false),
+    ("сначала", false),
+    ("перед", false),
+    ("без", false),
+    ("вместо", false),
+    ("по умолчанию", false),
+    ("правил", true),
+    ("напомин", true),
+    ("я же", false),
+    ("опять", false),
+    ("снова", false),
+    ("еще раз", false),
+    ("ещё раз", false),
+    ("каждый раз", false),
+    ("у тебя есть", false),
+    ("лежат", false),
+    ("лежит", false),
+    ("у нас", false),
+    ("не трогай", false),
+    ("не пушь", false),
+    ("не деплой", true),
+    ("always", false),
+    ("never", false),
+    ("only", false),
+    ("don't", false),
+    ("dont", false),
+    ("do not", false),
+    ("use", false),
+    ("must", false),
+    ("should", false),
+    ("instead", false),
+    ("before", false),
+    ("without", false),
+    ("every time", false),
+    ("remember", false),
+    ("rule", false),
+    ("default", false),
+];
+
+fn has_cue(t: &str) -> bool {
+    let lower = t.to_lowercase();
+    CUES.iter().any(|(cue, stem)| {
+        lower.match_indices(cue).any(|(at, _)| {
+            let before = lower[..at].chars().next_back();
+            let after = lower[at + cue.len()..].chars().next();
+            !before.is_some_and(word_char) && (*stem || !after.is_some_and(word_char))
+        })
+    })
+}
+
+/// A line made of nothing but these is a go-ahead, not a rule.
+const COMMANDS: &[&str] = &[
+    "делай",
+    "го",
+    "давай",
+    "продолжай",
+    "ок",
+    "окей",
+    "да",
+    "нет",
+    "дальше",
+    "далее",
+    "пуш",
+    "пушь",
+    "деплой",
+    "сделай",
+    "запусти",
+    "проверь",
+    "continue",
+    "go",
+    "yes",
+    "ok",
+    "next",
+    "push",
+    "deploy",
+    "commit",
+    "review",
+    "ревью",
+    "ревьюй",
+    "погнали",
+    "поехали",
+    "хорошо",
+    "отлично",
+    "супер",
+    "все",
+    "всё",
+    "теперь",
+    "сейчас",
+    "это",
+    "и",
+    "а",
+    "на",
+    "в",
+    "стейдж",
+    "дев",
+    "релиз",
+    "staging",
+    "dev",
+];
+
+/// A go-ahead, code or a log, or a plain question.
+fn junk(t: &str) -> bool {
+    if words(t).iter().all(|w| COMMANDS.contains(&w.as_str())) {
+        return true;
+    }
+    let chars: Vec<char> = t.chars().filter(|c| !c.is_whitespace()).collect();
+    let letters = chars.iter().filter(|c| c.is_alphabetic()).count();
+    if chars.is_empty()
+        || (letters as f64) / (chars.len() as f64) < 0.65
+        || [
+            "```",
+            "=>",
+            "();",
+            "</",
+            "/>",
+            "Traceback",
+            "Error:",
+            "error[",
+        ]
+        .iter()
+        .any(|k| t.contains(k))
+    {
+        return true;
+    }
+    t.trim_end().ends_with('?') && !has_cue(t)
+}
+
+/// A question, cue or not: never asked about, never pinned unasked.
+pub fn is_question(t: &str) -> bool {
+    let t = t.trim().to_lowercase();
+    if t.ends_with('?') {
+        return true;
+    }
+    let starts_how = |s: &str| {
+        s.strip_prefix("как")
+            .is_some_and(|r| !r.chars().next().is_some_and(word_char))
+    };
+    starts_how(&t)
+        || ["а", "ну", "и", "так", "слушай", "ок", "ok"]
+            .iter()
+            .any(|f| {
+                t.strip_prefix(f).is_some_and(|r| {
+                    let rest = r.trim_start_matches(|c: char| c == ',' || c.is_whitespace());
+                    rest.len() < r.len() && starts_how(rest)
+                })
+            })
+}
+
+// ---------------------------------------------------------------- the turns
+
+/// The sentences of one transcript entry worth comparing: a turn the user
+/// typed, in a project, at a known time. `line_at` is the byte offset of the
+/// entry's line in `path`.
+pub fn said_in(entry: &Entry, path: &str, line_at: u64) -> Vec<Said> {
+    if entry.role != Role::User
+        || entry.is_summary
+        || entry.is_report
+        || !entry.typed_by_a_person()
+        || entry.session_id.is_empty()
+        || !crate::transcript::typed_by_user(&entry.text)
+        || entry.text.starts_with("[Request interrupted")
+    {
+        return Vec::new();
+    }
+    let (Some(cwd), Some(said_at)) = (
+        entry.cwd.as_deref(),
+        entry.timestamp.as_deref().and_then(crate::watcher::said_at),
+    ) else {
+        return Vec::new();
+    };
+    let project = crate::project::resolve_str(cwd);
+    sentences(&entry.text)
+        .into_iter()
+        .map(|text| Said {
+            project: project.clone(),
+            session: entry.session_id.clone(),
+            said_at,
+            text,
+            source_ref: format!("transcript:{path}#{line_at}"),
+        })
+        .collect()
+}
+
+/// The windows a read must stay out of: see `crate::watcher::pause_windows`.
+type Pauses = [(String, Option<String>)];
+
+/// The end of the agent's last message before the line `source_ref` names,
+/// passing over whatever was said while capture was paused.
+fn agent_before(source_ref: &str, pauses: &Pauses) -> Option<String> {
+    let (path, at) = source_ref.strip_prefix("transcript:")?.rsplit_once('#')?;
+    let at: u64 = at.parse().ok()?;
+    let from = at.saturating_sub(LOOKBACK);
+    let mut file = std::fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut buf = Vec::new();
+    file.take(at - from).read_to_end(&mut buf).ok()?;
+    let body = match from {
+        0 => &buf[..],
+        _ => &buf[buf.iter().position(|b| *b == b'\n')? + 1..],
+    };
+    let (_, entries) = crate::transcript::parse_chunk(body);
+    let last = entries.into_iter().rev().map(|(_, e)| e).find(|e| {
+        e.role == Role::Assistant
+            && !e.is_report
+            && !pauses.iter().any(|(from, until)| {
+                crate::watcher::muted(e.timestamp.as_deref(), from, until.as_deref())
+            })
+    })?;
+    let n = last.text.chars().count();
+    let tail: String = last
+        .text
+        .chars()
+        .skip(n.saturating_sub(CONTEXT_CHARS))
+        .collect();
+    Some(tail.trim().to_string())
+}
+
+// ---------------------------------------------------------------- the pins
+
+/// Vectors for sentences, in order: the local model, or a stand-in in tests.
+pub type Embed<'a> = dyn Fn(&[String]) -> anyhow::Result<Vec<Vec<f32>>> + 'a;
+
+/// Keep each sentence and pin the ones that repeat an earlier one.
+///
+/// The store is locked only around its own work: embedding and asking the
+/// decision model happen with it free.
+pub fn observe(
+    store: &Mutex<Store>,
+    embed: &Embed<'_>,
+    decider: Option<&dyn Voucher>,
+    said: &[Said],
+) -> anyhow::Result<Vec<Seen>> {
+    let mut seen = Vec::with_capacity(said.len());
+    // Before embedding: a stretch whose batch is still waiting is offered
+    // on every pass, and only its new lines are worth a vector.
+    let said: Vec<&Said> = {
+        let st = store.lock().unwrap();
+        let mut fresh = Vec::new();
+        for s in said {
+            if st.session_discarded(&s.session)
+                || st.has_sentence(&s.session, s.said_at, &s.text)?
+            {
+                seen.push(Seen::Again);
+            } else {
+                fresh.push(s);
+            }
+        }
+        fresh
+    };
+    if said.is_empty() {
+        return Ok(seen);
+    }
+    let texts: Vec<String> = said
+        .iter()
+        .map(|s| s.text.chars().take(EMBED_CHARS).collect())
+        .collect();
+    let vectors = embed(&texts)?;
+    for (s, vector) in said.into_iter().zip(vectors) {
+        let (earlier, near, forgotten, pauses) = {
+            let st = store.lock().unwrap();
+            if !st.add_sentence(
+                &s.project,
+                &s.session,
+                s.said_at,
+                &s.text,
+                &vector,
+                Some(&s.source_ref),
+            )? {
+                seen.push(Seen::Again);
+                continue;
+            }
+            let Some(earlier) =
+                st.said_before(&s.project, &s.session, s.said_at, &vector, RETOLD_AT, APART)?
+            else {
+                seen.push(Seen::New);
+                continue;
+            };
+            // The pins this re-telling is about: close to the new sentence,
+            // or to the earlier one it repeats — which is often the very
+            // sentence a pin holds, where the new one, a reversal say, may
+            // sit just under the pin's own threshold.
+            let mut near = st.pins_near(&s.project, &vector, SAME_PIN, "active")?;
+            for pin in st.pins_near(&s.project, &earlier.vector, SAME_PIN, "active")? {
+                if !near.contains(&pin) {
+                    near.push(pin);
+                }
+            }
+            let forgotten = !st
+                .pins_near(&s.project, &vector, SAME_PIN, "forgotten")?
+                .is_empty()
+                || !st
+                    .pins_near(&s.project, &earlier.vector, SAME_PIN, "forgotten")?
+                    .is_empty();
+            (earlier, near, forgotten, crate::watcher::pause_windows(&st))
+        };
+        // Forgotten by the user: the same rule does not come back, and
+        // nothing is asked about it.
+        if forgotten {
+            seen.push(Seen::Forgotten);
+            continue;
+        }
+        let pinned = near.iter().any(|(_, agent)| agent == RETOLD);
+        // A question about a rule is not a new word on it.
+        if pinned && is_question(&s.text) {
+            seen.push(Seen::Retold {
+                asked: false,
+                active: false,
+                merged: 0,
+                covered: true,
+            });
+            continue;
+        }
+        // The user's latest word wins: a pin holds the sentence just said —
+        // its words, its time, where it was said — whatever an earlier
+        // wording was, longer or shorter, the same rule or its reverse.
+        let (asked, ruled) = decide(decider, &s.text, &earlier.text, &s.source_ref, &pauses);
+        let active = match ruled {
+            Some(rule) if rule || !pinned => rule,
+            // Turned down beside a pin: the newest line is not a standing
+            // rule — a one-off ("push it to main this once"), a complaint —
+            // so the last rule the user did state is still the pin. Left as
+            // it was, not re-asserted with this line's time.
+            Some(_) => {
+                seen.push(Seen::Retold {
+                    asked,
+                    active: false,
+                    merged: 0,
+                    covered: true,
+                });
+                continue;
+            }
+            // Nobody judged it. With a key that means the model did not
+            // answer, and no answer is not a no: a pin stays as it was.
+            None if decider.is_some() && pinned => {
+                seen.push(Seen::Retold {
+                    asked,
+                    active: false,
+                    merged: 0,
+                    covered: true,
+                });
+                continue;
+            }
+            // Without a key nothing reaches a session unapproved, and the
+            // newest wording waits; a pin it re-words stays shown until the
+            // user approves it, and then it takes the pin's place
+            // (`Store::release`).
+            None => false,
+        };
+        let mut new = NewMemory::new(s.text.clone());
+        new.kind = "procedural".into();
+        new.project = Some(s.project.clone());
+        new.agent = if active { RETOLD } else { RETOLD_CANDIDATE }.into();
+        new.session_id = Some(s.session.clone());
+        new.source = "extraction".into();
+        new.source_ref = Some(s.source_ref.clone());
+        new.said_at = Some(s.said_at);
+        // A candidate replaces only candidates: what is shown changes only
+        // by the decision model's word or the user's.
+        let (replaces, rewords): (Vec<_>, Vec<_>) = near
+            .into_iter()
+            .partition(|(_, agent)| active || agent != RETOLD);
+        let ids = |v: Vec<(String, String)>| v.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        let (replaces, rewords) = (ids(replaces), ids(rewords));
+        // The pins it re-words are kept with it, so approving it replaces
+        // them however far its own wording sits from theirs.
+        store
+            .lock()
+            .unwrap()
+            .pin(new, &vector, &replaces, &rewords)?;
+        seen.push(Seen::Retold {
+            asked,
+            active,
+            merged: replaces.len(),
+            covered: false,
+        });
+    }
+    Ok(seen)
+}
+
+/// Whether the decision model was asked, and what it said: is the line a
+/// standing rule, `None` for no answer. A question is never asked about;
+/// without a decision model nothing is.
+fn decide(
+    decider: Option<&dyn Voucher>,
+    text: &str,
+    other: &str,
+    at: &str,
+    pauses: &Pauses,
+) -> (bool, Option<bool>) {
+    let Some(decider) = decider else {
+        return (false, None);
+    };
+    if is_question(text) {
+        return (false, Some(false));
+    }
+    let context = agent_before(at, pauses).unwrap_or_default();
+    match decider.standing_rule(text, other, &context) {
+        Ok(answer) => (true, answer),
+        Err(e) => {
+            tracing::warn!("{} could not read a re-told line: {e}", decider.describe());
+            (true, None)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the thread
+
+static OFFERS: OnceLock<mpsc::Sender<Vec<Said>>> = OnceLock::new();
+
+/// Everything offered, for a test to look through by its own path.
+#[cfg(test)]
+pub(crate) static OFFERED: Mutex<Vec<Said>> = Mutex::new(Vec::new());
+
+/// Hand typed sentences to the thread that compares them. A no-op where no
+/// thread runs: a test, or the CLI.
+pub fn offer(said: Vec<Said>) {
+    #[cfg(test)]
+    OFFERED.lock().unwrap().extend(said.iter().cloned());
+    if !said.is_empty()
+        && let Some(tx) = OFFERS.get()
+    {
+        let _ = tx.send(said);
+    }
+}
+
+/// Compare what the user types, off the watcher's thread: embedding and the
+/// decision model take time the watcher should not wait on.
+///
+/// Only with the local model. Both thresholds are cosines of that model, and
+/// another one scores paraphrases on a scale of its own — so with no local
+/// model nothing is kept or compared at all.
+pub fn spawn(
+    store: Arc<Mutex<Store>>,
+    embedder: Arc<OnceLock<AnyEmbedder>>,
+    decider: Option<Box<dyn Voucher>>,
+) {
+    let (tx, rx) = mpsc::channel::<Vec<Said>>();
+    if OFFERS.set(tx).is_err() {
+        return;
+    }
+    std::thread::spawn(move || {
+        for said in rx {
+            let Some(e @ AnyEmbedder::Local(_)) = embedder.get() else {
+                continue;
+            };
+            if let Err(err) = observe(&store, &|t| e.embed(t), decider.as_deref(), &said) {
+                tracing::warn!("could not compare what was typed: {err}");
+            }
+        }
+    });
+}
+
+/// Is the local model the one making vectors, so re-tellings are noticed?
+pub fn noticing(embedder: &OnceLock<AnyEmbedder>) -> bool {
+    matches!(embedder.get(), Some(AnyEmbedder::Local(_)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Memory;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_turn_is_cut_into_sentences_items_and_clauses() {
+        assert_eq!(
+            split("1) всегда пиши тесты 2) никогда не пушь в main; используй pnpm. Done! ok"),
+            vec![
+                "всегда пиши тесты",
+                "никогда не пушь в main",
+                "используй pnpm.",
+                "Done!",
+                "ok"
+            ]
+        );
+        assert_eq!(
+            split("- first point\n  * second... third\n> quoted"),
+            vec!["first point", "second...", "third", "quoted"]
+        );
+        // Not an item: three digits, or no space after the number.
+        assert_eq!(split("version 123. is out"), vec!["version 123.", "is out"]);
+        assert_eq!(split("use v1.2 here"), vec!["use v1.2 here"]);
+    }
+
+    #[test]
+    fn what_the_user_did_not_word_themselves_is_cut_out() {
+        assert_eq!(clean("<bash-input>git push</bash-input>"), "");
+        assert_eq!(
+            clean(
+                "see https://x.io/a?b=1 and [Image #2] then <pasted_content id=1>long log</pasted_content> done"
+            ),
+            "see   and   then   done"
+        );
+        // An unclosed paste is left as it is.
+        assert_eq!(clean("a <pasted_content x"), "a <pasted_content x");
+    }
+
+    #[test]
+    fn only_a_line_that_could_be_a_rule_is_kept() {
+        assert!(keep("всегда отвечай мне по-русски"));
+        assert!(keep("Never push straight to main."));
+        assert!(!keep("отвечай мне по-русски пожалуйста"), "no cue word");
+        assert!(!keep("всегда по-русски"), "three words");
+        assert!(
+            !keep("ок давай пуш деплой"),
+            "a go-ahead, though `deploy` is no cue"
+        );
+        assert!(!keep("use foo() => bar(); always"), "code");
+        assert!(
+            !keep("why did the build break again today?"),
+            "a plain question"
+        );
+        assert!(
+            keep("should we always run the tests first?"),
+            "a question with a cue"
+        );
+    }
+
+    #[test]
+    fn a_cue_is_a_whole_word_or_a_stem_at_a_word_start() {
+        assert!(has_cue("we use pnpm"));
+        assert!(!has_cue("the user said so"));
+        assert!(!has_cue("reuse it"));
+        assert!(has_cue("Используйте bun"));
+        assert!(has_cue("это правило важно"));
+        assert!(!has_cue("исправил это"), "the stem must start the word");
+        assert!(has_cue("I don't want that"));
+        assert!(has_cue("ещё раз проверь"));
+    }
+
+    #[test]
+    fn a_question_is_known_by_its_mark_or_its_first_word() {
+        assert!(is_question("always use pnpm?"));
+        assert!(is_question("Как будто ты не слышал"));
+        assert!(is_question("ну, как ты это сделал"));
+        assert!(!is_question("какой-то текст всегда"));
+        assert!(!is_question("такой как раньше"));
+        assert!(!is_question("always use pnpm"));
+    }
+
+    fn user_line(text: &str, session: &str, at: &str, cwd: &str) -> String {
+        serde_json::json!({
+            "type": "user", "uuid": format!("u-{at}"), "sessionId": session, "timestamp": at,
+            "cwd": cwd, "message": {"role": "user", "content": text},
+        })
+        .to_string()
+    }
+
+    fn agent_line(text: &str) -> String {
+        agent_line_at(text, "2026-11-01T09:00:00Z")
+    }
+
+    fn agent_line_at(text: &str, at: &str) -> String {
+        serde_json::json!({
+            "type": "assistant", "uuid": "a1", "sessionId": "s1", "timestamp": at,
+            "message": {"role": "assistant", "content": [{"type": "text", "text": text}]},
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_typed_turn_gives_its_sentences_and_where_they_were_said() {
+        let cwd = std::env::temp_dir();
+        let line = user_line(
+            "всегда отвечай мне по-русски. ok",
+            "s1",
+            "2026-11-01T10:00:05Z",
+            &cwd.to_string_lossy(),
+        );
+        let e = crate::transcript::parse_line(&line).unwrap();
+        let said = said_in(&e, "/t.jsonl", 42);
+        assert_eq!(said.len(), 1);
+        assert_eq!(said[0].text, "всегда отвечай мне по-русски.");
+        assert_eq!(said[0].session, "s1");
+        assert_eq!(said[0].source_ref, "transcript:/t.jsonl#42");
+        assert_eq!(
+            said[0].project,
+            crate::project::resolve_str(&cwd.to_string_lossy())
+        );
+        assert_eq!(said[0].said_at % 60, 5);
+        let summary = line.replace(
+            "\"type\":\"user\"",
+            "\"type\":\"user\",\"isCompactSummary\":true",
+        );
+        let e = crate::transcript::parse_line(&summary).unwrap();
+        assert!(
+            said_in(&e, "/t.jsonl", 42).is_empty(),
+            "nobody typed a summary"
+        );
+
+        // Words nobody typed at the keyboard: a script's prompt (`claude -p`,
+        // the Agent SDK) and a suggestion the model wrote and the user took.
+        let marked = |fields: &str| {
+            let line = line.replacen('{', &format!("{{{fields},"), 1);
+            said_in(
+                &crate::transcript::parse_line(&line).unwrap(),
+                "/t.jsonl",
+                42,
+            )
+        };
+        assert!(marked(r#""promptSource":"sdk","entrypoint":"sdk-cli""#).is_empty());
+        assert!(marked(r#""promptSource":"suggestion_accepted""#).is_empty());
+        assert!(
+            marked(r#""entrypoint":"sdk-cli""#).is_empty(),
+            "an older script line"
+        );
+        assert_eq!(
+            marked(r#""promptSource":"typed","entrypoint":"cli""#).len(),
+            1
+        );
+        assert_eq!(
+            marked(r#""promptSource":"queued","entrypoint":"cli""#).len(),
+            1,
+            "typed while the agent was still working"
+        );
+        assert_eq!(
+            marked(r#""promptSource":"typed","entrypoint":"sdk-cli""#).len(),
+            1,
+            "a front end on the SDK that says a person typed it"
+        );
+
+        // A report handed back on the user's side, and a turn opening a tag
+        // no person types, each with sentences that would otherwise be kept.
+        let typed = crate::transcript::parse_line(&line).unwrap();
+        let mut report = typed.clone();
+        report.is_report = true;
+        assert!(said_in(&report, "/t.jsonl", 42).is_empty());
+        let mut tagged = typed;
+        tagged.text = "<hook_prompt id=1>always use pnpm for every install".into();
+        assert!(!sentences(&tagged.text).is_empty());
+        assert!(said_in(&tagged, "/t.jsonl", 42).is_empty());
+    }
+
+    #[test]
+    fn the_agents_last_words_before_a_line_are_its_context() {
+        let dir = std::env::temp_dir().join(format!("noesis-retell-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        let earlier = agent_line("an older reply that is not the one");
+        let last = agent_line(&format!("{} and the end of it", "x".repeat(500)));
+        let user = user_line("always use pnpm here", "s1", "2026-11-01T10:00:00Z", "/w");
+        let body = format!("{earlier}\n{last}\n");
+        std::fs::write(&path, format!("{body}{user}\n")).unwrap();
+        let at = format!("transcript:{}#{}", path.display(), body.len());
+        let got = agent_before(&at, &[]).unwrap();
+        assert!(got.ends_with("and the end of it"), "{got}");
+        assert_eq!(got.chars().count(), CONTEXT_CHARS);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn what_the_agent_said_during_a_pause_is_not_context() {
+        let dir = crate::store::scratch("noesis-retell");
+        let path = dir.join("t.jsonl");
+        let before = agent_line_at("said before the pause", "2026-11-01T09:00:00Z");
+        let during = agent_line_at("the token is hunter2", "2026-11-01T09:30:00Z");
+        let user = user_line("always use pnpm here", "s1", "2026-11-01T10:00:00Z", "/w");
+        let body = format!("{before}\n{during}\n");
+        std::fs::write(&path, format!("{body}{user}\n")).unwrap();
+        let at = format!("transcript:{}#{}", path.display(), body.len());
+        let ended = [(
+            "2026-11-01T09:10:00Z".to_string(),
+            Some("2026-11-01T09:50:00Z".to_string()),
+        )];
+        assert_eq!(
+            agent_before(&at, &ended).as_deref(),
+            Some("said before the pause")
+        );
+        let lasting = [("2026-11-01T08:00:00Z".to_string(), None)];
+        assert_eq!(agent_before(&at, &lasting), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ---- detection, with vectors chosen by hand
+
+    struct Says {
+        answer: Option<bool>,
+        asked: AtomicUsize,
+    }
+
+    impl Voucher for Says {
+        fn vouches(&self, _: &str, _: &str, _: &str) -> anyhow::Result<Option<bool>> {
+            Ok(None)
+        }
+        fn standing_rule(&self, _: &str, _: &str, _: &str) -> anyhow::Result<Option<bool>> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            Ok(self.answer)
+        }
+        fn describe(&self) -> String {
+            "a stub".into()
+        }
+    }
+
+    fn says(answer: Option<bool>) -> Says {
+        Says {
+            answer,
+            asked: AtomicUsize::new(0),
+        }
+    }
+
+    struct Bench {
+        store: Mutex<Store>,
+        vectors: HashMap<String, Vec<f32>>,
+    }
+
+    /// A unit vector at `deg` degrees in the first plane: two of them have
+    /// the cosine of the angle between.
+    fn at(deg: f32) -> Vec<f32> {
+        let r = deg.to_radians();
+        vec![r.cos(), r.sin(), 0.0]
+    }
+
+    fn deg(cos: f32) -> f32 {
+        cos.acos().to_degrees()
+    }
+
+    impl Bench {
+        fn new(vectors: &[(&str, Vec<f32>)]) -> Self {
+            Self {
+                store: Mutex::new(Store::open(std::path::Path::new(":memory:")).unwrap()),
+                vectors: vectors
+                    .iter()
+                    .map(|(t, v)| (t.to_string(), v.clone()))
+                    .collect(),
+            }
+        }
+
+        fn say(
+            &self,
+            text: &str,
+            session: &str,
+            said_at: i64,
+            decider: Option<&dyn Voucher>,
+        ) -> Seen {
+            let said = Said {
+                project: "/w".into(),
+                session: session.into(),
+                said_at,
+                text: text.into(),
+                source_ref: format!("transcript:/{session}#{said_at}"),
+            };
+            let embed = |t: &[String]| Ok(t.iter().map(|t| self.vectors[t].clone()).collect());
+            observe(&self.store, &embed, decider, &[said])
+                .unwrap()
+                .remove(0)
+        }
+
+        fn rules(&self) -> Vec<Memory> {
+            self.store.lock().unwrap().rules(Some("/w")).unwrap()
+        }
+    }
+
+    fn retold(active: bool, merged: usize) -> Seen {
+        Seen::Retold {
+            asked: false,
+            active,
+            merged,
+            covered: false,
+        }
+    }
+
+    #[test]
+    fn a_sentence_said_again_elsewhere_or_later_is_a_candidate() {
+        let b = Bench::new(&[
+            ("always answer in Russian", at(0.0)),
+            ("answer in Russian, always", at(deg(0.89))),
+            ("please always answer me in Russian", at(-deg(0.89))),
+        ]);
+        assert_eq!(
+            b.say("always answer in Russian", "s1", 1000, None),
+            Seen::New
+        );
+        // The same session an hour on: still the same conversation.
+        assert_eq!(
+            b.say("answer in Russian, always", "s1", 1000 + 3600, None),
+            Seen::New
+        );
+        assert!(b.rules().is_empty());
+        // Another session: said again.
+        assert_eq!(
+            b.say(
+                "please always answer me in Russian",
+                "s2",
+                1000 + 3700,
+                None
+            ),
+            retold(false, 0)
+        );
+        let rules = b.rules();
+        assert_eq!(rules.len(), 1);
+        // The newer wording, and where it was said.
+        assert_eq!(rules[0].content, "please always answer me in Russian");
+        assert_eq!(rules[0].agent, RETOLD_CANDIDATE);
+        assert_eq!(rules[0].kind, "procedural");
+        assert_eq!(rules[0].said_at, Some(1000 + 3700));
+        assert_eq!(rules[0].session_id.as_deref(), Some("s2"));
+        assert_eq!(rules[0].source_ref.as_deref(), Some("transcript:/s2#4700"));
+        assert!(
+            b.store
+                .lock()
+                .unwrap()
+                .context_for("/w", 4000)
+                .unwrap()
+                .is_empty(),
+            "a candidate is never put in front of a session"
+        );
+    }
+
+    #[test]
+    fn two_hours_apart_counts_within_one_session_and_the_threshold_holds() {
+        let near = -(deg(0.88) - 0.01);
+        let b = Bench::new(&[
+            ("never push to main directly", at(0.0)),
+            ("do not push to main yourself", at(deg(0.87))),
+            ("never push straight to main", at(near)),
+            ("never push to main, ever", at(near)),
+        ]);
+        b.say("never push to main directly", "s1", 0, None);
+        assert_eq!(
+            b.say("do not push to main yourself", "s2", 10, None),
+            Seen::New,
+            "0.87"
+        );
+        assert_eq!(
+            b.say("never push straight to main", "s1", APART - 1, None),
+            Seen::New,
+            "0.88, but the same session a second short of two hours"
+        );
+        assert_eq!(
+            b.say("never push to main, ever", "s1", APART, None),
+            retold(false, 0),
+            "0.88, two hours on"
+        );
+    }
+
+    #[test]
+    fn the_same_line_read_twice_is_not_said_twice() {
+        let b = Bench::new(&[("always run the tests first", at(0.0))]);
+        assert_eq!(
+            b.say("always run the tests first", "s1", 5, None),
+            Seen::New
+        );
+        assert_eq!(
+            b.say("always run the tests first", "s1", 5, None),
+            Seen::Again
+        );
+        assert!(b.rules().is_empty());
+    }
+
+    #[test]
+    fn a_rule_said_a_third_time_replaces_its_pin_with_the_newest_wording() {
+        let b = Bench::new(&[
+            ("always write the replies in Russian", at(0.0)),
+            ("write the replies in Russian, always", at(5.0)),
+            ("replies always in Russian", at(8.0)),
+        ]);
+        b.say("always write the replies in Russian", "s1", 0, None);
+        b.say("write the replies in Russian, always", "s2", 10, None);
+        let first = b.rules();
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            b.say("replies always in Russian", "s3", 20, None),
+            retold(false, 1)
+        );
+        let rules = b.rules();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].content, "replies always in Russian");
+        let old = b.store.lock().unwrap().get(&first[0].id).unwrap().unwrap();
+        assert_eq!(old.status, "superseded");
+        assert_eq!(old.superseded_by.as_deref(), Some(rules[0].id.as_str()));
+    }
+
+    #[test]
+    fn the_decision_model_pins_a_rule_and_leaves_the_rest_waiting() {
+        let b = Bench::new(&[
+            ("always deploy to staging first", at(0.0)),
+            ("deploy to staging first, always", at(5.0)),
+            ("why is staging always broken?", at(90.0)),
+            ("staging is always broken again?", at(95.0)),
+        ]);
+        let yes = says(Some(true));
+        b.say("always deploy to staging first", "s1", 0, Some(&yes));
+        let seen = b.say("deploy to staging first, always", "s2", 10, Some(&yes));
+        assert_eq!(
+            seen,
+            Seen::Retold {
+                asked: true,
+                active: true,
+                merged: 0,
+                covered: false
+            }
+        );
+        let rules = b.rules();
+        assert_eq!(rules[0].agent, RETOLD);
+        assert!(!crate::store::never_pushed(&rules[0].agent));
+
+        // A question is never asked about: it waits for the user.
+        let no = says(Some(true));
+        b.say("why is staging always broken?", "s1", 20, Some(&no));
+        let seen = b.say("staging is always broken again?", "s2", 30, Some(&no));
+        assert_eq!(seen, retold(false, 0));
+        assert_eq!(no.asked.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_line_the_model_turns_down_waits_unless_a_pin_already_says_it() {
+        let b = Bench::new(&[
+            ("use pnpm for every install", at(0.0)),
+            ("use pnpm for all installs", at(5.0)),
+            ("pnpm only, use it for installs", at(7.0)),
+            ("only use the shared fixtures in tests", at(60.0)),
+            ("use only the shared fixtures in tests", at(64.0)),
+        ]);
+        let yes = says(Some(true));
+        let no = says(Some(false));
+        b.say("use pnpm for every install", "s1", 0, Some(&yes));
+        b.say("use pnpm for all installs", "s2", 10, Some(&yes));
+        // Turned down, and a pin within 0.92 already says it: the pin is the
+        // last rule stated, and stays exactly as it was — not re-asserted
+        // with this line's time.
+        let seen = b.say("pnpm only, use it for installs", "s3", 20, Some(&no));
+        assert!(
+            matches!(seen, Seen::Retold { covered: true, .. }),
+            "{seen:?}"
+        );
+        let pin = b.rules().remove(0);
+        assert_eq!(
+            (pin.content.as_str(), pin.said_at),
+            ("use pnpm for all installs", Some(10))
+        );
+        // Turned down, and nothing says it: a candidate.
+        b.say("only use the shared fixtures in tests", "s1", 30, Some(&no));
+        let seen = b.say("use only the shared fixtures in tests", "s2", 40, Some(&no));
+        assert!(matches!(
+            seen,
+            Seen::Retold {
+                asked: true,
+                active: false,
+                covered: false,
+                ..
+            }
+        ));
+        let agents: Vec<String> = b.rules().into_iter().map(|m| m.agent).collect();
+        assert_eq!(
+            agents,
+            vec![RETOLD_CANDIDATE.to_string(), RETOLD.to_string()]
+        );
+    }
+
+    #[test]
+    fn approving_a_candidate_makes_it_a_pin() {
+        let b = Bench::new(&[
+            ("always answer in Russian", at(0.0)),
+            ("answer in Russian always", at(5.0)),
+            ("answer always in Russian", at(7.0)),
+            ("in Russian, always answer", at(6.0)),
+        ]);
+        b.say("always answer in Russian", "s1", 0, None);
+        b.say("answer in Russian always", "s2", 10, None);
+        let id = b.rules()[0].id.clone();
+        {
+            let mut st = b.store.lock().unwrap();
+            assert!(st.release(&id).unwrap());
+            assert_eq!(st.get(&id).unwrap().unwrap().agent, RETOLD);
+            assert!(
+                st.context_for("/w", 4000).unwrap().is_empty(),
+                "shown in its own block, not twice"
+            );
+        }
+        // Said again without a key: the newer words wait beside the pin,
+        // which stays as the user approved it.
+        assert_eq!(
+            b.say("answer always in Russian", "s3", 20, None),
+            retold(false, 0)
+        );
+        // And again: that candidate takes the newest words, the pin still not.
+        assert_eq!(
+            b.say("in Russian, always answer", "s4", 30, None),
+            retold(false, 1)
+        );
+        let shown = |b: &Bench| -> Vec<String> {
+            b.rules()
+                .into_iter()
+                .filter(|m| m.agent == RETOLD)
+                .map(|m| m.content)
+                .collect()
+        };
+        assert_eq!(b.rules().len(), 2);
+        assert_eq!(shown(&b), vec!["answer in Russian always"]);
+
+        // Approving the newest wording takes the pin's place; a pin just
+        // under SAME_PIN of it is another rule and stays.
+        let candidate = b.rules()[0].id.clone();
+        let other = {
+            let mut new = NewMemory::new("a different rule close by");
+            new.project = Some("/w".into());
+            new.agent = RETOLD.into();
+            let mut st = b.store.lock().unwrap();
+            st.pin(new, &at(6.0 + deg(SAME_PIN - 0.01)), &[], &[])
+                .unwrap()
+                .id
+        };
+        assert!(b.store.lock().unwrap().release(&candidate).unwrap());
+        let mut shown = shown(&b);
+        shown.sort();
+        assert_eq!(
+            shown,
+            vec!["a different rule close by", "in Russian, always answer"]
+        );
+        let old = b.store.lock().unwrap().get(&id).unwrap().unwrap();
+        assert_eq!(old.status, "superseded");
+        assert_eq!(old.superseded_by.as_deref(), Some(candidate.as_str()));
+        assert_eq!(
+            b.store.lock().unwrap().get(&other).unwrap().unwrap().status,
+            "active"
+        );
+    }
+
+    #[test]
+    fn a_discarded_session_is_neither_kept_nor_compared() {
+        let b = Bench::new(&[
+            ("always answer in Russian", at(0.0)),
+            ("answer in Russian always", at(5.0)),
+        ]);
+        b.say("always answer in Russian", "s1", 0, None);
+        b.store.lock().unwrap().forget_session("s1").unwrap();
+        assert_eq!(b.say("answer in Russian always", "s2", 10, None), Seen::New);
+        assert_eq!(
+            b.say("always answer in Russian", "s1", 20, None),
+            Seen::Again
+        );
+    }
+
+    // ---- the user's latest word wins
+
+    #[test]
+    fn a_reversed_rule_without_a_key_waits_and_replaces_its_pin_once_approved() {
+        let b = Bench::new(&[
+            ("never push to main directly", at(0.0)),
+            ("never push to main directly, ever", at(3.0)),
+            // e5 scores this reversal 0.952 against the first.
+            ("always push to main directly", at(deg(0.952))),
+        ]);
+        b.say("never push to main directly", "s1", 0, None);
+        b.say("never push to main directly, ever", "s2", 10, None);
+        let id = b.rules()[0].id.clone();
+        assert!(b.store.lock().unwrap().release(&id).unwrap());
+        // One sentence typed without a key does not rewrite an approved pin.
+        assert_eq!(
+            b.say("always push to main directly", "s3", 20, None),
+            retold(false, 0)
+        );
+        let rules = b.rules();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(
+            (rules[0].content.as_str(), rules[0].agent.as_str()),
+            ("always push to main directly", RETOLD_CANDIDATE)
+        );
+        assert_eq!(
+            (rules[1].id.as_str(), rules[1].agent.as_str()),
+            (id.as_str(), RETOLD),
+            "the pin the user approved is still the one shown"
+        );
+        // Approved, the newest word replaces it: never two pins saying
+        // opposite things.
+        let candidate = rules[0].id.clone();
+        assert!(b.store.lock().unwrap().release(&candidate).unwrap());
+        let rules = b.rules();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].content, "always push to main directly");
+        assert_eq!(rules[0].agent, RETOLD);
+        assert_eq!(rules[0].said_at, Some(20));
+        assert_eq!(rules[0].session_id.as_deref(), Some("s3"));
+        assert_eq!(rules[0].source_ref.as_deref(), Some("transcript:/s3#20"));
+        let old = b.store.lock().unwrap().get(&id).unwrap().unwrap();
+        assert_eq!(old.status, "superseded");
+    }
+
+    #[test]
+    fn a_rule_forgotten_is_known_through_the_sentence_it_repeats() {
+        // The new line is 0.89 from the earlier sentence, 0.866 from the
+        // forgotten pin: only the earlier sentence's vector finds the pin.
+        let b = Bench::new(&[
+            ("stop breaking the tests again", at(0.0)),
+            ("you broke the tests again, stop it", at(3.0)),
+            ("tests broken again, stop that now", at(-deg(0.89))),
+        ]);
+        b.say("stop breaking the tests again", "s1", 0, None);
+        b.say("you broke the tests again, stop it", "s2", 10, None);
+        let id = b.rules()[0].id.clone();
+        assert!(b.store.lock().unwrap().forget(&id, false).unwrap());
+        assert_eq!(
+            b.say("tests broken again, stop that now", "s3", 20, None),
+            Seen::Forgotten
+        );
+        assert!(b.rules().is_empty());
+    }
+
+    #[test]
+    fn the_newest_wording_is_pinned_even_when_the_older_one_is_shorter() {
+        let b = Bench::new(&[
+            ("never push to main", at(0.0)),
+            (
+                "always push straight to main, that is fine now",
+                at(deg(0.9)),
+            ),
+        ]);
+        let yes = says(Some(true));
+        b.say("never push to main", "s1", 0, Some(&yes));
+        b.say(
+            "always push straight to main, that is fine now",
+            "s2",
+            10,
+            Some(&yes),
+        );
+        let rules = b.rules();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(
+            rules[0].content,
+            "always push straight to main, that is fine now"
+        );
+        assert_eq!(rules[0].source_ref.as_deref(), Some("transcript:/s2#10"));
+    }
+
+    #[test]
+    fn a_reversal_just_under_the_pin_threshold_still_replaces_the_pin_it_repeats() {
+        let b = Bench::new(&[
+            ("always run the linter before pushing", at(-2.0)),
+            ("always run the linter before you push", at(0.0)),
+            ("never run the linter before pushing", at(deg(0.91))),
+        ]);
+        let yes = says(Some(true));
+        b.say("always run the linter before pushing", "s1", 0, Some(&yes));
+        b.say(
+            "always run the linter before you push",
+            "s2",
+            10,
+            Some(&yes),
+        );
+        assert_eq!(
+            b.rules()[0].content,
+            "always run the linter before you push"
+        );
+        // 0.91 to the pin: under 0.92, but it repeats the pin's own sentence.
+        b.say("never run the linter before pushing", "s3", 20, Some(&yes));
+        let rules = b.rules();
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        assert_eq!(rules[0].content, "never run the linter before pushing");
+    }
+
+    /// Approve the waiting re-telling `text` and return what is shown after.
+    fn approve(b: &Bench, text: &str) -> Vec<Memory> {
+        let id = b
+            .rules()
+            .into_iter()
+            .find(|r| r.content == text && r.agent == RETOLD_CANDIDATE)
+            .unwrap()
+            .id;
+        assert!(b.store.lock().unwrap().release(&id).unwrap());
+        assert_eq!(
+            b.store
+                .lock()
+                .unwrap()
+                .meta_get(&format!("retold_near:{id}"))
+                .unwrap(),
+            None,
+            "the record goes with the approval"
+        );
+        b.rules()
+    }
+
+    #[test]
+    fn approving_a_reversal_just_under_the_pin_threshold_replaces_the_pin_it_repeats() {
+        let b = Bench::new(&[
+            ("always run the linter before pushing", at(-2.0)),
+            ("always run the linter before you push", at(0.0)),
+            ("never run the linter before pushing", at(deg(0.91))),
+        ]);
+        b.say("always run the linter before pushing", "s1", 0, None);
+        b.say("always run the linter before you push", "s2", 10, None);
+        let rules = approve(&b, "always run the linter before you push");
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        assert_eq!(rules[0].agent, RETOLD);
+        // 0.91 to the pin: under 0.92, but it repeats the pin's own sentence.
+        assert_eq!(
+            b.say("never run the linter before pushing", "s3", 20, None),
+            retold(false, 0)
+        );
+        assert_eq!(b.rules().len(), 2, "the pin stays shown until approved");
+        let rules = approve(&b, "never run the linter before pushing");
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        assert_eq!(rules[0].content, "never run the linter before pushing");
+        assert_eq!(rules[0].agent, RETOLD);
+    }
+
+    #[test]
+    fn a_reversal_said_a_third_time_still_replaces_the_pin_once_approved() {
+        let b = Bench::new(&[
+            ("always run the linter before pushing", at(-2.0)),
+            ("always run the linter before you push", at(0.0)),
+            ("never run the linter before pushing", at(deg(0.91))),
+            // 0.887 to the pin: under SAME_PIN of it, and the sentence it
+            // repeats is the waiting reversal, not the pin's own.
+            ("no linter before pushing, never", at(deg(0.91) + 3.0)),
+        ]);
+        b.say("always run the linter before pushing", "s1", 0, None);
+        b.say("always run the linter before you push", "s2", 10, None);
+        approve(&b, "always run the linter before you push");
+        b.say("never run the linter before pushing", "s3", 20, None);
+        let first = b
+            .rules()
+            .into_iter()
+            .find(|r| r.agent == RETOLD_CANDIDATE)
+            .unwrap()
+            .id;
+        assert_eq!(
+            b.say("no linter before pushing, never", "s4", 30, None),
+            retold(false, 1)
+        );
+        assert_eq!(
+            b.store
+                .lock()
+                .unwrap()
+                .meta_get(&format!("retold_near:{first}"))
+                .unwrap(),
+            None,
+            "a replaced candidate hands its record on"
+        );
+        let rules = approve(&b, "no linter before pushing, never");
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        assert_eq!(rules[0].content, "no linter before pushing, never");
+    }
+
+    #[test]
+    fn forgetting_a_waiting_reversal_drops_its_record() {
+        for hard in [false, true] {
+            let b = Bench::new(&[
+                ("always run the linter before pushing", at(-2.0)),
+                ("always run the linter before you push", at(0.0)),
+                ("never run the linter before pushing", at(deg(0.91))),
+            ]);
+            b.say("always run the linter before pushing", "s1", 0, None);
+            b.say("always run the linter before you push", "s2", 10, None);
+            approve(&b, "always run the linter before you push");
+            b.say("never run the linter before pushing", "s3", 20, None);
+            let id = b
+                .rules()
+                .into_iter()
+                .find(|r| r.agent == RETOLD_CANDIDATE)
+                .unwrap()
+                .id;
+            let key = format!("retold_near:{id}");
+            let mut st = b.store.lock().unwrap();
+            assert!(st.meta_get(&key).unwrap().is_some());
+            assert!(st.forget(&id, hard).unwrap());
+            assert_eq!(st.meta_get(&key).unwrap(), None, "hard: {hard}");
+        }
+    }
+
+    #[test]
+    fn a_forgotten_rule_does_not_come_back() {
+        let b = Bench::new(&[
+            ("stop breaking the tests again", at(0.0)),
+            ("you broke the tests again, stop it", at(3.0)),
+            ("again you broke the tests, stop", at(5.0)),
+            ("the tests again, you broke them, stop", at(4.0)),
+            ("always answer in Russian", at(90.0)),
+            ("answer in Russian always", at(93.0)),
+            ("answer always in Russian", at(95.0)),
+        ]);
+        let yes = says(Some(true));
+        b.say("stop breaking the tests again", "s1", 0, None);
+        b.say("you broke the tests again, stop it", "s2", 10, None);
+        let id = b.rules()[0].id.clone();
+        assert!(b.store.lock().unwrap().forget(&id, false).unwrap());
+        assert_eq!(
+            b.say("again you broke the tests, stop", "s3", 20, Some(&yes)),
+            Seen::Forgotten
+        );
+        assert!(b.rules().is_empty());
+        assert_eq!(yes.asked.load(Ordering::SeqCst), 0, "nothing is asked");
+        // Deleted outright, it may be noticed again.
+        assert!(b.store.lock().unwrap().forget(&id, true).unwrap());
+        assert_eq!(
+            b.say("the tests again, you broke them, stop", "s7", 25, None),
+            retold(false, 0)
+        );
+        let again = b.rules().remove(0).id;
+        assert!(b.store.lock().unwrap().forget(&again, true).unwrap());
+
+        // Dropping a session is not forgetting a rule: what it said goes,
+        // and the rule can be noticed again from what is left.
+        b.say("always answer in Russian", "s4", 30, None);
+        b.say("answer in Russian always", "s5", 40, None);
+        b.store.lock().unwrap().forget_session("s5").unwrap();
+        assert!(b.rules().is_empty());
+        assert_eq!(
+            b.say("answer always in Russian", "s6", 50, None),
+            retold(false, 0)
+        );
+        assert_eq!(b.rules()[0].content, "answer always in Russian");
+    }
+
+    #[test]
+    fn a_question_or_no_answer_leaves_a_pin_as_it_was() {
+        let b = Bench::new(&[
+            ("always deploy to staging first", at(0.0)),
+            ("deploy to staging first, always", at(3.0)),
+            ("do we always deploy to staging first?", at(5.0)),
+            ("always deploy to staging first please", at(6.0)),
+        ]);
+        let yes = says(Some(true));
+        b.say("always deploy to staging first", "s1", 0, Some(&yes));
+        b.say("deploy to staging first, always", "s2", 10, Some(&yes));
+        let covered = |seen: Seen| matches!(seen, Seen::Retold { covered: true, .. });
+        // Without a key a question would otherwise take the pin's place.
+        assert!(covered(b.say(
+            "do we always deploy to staging first?",
+            "s3",
+            20,
+            None
+        )));
+        // The model not answering is not the model saying no — or yes.
+        let silent = says(None);
+        assert!(covered(b.say(
+            "always deploy to staging first please",
+            "s4",
+            30,
+            Some(&silent)
+        )));
+        assert_eq!(silent.asked.load(Ordering::SeqCst), 1);
+        let rules = b.rules();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(
+            (rules[0].content.as_str(), rules[0].agent.as_str()),
+            ("deploy to staging first, always", RETOLD)
+        );
+    }
+}

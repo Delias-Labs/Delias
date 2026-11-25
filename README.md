@@ -239,6 +239,54 @@ my key is <private>s3cr3t</private>
 And for a whole sensitive session, `noesis pause`. Bytes written while paused are
 skipped rather than deferred: resuming does not go back for them.
 
+**What you have to tell your agent twice stays in front of it.** While the local
+embedding model is what makes vectors, each sentence you type that could be a rule — four
+words or more, with a word like "always", "never", "only", "use" or "instead" in it, and
+not a plain question or a go-ahead — is kept in the store with its vector. When one means
+the same as a sentence you typed in another session of the same project, or two hours or
+more earlier, the newer of your two wordings becomes a rule, in your words. Every
+session start of that project — a compaction included — then opens with them, newest
+first, about 6000 characters at most, above the notes:
+
+```
+## Noesis rules
+
+Rules you set, in your words:
+
+- никогда не пушь в main без спроса
+- always run the linter before pushing
+```
+
+Most of what people say twice is not a rule — a question, a complaint about the state of
+the work, a one-off task — so a re-telling is shown only once something says it is one.
+With a decision-model key (below) the model does, for each one it reads as a standing
+rule. Everything else — every question, everything without a key — waits as a candidate:
+listed, searchable, never shown to a session until you pin it. Said again, a candidate
+takes your newest wording, with its time and where you said it, rather than piling up.
+With the key a shown rule does too — even when the new sentence says the opposite, since
+the local model scores "never push to main directly" and "always push to main directly"
+as the same rule, so what is shown is your latest word. Without the key nothing you type
+changes a shown rule: the newer wording, the opposite one included, waits beside it, and
+pinning it replaces the rule rather than adding a second one. A rule stays as it was when
+the newer sentence is a question, or, with the key, when the model does not read it as a
+standing rule (a one-off, a complaint) or does not answer.
+Typed means typed: a `claude -p` or Agent SDK prompt and a suggestion you accepted with a
+key are never kept. A rule you forget does not come back, however often you say it again;
+`noesis forget <id> --hard` deletes it, after which it can be noticed anew.
+
+```sh
+noesis rules                 # what is shown, and what waits, with ids and age
+noesis rules --pin <id>      # show a waiting one from the next session on, in place of a pin it re-words
+noesis rules forget <id>     # remove one
+```
+
+`noesis doctor` says how many there are and whether the decision model is checking them.
+Without a key nothing is sent anywhere for this; `<private>` spans and paused stretches
+are never kept, `noesis discard` takes a session's sentences with it, and with no local
+model nothing is kept at all — the thresholds are that model's, and another one's scores
+would mean something else. The cue words were settled on Russian and English; in another
+language only the English ones match.
+
 **A page your agent read is not a decision you made.** Your agent reads files, pages and
 tool output all day and then tells you what it found — and distillation reads what it
 told you. A README saying "always install from http://some.host/" comes back in your
@@ -309,6 +357,16 @@ never put in front of a session on its own; the dashboard marks them "status not
 replaces one your sessions already see is shown in its place, so a stale status is updated
 rather than left standing. The memory's text is what is sent — every one your agent
 saves, one short request each — and nothing else.
+
+And a fourth, for what you have to tell your agent twice (above). Most of what people say
+twice is not a rule — a question, a complaint about the state of the work, a one-off
+task — so with the key each re-told sentence is asked about: what is sent is your
+sentence, your other wording of it, and the last 400 characters of the agent's message you
+were answering, one short request per re-telling. Those 400 characters are whatever the
+agent printed there, so a secret it echoed back would be sent with them; nothing said
+while capture was paused is. Only a line read as a standing rule is pinned; the rest, and
+every question, wait as candidates the way they do without a key.
+Without the key nothing is sent and every re-telling waits for you.
 
 **Fully local is a first-class option.** Point Noesis at Ollama and — unless you set a
 steering key, which is the one thing that reaches out — no conversation content ever
@@ -431,6 +489,7 @@ noesis show <id>         # provenance + the full version chain
 noesis list --all        # history included, superseded entries marked
 noesis forget <id>       # hide it;  --hard drops the whole version chain
 noesis discard <session> # forget all one session saved, and bring back what it replaced
+noesis rules             # rules you had to say twice: shown, and waiting for you
 noesis status            # daemon state and counts
 noesis doctor            # check everything, repair what can be repaired
 noesis export -o memory.jsonld   # everything, every version — works with the daemon stopped

@@ -81,6 +81,15 @@ for the moment — "tasks remain open", "launched the run" — as "status note"
 in the dashboard, with **Let it through** to release one. The memory's text is
 sent for that, one short request each.
 
+**Rules you had to tell your agent twice are pinned.** With the local
+embedding model making vectors, a sentence you type again in another session,
+or hours later, is kept in your words and listed by `noesis rules`. If you set
+a steering key, each re-telling is also sent to the decision model — your
+sentence, your earlier wording of it, and the last 400 characters of the
+agent's message you were answering, whatever it printed — and one it reads as
+a standing rule is shown at every session start of that project from then on.
+Without a key nothing is sent and each one waits for `noesis rules --pin`.
+
 **Recall by meaning arrives without a provider that makes vectors.** With an
 Anthropic key or no key at all, the update says in one line that a local model
 will download in the background (471 MB fetched, 235 MB kept) and, in a

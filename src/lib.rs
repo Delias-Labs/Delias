@@ -18,6 +18,7 @@ pub mod llm;
 pub mod local_embed;
 pub mod mcp;
 pub mod project;
+pub mod retell;
 pub mod spm;
 pub mod steer;
 pub mod store;

@@ -245,6 +245,88 @@ pub fn forget(config: &Config, id: String, hard: bool) -> Result<()> {
     Ok(())
 }
 
+/// What the user had to tell an agent twice: the pins every session start
+/// shows, and the candidates waiting for a yes. `pin` approves one, `forget`
+/// removes one.
+pub fn rules(config: &Config, pin: Option<String>, forget: Option<String>) -> Result<()> {
+    let client = client(config)?;
+    let rule = |id: &str| -> Result<Memory> {
+        let m: Memory = serde_json::from_value(
+            client.get(&format!("/api/memories/{}", encode(id)))?["memory"].clone(),
+        )?;
+        anyhow::ensure!(
+            m.status == "active"
+                && [crate::store::RETOLD, crate::store::RETOLD_CANDIDATE]
+                    .contains(&m.agent.as_str()),
+            "{id} is not a current rule or candidate — `noesis rules` lists them"
+        );
+        Ok(m)
+    };
+    if let Some(id) = pin {
+        let m = rule(&id)?;
+        if m.agent == crate::store::RETOLD {
+            println!("already pinned: {}", m.content);
+            return Ok(());
+        }
+        client.post(
+            &format!("/api/memories/{}/release", encode(&id)),
+            &json!({}),
+        )?;
+        println!(
+            "pinned — shown from the next session on, in place of any pin it re-words: {}",
+            m.content
+        );
+        return Ok(());
+    }
+    if let Some(id) = forget {
+        let m = rule(&id)?;
+        client.delete(&format!("/api/memories/{}", encode(&id)))?;
+        println!("forgotten: {}", m.content);
+        println!(
+            "it does not come back however often you say it; `noesis forget {id} --hard` \
+             deletes it, after which it can be noticed anew"
+        );
+        return Ok(());
+    }
+
+    let all = parse_list(&client.get("/api/rules")?["rules"])?;
+    let (pins, waiting): (Vec<_>, Vec<_>) =
+        all.iter().partition(|m| m.agent == crate::store::RETOLD);
+    if all.is_empty() {
+        println!("no rules yet: one appears when you tell your agent the same thing twice");
+        return Ok(());
+    }
+    let now = crate::store::now();
+    let line = |m: &Memory| {
+        let age = (now - m.said_at.unwrap_or(m.created_at)).max(0);
+        let age = match age {
+            a if a < 3600 => format!("{}m", a / 60),
+            a if a < 86_400 => format!("{}h", a / 3600),
+            a => format!("{}d", a / 86_400),
+        };
+        let project = m
+            .project
+            .as_deref()
+            .and_then(|p| p.rsplit('/').next())
+            .unwrap_or("—");
+        println!("  {}  {age:>4}  {project}  {}", m.id, m.content);
+    };
+    if !pins.is_empty() {
+        println!("Pinned — shown at every session start of their project:");
+        pins.iter().for_each(|m| line(m));
+    }
+    if !waiting.is_empty() {
+        if !pins.is_empty() {
+            println!();
+        }
+        println!(
+            "Waiting for you — `noesis rules --pin <id>` shows one, `noesis rules forget <id>` drops it:"
+        );
+        waiting.iter().for_each(|m| line(m));
+    }
+    Ok(())
+}
+
 pub fn discard(config: &Config, session: &str) -> Result<()> {
     let out = client(config)?.delete(&format!("/api/sessions/{}", encode(session)))?;
     println!(
@@ -742,6 +824,36 @@ pub fn doctor(config: &Config) -> Result<()> {
             (_, t, _) => format!("all {t} memories searchable by meaning"),
         };
         println!("· semantic       {line}");
+    }
+
+    let rules = &report["rules"];
+    let (pinned, waiting) = (
+        rules["pinned"].as_i64().unwrap_or(0),
+        rules["candidates"].as_i64().unwrap_or(0),
+    );
+    if rules["noticing"].as_bool() == Some(true) {
+        println!("· rules          {pinned} pinned, {waiting} waiting for you — noesis rules");
+        match config.steering_key() {
+            Some(_) => {
+                println!(
+                    "                 a rule you re-tell is checked by {}: your sentence",
+                    config.steering_model()
+                );
+                println!(
+                    "                 with your earlier wording of it and the last 400 characters"
+                );
+                println!("                 of the agent's message before it go to it");
+            }
+            None => println!(
+                "                 no decision-model key, so every re-telling waits for you, \
+                 one that re-words a pin too"
+            ),
+        }
+    } else {
+        println!(
+            "· rules          {pinned} pinned, {waiting} waiting; re-tellings are noticed only \
+             with the local embedding model"
+        );
     }
 
     let cur = &report["cursors"];
@@ -1600,8 +1712,10 @@ fn print_steering(config: &Config, has_model: bool) {
         // seeing your conversation" is the same fact phrased as a warning,
         // and a warning is not what a key someone already uses deserves.
         println!("                 {var} is set here: faster at this, fewer tokens.");
-        println!("                 The conversation behind a flagged memory, and the text of");
-        println!("                 each memory your agent saves, would go to it.");
+        println!("                 The conversation behind a flagged memory, the text of");
+        println!("                 each memory your agent saves, and each sentence you re-tell");
+        println!("                 with your earlier wording of it and the last 400 characters");
+        println!("                 of the agent's message before it, would go to it.");
         println!("                   noesis setup --steering-key \"${var}\"");
     }
 }

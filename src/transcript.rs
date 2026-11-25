@@ -37,6 +37,28 @@ pub struct Entry {
     /// session: see `store::SUBAGENT`.
     #[serde(default)]
     pub is_report: bool,
+    /// Where Claude Code says a turn came from (`promptSource`: "typed",
+    /// "queued", "sdk", "suggestion_accepted", "system") and what wrote the
+    /// line (`entrypoint`: "cli", "sdk-cli"). `None` where the line does not
+    /// say, which older builds and Codex never do.
+    #[serde(default)]
+    pub prompt_source: Option<String>,
+    #[serde(default)]
+    pub entrypoint: Option<String>,
+}
+
+impl Entry {
+    /// Did a person type this turn? Not a script's prompt (`claude -p`, the
+    /// Agent SDK — the same words every run) and not a suggestion the model
+    /// wrote and the user accepted with a key. Decided by `promptSource`
+    /// where the line has one, else by `entrypoint`, so a front end built on
+    /// the SDK that marks its turns "typed" still counts.
+    pub fn typed_by_a_person(&self) -> bool {
+        match self.prompt_source.as_deref() {
+            Some(source) => matches!(source, "typed" | "queued"),
+            None => self.entrypoint.as_deref() != Some("sdk-cli"),
+        }
+    }
 }
 
 /// Parse one jsonl line into a salient entry, or nothing.
@@ -104,6 +126,8 @@ fn entry(v: &serde_json::Value, role: Role, cleaned: String, is_report: bool) ->
         cwd: v.get("cwd").and_then(|s| s.as_str()).map(str::to_string),
         is_summary: flag(v, "isCompactSummary"),
         is_report,
+        prompt_source: field(v, "promptSource"),
+        entrypoint: field(v, "entrypoint"),
     })
 }
 
@@ -168,6 +192,8 @@ fn codex_line(v: &serde_json::Value) -> Option<Entry> {
         cwd: None,
         is_summary: false,
         is_report: false,
+        prompt_source: None,
+        entrypoint: None,
     })
 }
 
@@ -196,6 +222,10 @@ fn queued(a: &serde_json::Value) -> Option<(&serde_json::Value, bool)> {
         && a.get("origin")
             .is_none_or(|o| o.get("kind").and_then(|k| k.as_str()) == Some(from));
     ok.then(|| a.get("prompt").map(|p| (p, notice))).flatten()
+}
+
+fn field(v: &serde_json::Value, key: &str) -> Option<String> {
+    v.get(key).and_then(|s| s.as_str()).map(str::to_string)
 }
 
 fn flag(v: &serde_json::Value, key: &str) -> bool {

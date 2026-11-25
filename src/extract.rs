@@ -157,10 +157,9 @@ pub fn gray_question(store: &Store, new: &NewMemory) -> Result<Option<crate::sto
             limit: Some(5),
             ..Default::default()
         };
-        let already_known = store
-            .search(&candidate.content, &filter)?
-            .iter()
-            .any(|h| is_duplicate(&h.memory.content, &candidate.content));
+        let already_known = store.search(&candidate.content, &filter)?.iter().any(|h| {
+            !waiting_retelling(&h.memory) && is_duplicate(&h.memory.content, &candidate.content)
+        });
         if !already_known {
             let near: Vec<_> = gray_neighbours(store, &candidate, new.project.as_deref())?
                 .into_iter()
@@ -177,7 +176,9 @@ pub fn gray_question(store: &Store, new: &NewMemory) -> Result<Option<crate::sto
             let rule_target = match (&candidate.subject, candidate.kind.as_str()) {
                 (Some(subject), kind) if kind != "episodic" => store
                     .find_by_subject(subject, kind, new.project.as_deref())?
-                    .filter(|m| !is_duplicate(&m.content, &candidate.content)),
+                    .filter(|m| {
+                        !waiting_retelling(m) && !is_duplicate(&m.content, &candidate.content)
+                    }),
                 _ => None,
             };
             return Ok(rule_target.or_else(|| near.first().cloned()));
@@ -274,7 +275,8 @@ pub fn reconcile(
     // said again is the evidence that a single extraction cannot provide, so
     // it is recorded against the memory that already holds the claim.
     for hit in store.search(&candidate.content, &filter)? {
-        if is_duplicate(&hit.memory.content, &candidate.content) {
+        if !waiting_retelling(&hit.memory) && is_duplicate(&hit.memory.content, &candidate.content)
+        {
             store.corroborate(&hit.memory.id, candidate.confidence)?;
             return Ok(Outcome::Duplicate(hit.memory.id));
         }
@@ -286,6 +288,7 @@ pub fn reconcile(
     for v in verdicts.iter().filter(|v| v.relation == Relation::Same) {
         if let Some(existing) = store.get(&v.id)?
             && existing.status == "active"
+            && !waiting_retelling(&existing)
         {
             store.corroborate(&existing.id, candidate.confidence)?;
             return Ok(Outcome::Duplicate(existing.id));
@@ -925,8 +928,23 @@ fn takes_a_pushed_fact_away(new: &str, existing: &str) -> bool {
 /// "three remain" — or the stale one is pushed for ever. It does so by
 /// giving up its hold (`lift_status_hold`), so what a session sees is
 /// replaced rather than removed, and a misread costs nothing either way.
+///
+/// And never over a pin (`crate::retell`): it holds the user's own words,
+/// and a model's paraphrase replacing it would take them out of the block
+/// that shows them.
 fn may_replace(new: &NewMemory, existing: &crate::store::Memory) -> bool {
-    new.agent == crate::store::TRANSIENT || !takes_a_pushed_fact_away(&new.agent, &existing.agent)
+    !matches!(
+        existing.agent.as_str(),
+        crate::store::RETOLD | crate::store::RETOLD_CANDIDATE
+    ) && (new.agent == crate::store::TRANSIENT
+        || !takes_a_pushed_fact_away(&new.agent, &existing.agent))
+}
+
+/// A re-telling the user has not approved (`crate::retell`) is never what a
+/// new memory repeats, updates or is asked about: it is shown to no session,
+/// so a fact folded into it would never reach one either.
+fn waiting_retelling(m: &crate::store::Memory) -> bool {
+    m.agent == crate::store::RETOLD_CANDIDATE
 }
 
 /// A status note replacing a pushed memory is pushed in its place.
@@ -1106,8 +1124,9 @@ fn gray_neighbours(
     {
         near.push(m);
     }
-    // Settled by rule already: the same words and the same numbers.
-    near.retain(|m| !is_duplicate(&m.content, &c.content));
+    // Settled by rule already: the same words and the same numbers. And
+    // never a re-telling still waiting for the user: see `waiting_retelling`.
+    near.retain(|m| !waiting_retelling(m) && !is_duplicate(&m.content, &c.content));
     Ok(near)
 }
 
@@ -1801,6 +1820,86 @@ mod tests {
         let hits = s.search("budget", &ListFilter::default()).unwrap();
         assert_eq!(hits.len(), 1);
         assert!(hits[0].memory.content.contains("$70K"));
+    }
+
+    /// A pin holds what the user typed; a model's restatement, however sure
+    /// the verdict, sits beside it rather than over it.
+    #[test]
+    fn an_update_never_replaces_a_pin() {
+        for agent in [crate::store::RETOLD, crate::store::RETOLD_CANDIDATE] {
+            let mut s = store();
+            let mut pin = NewMemory::new("всегда отвечай по-русски");
+            pin.kind = "semantic".into();
+            pin.agent = agent.into();
+            let id = s.insert(pin).unwrap().id;
+            let now = candidate("Replies to the owner are written in Russian", None);
+            let v = Verdict {
+                id: id.clone(),
+                relation: Relation::Update,
+            };
+            let out = reconcile(&mut s, &now, as_new(&now), &[v]).unwrap();
+            assert!(matches!(out, Outcome::Created(_)), "{agent}: {out:?}");
+            assert_eq!(s.get(&id).unwrap().unwrap().status, "active");
+        }
+    }
+
+    /// A re-telling waiting for the user is shown to no session. The same
+    /// rule extracted, or saved by the agent, is stored as its own memory
+    /// rather than folded into it — and the agent is never asked about it.
+    #[test]
+    fn a_waiting_retelling_never_swallows_the_same_rule() {
+        let held = |s: &mut Store| {
+            let mut m = NewMemory::new("always run the linter before pushing");
+            m.kind = "semantic".into();
+            m.agent = crate::store::RETOLD_CANDIDATE.into();
+            s.insert(m).unwrap().id
+        };
+        // The same words.
+        let mut s = store();
+        let id = held(&mut s);
+        let same = candidate("always run the linter before pushing", None);
+        let out = reconcile(&mut s, &same, as_new(&same), &[]).unwrap();
+        assert!(matches!(out, Outcome::Created(_)), "duplicate: {out:?}");
+        assert_eq!(s.get(&id).unwrap().unwrap().corroborations, 0);
+        // Called the same by a verdict.
+        let mut s = store();
+        let id = held(&mut s);
+        let other = candidate("Lint every change before it is pushed", None);
+        let v = Verdict {
+            id: id.clone(),
+            relation: Relation::Same,
+        };
+        let out = reconcile(&mut s, &other, as_new(&other), &[v]).unwrap();
+        assert!(matches!(out, Outcome::Created(_)), "same: {out:?}");
+        // Close enough to ask about, and on the same subject, but never
+        // offered as the neighbour.
+        let mut s = store();
+        let mut m = NewMemory::new("always run the linter before pushing");
+        m.subject = Some("linter".into());
+        m.agent = crate::store::RETOLD_CANDIDATE.into();
+        s.insert(m).unwrap();
+        let mut saved = NewMemory::new("always run the linter before each push");
+        saved.subject = Some("linter".into());
+        saved.source = "mcp".into();
+        assert!(gray_question(&s, &saved).unwrap().is_none());
+        assert!(matches!(
+            remember(&mut s, saved, None).unwrap(),
+            Remembered::Done(Outcome::Created(_))
+        ));
+        // Nor does its being said in the same words keep the agent from
+        // being asked about the memory the subject rule would replace.
+        let mut s = store();
+        held(&mut s);
+        let about = |text: &str| {
+            let mut m = NewMemory::new(text);
+            m.kind = "semantic".into();
+            m.subject = Some("linter".into());
+            m.source = "mcp".into();
+            m
+        };
+        let real = s.insert(about("the linter runs in CI only")).unwrap().id;
+        let saved = about("always run the linter before pushing");
+        assert_eq!(gray_question(&s, &saved).unwrap().map(|m| m.id), Some(real));
     }
 
     fn created(out: Outcome) -> String {
@@ -3142,7 +3241,7 @@ mod tests {
         // The harness went aside rather than being spent, on this route as
         // well as the save path: letting it through gives it back.
         drop(store);
-        let store = s.lock().unwrap();
+        let mut store = s.lock().unwrap();
         assert!(store.release(&id).unwrap());
         assert_eq!(
             store.get(&id).unwrap().unwrap().agent,

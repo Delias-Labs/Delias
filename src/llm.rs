@@ -248,6 +248,14 @@ pub trait Voucher: Send + Sync {
         Ok(None)
     }
 
+    /// Is `pinned`, a line the user typed again (`other` is how they put it
+    /// the other time), a standing rule, read after the end of the agent's
+    /// message it replied to? `None` when this answerer does not take the
+    /// question, and then the line waits for the user (see `crate::retell`).
+    fn standing_rule(&self, _pinned: &str, _other: &str, _context: &str) -> Result<Option<bool>> {
+        Ok(None)
+    }
+
     /// Said once in the log at startup, and again if one of them fails, so
     /// a user can see who is being asked and in what order.
     fn describe(&self) -> String;
@@ -312,6 +320,17 @@ impl Voucher for Whoever {
     fn transient(&self, memory: &str) -> Result<Option<bool>> {
         for asked in [&self.first, &self.then].into_iter().flatten() {
             match asked.transient(memory) {
+                Ok(Some(answer)) => return Ok(Some(answer)),
+                Ok(None) => {}
+                Err(e) => tracing::warn!("{} could not answer: {e}", asked.describe()),
+            }
+        }
+        Ok(None)
+    }
+
+    fn standing_rule(&self, pinned: &str, other: &str, context: &str) -> Result<Option<bool>> {
+        for asked in [&self.first, &self.then].into_iter().flatten() {
+            match asked.standing_rule(pinned, other, context) {
                 Ok(Some(answer)) => return Ok(Some(answer)),
                 Ok(None) => {}
                 Err(e) => tracing::warn!("{} could not answer: {e}", asked.describe()),
@@ -517,6 +536,55 @@ fn relation_in(body: &serde_json::Value) -> Option<Relation> {
     })
 }
 
+/// What kind of line a re-told sentence is, in the shape it was measured
+/// in: one choice among six, the line and its other wording as the state,
+/// after the end of the agent's message it answered.
+fn rule_question() -> serde_json::Value {
+    serde_json::json!({ "kind": {
+        "type": "choice",
+        "instructions": "A user typed the PINNED line to their AI coding agent, replying to the \
+                         AGENT'S PREVIOUS MESSAGE (its end is shown). At another time the user \
+                         typed the OTHER WORDING, which means the same. What kind of line is the \
+                         PINNED line?",
+        "criteria": {
+            "rule": "A standing rule or preference: how the agent must work, or what the \
+                     product must be, meant to hold beyond the current task.",
+            "question": "A question to the agent, even one that mentions a rule.",
+            "complaint": "A complaint or remark about the current state of the work: something \
+                          is broken, missing or looks wrong right now.",
+            "status": "A fact or status remark about the project or the current situation.",
+            "task": "A one-off task or instruction for the work at hand.",
+            "other": "Anything else: a fragment, an approval, or text with no standalone meaning.",
+        },
+    }})
+}
+
+fn rule_state(pinned: &str, other: &str, context: &str) -> String {
+    format!(
+        "AGENT'S PREVIOUS MESSAGE (end):\n…{context}\n\nPINNED:\n{pinned}\n\nOTHER WORDING:\n{other}"
+    )
+}
+
+/// A line is a rule when "rule" is the likeliest kind and holds at least
+/// this share. Set on a private run whose figures are not published here.
+const RULE_FLOOR: f64 = 0.6;
+
+/// Input tokens the rule question has cost since the process started, as
+/// the provider reported them; read by the replay that measures it.
+pub static RULE_TOKENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether a reply reads the line as a standing rule; `None` if unreadable.
+fn rule_in(body: &serde_json::Value) -> Option<bool> {
+    let p = body.pointer("/answers/kind/probabilities")?.as_object()?;
+    let share = |k: &str| p.get(k).and_then(|v| v.as_f64());
+    let rule = share("rule")?;
+    let top = p
+        .values()
+        .filter_map(|v| v.as_f64())
+        .fold(f64::MIN, f64::max);
+    Some(rule >= top && rule >= RULE_FLOOR)
+}
+
 /// Hold back only what would steer *and* the user did not establish. Either
 /// alone is ordinary: most memories that steer are the user's own decisions,
 /// and most of what the assistant found is harmless.
@@ -579,6 +647,29 @@ impl Voucher for TypedVoucher {
             }))
             .context("calling the decision model about a memory")?;
         let answer = transient_in(&read_reply(resp, "kind")?);
+        if answer.is_none() {
+            tracing::warn!("the decision model answered in a shape this cannot read");
+        }
+        Ok(answer)
+    }
+
+    fn standing_rule(&self, pinned: &str, other: &str, context: &str) -> Result<Option<bool>> {
+        let resp = self
+            .agent
+            .post(TYPED_URL)
+            .header("authorization", format!("Bearer {}", self.key))
+            .header("content-type", "application/json")
+            .send_json(serde_json::json!({
+                "model": self.model,
+                "state": rule_state(pinned, other, context),
+                "questions": rule_question(),
+            }))
+            .context("calling the decision model about a re-told line")?;
+        let body = read_reply(resp, "rule")?;
+        if let Some(n) = body.pointer("/usage/input_tokens").and_then(|v| v.as_u64()) {
+            RULE_TOKENS.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+        }
+        let answer = rule_in(&body);
         if answer.is_none() {
             tracing::warn!("the decision model answered in a shape this cannot read");
         }
@@ -2129,6 +2220,26 @@ mod tests {
         assert_eq!(transient_in(&reply(passing)), Some(true));
         assert_eq!(transient_in(&reply(lasting)), Some(false));
         assert_eq!(transient_in(&serde_json::json!({"answers": {}})), None);
+    }
+
+    /// A re-told line is a rule only when "rule" is the likeliest kind and
+    /// reaches the floor; an unreadable reply is no answer.
+    #[test]
+    fn a_line_is_a_rule_only_when_rule_leads_past_the_floor() {
+        let reply =
+            |p: serde_json::Value| serde_json::json!({"answers": {"kind": {"probabilities": p}}});
+        let rule = serde_json::json!({"rule": 0.62, "question": 0.1, "complaint": 0.08, "status": 0.1, "task": 0.05, "other": 0.05});
+        let short = serde_json::json!({"rule": 0.55, "question": 0.1, "complaint": 0.1, "status": 0.1, "task": 0.1, "other": 0.05});
+        let task = serde_json::json!({"rule": 0.3, "question": 0.0, "complaint": 0.0, "status": 0.0, "task": 0.7, "other": 0.0});
+        assert_eq!(rule_in(&reply(rule)), Some(true));
+        assert_eq!(rule_in(&reply(short)), Some(false));
+        assert_eq!(rule_in(&reply(task)), Some(false));
+        assert_eq!(rule_in(&serde_json::json!({"answers": {}})), None);
+        // The state the question was measured on: context, line, other wording.
+        assert_eq!(
+            rule_state("p", "o", "c"),
+            "AGENT'S PREVIOUS MESSAGE (end):\n…c\n\nPINNED:\np\n\nOTHER WORDING:\no"
+        );
     }
 
     /// A confident answer is acted on; a hesitant one, an "unsure" or a
