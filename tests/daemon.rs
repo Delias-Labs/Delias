@@ -2142,17 +2142,22 @@ struct Shim {
 
 impl Shim {
     fn start(d: &Daemon, args: &[&str]) -> Self {
+        Self::start_at(&d.home, d.port, args)
+    }
+
+    /// Against whatever answers on `port`, with `home` as its home.
+    fn start_at(home: &std::path::Path, port: u16, args: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_noesis"))
             .arg("mcp")
             .args(args)
-            .env("NOESIS_HOME", &d.home)
+            .env("NOESIS_HOME", home)
             .env("NOESIS_MODEL_URL", "")
-            .env("NOESIS_PORT", d.port.to_string())
-            .env("HOME", &d.home)
+            .env("NOESIS_PORT", port.to_string())
+            .env("HOME", home)
             .env("NOESIS_UPDATE_URL", "")
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDE_CONFIG_DIR")
-            .current_dir(&d.home)
+            .current_dir(home)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -2228,4 +2233,81 @@ fn a_client_that_asks_about_the_new_revision_and_then_initializes_is_served() {
         names.contains("recall") && names.contains("remember"),
         "{tools}"
     );
+}
+
+/// A client of the new revision may skip asking what the server speaks and
+/// go straight to its tools. The hooks still hear that an agent has them, so
+/// it is asked to save.
+#[test]
+fn a_client_that_goes_straight_to_the_tools_still_turns_save_requests_on() {
+    let d = Daemon::start();
+    assert_eq!(d.get("/api/status")["mcp_seen"], false);
+    let mut shim = Shim::start(&d, &[]);
+    let tools = shim.ask(serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/list",
+        "params": {"_meta": modern_meta()}}));
+    assert!(
+        tools["result"]["tools"].to_string().contains("recall"),
+        "{tools}"
+    );
+    // Without a process file to name its agent, the shim looks for one for
+    // about three seconds before it says hello anyway.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while d.get("/api/status")["mcp_seen"] != true {
+        assert!(Instant::now() < deadline, "the shim never greeted");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A shim says hello once, however many requests it serves and whichever
+/// comes first: one row is all the daemon needs, and the hello is a request
+/// over a socket.
+#[test]
+fn a_shim_greets_once_whatever_it_is_asked() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let greetings = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = greetings.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            if buf[..n].starts_with(b"POST /api/mcp-ready ") {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+        }
+    });
+    let home = std::env::temp_dir().join(format!("noesis-it-{}-{port}", std::process::id()));
+    std::fs::remove_dir_all(&home).ok();
+    // The agent's process file, so a hello is sent at once rather than after
+    // a wait for it, and a second one would land inside the wait below.
+    let sessions = home.join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join(format!("{}.json", std::process::id())),
+        r#"{"pid": 1, "sessionId": "x", "startedAt": 1}"#,
+    )
+    .unwrap();
+
+    let mut shim = Shim::start_at(&home, port, &[]);
+    for (id, method) in [(1, "tools/list"), (2, "tools/list"), (3, "server/discover")] {
+        let answer = shim.ask(serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": method,
+            "params": {"_meta": modern_meta()}}));
+        assert!(answer["result"].is_object(), "{answer}");
+    }
+    let init = shim.ask(serde_json::json!({
+        "jsonrpc": "2.0", "id": 4, "method": "initialize", "params": {
+        "protocolVersion": "2025-11-25", "capabilities": {},
+        "clientInfo": {"name": "test", "version": "0"}}}));
+    assert!(init["result"].is_object(), "{init}");
+    std::thread::sleep(Duration::from_millis(1500));
+    drop(shim);
+    std::fs::remove_dir_all(&home).ok();
+    assert_eq!(greetings.load(std::sync::atomic::Ordering::SeqCst), 1);
 }

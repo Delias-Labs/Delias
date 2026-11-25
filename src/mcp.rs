@@ -19,7 +19,7 @@ use rmcp::{ErrorData, ServerHandler, ServiceExt, tool, tool_handler, tool_router
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 
 /// How many memories `recall` returns when the caller does not say.
 ///
@@ -202,6 +202,8 @@ pub struct NoesisMcp {
     /// that chat to save, so it does not greet: its greeting would tell the
     /// hooks that an agent which *is* asked has the tool.
     chat: bool,
+    /// Shared by clones, so a shim says hello once however it is reached.
+    greeted: Arc<Once>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -212,6 +214,7 @@ impl NoesisMcp {
             default_project,
             session: None,
             chat: false,
+            greeted: Arc::new(Once::new()),
             tool_router: Self::tool_router(),
         }
     }
@@ -437,20 +440,19 @@ impl NoesisMcp {
     }
 }
 
-#[tool_handler(router = self.tool_router)]
-impl ServerHandler for NoesisMcp {
-    fn get_info(&self) -> ServerConfig {
-        // A client is initialising, so an agent with these tools exists —
-        // which is what the hooks wait to hear before they ask anyone to
-        // save. At the handshake rather than when the binary starts: running
-        // `noesis mcp` by hand would otherwise set a store-wide flag with no
-        // session behind it. Not waiting for a tool call, either: the call
-        // this is about is the one the hook asks for, and the hook is
-        // waiting on this. (On the daemon's HTTP transport a stateless
-        // client reaches here on every request rather than once — which is
-        // a read of one indexed row after the first, and says nothing
-        // untrue.)
-        match &self.backend {
+impl NoesisMcp {
+    /// Tell the daemon an agent with these tools exists — which is what the
+    /// hooks wait to hear before they ask anyone to save. Once per handler,
+    /// at the client's first request of any kind: a handshake when there is
+    /// one, otherwise the first tool request, since a client of the
+    /// 2026-07-28 revision may skip both `initialize` and `server/discover`.
+    /// Not when the binary starts: running `noesis mcp` by hand would
+    /// otherwise set a store-wide flag with no session behind it. (The
+    /// daemon's stateless HTTP transport makes a handler per request, so
+    /// there it runs per request — a read of one indexed row after the
+    /// first, and says nothing untrue.)
+    fn greet(&self) {
+        self.greeted.call_once(|| match &self.backend {
             _ if self.chat => {}
             Backend::Direct(store, _) => {
                 crate::watcher::note_mcp_connected(&store.lock().unwrap(), None).ok();
@@ -480,7 +482,14 @@ impl ServerHandler for NoesisMcp {
                         .ok();
                 });
             }
-        }
+        });
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for NoesisMcp {
+    fn get_info(&self) -> ServerConfig {
+        self.greet();
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("noesis", env!("CARGO_PKG_VERSION")))
             .with_instructions(
@@ -490,6 +499,41 @@ impl ServerHandler for NoesisMcp {
              sandbox you work in, so a shell there may not reach it: to tell whether it is \
              running, call one of these tools rather than a command.",
         )
+    }
+}
+
+/// A stdio client's every request, greeted before it is served: only the
+/// handshake reaches `get_info`, and a client may skip the handshake.
+struct Greeting(NoesisMcp);
+
+impl rmcp::Service<rmcp::RoleServer> for Greeting {
+    fn handle_request(
+        &self,
+        request: rmcp::model::ClientRequest,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> impl Future<Output = Result<rmcp::model::ServerResult, ErrorData>>
+    + rmcp::service::MaybeSendFuture
+    + '_ {
+        self.0.greet();
+        self.0.handle_request(request, context)
+    }
+
+    fn handle_notification(
+        &self,
+        notification: rmcp::model::ClientNotification,
+        context: rmcp::service::NotificationContext<rmcp::RoleServer>,
+    ) -> impl Future<Output = Result<(), ErrorData>> + rmcp::service::MaybeSendFuture + '_ {
+        self.0.handle_notification(notification, context)
+    }
+
+    fn get_info(&self) -> ServerConfig {
+        ServerHandler::get_info(&self.0)
+    }
+
+    fn supported_protocol_versions(
+        &self,
+    ) -> std::borrow::Cow<'static, [rmcp::model::ProtocolVersion]> {
+        ServerHandler::supported_protocol_versions(&self.0)
     }
 }
 
@@ -543,7 +587,7 @@ pub fn serve_stdio(config: &Config, no_project: bool) -> Result<()> {
         .enable_all()
         .build()?;
     rt.block_on(async move {
-        handler.serve(stdio()).await?.waiting().await?;
+        Greeting(handler).serve(stdio()).await?.waiting().await?;
         Ok(())
     })
 }
