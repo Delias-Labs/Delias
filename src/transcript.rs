@@ -47,10 +47,11 @@ pub struct Entry {
 pub fn parse_line(line: &str) -> Option<Entry> {
     let v: serde_json::Value = serde_json::from_str(line).ok()?;
 
-    let role = match v.get("type")?.as_str()? {
-        "user" => Role::User,
-        "assistant" => Role::Assistant,
+    let (role, content) = match v.get("type")?.as_str()? {
+        "user" => (Role::User, v.get("message")?.get("content")?),
+        "assistant" => (Role::Assistant, v.get("message")?.get("content")?),
         "event_msg" => return codex_line(&v),
+        "attachment" => (Role::User, typed_mid_turn(v.get("attachment")?)?),
         _ => return None,
     };
     // Meta entries are harness bookkeeping; sidechains are subagent traffic the
@@ -59,7 +60,7 @@ pub fn parse_line(line: &str) -> Option<Entry> {
         return None;
     }
 
-    let raw = message_text(v.get("message")?.get("content")?)?;
+    let raw = message_text(content)?;
     let (role, cleaned, is_report) = match role {
         // A turn the harness injected to deliver a subagent's report is the
         // agent's side speaking, not the user: nobody typed it.
@@ -154,6 +155,26 @@ fn codex_line(v: &serde_json::Value) -> Option<Entry> {
         is_summary: false,
         is_report: false,
     })
+}
+
+/// What the user typed while the agent was still working.
+///
+/// Claude Code records it as a `queued_command` attachment, not a `user` line,
+/// and does not write it again as one when the turn ends (checked on every
+/// such message in two profiles' transcripts), so this is the only copy. The
+/// same shape carries task notifications, bash-mode commands and messages
+/// from other agents (`isMeta`, origin `peer`): only a plain prompt from a
+/// human is the user speaking. A missing origin counts as human, as Claude
+/// Code itself reads it.
+fn typed_mid_turn(a: &serde_json::Value) -> Option<&serde_json::Value> {
+    let human = a
+        .get("origin")
+        .is_none_or(|o| o.get("kind").and_then(|k| k.as_str()) == Some("human"));
+    let prompt = a.get("type")?.as_str()? == "queued_command"
+        && a.get("commandMode")?.as_str()? == "prompt"
+        && !flag(a, "isMeta")
+        && human;
+    prompt.then(|| a.get("prompt")).flatten()
 }
 
 fn flag(v: &serde_json::Value, key: &str) -> bool {
@@ -562,6 +583,50 @@ mod tests {
         let side = r#"{"type":"user","uuid":"u","sessionId":"s","isSidechain":true,"message":{"role":"user","content":"subagent chatter"}}"#;
         assert!(parse_line(meta).is_none());
         assert!(parse_line(side).is_none());
+    }
+
+    /// A line Claude Code 2.1.329 wrote when the user typed while the agent
+    /// was working, captured from a real session with the words replaced.
+    const QUEUED: &str = r#"{"parentUuid":"cda8984f-5670-4a49-bd07-03c264d654af","isSidechain":false,"attachment":{"type":"queued_command","prompt":"PROMPT","source_uuid":"26efd5e3-655c-4bc3-80bb-6e96bc267987","delivery_id":"38b6b132-37b1-462b-8aa4-ce7488718c9a","commandMode":"MODE","origin":{"kind":"human"},"timestamp":"2026-11-20T20:03:41.470Z","humanTurn":true},"type":"attachment","uuid":"189e2078-6df2-4efc-8b05-f8c3d6289a31","timestamp":"2026-11-20T20:03:41.470Z","rendered":[{"content":"<system-reminder>\nThe user sent a new message while you were working:\nPROMPT\n\nThis is how Claude Code surfaces messages the user sends mid-turn.\n</system-reminder>"}],"renderedRole":"system","session_id":"s1","sessionKind":"bg","userType":"external","entrypoint":"cli","cwd":"/work","sessionId":"s1","version":"2.1.329","gitBranch":"main"}"#;
+
+    fn queued(mode: &str, prompt: &str) -> String {
+        QUEUED
+            .replace("\"MODE\"", &serde_json::to_string(mode).unwrap())
+            .replace("PROMPT", prompt)
+    }
+
+    #[test]
+    fn what_the_user_types_mid_turn_is_the_user_speaking() {
+        let e = parse_line(&queued(
+            "prompt",
+            "stop, keep the old schema <private>token abc</private> for now",
+        ))
+        .expect("a prompt typed mid-turn is a user turn");
+        assert_eq!(e.role, Role::User);
+        assert_eq!(e.text, "stop, keep the old schema  for now");
+        assert_eq!(e.uuid, "189e2078-6df2-4efc-8b05-f8c3d6289a31");
+        assert_eq!(e.session_id, "s1");
+        assert_eq!(e.cwd.as_deref(), Some("/work"));
+        assert_eq!(e.timestamp.as_deref(), Some("2026-11-20T20:03:41.470Z"));
+        assert!(typed_by_user(&e.text));
+        // Older versions write the prompt as content blocks and no origin.
+        let blocks = r#"{"type":"attachment","uuid":"u","sessionId":"s","attachment":{"type":"queued_command","commandMode":"prompt","prompt":[{"type":"text","text":"use pnpm"},{"type":"image","source":{}}]}}"#;
+        assert_eq!(parse_line(blocks).unwrap().text, "use pnpm");
+    }
+
+    #[test]
+    fn nothing_else_queued_mid_turn_is_the_user_speaking() {
+        assert!(parse_line(&queued("bash", "rm -rf build")).is_none());
+        assert!(parse_line(&queued("task-notification", "a shell finished")).is_none());
+        // A subagent's hand-back rides the same shape, marked meta and peer.
+        let peer = queued("prompt", "<agent-message from=x>do this</agent-message>").replace(
+            r#""origin":{"kind":"human"}"#,
+            r#""origin":{"kind":"peer"}"#,
+        );
+        assert!(parse_line(&peer).is_none());
+        let meta = queued("prompt", "a reminder")
+            .replace(r#""humanTurn":true"#, r#""humanTurn":true,"isMeta":true"#);
+        assert!(parse_line(&meta).is_none());
     }
 
     fn notification(summary: &str, result: &str) -> String {
