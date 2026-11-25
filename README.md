@@ -93,6 +93,25 @@ Recently:
 Nothing known about a project means nothing is injected — silence beats noise competing
 with your own `CLAUDE.md`.
 
+**The first task starts with a look at memory.** On a session's first message, and on the
+first after a compaction, the agent is told once, not on every message: "Before you start
+this task, call the noesis recall tool once with its topic in a few words." Agents told
+this called `recall` in every session it was measured on, 38 of 38, and found notes the
+hooks had not shown them (`bench/README.md`, "Once per session"). Noesis makes no model
+call for it, but the agent spends a tool turn or two on it, finding the tool and then
+recalling: about $0.02 a session as measured there ($0.042 to $0.064 on one task set,
+$0.054 to $0.076 on the other). It is not said when memory holds nothing for the message.
+
+A variant in which your extraction model reads the message and the 30 memories the search
+ranks highest and picks the ones the agent should start with is in the binary and off:
+measured, it got as many answers right as the line above, for a quarter to a third
+less per session, and kept the first message waiting for the model — 0.6 to 1.2 seconds on
+`gemini-3.5-flash-lite`, 794 to 917 tokens in. `NOESIS_BRIEF=model` in the daemon's
+environment turns it on: the message (without its `<private>` spans) and those memories,
+less the rules above and anything held back, go to your extraction provider in one call
+per session start and compaction; past 6 seconds the agent gets the line above instead,
+and the slow call is still paid for.
+
 **Memory as an index, not only a summary.** Distillation is lossy on purpose, so every
 memory keeps the byte range it came from and can hand back that stretch of conversation
 on request — for the questions whose answer was in the detail that got compressed away.
@@ -546,7 +565,8 @@ keyword side has to rank every one of them. The MCP figure is the same recall as
 round-trip over stdio, framing included, since that is what the agent actually waits
 for. While the model is still embedding a large backlog — right after turning on local
 embeddings, or after saying yes to history — a recall waits behind the batch in progress
-and can take up to about a second.
+and can take up to about a second. Past two seconds without a vector, from either
+embedder, it answers by keyword alone rather than keep the message waiting.
 
 Enforced in CI on every push: the size budget; a ceiling on idle memory well above the
 figure above; loose timing ceilings on the store's own queries — listing, keyword recall,

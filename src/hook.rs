@@ -47,6 +47,32 @@ itself: files read, commands run, errors retried. Write each as one self-contain
 in the third person, with actual dates rather than 'yesterday', and give a subject to \
 anything that can change later. Skip what is already saved.";
 
+/// Said once per session, on its first message and on the first after a
+/// compaction. Measured in these words: the agent called `recall` in 38 of
+/// 38 sessions, and answered as many right as when a model chose the notes
+/// for it (bench/README.md, "Once per session").
+pub const RECALL_NUDGE: &str =
+    "Before you start this task, call the noesis recall tool once with its topic in a few words.";
+
+/// The memories an extraction model picked for this session's task, as
+/// stored. Empty when it picked none.
+pub fn render_brief<'a>(notes: impl Iterator<Item = &'a str>) -> String {
+    let lines: String = notes.map(|n| format!("\n- {n}")).collect();
+    if lines.is_empty() {
+        return lines;
+    }
+    format!("## Noesis — what memory says about this task\n{lines}\n")
+}
+
+/// How long the prompt hook waits for the daemon's search: above the query
+/// embedding's deadline (2 s) plus the brief's own budget (capped at 25 s),
+/// both in the daemon, under the hook's own timeout. Every message waits this
+/// long at most rather than only the first, because only the daemon knows
+/// whether a brief is due (it claims it under its own lock) and whether a
+/// model writes it (its environment); a shorter wait would throw away a brief
+/// already claimed. Every other path of the search is bounded by the daemon.
+const SEARCH_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub fn run(event: &str, config: &Config) {
     // Not on the per-turn events: this is a startup chore.
     if !matches!(event, "prompt" | "stop" | "tool-done") {
@@ -93,7 +119,16 @@ fn inject(config: &Config) -> anyhow::Result<()> {
     if !client.healthy() {
         anyhow::bail!("daemon not running");
     }
-    let body = client.get(&format!("/api/context?project={}", encode(&project)))?;
+    // The session and why it started: after a compaction its brief is due
+    // again (see `recall`).
+    let mut path = format!("/api/context?project={}", encode(&project));
+    for key in ["session_id", "source"] {
+        if let Some(v) = payload.get(key).and_then(|v| v.as_str()) {
+            let name = if key == "session_id" { "session" } else { key };
+            path.push_str(&format!("&{name}={}", encode(v)));
+        }
+    }
+    let body = client.get(&path)?;
 
     if let Some(md) = body.get("markdown").and_then(|m| m.as_str())
         && !md.trim().is_empty()
@@ -117,7 +152,11 @@ fn inject(config: &Config) -> anyhow::Result<()> {
 /// every turn is noise, and noise in front of the agent is the cost this
 /// product exists to avoid — so only a memory that both keyword and semantic
 /// search rank near the top is spoken, and at most three of them.
-fn recall(client: &ApiClient, payload: &serde_json::Value) -> anyhow::Result<String> {
+///
+/// Once per session (its first message, and the first after a compaction)
+/// the same search also brings the brief: what memory has for the task the
+/// session starts with (see `daemon::brief_for`). It is the second value.
+fn recall(client: &ApiClient, payload: &serde_json::Value) -> anyhow::Result<(String, String)> {
     // What the user wrapped in <private> never reaches a search, and with it
     // an embedding provider, any more than it reaches extraction.
     let prompt = crate::transcript::strip_private(
@@ -126,22 +165,37 @@ fn recall(client: &ApiClient, payload: &serde_json::Value) -> anyhow::Result<Str
     let prompt = prompt.as_str();
     // "yes", "continue", "ok do it": nothing to recall against, and a search
     // for it would only find noise.
+    // Nor does it spend the session's brief: the first real message gets it.
     if prompt.split_whitespace().count() < MIN_PROMPT_WORDS {
-        return Ok(String::new());
+        return Ok(Default::default());
     }
     let project = payload
         .get("cwd")
         .and_then(|c| c.as_str())
         .map(crate::project::resolve_str)
         .ok_or_else(|| anyhow::anyhow!("no cwd in hook input"))?;
-    let body = client.get(&format!(
+    let mut path = format!(
         "/api/search?q={}&project={}&limit={RECALL_LIMIT}",
         encode(prompt),
         encode(&project)
-    ))?;
+    );
+    if let Some(session) = payload.get("session_id").and_then(|s| s.as_str()) {
+        path.push_str(&format!("&session={}", encode(session)));
+    }
+    let body = client.get_within(&path, SEARCH_WAIT)?;
     let hits: Vec<crate::store::Hit> =
         serde_json::from_value(body["memories"].clone()).unwrap_or_default();
-    Ok(render_recall(&agreed(&hits)))
+    let brief = body["brief"].as_str().unwrap_or_default().to_string();
+    Ok((render_recall(&unbriefed(&hits, &brief)), brief))
+}
+
+/// What the per-turn recall speaks, less what the brief in the same message
+/// already says: nothing is said twice in one message.
+fn unbriefed<'a>(hits: &'a [crate::store::Hit], brief: &str) -> Vec<&'a crate::store::Hit> {
+    agreed(hits)
+        .into_iter()
+        .filter(|h| !brief.contains(&format!("- {}\n", h.memory.content)))
+        .collect()
 }
 
 /// The user has sent a message: what memory has for it, and, once a portion
@@ -166,15 +220,19 @@ fn on_prompt(config: &Config) -> anyhow::Result<()> {
     }
     // Independent of each other: a one-word "go on" has nothing to recall
     // against and may still close a portion.
-    let found = recall(&client, &payload).unwrap_or_else(|e| {
+    let (found, brief) = recall(&client, &payload).unwrap_or_else(|e| {
         eprintln!("noesis: recall skipped: {e}");
-        String::new()
+        Default::default()
     });
     let due = save_due(&client, &payload).unwrap_or(false);
-    let said: Vec<&str> = [found.as_str(), if due { SAVE_REQUEST } else { "" }]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect();
+    let said: Vec<&str> = [
+        found.as_str(),
+        brief.as_str(),
+        if due { SAVE_REQUEST } else { "" },
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect();
     if !said.is_empty() {
         println!("{}", said.join("\n\n"));
     }
@@ -499,6 +557,28 @@ mod tests {
         );
         assert!(out.contains(&format!("- {}\n", "a".repeat(97))));
         assert_eq!(render_rules(&[]), "");
+    }
+
+    /// A memory the brief already carries is not spoken again by the
+    /// per-turn recall in the same message; the others still are.
+    #[test]
+    fn the_recall_block_does_not_repeat_the_brief() {
+        let with = |content: &str| {
+            let mut h = hit(2.0 / 61.0);
+            h.memory.content = content.into();
+            h
+        };
+        let hits = vec![
+            with("invoice totals round half even"),
+            with("tests run serially"),
+        ];
+        let brief = render_brief(["invoice totals round half even"].into_iter());
+        let spoken: Vec<&str> = unbriefed(&hits, &brief)
+            .iter()
+            .map(|h| h.memory.content.as_str())
+            .collect();
+        assert_eq!(spoken, vec!["tests run serially"]);
+        assert_eq!(unbriefed(&hits, "").len(), 2, "no brief, nothing left out");
     }
 
     #[test]

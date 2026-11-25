@@ -80,6 +80,24 @@ impl ApiClient {
         Self::finish(resp, path)
     }
 
+    /// A GET the caller is willing to wait longer for: the prompt hook's
+    /// search, which on a session's first message also waits for the brief.
+    pub fn get_within(
+        &self,
+        path: &str,
+        timeout: std::time::Duration,
+    ) -> Result<serde_json::Value> {
+        let resp = self
+            .agent
+            .get(self.url(path))
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .call()
+            .with_context(|| format!("GET {path}"))?;
+        Self::finish(resp, path)
+    }
+
     pub fn post(&self, path: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
         self.post_within(path, body, std::time::Duration::from_secs(5))
     }

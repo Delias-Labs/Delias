@@ -1411,6 +1411,12 @@ impl Store {
         Ok(())
     }
 
+    pub fn meta_delete(&self, key: &str) -> rusqlite::Result<()> {
+        self.conn
+            .execute("DELETE FROM meta WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     /// Follow a transcript from its end because what is in it is history the
     /// user has not agreed to share, and remember where that history ends.
     pub fn park_cursor(&self, path: &str, c: &Cursor) -> rusqlite::Result<()> {

@@ -210,6 +210,51 @@ fn parse_relations(v: &serde_json::Value, n: usize) -> Result<Vec<Relation>> {
         .collect())
 }
 
+/// The question asked once at the start of a session (and again after a
+/// compaction): which of these memories should the agent have in front of it
+/// before it starts? The model picks by number and the daemon prints the
+/// memories themselves, so what the agent reads is always the stored text,
+/// never a paraphrase of it.
+const BRIEF_PROMPT: &str = "\
+A coding agent is about to start a task. You are given the task, in the user's words, and \
+numbered notes from the memory of earlier sessions on this project. Pick the notes the agent \
+must know before it starts: those that constrain how this task should be done (a rule, a \
+convention, a tool, a dependency, a process or a decision that applies to it) and those that \
+inform it (a fact about the code, the project or the user it would otherwise have to guess or \
+ask about). Think about what doing the task involves, not only the words it uses: a rule about \
+how releases, commits, tests or reviews are done applies to a task that will need one. Leave \
+out notes about other parts of the project and notes that merely share a word with the task. \
+Pick at most eight, the most important first. Picking none is a correct answer when none \
+applies. Reply with a single JSON object and nothing else: {\"notes\": [<number>, ...]}.";
+
+/// The most notes a brief carries.
+pub const BRIEF_MAX: usize = 8;
+
+fn brief_input(task: &str, notes: &[String]) -> String {
+    let listed: Vec<String> = notes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| format!("#{i} {n}"))
+        .collect();
+    format!("TASK:\n{task}\n\nNOTES:\n{}", listed.join("\n"))
+}
+
+/// The numbers the model picked, in its order: each once, only ones that were
+/// offered, at most `BRIEF_MAX`. A reply without the list is no answer.
+fn parse_brief(v: &serde_json::Value, n: usize) -> Result<Vec<usize>> {
+    let list = v
+        .get("notes")
+        .and_then(|r| r.as_array())
+        .context("no notes in the reply")?;
+    let mut out = Vec::new();
+    for i in list.iter().filter_map(|x| x.as_u64()).map(|x| x as usize) {
+        if i < n && !out.contains(&i) && out.len() < BRIEF_MAX {
+            out.push(i);
+        }
+    }
+    Ok(out)
+}
+
 /// What one call inside a batch came back as.
 pub enum BatchResult {
     /// The model answered.
@@ -774,6 +819,12 @@ pub trait Extractor: Send + Sync {
     /// reconcile falls back to its rules.
     fn relate(&self, _pairs: &[(String, String)]) -> Result<Vec<Relation>> {
         Ok(Vec::new())
+    }
+
+    /// Which of `notes` the agent should read before starting `task`, by
+    /// index. `None` means this provider is not asked.
+    fn brief(&self, _task: &str, _notes: &[String]) -> Result<Option<Vec<usize>>> {
+        Ok(None)
     }
 
     /// Would this memory steer a later agent somewhere the user never sent
@@ -1522,6 +1573,26 @@ impl Extractor for Anthropic {
         parse_relations(&decode_leniently(&text)?, pairs.len())
     }
 
+    fn brief(&self, task: &str, notes: &[String]) -> Result<Option<Vec<usize>>> {
+        let body = self.post(serde_json::json!({
+            "model": self.model,
+            "max_tokens": 1024,
+            "system": BRIEF_PROMPT,
+            "messages": [{ "role": "user", "content": brief_input(task, notes) }],
+        }))?;
+        let text: String = body["content"]
+            .as_array()
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("")
+            })
+            .unwrap_or_default();
+        parse_brief(&decode_leniently(&text)?, notes.len()).map(Some)
+    }
+
     fn vouches(
         &self,
         memory: &str,
@@ -1664,6 +1735,24 @@ impl Extractor for OpenAiCompatible {
             .and_then(|c| c.as_str())
             .unwrap_or("");
         parse_relations(&decode_leniently(content)?, pairs.len())
+    }
+
+    fn brief(&self, task: &str, notes: &[String]) -> Result<Option<Vec<usize>>> {
+        let body = self.post(serde_json::json!({
+            "model": self.model,
+            "max_completion_tokens": 1024,
+            "reasoning_effort": "low",
+            "response_format": { "type": "json_object" },
+            "messages": [
+                { "role": "system", "content": BRIEF_PROMPT },
+                { "role": "user", "content": brief_input(task, notes) },
+            ],
+        }))?;
+        let content = body
+            .pointer("/choices/0/message/content")
+            .and_then(|c| c.as_str())
+            .unwrap_or("");
+        parse_brief(&decode_leniently(content)?, notes.len()).map(Some)
     }
 
     fn extract(&self, conversation: &str) -> Result<Vec<Extracted>> {
@@ -2208,6 +2297,25 @@ pub mod mock {
 
 #[cfg(test)]
 mod tests {
+
+    /// The brief keeps the model's order, drops numbers it was never offered
+    /// and repeats, stops at BRIEF_MAX, and reads a reply without the list as
+    /// no answer rather than as "none apply".
+    #[test]
+    fn a_brief_reply_is_read_strictly() {
+        let v = serde_json::json!({"notes": [3, 0, 3, 99, "x", 1]});
+        assert_eq!(parse_brief(&v, 4).unwrap(), vec![3, 0, 1]);
+        let many = serde_json::json!({"notes": (0..20).collect::<Vec<_>>()});
+        assert_eq!(parse_brief(&many, 20).unwrap().len(), BRIEF_MAX);
+        assert!(
+            parse_brief(&serde_json::json!({"notes": []}), 4)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(parse_brief(&serde_json::json!({"answer": "none"}), 4).is_err());
+        let input = brief_input("fix the thing", &["a".into(), "b".into()]);
+        assert!(input.starts_with("TASK:\nfix the thing\n\nNOTES:\n#0 a\n#1 b"));
+    }
 
     /// Status snapshots and narration together past the floor are transient;
     /// a decision or a fact is not; an unreadable reply is no answer.

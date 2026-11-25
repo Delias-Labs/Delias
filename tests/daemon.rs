@@ -2442,3 +2442,291 @@ fn rules_you_retold_open_every_session_and_the_cli_manages_them() {
         "a project's rules stay in it"
     );
 }
+
+/// A chat-completions provider that answers every request with `content`
+/// after `delay`, one thread per connection, and keeps what was asked. Its
+/// embeddings endpoint takes as long and then fails.
+fn provider(
+    content: &'static str,
+    delay: Duration,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 8192];
+                // Headers, then as much body as they announce.
+                loop {
+                    let Ok(n) = stream.read(&mut buf) else { return };
+                    if n == 0 {
+                        return;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let len = text[..end]
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= end + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&raw).to_string();
+                if text.starts_with("POST /v1/embeddings") {
+                    std::thread::sleep(delay);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    return;
+                }
+                if !text.starts_with("POST /v1/chat/completions") {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    return;
+                }
+                log.lock().unwrap().push(text);
+                std::thread::sleep(delay);
+                let body = serde_json::json!({
+                    "choices": [{"message": {"role": "assistant", "content": content}}],
+                })
+                .to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    (url, seen)
+}
+
+const NUDGE: &str =
+    "Before you start this task, call the noesis recall tool once with its topic in a few words.";
+const BRIEF: &str = "## Noesis — what memory says about this task";
+
+fn task(session: &str, cwd: &str, text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "session_id": session, "cwd": cwd,
+        "hook_event_name": "UserPromptSubmit", "prompt": text,
+    })
+}
+
+/// Without an extraction model, a session's first real message carries one
+/// line asking the agent to recall; no later message does, until a compaction
+/// takes the session's context away. An acknowledgement does not spend it,
+/// and a store with nothing for the message says nothing.
+#[test]
+fn a_session_is_asked_to_recall_once_and_again_after_a_compaction() {
+    let d = Daemon::start();
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "invoice totals use banker's rounding", "project": "/work/demo"}),
+    );
+    let say = |s: &str, text: &str| d.hook("prompt", task(s, "/work/demo", text)).0;
+    let start = |s: &str, source: &str| {
+        d.hook(
+            "session-start",
+            serde_json::json!({"session_id": s, "cwd": "/work/demo", "source": source}),
+        )
+    };
+
+    assert!(!say("s1", "ok").contains(NUDGE), "an acknowledgement");
+    let first = say("s1", "fix the invoice rounding bug");
+    assert!(first.contains(NUDGE), "first message: {first:?}");
+    assert!(!first.contains(BRIEF));
+    assert!(
+        !say("s1", "fix the invoice rounding bug").contains(NUDGE),
+        "said once"
+    );
+    start("s1", "resume");
+    assert!(
+        !say("s1", "fix the invoice rounding bug").contains(NUDGE),
+        "a resume keeps it"
+    );
+    start("s1", "compact");
+    assert!(
+        say("s1", "fix the invoice rounding bug").contains(NUDGE),
+        "after a compaction"
+    );
+    assert!(
+        !say("s1", "fix the invoice rounding bug").contains(NUDGE),
+        "and once again"
+    );
+    assert!(
+        say("s2", "fix the invoice rounding bug").contains(NUDGE),
+        "per session"
+    );
+
+    let fresh = d
+        .hook(
+            "prompt",
+            task("s3", "/work/fresh", "fix the invoice rounding bug"),
+        )
+        .0;
+    assert!(
+        fresh.trim().is_empty(),
+        "nothing in memory for it: {fresh:?}"
+    );
+}
+
+/// With an extraction model the session is asked to recall too, and the model
+/// is not called: the brief it would pick is off unless asked for.
+#[test]
+fn with_a_model_the_session_is_still_asked_to_recall_by_default() {
+    let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::ZERO);
+    let d = Daemon::start_with(&[
+        ("NOESIS_EXTRACT_BASE_URL", &url),
+        ("NOESIS_EXTRACT_API_KEY", "test"),
+        ("NOESIS_EXTRACT_MODEL", "test"),
+    ]);
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "invoice totals use banker's rounding", "project": "/work/demo"}),
+    );
+    let (out, _) = d.hook(
+        "prompt",
+        task("s1", "/work/demo", "fix the invoice rounding bug"),
+    );
+    assert!(out.contains(NUDGE) && !out.contains(BRIEF), "{out:?}");
+    assert!(seen.lock().unwrap().is_empty(), "the model was called");
+}
+
+/// With the brief turned on, the first message carries the memories the model
+/// picked out of the search, printed as stored. What it is sent: the message
+/// without its private span, and the candidates without the pins (the
+/// session's opening context shows them) or anything never pushed.
+#[test]
+fn with_a_model_the_session_starts_with_the_memories_it_picked() {
+    let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::ZERO);
+    let d = Daemon::start_with(&[
+        ("NOESIS_EXTRACT_BASE_URL", &url),
+        ("NOESIS_EXTRACT_API_KEY", "test"),
+        ("NOESIS_EXTRACT_MODEL", "test"),
+        ("NOESIS_BRIEF", "model"),
+    ]);
+    for (content, agent) in [
+        ("invoice totals use banker's rounding", "claude-code"),
+        (
+            "never touch invoice rows in production without asking",
+            "retold",
+        ),
+        ("the invoice subagent thinks rounding is fine", "subagent"),
+    ] {
+        d.post(
+            "/api/memories",
+            serde_json::json!({"content": content, "agent": agent, "project": "/work/demo"}),
+        );
+    }
+
+    let (out, ok) = d.hook(
+        "prompt",
+        task(
+            "s1",
+            "/work/demo",
+            "fix the invoice rounding <private>hunter2-token</private> today",
+        ),
+    );
+    assert!(ok);
+    assert!(
+        out.contains(&format!(
+            "{BRIEF}\n\n- invoice totals use banker's rounding\n"
+        )),
+        "{out:?}"
+    );
+    assert!(!out.contains(NUDGE), "{out:?}");
+    let asked: Vec<String> = seen.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1, "one call: {asked:?}");
+    let asked = &asked[0];
+    assert!(asked.contains("banker's rounding"), "{asked}");
+    assert!(!asked.contains("hunter2"), "a private span was sent");
+    assert!(!asked.contains("in production"), "a pin was offered");
+    assert!(
+        !asked.contains("subagent thinks"),
+        "a never-pushed memory was offered"
+    );
+
+    let (again, _) = d.hook(
+        "prompt",
+        task("s1", "/work/demo", "fix the invoice rounding today"),
+    );
+    assert!(
+        !again.contains(BRIEF) && !again.contains(NUDGE),
+        "{again:?}"
+    );
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "no second call in the window"
+    );
+}
+
+/// A model that does not answer within the budget leaves the agent with the
+/// line asking it to recall, not with nothing.
+#[test]
+fn a_model_too_slow_for_the_first_message_falls_back_to_asking() {
+    let (url, _) = provider(r#"{"notes": [0]}"#, Duration::from_secs(3));
+    let d = Daemon::start_with(&[
+        ("NOESIS_EXTRACT_BASE_URL", &url),
+        ("NOESIS_EXTRACT_API_KEY", "test"),
+        ("NOESIS_EXTRACT_MODEL", "test"),
+        ("NOESIS_BRIEF", "model"),
+        ("NOESIS_BRIEF_MS", "300"),
+    ]);
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "invoice totals use banker's rounding", "project": "/work/demo"}),
+    );
+    let started = Instant::now();
+    let (out, _) = d.hook(
+        "prompt",
+        task("s1", "/work/demo", "fix the invoice rounding bug"),
+    );
+    assert!(out.contains(NUDGE) && !out.contains(BRIEF), "{out:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "waited for the model"
+    );
+}
+
+/// An embedder slow to turn the message into a vector does not keep the
+/// message waiting: past the daemon's deadline the search answers on
+/// keywords, as it does when the embedder fails.
+#[test]
+fn a_slow_embedder_does_not_keep_a_message_waiting() {
+    let (url, _) = provider(r#"{"notes": []}"#, Duration::from_secs(8));
+    let d = Daemon::start_with(&[
+        ("NOESIS_EXTRACT_BASE_URL", &url),
+        ("NOESIS_EXTRACT_API_KEY", "test"),
+        ("NOESIS_EXTRACT_MODEL", "test"),
+        ("NOESIS_EMBED_MODEL", "test-embed"),
+    ]);
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "invoice totals use banker's rounding", "project": "/work/demo"}),
+    );
+    let started = Instant::now();
+    let (out, ok) = d.hook(
+        "prompt",
+        task("s1", "/work/demo", "fix the invoice rounding bug"),
+    );
+    let waited = started.elapsed();
+    assert!(ok && out.contains(NUDGE), "keywords still find it: {out:?}");
+    assert!(waited < Duration::from_secs(5), "waited {waited:?}");
+}

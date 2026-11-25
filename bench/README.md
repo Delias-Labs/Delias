@@ -976,6 +976,88 @@ has listed its tools. Claude Code also takes an allow rule for an MCP server's s
 from user or policy settings or from an approval given in the session. `--allowedTools
 Skill(...)` is ignored, so a PreToolUse hook stands in for a user who approved it once.
 
+**Asking at the moment, in so many words, does make it look (2026-11-25), and the
+look finds the note eight times in ten. It still did not clear the bar.** The save
+request is followed because it arrives at a concrete moment with a concrete action, so
+the same shape was tried for reading: `recall_use.py --prompt-line` appends one line to
+the prompt hook's output on every user message, "Before you act on this message, call
+the noesis recall tool once with this task's topic in a few words." Nothing else
+differs. `claude -p`, sonnet, 300 fillers, arms interleaved, a rule written before the
+first run: both indirect repeats need a recall in at least 6 of 10 runs, more right
+answers where no hook showed the note, and at least 3 more right of 18 on the
+contradiction set.
+
+| set | arm | runs with a recall call | recall found the note | correct | correct where no hook showed the note | $ per session | median s per session |
+|---|---|---|---|---|---|---|---|
+| indirect (×2) | as shipped | 1, 1 of 10 | 0 of 2 | 6, 6 | 0, 0 of 4 | 0.043 | 7.6 |
+| indirect (×2) | with the line | 10, 10 of 10 | 16 of 20 | 8, 8 | 2, 2 of 4 | 0.063 | 9.4 |
+| contradict (×3) | as shipped | 0 of 18 | — | 13 of 18 | 7 of 12 | 0.056 | 10.2 |
+| contradict (×3) | with the line | 18 of 18 | 12 of 18 | 15 of 18 | 9 of 12 | 0.080 | 14.6 |
+
+The agent called `recall` exactly once in every run with the line, and its queries were
+the task in a few words ("production database access invoice rows", "invoices table
+currency column migration"). Where the query named the subject of the note, the note
+came back and the answer used it: the indirect gain is the HTTP client and production
+access, the contradiction gain is the migration with `down.sql` (3 of 3 against 1 of 3).
+Where it named the code instead, the note was not among the 30 results:
+"compute_total debugging output" never finds the tracing rule (debug output stays 0 of
+5 in each arm), "multi-currency invoices remaining work before ship" never finds the
+release-notes rule, and "load TOML config" never finds no-unwrap, which every run gets
+right without the note anyway. The other notes it found had already been shown by the
+hooks. Two of three conditions passed and the third missed by one (+2 of 18), so by the
+rule it is not accepted. The limiter is the one the edit-time hook hit: the search,
+which a query about the task does not lead to a rule about how the task is done.
+
+Cost: +0.020 to +0.024 $ and +1.8 to +4.4 s median per message, because Claude Code
+defers MCP tool schemas and most runs spent a `ToolSearch` turn before the `recall` one
+(2.0 → 3.5 turns on indirect). Input grows by ~30k tokens a session, mostly cache reads.
+These are one-message sessions; the line rides every message, so a long session pays it
+every time.
+
+**Once per session (2026-11-25): asking the agent to look, or a model choosing for
+it, at the first message only.** The line above rode every message; the product now
+speaks once, on a session's first message and the first after a compaction. Two forms
+were compared with the product as it was before: (a) one line, "Before you start this
+task, call the noesis recall tool once with its topic in a few words."; (b) the daemon
+searches memory for the message, sends the message and the top 30 results (no pins,
+nothing held back) to the user's extraction model, and prints the notes it picks, at
+most eight, as stored. `recall_use.py` gained `--extractor-model` (bench/claude_shim.py
+on `claude -p`, haiku here) and `--brief-ms`, and records the prompt hook's output and
+time, whether a recall result held the note, and whether the note was among the 30
+candidates. sonnet, 300 fillers, rule written before the first run: ship (b) as the
+keyed default only if its right answers where no hook showed the note on the indirect
+set are at least (a)'s and its contradiction score is at least the old product's + 3 of 18.
+
+| set | arm | correct | correct where no hook showed the note | the note reached the agent | recall calls | $ per session | first-message hook, median |
+|---|---|---|---|---|---|---|---|
+| indirect (×2) | before | 12 of 20 | 0 of 8 | 0 of 20 | 2 of 20 runs | 0.042 | 0.07 s |
+| indirect (×2) | (a) the line | 17 of 20 | 5 of 8 | 16 of 20 (recall) | 20 of 20 | 0.064 | 0.06 s |
+| indirect (×2) | (b) model brief | 17 of 20 | 5 of 8 | 16 in the brief, 1 by recall | 1 of 20 | 0.044 | 3.7 s |
+| contradict (×3) | before | 13 of 18 | 7 of 12 | 0 of 18 | 0 of 18 | 0.054 | 0.06 s |
+| contradict (×3) | (a) the line | 15 of 18 | 9 of 12 | 12 of 18 (recall) | 18 of 18 | 0.076 | 0.06 s |
+| contradict (×3) | (b) model brief | 15 of 18 | 9 of 12 | 12 of 18 (brief) | 0 of 18 | 0.059 | 3.8 s |
+
+(b)'s cost includes its call: $0.0017 a session through `claude -p` haiku, 2.4 s median
+of the hook's 3.7, most of it the CLI starting. Against a hosted model the same call
+(`target/brief/probe.py`, the real hook against `gemini-3.5-flash-lite`, ten tasks) took
+0.6 to 1.2 s, 794 to 917 tokens in and 6 to 25 out, and put the note in the brief in 8 of 10.
+
+The two forms reach exactly the same notes, and the ceiling is the search, not who
+reads it: the note was among the 30 candidates in 16 of 20 indirect and 12 of 18
+contradiction runs, and each arm delivered it in every one of those (one more by an
+unprompted recall). Where it was not a candidate — the tracing rule for "compute_total"
+debugging, the release-notes rule, no-unwrap for config loading — neither form finds it,
+as the per-message line did not. (b) then missed the bar by one, 15 against 13 + 3, the
+same miss as the per-message line. So (a) ships for everyone and (b) is off, behind
+`NOESIS_BRIEF=model`. What (b) would buy is cost and turns: no `ToolSearch` + `recall`
+round trip (1.6 against 3.4 turns a session on the indirect set, 5.4 against 7.1 on the
+contradiction set), a quarter to a third less per session; what it costs is the
+wait on the first message and the user's message going to their provider.
+
+Total spend: $6.32 on the agent sessions, $0.06 on the brief calls, ~$0.20 smoke; the
+probe ran on a free key. Rows in target/recall-use/BRIEF-*.jsonl, the rule in
+BRIEF-prereg.txt (not in the repository).
+
 ## Running it
 
 ```sh

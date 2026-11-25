@@ -865,6 +865,10 @@ struct ContextQuery {
     project: String,
     /// Character budget, roughly four times the token budget.
     budget: Option<usize>,
+    /// The session starting, and why (`startup`, `resume`, `clear`,
+    /// `compact`): a compaction makes its brief due again.
+    session: Option<String>,
+    source: Option<String>,
 }
 
 /// What an agent should know before its first prompt.
@@ -878,6 +882,13 @@ async fn context(
 ) -> ApiResult<Json<serde_json::Value>> {
     let budget = q.budget.unwrap_or(4800).clamp(200, 40_000);
     let store = state.store.lock().unwrap();
+    // What the brief said before the compaction is gone from the agent's
+    // context with everything else, so the next message gets one again.
+    if let (Some(session), Some("compact")) = (q.session.as_deref(), q.source.as_deref()) {
+        store
+            .meta_delete(&format!("{BRIEF_GIVEN}{session}"))
+            .map_err(db)?;
+    }
     let memories = store.context_for(&q.project, budget).map_err(db)?;
     // What the user had to say twice, in their words, ahead of the notes.
     let pins: Vec<Memory> = store
@@ -1217,6 +1228,116 @@ struct SearchQuery {
     #[serde(rename = "type")]
     kind: Option<String>,
     limit: Option<i64>,
+    /// The prompt hook's session: on its first message (and the first after
+    /// a compaction) the reply also carries `brief`.
+    session: Option<String>,
+}
+
+/// How long a search waits for its query's vector before answering on
+/// keywords alone, as it does when the embedder fails. Every message's hook
+/// and every MCP recall waits on this: a provider's endpoint can take its
+/// full 60 s timeout, and the local model can be loading or busy with a
+/// batch (up to about a second, README). Two seconds covers the second and
+/// does not leave a message waiting on the first.
+const QUERY_EMBED_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Meta key marking a session whose brief was given, `brief_given:<session>`.
+/// Absent means due: a session's first message, or its first after a
+/// compaction (which deletes it).
+const BRIEF_GIVEN: &str = "brief_given:";
+/// How many search results the brief's model chooses among.
+const BRIEF_CANDIDATES: usize = 30;
+
+/// How long the first message of a session waits for the model to choose,
+/// `NOESIS_BRIEF_MS` first. Past it the agent is asked to recall instead.
+/// Capped so that, after `QUERY_EMBED_WAIT`, it stays below the 30 s the
+/// prompt hook waits for this reply.
+fn brief_budget() -> std::time::Duration {
+    let ms = std::env::var("NOESIS_BRIEF_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(6_000)
+        .min(25_000);
+    std::time::Duration::from_millis(ms)
+}
+
+/// Claim a session's brief: true once per window, under the store's lock, so
+/// two messages racing each other cannot both get one.
+fn claim_brief(store: &Store, session: &str) -> bool {
+    let key = format!("{BRIEF_GIVEN}{session}");
+    match store.meta_get(&key) {
+        Ok(None) => store
+            .meta_set(&key, &crate::store::now().to_string())
+            .is_ok(),
+        _ => false,
+    }
+}
+
+/// Whether the extraction model picks the brief, `NOESIS_BRIEF=model`.
+///
+/// Off by default, on a measurement (bench/README.md, "Once per session"):
+/// the brief got as many answers right as the line asking the agent to
+/// recall, on both task sets, and missed the bar set for it before the run
+/// (three more right than the product before either, of eighteen; it was
+/// two). It was cheaper per session and slower to the first answer. Kept
+/// as a knob so it can be measured again on a different store or model.
+fn brief_by_model() -> bool {
+    std::env::var("NOESIS_BRIEF").is_ok_and(|v| v.trim() == "model")
+}
+
+/// What the agent should start the session's task with.
+///
+/// One line asking the agent to look for itself, which it was measured to
+/// do every time it was asked (bench/README.md). With `brief_by_model` and
+/// an extraction model: the memories the model picks out of the search's
+/// candidates, printed as stored, and that line again when the model does
+/// not answer within `brief_budget`. Nothing when the store has nothing for
+/// this message, or the model says none of it applies.
+///
+/// Pins are left out because the session's opening context already shows
+/// them, and what is never pushed stays unpushed here too.
+async fn brief_for(state: &AppState, task: &str, hits: &[crate::store::Hit]) -> Option<String> {
+    let notes: Vec<String> = hits
+        .iter()
+        .filter(|h| {
+            !crate::store::never_pushed(&h.memory.agent) && h.memory.agent != crate::store::RETOLD
+        })
+        .take(BRIEF_CANDIDATES)
+        .map(|h| h.memory.content.clone())
+        .collect();
+    if notes.is_empty() {
+        return None;
+    }
+    if state.extractor.is_none() || !brief_by_model() {
+        return Some(crate::hook::RECALL_NUDGE.to_string());
+    }
+    let (extractor, task, offered) = (state.extractor.clone(), task.to_string(), notes.clone());
+    // Known limit: a call that outlives the budget runs on in its thread and
+    // is paid for; only its answer is thrown away.
+    let call = tokio::task::spawn_blocking(move || {
+        extractor
+            .as_ref()
+            .as_ref()
+            .map(|e| e.brief(&task, &offered))
+    });
+    match tokio::time::timeout(brief_budget(), call).await {
+        Ok(Ok(Some(Ok(Some(picked))))) => {
+            let block = crate::hook::render_brief(picked.iter().map(|&i| notes[i].as_str()));
+            (!block.is_empty()).then_some(block)
+        }
+        Ok(Ok(Some(Err(e)))) => {
+            tracing::warn!("brief: the model did not answer, asking the agent to recall: {e}");
+            Some(crate::hook::RECALL_NUDGE.to_string())
+        }
+        Err(_) => {
+            tracing::warn!(
+                "brief: no answer within {:?}, asking the agent to recall",
+                brief_budget()
+            );
+            Some(crate::hook::RECALL_NUDGE.to_string())
+        }
+        _ => Some(crate::hook::RECALL_NUDGE.to_string()),
+    }
 }
 
 async fn search(
@@ -1230,10 +1351,20 @@ async fn search(
         q: crate::transcript::strip_private(&sq.q),
         ..sq
     };
+    let brief_due = sq
+        .session
+        .as_deref()
+        .is_some_and(|s| claim_brief(&state.store.lock().unwrap(), s));
+    let limit = sq.limit;
     let filter = ListFilter {
         project: sq.project,
         kind: sq.kind,
-        limit: sq.limit,
+        // The brief chooses among more than the caller asked to see.
+        limit: if brief_due {
+            Some(limit.unwrap_or(30).max(BRIEF_CANDIDATES as i64))
+        } else {
+            limit
+        },
         ..Default::default()
     };
     // Embedding the question costs a round trip to the provider — local for
@@ -1265,7 +1396,17 @@ async fn search(
         .map_err(db)?;
     let t_keyword = started.elapsed();
     let vector = match embedding {
-        Some(task) => task.await.unwrap_or(None),
+        // Known limit: a call past the deadline runs on in its thread, and a
+        // provider's is paid for; only its answer is thrown away.
+        Some(task) => match tokio::time::timeout(QUERY_EMBED_WAIT, task).await {
+            Ok(v) => v.unwrap_or(None),
+            Err(_) => {
+                tracing::warn!(
+                    "no query vector within {QUERY_EMBED_WAIT:?}, falling back to keywords"
+                );
+                None
+            }
+        },
         None => None,
     };
     let t_vector = started.elapsed();
@@ -1289,10 +1430,17 @@ async fn search(
         Some("only") => hits.retain(|h| h.memory.project == filter.project),
         _ => {}
     }
+    let brief = match brief_due {
+        true => brief_for(&state, &sq.q, &hits).await,
+        false => None,
+    };
+    hits.truncate(limit.unwrap_or(30).clamp(1, 200) as usize);
     tracing::debug!(
         "search: keyword {t_keyword:?}, vector ready at {t_vector:?}, total {:?}, {} hits",
         started.elapsed(),
         hits.len()
     );
-    Ok(Json(serde_json::json!({ "memories": hits })))
+    Ok(Json(
+        serde_json::json!({ "memories": hits, "brief": brief }),
+    ))
 }

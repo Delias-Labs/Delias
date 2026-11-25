@@ -11,7 +11,10 @@ per-turn recall the prompt hook does).
 
     python3 -I bench/recall_use.py --arm A --exe /path/to/noesis [--plugin-dir DIR] [--pre-tool]
         [--tasks bench/recall-use-tasks-contradict.json] [--model sonnet] [--runs 1]
-        [--fillers 300] [--only TASK_ID ...] [--keep] [--interactive [--skill]]
+        [--fillers 300] [--only TASK_ID ...] [--keep] [--interactive [--skill]] [--prompt-line TEXT]
+
+--prompt-line appends one line of our own to the prompt hook's stdout on every
+user message (the real hook still runs first).
 
 --interactive runs each task as an interactive session in tmux
 (recall_use_interactive.py) instead of `claude -p`; --skill puts
@@ -209,6 +212,10 @@ def main():
     ap.add_argument("--skill", action="store_true", help="serve the memory skill through bench/skill_proxy.py")
     ap.add_argument("--pre-tool", action="store_true",
                     help="also wire PreToolUse to `hook tool-start` (only binaries that have it)")
+    ap.add_argument("--prompt-line", help="append this line to the prompt hook's stdout on every message")
+    ap.add_argument("--extractor-model", help="connect an extraction model: bench/claude_shim.py on `claude -p` "
+                                              "with this model (the session brief's chooser)")
+    ap.add_argument("--brief-ms", help="NOESIS_BRIEF_MS for the daemon (the brief's time budget)")
     a = ap.parse_args()
     if a.skill and not a.interactive:
         sys.exit("--skill needs --interactive: claude -p does not load skills over MCP")
@@ -237,6 +244,17 @@ def main():
            "TERM": os.environ.get("TERM", "dumb"), "LANG": os.environ.get("LANG", "C"),
            "USER": os.environ.get("USER", ""), "HOME": tmp, "NOESIS_HOME": os.path.join(tmp, ".noesis"),
            "NOESIS_PORT": str(port), "NOESIS_LOCAL_URL": "", "NOESIS_UPDATE_URL": ""}
+    if a.brief_ms:
+        env["NOESIS_BRIEF_MS"] = a.brief_ms
+    shim, shim_log = None, os.path.join(tmp, "shim.log")
+    if a.extractor_model:
+        shim_port = free_port()
+        os.makedirs(os.path.join(tmp, "shim"))
+        shim = subprocess.Popen([sys.executable, os.path.join(HERE, "claude_shim.py"), "--port", str(shim_port),
+                                 "--cwd", os.path.join(tmp, "shim"), "--model", a.extractor_model],
+                                stderr=open(shim_log, "w"), start_new_session=True)
+        env.update(NOESIS_EXTRACT_BASE_URL=f"http://127.0.0.1:{shim_port}/v1", NOESIS_EXTRACT_API_KEY="shim",
+                   NOESIS_EXTRACT_MODEL="claude-p")
     daemon = subprocess.Popen([exe, "daemon", "run"], env=env, cwd=tmp, stdout=subprocess.DEVNULL,
                               stderr=open(os.path.join(tmp, "daemon.log"), "w"))
     sessions, rows = [], []
@@ -295,7 +313,10 @@ def main():
                 agreed = [h for h in hits["memories"] if ONE_RANKER + 1e-9 < h["score"] < 1.0
                           and h.get("agent", "") not in NEVER_PUSHED]
                 spoken = {h["content"] for h in agreed[:RECALL_SPEAK]}
-            visible[t["id"]] = (t["memory"] in ctx, t["memory"] in spoken)
+            # What the session brief chooses among (src/daemon.rs: top 30, no pins, nothing never pushed).
+            cands = http(port, f"/api/search?q={q(t['prompt'])}&project={q(project)}&limit=30")["memories"]
+            pool = {h["content"] for h in cands if h.get("agent", "") not in NEVER_PUSHED | {"retold"}}
+            visible[t["id"]] = (t["memory"] in ctx, t["memory"] in spoken, t["memory"] in pool)
 
         hooks = {}
         hook_map = dict(HOOKS, **({"PreToolUse": "tool-start"} if a.pre_tool else {}))
@@ -303,6 +324,18 @@ def main():
         for event, arg in hook_map.items():
             path = os.path.join(tmp, f"hook-{arg}.sh")
             write_exec(path, [exe, "hook", arg], env)
+            if arg == "prompt":
+                # The real hook, timed, its stdout kept for the row; then, with
+                # --prompt-line, one line of our own on the same stdout.
+                os.rename(path, path + ".inner")
+                now = "perl -MTime::HiRes=time -e 'printf \"%.3f\", time'"
+                line = f"printf '%s\\n' {shlex.quote(a.prompt_line)}\n" if a.prompt_line else ""
+                with open(path, "w") as f:
+                    f.write(f"#!/bin/sh\nt0=$({now})\nout=$({shlex.quote(path + '.inner')})\ns=$?\n"
+                            f"t1=$({now})\nprintf '%s\\n' \"$out\"\n{line}"
+                            f"printf '%s\\n' \"$out\" > {shlex.quote(os.path.join(tmp, 'prompt-out.txt'))}\n"
+                            f"echo \"$t0 $t1\" > {shlex.quote(os.path.join(tmp, 'prompt-time.txt'))}\nexit $s\n")
+                os.chmod(path, 0o755)
             hooks[event] = [{"hooks": [{"type": "command", "command": path}]}]
         mcp = os.path.join(tmp, "mcp.sh")
         proxy_log = os.path.join(tmp, "skill-proxy.log")
@@ -345,6 +378,10 @@ def main():
         with open(out_path, "a") as out:
             for run in range(1, a.runs + 1):
                 for t in tasks:
+                    for f in ("prompt-out.txt", "prompt-time.txt"):
+                        if os.path.exists(os.path.join(tmp, f)):
+                            os.remove(os.path.join(tmp, f))
+                    shim_seen = open(shim_log).read().count("shim cost") if shim else 0
                     reset_project(project, {**spec.get("base_files", {}), **t.get("files", {})})
                     sid = str(uuid.uuid4())
                     sessions.append(sid)
@@ -366,9 +403,11 @@ def main():
                            "pre_said": len(r.get("pre_said", [])),
                            "pre_hit": any(t["memory"] in x for x in r.get("pre_said", [])),
                            "in_context": visible[t["id"]][0], "in_turn_recall": visible[t["id"]][1],
+                           "in_brief_pool": visible[t["id"]][2],
                            **{k: r[k] for k in ("input_tokens", "cache_read_tokens", "cache_creation_tokens",
                                                 "output_tokens", "cost_usd", "session_id")},
-                           **{k: r[k] for k in ("status", "skill_calls", "skills_listed") if k in r}}
+                           **{k: r[k] for k in ("status", "skill_calls", "skills_listed") if k in r},
+                           **hook_said(tmp, t, events), **(shim_spent(shim_log, shim_seen) if shim else {})}
                     out.write(json.dumps(row) + "\n")
                     out.flush()
                     rows.append(row)
@@ -378,6 +417,9 @@ def main():
                     if real_before is not None and len(rows) == 1:
                         check_real(real_before, events)
     finally:
+        if shim is not None:
+            # Its group: the `claude -p` it may have started goes with it.
+            subprocess.run(["kill", "--", f"-{shim.pid}"], capture_output=True)
         daemon.terminate()
         try:
             daemon.wait(timeout=10)
@@ -419,6 +461,46 @@ def interactive(t, sid, run, cmd_tail, project, cenv, tmp, markers, proxy_log, o
     r.update(status=s["status"], skills_listed=seen("IN skills/list") - before, session_id=sid,
              cost_usd=rui.last_cost(project, sid))
     return r, []
+
+
+BRIEF_HEAD = "## Noesis — what memory says about this task"
+NUDGE_LINE = "Before you start this task, call the noesis recall tool once with its topic in a few words."
+
+
+def hook_said(tmp, t, events):
+    """What the prompt hook printed and how long it took; whether `recall` brought the note back."""
+    out_path, time_path = os.path.join(tmp, "prompt-out.txt"), os.path.join(tmp, "prompt-time.txt")
+    out = open(out_path).read() if os.path.exists(out_path) else ""
+    try:
+        t0, t1 = map(float, open(time_path).read().split())
+        hook_s = round(t1 - t0, 3)
+    except (OSError, ValueError):
+        hook_s = None
+    uses, found = set(), False
+    duration = turns = None
+    for e in events:
+        for c in (e.get("message") or {}).get("content") or [] if e.get("type") in ("assistant", "user") else []:
+            if not isinstance(c, dict):
+                continue
+            if c.get("type") == "tool_use" and c.get("name") == "mcp__noesis__recall":
+                uses.add(c["id"])
+            if c.get("type") == "tool_result" and c.get("tool_use_id") in uses:
+                found |= t["memory"][:80] in json.dumps(c.get("content")).replace('\\"', '"')
+        if e.get("type") == "result":
+            duration, turns = e.get("duration_ms"), e.get("num_turns")
+    brief = out[out.find(BRIEF_HEAD):] if BRIEF_HEAD in out else ""
+    return {"prompt_hook_s": hook_s, "hook_out": out, "brief_shown": bool(brief), "nudged": NUDGE_LINE in out,
+            "brief_has_note": t["memory"] in brief, "recall_found_note": found,
+            "duration_ms": duration, "num_turns": turns}
+
+
+def shim_spent(shim_log, seen):
+    """The brief calls' cost since `seen` lines of the shim's log."""
+    lines = [l for l in open(shim_log).read().splitlines() if "shim cost" in l][seen:]
+    cost = sum(float(l.split()[2]) for l in lines if l.split()[2] != "None")
+    ms = [int(l.split()[4]) for l in lines if l.split()[4] != "None"]
+    toks = [sum(int(l.split()[i]) for i in (6, 8, 10, 12)) for l in lines]
+    return {"brief_calls": len(lines), "brief_cost_usd": cost, "brief_ms": ms, "brief_tokens": sum(toks)}
 
 
 def check_real(before, events):

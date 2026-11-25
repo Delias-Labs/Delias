@@ -37,6 +37,9 @@ def ask(prompt):
                 r = subprocess.run(
                     ["claude", "-p", "--model", ARGS.model, "--setting-sources", "project",
                      "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+                     # Not written to ~/.claude/projects, where the user's own
+                     # daemon would capture it as a session of theirs.
+                     "--no-session-persistence",
                      "--output-format", "json"],
                     cwd=ARGS.cwd, input=prompt, capture_output=True, text=True, timeout=900,
                     env=agent_real.subscription_env())
@@ -47,6 +50,11 @@ def ask(prompt):
                 out = {"is_error": True, "result": (r.stderr or r.stdout)[-200:]}
             if not (out.get("is_error") or str(out.get("result", "")).startswith("API Error")):
                 CALLS["n"] += 1
+                u = out.get("usage") or {}
+                print(f"  shim cost {out.get('total_cost_usd')} ms {out.get('duration_ms')} "
+                      f"in {u.get('input_tokens', 0)} cache_read {u.get('cache_read_input_tokens', 0)} "
+                      f"cache_write {u.get('cache_creation_input_tokens', 0)} out {u.get('output_tokens', 0)}",
+                      file=sys.stderr, flush=True)
                 return out.get("result") or ""
             print(f"  shim retry {attempt + 1}: {str(out.get('result'))[:100]}",
                   file=sys.stderr, flush=True)
