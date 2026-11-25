@@ -952,6 +952,30 @@ session-start context until the fillers were made newer; a check passed on a wor
 the model uses anyway ("bastion"); and edits to one file came from two tasks, so
 per-file counts mixed them.
 
+**A skill served over MCP (2026-11-25) does not change this either.** Claude Code
+2.1.332 loads skills from an MCP server that speaks revision 2026-07-28, and only in an
+interactive session, so `recall_use.py --interactive` drives `claude` in tmux and
+`--skill` puts `skill_proxy.py` in front of `noesis mcp`. The proxy serves one skill,
+`noesis:memory`, which says to call `recall` before deciding a project's conventions,
+tools, dependencies, config, release or process. Everything else is passed through to
+the product. Indirect set, sonnet, one repeat per arm:
+
+| arm | runs with a recall call | skill opened | correct | correct where no hook showed the note | $ per session |
+|---|---|---|---|---|---|
+| no skill | 1 of 10 | — | 6 | 0 of 4 | 0.057 |
+| skill | 2 of 10 | 0 of 10 | 7 | 1 of 4 | 0.063 |
+
+The skill was in the model's skill list in all ten sessions and was never opened. The
+rule written before the run asked for 3 more runs with a recall in both of two repeats,
+so the first repeat already decided it, and the second was not run. The no-skill arm
+matches one of the two `claude -p` baseline runs above exactly (1 of 10, 6, 0 of 4).
+
+Traps: given as the initial prompt, the task raced the MCP connection, so the first turn
+had no noesis tools and no skill. The driver now types the prompt only once the server
+has listed its tools. Claude Code also takes an allow rule for an MCP server's skill only
+from user or policy settings or from an approval given in the session. `--allowedTools
+Skill(...)` is ignored, so a PreToolUse hook stands in for a user who approved it once.
+
 ## Running it
 
 ```sh

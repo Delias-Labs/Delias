@@ -11,7 +11,12 @@ per-turn recall the prompt hook does).
 
     python3 -I bench/recall_use.py --arm A --exe /path/to/noesis [--plugin-dir DIR] [--pre-tool]
         [--tasks bench/recall-use-tasks-contradict.json] [--model sonnet] [--runs 1]
-        [--fillers 300] [--only TASK_ID ...] [--keep]
+        [--fillers 300] [--only TASK_ID ...] [--keep] [--interactive [--skill]]
+
+--interactive runs each task as an interactive session in tmux
+(recall_use_interactive.py) instead of `claude -p`; --skill puts
+skill_proxy.py in front of `noesis mcp`, serving one memory skill over MCP,
+which only an interactive session sees.
 
 Rows go to target/recall-use/<arm>.jsonl. Task sets: recall-use-tasks.json
 (questions that name the topic), -indirect (questions that do not), -actions and
@@ -27,6 +32,8 @@ import argparse, json, os, random, re, shlex, shutil, socket, subprocess, sys, t
 import urllib.parse, urllib.request, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import recall_use_interactive as rui  # noqa: E402
 REAL_PORT = 5757
 # src/hook.rs: RECALL_LIMIT, RECALL_SPEAK, MIN_PROMPT_WORDS, agreed()'s threshold.
 RECALL_LIMIT, RECALL_SPEAK, MIN_PROMPT_WORDS = 5, 3, 3
@@ -198,9 +205,13 @@ def main():
     ap.add_argument("--port", type=int)
     ap.add_argument("--only", action="append", default=[])
     ap.add_argument("--keep", action="store_true", help="keep the temp home (daemon log, raw streams)")
+    ap.add_argument("--interactive", action="store_true", help="interactive sessions in tmux, not claude -p")
+    ap.add_argument("--skill", action="store_true", help="serve the memory skill through bench/skill_proxy.py")
     ap.add_argument("--pre-tool", action="store_true",
                     help="also wire PreToolUse to `hook tool-start` (only binaries that have it)")
     a = ap.parse_args()
+    if a.skill and not a.interactive:
+        sys.exit("--skill needs --interactive: claude -p does not load skills over MCP")
     out_path = a.out or os.path.join(HERE, "..", "target", "recall-use", f"{a.arm}.jsonl")
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     spec = json.load(open(a.tasks))
@@ -294,14 +305,34 @@ def main():
             write_exec(path, [exe, "hook", arg], env)
             hooks[event] = [{"hooks": [{"type": "command", "command": path}]}]
         mcp = os.path.join(tmp, "mcp.sh")
-        write_exec(mcp, [exe, "mcp"], env)
-        cmd_tail = ["--model", a.model, "--output-format", "stream-json", "--verbose", "--include-hook-events",
-                    "--max-turns", "8", "--setting-sources", "project",
-                    "--settings", json.dumps({"hooks": hooks}), "--strict-mcp-config",
-                    "--mcp-config", json.dumps({"mcpServers": {"noesis": {"command": mcp, "args": []}}}),
-                    "--allowedTools", ",".join(TOOLS + (EDIT_TOOLS if edits else []))]
-        if edits:
-            cmd_tail += ["--permission-mode", "acceptEdits"]
+        proxy_log = os.path.join(tmp, "skill-proxy.log")
+        if a.interactive:
+            # Without --skill the proxy only forwards: its log says when the server is connected.
+            write_exec(mcp, [sys.executable, "-I", os.path.join(HERE, "skill_proxy.py"), exe, "mcp"],
+                       dict(env, SKILL_PROXY_LOG=proxy_log, SKILL_PROXY_OFF="0" if a.skill else "1"))
+        else:
+            write_exec(mcp, [exe, "mcp"], env)
+        allowed = TOOLS + (EDIT_TOOLS if edits else [])
+        if a.interactive:
+            markers = os.path.join(tmp, "markers")
+            os.makedirs(markers)
+            hooks["Stop"] = hooks["Stop"] + [{"hooks": [{"type": "command", "command": rui.marker_hook(
+                os.path.join(tmp, "hook-marker.sh"), markers)}]}]
+            # dontAsk denies what is not allowed, as -p does, so no dialog can hold a run.
+            cmd_tail = ["--model", a.model, "--permission-mode", "dontAsk"]
+            allowed = allowed + sorted(rui.SKILL_TOOLS)
+            # Claude Code takes an allow rule for an MCP server's skill only from user or policy
+            # settings or an approval given in the session, none of which an isolated run has;
+            # this hook stands for a user who approved the skill once ("always allow").
+            hooks.setdefault("PreToolUse", []).append({"matcher": "Skill", "hooks": [
+                {"type": "command", "command": rui.allow_skill_hook(os.path.join(tmp, "hook-allow-skill.sh"))}]})
+        else:
+            cmd_tail = ["--model", a.model, "--output-format", "stream-json", "--verbose", "--include-hook-events",
+                        "--max-turns", "8"] + (["--permission-mode", "acceptEdits"] if edits else [])
+        cmd_tail += ["--setting-sources", "project",
+                     "--settings", json.dumps({"hooks": hooks}), "--strict-mcp-config",
+                     "--mcp-config", json.dumps({"mcpServers": {"noesis": {"command": mcp, "args": []}}}),
+                     "--allowedTools", ",".join(allowed)]
         if a.plugin_dir:
             cmd_tail += ["--plugin-dir", os.path.abspath(a.plugin_dir)]
         # The caller's environment (claude needs the real HOME for its login),
@@ -317,14 +348,18 @@ def main():
                     reset_project(project, {**spec.get("base_files", {}), **t.get("files", {})})
                     sid = str(uuid.uuid4())
                     sessions.append(sid)
-                    p = subprocess.run(["claude", "-p", t["prompt"], "--session-id", sid, *cmd_tail],
-                                       cwd=project, env=cenv, capture_output=True, text=True, timeout=900)
-                    with open(os.path.join(tmp, f"stream-{t['id']}-{run}.jsonl"), "w") as f:
-                        f.write(p.stdout)
-                    r, events = parse_stream(p.stdout)
-                    if p.returncode != 0 and not r["answer"]:
-                        print(f"  {t['id']} run {run}: claude exited {p.returncode}: {p.stderr.strip()[-400:]}",
-                              flush=True)
+                    if a.interactive:
+                        r, events = interactive(t, sid, run, cmd_tail, project, cenv, tmp, markers, proxy_log,
+                                                out_path)
+                    else:
+                        p = subprocess.run(["claude", "-p", t["prompt"], "--session-id", sid, *cmd_tail],
+                                           cwd=project, env=cenv, capture_output=True, text=True, timeout=900)
+                        with open(os.path.join(tmp, f"stream-{t['id']}-{run}.jsonl"), "w") as f:
+                            f.write(p.stdout)
+                        r, events = parse_stream(p.stdout)
+                        if p.returncode != 0 and not r["answer"]:
+                            print(f"  {t['id']} run {run}: claude exited {p.returncode}: {p.stderr.strip()[-400:]}",
+                                  flush=True)
                     row = {"arm": a.arm, "model": a.model, "task": t["id"], "run": run,
                            "recall_calls": r["recall_calls"], "list_calls": r["list_calls"],
                            "other_tools": r["other_tools"], "answer": r["answer"], "correct": judge(t, r["answer"], project),
@@ -332,12 +367,14 @@ def main():
                            "pre_hit": any(t["memory"] in x for x in r.get("pre_said", [])),
                            "in_context": visible[t["id"]][0], "in_turn_recall": visible[t["id"]][1],
                            **{k: r[k] for k in ("input_tokens", "cache_read_tokens", "cache_creation_tokens",
-                                                "output_tokens", "cost_usd", "session_id")}}
+                                                "output_tokens", "cost_usd", "session_id")},
+                           **{k: r[k] for k in ("status", "skill_calls", "skills_listed") if k in r}}
                     out.write(json.dumps(row) + "\n")
                     out.flush()
                     rows.append(row)
                     print(f"  {t['id']} run {run}: correct={row['correct']} recall={row['recall_calls']} "
-                          f"list={row['list_calls']} other={row['other_tools']}", flush=True)
+                          f"list={row['list_calls']} other={row['other_tools']} status={row.get('status')} "
+                          f"cost={row['cost_usd']}", flush=True)
                     if real_before is not None and len(rows) == 1:
                         check_real(real_before, events)
     finally:
@@ -358,7 +395,30 @@ def main():
             d = subprocess.run(["noesis", "discard", sid], capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, env=denv)
             print(f"real store: discard {sid}: {(d.stdout or d.stderr).strip()}", flush=True)
+            if a.interactive:
+                rui.forget_transcript(sid)
     summary(rows, tasks)
+
+
+def interactive(t, sid, run, cmd_tail, project, cenv, tmp, markers, proxy_log, out_path):
+    """One interactive session; its transcript is copied next to the rows before it is removed."""
+    seen = lambda what: open(proxy_log).read().count(what) if os.path.exists(proxy_log) else 0
+    before, tools_before = seen("IN skills/list"), seen("IN tools/list")
+    s = rui.run(t["prompt"], sid, cmd_tail, project, cenv, tmp, markers,
+                ready=lambda: seen("IN tools/list") > tools_before)
+    path = rui.transcript_path(sid)
+    r = rui.parse_transcript(path)
+    keep = os.path.join(os.path.dirname(out_path), "transcripts")
+    os.makedirs(keep, exist_ok=True)
+    if path:
+        shutil.copy2(path, os.path.join(keep, f"{sid}.jsonl"))
+    with open(os.path.join(keep, f"{sid}.pane.txt"), "w") as f:
+        f.write(s["pane"])
+    if s["status"] != "done":
+        print(f"  {t['id']} run {run}: {s['status']}; last screen in {keep}/{sid}.pane.txt", flush=True)
+    r.update(status=s["status"], skills_listed=seen("IN skills/list") - before, session_id=sid,
+             cost_usd=rui.last_cost(project, sid))
+    return r, []
 
 
 def check_real(before, events):
@@ -390,6 +450,9 @@ def summary(rows, tasks):
     print(f"\ncorrect {sum(r['correct'] for r in rows)}/{n}; runs with >=1 recall call "
           f"{sum(r['recall_calls'] > 0 for r in rows)}/{n}; correct where memory was not passively visible "
           f"{sum(r['correct'] for r in hidden)}/{len(hidden)}")
+    if any("status" in r for r in rows):
+        print(f"skill calls in {sum(r.get('skill_calls', 0) > 0 for r in rows)}/{n} runs; "
+              f"statuses {sorted((s, sum(r.get('status') == s for r in rows)) for s in {r.get('status') for r in rows})}")
     mean = lambda k: sum(r[k] or 0 for r in rows) / n
     print(f"mean per run: input {mean('input_tokens'):.0f}, cache read {mean('cache_read_tokens'):.0f}, "
           f"cache creation {mean('cache_creation_tokens'):.0f}, output {mean('output_tokens'):.0f}, "
