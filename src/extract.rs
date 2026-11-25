@@ -795,6 +795,38 @@ fn run_job(
     )
 }
 
+/// What a job whose transcript was deleted is closed with.
+const GONE: &str = "the transcript no longer exists";
+
+/// Was this job's transcript deleted? Only "not found" counts: a file that
+/// exists but cannot be read is a setting to fix, and is retried as before.
+fn transcript_gone(payload: &serde_json::Value) -> bool {
+    payload.get("path").and_then(|p| p.as_str()).is_some_and(
+        |p| matches!(std::fs::metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+    )
+}
+
+/// Close every queued extraction job whose transcript is gone. Run once at
+/// start, so a backlog of deleted sessions clears in one pass instead of
+/// retrying each with backoff ahead of the live ones.
+fn drop_gone(store: &Arc<Mutex<Store>>) -> usize {
+    match store
+        .lock()
+        .unwrap()
+        .finish_queued_where("extract", GONE, transcript_gone)
+    {
+        Ok(0) => 0,
+        Ok(n) => {
+            tracing::info!("dropped {n} extraction job(s): {GONE}");
+            n
+        }
+        Err(e) => {
+            tracing::warn!("could not drop jobs over deleted transcripts: {e}");
+            0
+        }
+    }
+}
+
 /// Is this job from a session the user discarded?
 fn discarded(store: &Arc<Mutex<Store>>, job: &crate::store::Job) -> bool {
     job.payload
@@ -1217,6 +1249,7 @@ pub fn spawn(
         // When to try the cheap route again, once it has not worked. See
         // `one_pass`.
         let mut retry_batch_at = None;
+        drop_gone(&store);
         loop {
             one_turn(
                 &store,
@@ -1469,6 +1502,10 @@ pub fn submit_batch(store: &Arc<Mutex<Store>>, llm: &dyn Extractor) -> Result<us
             store.lock().unwrap().finish_job(job.id, None)?;
             continue;
         }
+        if transcript_gone(&job.payload) {
+            store.lock().unwrap().finish_job(job.id, Some(GONE))?;
+            continue;
+        }
         jobs.push(job);
     }
 
@@ -1699,12 +1736,20 @@ pub fn drain_once(
     vouch: Option<&(dyn crate::llm::Voucher + '_)>,
 ) -> Result<usize> {
     let mut stored = 0;
+    let mut gone = 0;
     loop {
         // The claim is its own statement so the guard is dropped before the
         // body runs — holding it across `run_job` deadlocks against the lock
         // that stores the results.
         let claimed = store.lock().unwrap().claim_job("extract")?;
         let Some(job) = claimed else { break };
+        // Deleted since it was queued: no retry brings it back, and backing
+        // off on it would hold up every live job behind it.
+        if transcript_gone(&job.payload) {
+            store.lock().unwrap().finish_job(job.id, Some(GONE))?;
+            gone += 1;
+            continue;
+        }
 
         match run_job(store, &job, llm, vouch) {
             Ok(n) => {
@@ -1735,6 +1780,9 @@ pub fn drain_once(
                 break; // back off rather than hammer a failing provider
             }
         }
+    }
+    if gone > 0 {
+        tracing::info!("dropped {gone} extraction job(s): {GONE}");
     }
     Ok(stored)
 }
@@ -4079,6 +4127,75 @@ mod tests {
                 &serde_json::json!({"path": path, "start": 0, "end": end}),
             )
             .unwrap();
+    }
+
+    /// A job whose transcript was deleted is finished on its first run, and
+    /// the job behind it runs in the same pass rather than one pass later.
+    #[test]
+    fn a_deleted_transcript_does_not_hold_up_the_queue() {
+        let s = Arc::new(Mutex::new(store()));
+        let gone = transcript("gone.jsonl");
+        s.lock()
+            .unwrap()
+            .enqueue(
+                "extract",
+                &serde_json::json!({"path": gone, "start": 0, "end": 10}),
+            )
+            .unwrap();
+        queued_job(&s);
+        let llm = MockExtractor::returning(vec![candidate("We use Postgres", Some("db"))]);
+        drain_once(&s, &llm, None).unwrap();
+        let jobs = s.lock().unwrap().jobs(None, 10).unwrap();
+        assert_eq!(
+            jobs.iter().map(|j| j.status.as_str()).collect::<Vec<_>>(),
+            ["done", "done"]
+        );
+        assert!(jobs[0].last_error.as_deref().unwrap().contains("no longer"));
+        assert_eq!(llm.seen.lock().unwrap().len(), 1);
+    }
+
+    /// The sweep at start closes every queued job whose transcript is gone
+    /// and leaves the rest queued.
+    #[test]
+    fn the_startup_sweep_drops_only_vanished_transcripts() {
+        let s = Arc::new(Mutex::new(store()));
+        for name in ["a.jsonl", "b.jsonl"] {
+            s.lock()
+                .unwrap()
+                .enqueue(
+                    "extract",
+                    &serde_json::json!({"path": transcript(name), "start": 0, "end": 10}),
+                )
+                .unwrap();
+        }
+        queued_job(&s);
+        assert_eq!(drop_gone(&s), 2);
+        let jobs = s.lock().unwrap().jobs(None, 10).unwrap();
+        assert_eq!(
+            jobs.iter().map(|j| j.status.as_str()).collect::<Vec<_>>(),
+            ["done", "done", "queued"]
+        );
+        assert_eq!(drop_gone(&s), 0);
+    }
+
+    /// A transcript that cannot be read is not a transcript that is gone.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_transcript_is_not_gone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::store::scratch("noesis-job").join("locked");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        std::fs::write(&path, "x").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let blocked = std::fs::metadata(&path).is_err(); // root reads through it
+        let payload = serde_json::json!({ "path": path });
+        let gone = transcript_gone(&payload);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!gone, "blocked={blocked}");
+        assert!(transcript_gone(
+            &serde_json::json!({ "path": dir.join("missing.jsonl") })
+        ));
     }
 
     /// An hour offline, or the provider down, must not cost the job: it is

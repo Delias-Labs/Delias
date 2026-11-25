@@ -1712,6 +1712,41 @@ impl Store {
         Ok(())
     }
 
+    /// Mark done, in one transaction, every queued job of a kind whose
+    /// payload `pick` selects. Returns how many.
+    pub fn finish_queued_where(
+        &mut self,
+        kind: &str,
+        error: &str,
+        pick: impl Fn(&serde_json::Value) -> bool,
+    ) -> rusqlite::Result<usize> {
+        let tx = self.conn.transaction()?;
+        let ids = {
+            let mut stmt =
+                tx.prepare("SELECT id, payload FROM jobs WHERE kind=?1 AND status='queued'")?;
+            let rows = stmt.query_map([kind], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            let mut ids = Vec::new();
+            for row in rows {
+                let (id, payload) = row?;
+                if pick(&serde_json::from_str(&payload).unwrap_or_default()) {
+                    ids.push(id);
+                }
+            }
+            ids
+        };
+        let ts = now();
+        for id in &ids {
+            tx.execute(
+                "UPDATE jobs SET status='done', last_error=?2, updated_at=?3 WHERE id=?1",
+                params![id, error, ts],
+            )?;
+        }
+        tx.commit()?;
+        Ok(ids.len())
+    }
+
     /// Push a failed job back onto the queue with exponential backoff, or park
     /// it as an error once it has had enough tries.
     pub fn fail_job(&self, id: i64, error: &str, give_up: bool) -> rusqlite::Result<()> {
