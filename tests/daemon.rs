@@ -2311,3 +2311,54 @@ fn a_shim_greets_once_whatever_it_is_asked() {
     std::fs::remove_dir_all(&home).ok();
     assert_eq!(greetings.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
+
+/// A session id with a newline or a space in it is not one id: a list pasted
+/// into `discard` is refused out loud, rather than recorded as a single
+/// session that never existed while the ones meant stay.
+#[test]
+fn discard_refuses_an_id_that_is_not_one_id() {
+    let d = Daemon::start();
+    let discarded = || -> i64 {
+        rusqlite::Connection::open(d.home.join("noesis.db"))
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM meta WHERE key LIKE 'discarded:%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let joined = "aaaaaaaa-1111-2222-3333-444444444444\nbbbbbbbb-1111-2222-3333-444444444444";
+    for id in [
+        "a\nb",
+        joined,
+        "aaaaaaaa-1111 bbbbbbbb-2222",
+        "aaaaaaaa-1111\u{7}",
+    ] {
+        let (_, ok) = d.cli(&["discard", id]);
+        assert!(!ok, "the CLI took {id:?}");
+        let encoded: String = id
+            .bytes()
+            .map(|b| match b {
+                b'a'..=b'z' | b'0'..=b'9' | b'-' => (b as char).to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect();
+        let status = d
+            .agent
+            .delete(d.url(&format!("/api/sessions/{encoded}")))
+            .call()
+            .map(|r| r.status().as_u16())
+            .unwrap_or_else(|e| match e {
+                ureq::Error::StatusCode(c) => c,
+                e => panic!("{e}"),
+            });
+        assert_eq!(status, 400, "the API took {id:?}");
+    }
+    assert_eq!(discarded(), 0, "a refused id was recorded");
+
+    // One whole id is still taken, with nothing saved from it yet.
+    let (out, ok) = d.cli(&["discard", "cccccccc-1111-2222-3333-444444444444"]);
+    assert!(ok, "{out}");
+    assert_eq!(discarded(), 1);
+}

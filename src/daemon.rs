@@ -1040,6 +1040,14 @@ async fn forget(
 
 /// One session, named by its id or at least eight characters of it.
 fn one_session(store: &crate::store::Store, id: &str) -> ApiResult<(String, i64)> {
+    // A list pasted as one argument would otherwise pass as a whole id and
+    // be recorded as a session that never existed.
+    if id.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "a session id has no spaces or line breaks: give one id at a time",
+        ));
+    }
     if id.chars().count() < 8 {
         return Err(err(
             StatusCode::BAD_REQUEST,
