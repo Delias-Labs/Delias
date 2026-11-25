@@ -2131,3 +2131,101 @@ fn the_daemon_outlives_the_terminal_that_started_it() {
         "the daemon died with the terminal's process group"
     );
 }
+
+/// A `noesis mcp` shim against this daemon, spoken to line by line over its
+/// stdin and stdout, as an agent speaks to it.
+struct Shim {
+    child: Child,
+    to: std::process::ChildStdin,
+    from: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Shim {
+    fn start(d: &Daemon, args: &[&str]) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_noesis"))
+            .arg("mcp")
+            .args(args)
+            .env("NOESIS_HOME", &d.home)
+            .env("NOESIS_MODEL_URL", "")
+            .env("NOESIS_PORT", d.port.to_string())
+            .env("HOME", &d.home)
+            .env("NOESIS_UPDATE_URL", "")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .current_dir(&d.home)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        Self {
+            to: child.stdin.take().unwrap(),
+            from: std::io::BufReader::new(child.stdout.take().unwrap()),
+            child,
+        }
+    }
+
+    /// Send one request and read the line that answers it.
+    fn ask(&mut self, request: serde_json::Value) -> serde_json::Value {
+        use std::io::{BufRead, Write};
+        writeln!(self.to, "{request}").unwrap();
+        let mut line = String::new();
+        self.from.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("not JSON: {line:?}"))
+    }
+}
+
+impl Drop for Shim {
+    fn drop(&mut self) {
+        self.child.kill().ok();
+        self.child.wait().ok();
+    }
+}
+
+/// The `_meta` every request of the 2026-07-28 revision carries in place of a
+/// handshake.
+fn modern_meta() -> serde_json::Value {
+    serde_json::json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "0"},
+    })
+}
+
+/// A client may ask whether the server speaks the new revision and then fall
+/// back to the old handshake anyway. Its plain requests after that are still
+/// served, rather than refused for lacking what only the new revision sends.
+#[test]
+fn a_client_that_asks_about_the_new_revision_and_then_initializes_is_served() {
+    let d = Daemon::start();
+    let mut shim = Shim::start(&d, &[]);
+    let discovered = shim.ask(serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "server/discover",
+        "params": {"_meta": modern_meta()}}));
+    assert!(
+        discovered["result"]["supportedVersions"]
+            .to_string()
+            .contains("2026-07-28"),
+        "{discovered}"
+    );
+    let init = shim.ask(serde_json::json!({
+        "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {
+        "protocolVersion": "2025-11-25", "capabilities": {},
+        "clientInfo": {"name": "test", "version": "0"}}}));
+    assert!(init["result"].is_object(), "{init}");
+    {
+        use std::io::Write;
+        writeln!(
+            shim.to,
+            "{}",
+            serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        )
+        .unwrap();
+    }
+    let tools = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}));
+    let names = tools["result"]["tools"].to_string();
+    assert!(
+        names.contains("recall") && names.contains("remember"),
+        "{tools}"
+    );
+}

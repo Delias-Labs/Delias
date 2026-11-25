@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::store::{ListFilter, Memory, NewMemory, Store};
 use anyhow::Result;
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
-use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerInfo};
+use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::transport::stdio;
 use rmcp::transport::streamable_http_server::{
     StreamableHttpService, session::local::LocalSessionManager,
@@ -439,7 +439,7 @@ impl NoesisMcp {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for NoesisMcp {
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         // A client is initialising, so an agent with these tools exists —
         // which is what the hooks wait to hear before they ask anyone to
         // save. At the handshake rather than when the binary starts: running
@@ -481,7 +481,7 @@ impl ServerHandler for NoesisMcp {
                 });
             }
         }
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("noesis", env!("CARGO_PKG_VERSION")))
             .with_instructions(
             "Noesis is the user's persistent memory, independent of any single agent or session. \

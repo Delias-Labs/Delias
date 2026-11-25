@@ -460,7 +460,7 @@ your machine next to your editor:
 
 | | Budget | Now |
 |---|---|---|
-| Binary size | < 20 MB | 8.1 MiB |
+| Binary size | < 20 MB | 8.5 MiB |
 | Idle RAM | < 30 MB | 17.8 MB |
 | Cold start | < 100 ms | 17 ms |
 | Local recall (p95) | < 50 ms | 32 ms |
