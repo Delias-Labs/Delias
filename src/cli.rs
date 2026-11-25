@@ -751,6 +751,45 @@ pub fn doctor(config: &Config) -> Result<()> {
     }
     print_steering(config, !matches!(compute, crate::llm::Compute::None));
     if let Ok(status) = client.get("/api/status") {
+        let secs = |key: &str, default: u64| {
+            let ms = status[key].as_u64().unwrap_or(default);
+            format!("{}", ms as f64 / 1000.0)
+        };
+        match status["brief"].as_str() {
+            Some("model") => println!(
+                "· first message  a brief your extraction model writes, one call per session \
+                 start and compaction; one not ready within {} s follows at the agent's next \
+                 step — to turn it off: noesis setup --brief false",
+                secs("brief_budget_ms", 1500)
+            ),
+            Some("off") => println!(
+                "· first message  brief turned off; the agent is asked to recall — \
+                 noesis setup --brief turns it back on"
+            ),
+            Some("slow") => println!(
+                "· first message  brief skipped until {}: your extraction model did not answer \
+                 within {} s; the agent is asked to recall instead — noesis setup --brief tries \
+                 again now",
+                iso(status["brief_slow_until"].as_i64().unwrap_or(0)),
+                secs("brief_cap_ms", 60_000)
+            ),
+            Some("paused") => println!(
+                "· first message  the agent is asked to recall while capture is paused; \
+                 nothing goes to your model for a brief"
+            ),
+            Some(forced @ ("forced-model" | "forced-line")) => println!(
+                "· first message  {} — NOESIS_BRIEF in the daemon's environment decides, and \
+                 noesis setup --brief has no effect while it is set",
+                match forced {
+                    "forced-model" => "a brief your extraction model writes",
+                    _ => "the agent is asked to recall",
+                }
+            ),
+            Some(_) => println!(
+                "· first message  the agent is asked to recall (a brief needs an extraction model)"
+            ),
+            None => {}
+        }
         let u = &status["updates"];
         match (u["check"].as_bool(), u["available"].as_str()) {
             (Some(false), _) => println!(
@@ -1516,6 +1555,13 @@ pub fn setup(
         config.save_compute(&compute)?;
         println!("· extraction will use {}", compute.label());
         println!("· saved to {}", config.config_path().display());
+        // A model skipped for the brief as too slow may not be the one
+        // connected now: the next session start tries this one.
+        if config.db_path().exists()
+            && let Ok(store) = crate::store::Store::open(&config.db_path())
+        {
+            store.meta_delete(crate::daemon::BRIEF_SLOW_UNTIL).ok();
+        }
         restart_daemon(config);
         // A provider with no embeddings needs the local model as much as a
         // first install does.
@@ -1595,6 +1641,39 @@ fn agent_writes(config: &Config, on: bool) -> Result<()> {
     // mid-session is unchecked, so a restart is advised.
     if codex_changed {
         println!("\nRestart Codex sessions open now so the remember setting applies to them.");
+    }
+    Ok(())
+}
+
+/// Turn the model-written brief off, or back on. The daemon reads the
+/// switch per message, so nothing restarts.
+pub fn brief(config: &Config, on: bool) -> Result<()> {
+    let body = client(config)?.post("/api/brief", &json!({ "on": on }))?;
+    match body["brief"].as_str() {
+        Some("model") => {
+            println!("· a session's first message, and its first after a compaction, carry a");
+            println!("  brief your extraction model writes: one call per session start and");
+            println!("  compaction. The message does not wait for a slow model: its brief");
+            println!(
+                "  follows at the agent's next step. To turn it off:  noesis setup --brief false"
+            );
+        }
+        Some("forced-model" | "forced-line") => {
+            println!("· saved, but NOESIS_BRIEF in the daemon's environment decides until it is");
+            println!("  unset");
+        }
+        Some("paused") if on => {
+            println!("· on; while capture is paused a session's first message asks the agent to");
+            println!("  recall instead, and nothing goes to your model for a brief");
+        }
+        _ if on => {
+            println!("· on, once an extraction model is connected (noesis setup --key <KEY>);");
+            println!("  until then the agent is asked to recall on a session's first message");
+        }
+        _ => {
+            println!("· brief off: a session's first message asks the agent to recall instead");
+            println!("  To turn it back on:  noesis setup --brief");
+        }
     }
     Ok(())
 }

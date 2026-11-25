@@ -94,23 +94,35 @@ Nothing known about a project means nothing is injected — silence beats noise 
 with your own `CLAUDE.md`.
 
 **The first task starts with a look at memory.** On a session's first message, and on the
-first after a compaction, the agent is told once, not on every message: "Before you start
-this task, call the noesis recall tool once with its topic in a few words." Agents told
-this called `recall` in every session it was measured on, 38 of 38, and found notes the
-hooks had not shown them (`bench/README.md`, "Once per session"). Noesis makes no model
-call for it, but the agent spends a tool turn or two on it, finding the tool and then
-recalling: about $0.02 a session as measured there ($0.042 to $0.064 on one task set,
-$0.054 to $0.076 on the other). It is not said when memory holds nothing for the message.
+first after a compaction — once, not on every message — the agent is handed what memory has
+for the task.
 
-A variant in which your extraction model reads the message and the 30 memories the search
-ranks highest and picks the ones the agent should start with is in the binary and off:
-measured, it got as many answers right as the line above, for a quarter to a third
-less per session, and kept the first message waiting for the model — 0.6 to 1.2 seconds on
-`gemini-3.5-flash-lite`, 794 to 917 tokens in. `NOESIS_BRIEF=model` in the daemon's
-environment turns it on: the message (without its `<private>` spans) and those memories,
-less the rules above and anything held back, go to your extraction provider in one call
-per session start and compaction; past 6 seconds the agent gets the line above instead,
-and the slow call is still paid for.
+With an extraction model connected, that is a brief: your model reads the message and the
+30 memories the search ranks highest and picks the ones the agent should start with,
+printed as stored. Measured, it got as many answers right as asking the agent to look for
+itself (below), for a quarter to a third less per session (`bench/README.md`, "Once per
+session"). It costs one call to your extraction model per session start and per
+compaction, 794 to 917 tokens in on `gemini-3.5-flash-lite`, and on a free tier each one
+counts against the provider's daily request limit. The first message waits for it at most
+1.5 seconds; the whole hook took 0.6 to 1.2 seconds with that hosted model. A slower model's
+brief does not hold the message: it goes on without one, and the brief reaches the agent at
+its next step — its next tool call or your next message — once it is ready. A model that has
+not answered within 60 seconds is given up on, the agent gets the line below at that next
+step instead, and your model is not asked for a brief again for a day (`noesis setup
+--brief`, or a new key, tries it again at once); one that fails sooner, such as on a rate limit, is just asked again at the next session start.
+What it sends is the message, without its `<private>` spans, and up to 30 memories, less
+the rules above and anything held back, to the same provider that already reads your
+transcripts — nothing while capture is paused, or for a session you discarded. `noesis
+setup --brief false` turns it off and leaves the line; `noesis doctor` says which of the
+two your sessions get, and why.
+
+Otherwise — no model, the brief off or skipped — the agent is told instead: "Before you
+start this task, call the noesis recall tool once with its topic in a few words." Agents told this
+called `recall` in every session it was measured on, 38 of 38, and found notes the hooks
+had not shown them. Noesis makes no model call for it, but the agent spends a tool turn or
+two on it, finding the tool and then recalling: about $0.02 a session as measured there
+($0.042 to $0.064 on one task set, $0.054 to $0.076 on the other). Nothing is said when
+memory holds nothing for the message, or when the model finds none of it applies.
 
 **Memory as an index, not only a summary.** Distillation is lossy on purpose, so every
 memory keeps the byte range it came from and can hand back that stretch of conversation
@@ -184,7 +196,8 @@ not the tool traffic in between — cut into portions of 2000 characters, a call
 call runs about 2300 to 2900 tokens in and 200 out. Count a little above that: a portion
 carrying a subagent's report is read in a second call, a memory that has to be told apart
 from one already stored costs a short third, and a memory that names somewhere to send
-things costs a fourth while it is checked (see below).
+things costs a fourth while it is checked (see below). Each session start and each
+compaction adds one call for the brief, unless you turned it off (above).
 
 What those tokens cost is your key's business, not ours, and the default model is your
 provider's, not one of ours:
@@ -201,9 +214,9 @@ nothing at all on Google's free tier — but the size of that day is a guess abo
 something measured. Your own figure
 is in `~/.noesis/noesisd.log`: every extraction call logs its tokens, so a week of use
 replaces the guess with arithmetic. A line marked `batched=true` was billed at half what
-it says. The two short calls above — telling a memory apart from a stored one, and
-checking one that names somewhere to send things — ride on top unlogged, because they
-carry no marked prefix and a cache that was never asked for would be reported as one
+it says. The short calls above — telling a memory apart from a stored one, and
+checking one that names somewhere to send things — and the brief ride on top unlogged,
+because they carry no marked prefix and a cache that was never asked for would be reported as one
 that failed.
 
 What repeats is the instructions, once per portion, and every provider here bills a
@@ -256,7 +269,9 @@ my key is <private>s3cr3t</private>
 ```
 
 And for a whole sensitive session, `noesis pause`. Bytes written while paused are
-skipped rather than deferred: resuming does not go back for them.
+skipped rather than deferred: resuming does not go back for them. While paused, a
+session's first message gets the line asking the agent to recall rather than a brief, so
+none of it goes to your extraction model.
 
 **What you have to tell your agent twice stays in front of it.** While the local
 embedding model is what makes vectors, each sentence you type that could be a rule — four

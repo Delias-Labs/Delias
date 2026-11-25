@@ -1058,6 +1058,17 @@ Total spend: $6.32 on the agent sessions, $0.06 on the brief calls, ~$0.20 smoke
 probe ran on a free key. Rows in target/recall-use/BRIEF-*.jsonl, the rule in
 BRIEF-prereg.txt (not in the repository).
 
+The same day the user chose (b) as the default whenever an extraction model is connected,
+on the cost and turns above rather than on the bar, which it still misses: with a model
+the brief is on unless `noesis setup --brief false`, and `NOESIS_BRIEF=model` or `line`
+in the daemon's environment forces either arm for a run like this one.
+
+Later the same day the first message's wait came down from 6 s to 1.5 s, above the 0.6 to
+1.2 s the real hook took against the hosted model: a brief not ready by then is not thrown
+away but reaches the agent at its next hook. The `claude -p` arm above (2.4 s median) would
+now miss that wait, so a rerun of it sets `NOESIS_BRIEF_MS=6000`, the old wait and the most
+it accepts.
+
 ## Running it
 
 ```sh

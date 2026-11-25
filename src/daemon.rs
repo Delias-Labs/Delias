@@ -26,7 +26,17 @@ pub struct AppState {
     pub embedder: Arc<std::sync::OnceLock<crate::llm::AnyEmbedder>>,
     /// The local model's switch and its download; owns `embedder`.
     pub local: Arc<crate::local_embed::LocalModel>,
+    /// Briefs the model was still writing when their session's first message
+    /// stopped waiting, by session (see `park_brief`).
+    pub late_briefs: LateBriefs,
 }
+
+/// Per session: when its brief call started, which also tells one call from
+/// a later one for the same session, and what the session's next hook is to
+/// say — `None` while the model is still writing, then the brief or the line
+/// asking the agent to recall.
+pub type LateBriefs =
+    Arc<Mutex<std::collections::HashMap<String, (std::time::Instant, Option<String>)>>>;
 
 /// How long a save may wait on the steering check before it is stored the
 /// way an unanswered check leaves it.
@@ -63,7 +73,14 @@ pub fn run(config: Config) -> anyhow::Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    rt.block_on(serve(config, store))
+    let result = rt.block_on(serve(config, store));
+    // Not the default drop, which waits for every blocking call still running:
+    // one whose caller gave up on it (a brief, a query's vector) can hold a
+    // stopped daemon alive for its client's whole timeout, while `install`
+    // has already started the next one on the same store. Every request has
+    // been answered by now; what is cut off is a call nobody waits for.
+    rt.shutdown_timeout(std::time::Duration::from_secs(1));
+    result
 }
 
 async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
@@ -91,6 +108,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
             config.steering_model(),
             SAVE_DEADLINE,
         )),
+        late_briefs: Default::default(),
     };
 
     let app: Router = Router::new()
@@ -111,6 +129,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/stop", post(stop))
         .route("/api/mcp-ready", post(mcp_ready))
         .route("/api/agent-writes", post(agent_writes))
+        .route("/api/brief", post(brief))
         .route("/api/local-embeddings", post(local_embeddings))
         .route("/api/updates", post(updates))
         .route("/api/claude-dir", post(claude_dir))
@@ -274,6 +293,13 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
         let store = state.store.lock().unwrap();
         serde_json::json!(crate::watcher::agent_writes(&store))
     };
+    {
+        let store = state.store.lock().unwrap();
+        counts["brief"] = serde_json::json!(brief_mode(&state, &store));
+        counts["brief_slow_until"] = serde_json::json!(brief_slow_until(&store));
+        counts["brief_budget_ms"] = serde_json::json!(brief_budget().as_millis() as u64);
+        counts["brief_cap_ms"] = serde_json::json!(brief_cap().as_millis() as u64);
+    }
     counts["local_embeddings"] = {
         let store = state.store.lock().unwrap();
         serde_json::json!(state.local.status(&store).to_string())
@@ -466,6 +492,11 @@ struct StopBody {
     /// false, since it never shows it and deciding records it as said.
     #[serde(default = "yes")]
     nudge: bool,
+    /// Whether to hand over the session's late brief, if it is ready (see
+    /// `park_brief`). The prompt hook and the main agent's tool hook pass
+    /// true; the Stop hook does not, since what it prints reaches the user.
+    #[serde(default)]
+    brief: bool,
 }
 
 fn yes() -> bool {
@@ -486,6 +517,15 @@ async fn stop(
     State(state): State<AppState>,
     Json(body): Json<StopBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    let late = body.brief.then(|| body.session_id.clone()).flatten();
+    let Json(mut reply) = save_or_restart(&state, body).await?;
+    if let Some(session) = late {
+        reply["brief"] = serde_json::json!(take_late_brief(&state, &session));
+    }
+    Ok(Json(reply))
+}
+
+async fn save_or_restart(state: &AppState, body: StopBody) -> ApiResult<Json<serde_json::Value>> {
     let path = std::path::PathBuf::from(&body.path);
     let resolved = path.canonicalize().unwrap_or(path);
     if !crate::watcher::is_followed(&resolved) {
@@ -888,6 +928,8 @@ async fn context(
         store
             .meta_delete(&format!("{BRIEF_GIVEN}{session}"))
             .map_err(db)?;
+        // A late one too: it was for the task the compaction summed up.
+        state.late_briefs.lock().unwrap().remove(session);
     }
     let memories = store.context_for(&q.project, budget).map_err(db)?;
     // What the user had to say twice, in their words, ahead of the notes.
@@ -1155,6 +1197,7 @@ async fn discard_session(
     let mut store = state.store.lock().unwrap();
     let (session, _) = one_session(&store, &id)?;
     let (forgotten, restored) = store.forget_session(&session).map_err(db)?;
+    state.late_briefs.lock().unwrap().remove(&session);
     Ok(Json(serde_json::json!({
         "session": session, "forgotten": forgotten, "restored": restored,
     })))
@@ -1249,15 +1292,36 @@ const BRIEF_GIVEN: &str = "brief_given:";
 const BRIEF_CANDIDATES: usize = 30;
 
 /// How long the first message of a session waits for the model to choose,
-/// `NOESIS_BRIEF_MS` first. Past it the agent is asked to recall instead.
-/// Capped so that, after `QUERY_EMBED_WAIT`, it stays below the 30 s the
-/// prompt hook waits for this reply.
+/// `NOESIS_BRIEF_MS` first. Past it the message goes on without a brief, and
+/// the brief follows at the session's next hook (`park_brief`).
+///
+/// 1.5 s: the whole hook took 0.6 to 1.2 s with a hosted model on the bench
+/// (bench/README.md, "Once per session"), so such a model is not cut off,
+/// and nothing slower holds a message for longer than that. The override is
+/// capped at 6 s, the budget this used to have, so that after
+/// `QUERY_EMBED_WAIT` it stays under the 10 s the prompt hook waits.
 fn brief_budget() -> std::time::Duration {
-    let ms = std::env::var("NOESIS_BRIEF_MS")
+    ms_from_env("NOESIS_BRIEF_MS", 1_500).min(std::time::Duration::from_secs(6))
+}
+
+/// How long a brief call that missed `brief_budget` may go on in the
+/// background, from its start, `NOESIS_BRIEF_CAP_MS` first. Past it the
+/// session's next hook asks the agent to recall, and the model is skipped
+/// for the brief for a day (`BRIEF_SLOW_UNTIL`).
+///
+/// 60 s: below the extraction client's own 120 s timeout, so a call that
+/// hangs ends here, as too slow, rather than as an error, which would not
+/// mark the model; and a brief later than a minute is late for a task that
+/// has been going on that long.
+fn brief_cap() -> std::time::Duration {
+    ms_from_env("NOESIS_BRIEF_CAP_MS", 60_000)
+}
+
+fn ms_from_env(name: &str, default: u64) -> std::time::Duration {
+    let ms = std::env::var(name)
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(6_000)
-        .min(25_000);
+        .unwrap_or(default);
     std::time::Duration::from_millis(ms)
 }
 
@@ -1273,30 +1337,104 @@ fn claim_brief(store: &Store, session: &str) -> bool {
     }
 }
 
-/// Whether the extraction model picks the brief, `NOESIS_BRIEF=model`.
+/// Meta key holding `off` once the user turned the brief off with
+/// `noesis setup --brief false`. Absent means on.
+const BRIEF_KEY: &str = "brief";
+
+/// Meta key holding the time (unix seconds) until which the brief is not
+/// asked of the model, because its last call outlived `brief_cap`. Deleted
+/// when `noesis setup --key` connects a model, which may be another one.
+pub const BRIEF_SLOW_UNTIL: &str = "brief_slow_until";
+/// How long one call past the cap keeps the model off the brief. A model
+/// that did not answer in a minute once is likely not to the next time
+/// either, and every try is a call their provider bills or counts; a day
+/// later it is tried once more.
+const BRIEF_SLOW_FOR: i64 = 24 * 3600;
+
+/// Until when a model that did not answer within `brief_cap` is skipped, while that
+/// is still ahead.
+fn brief_slow_until(store: &Store) -> Option<i64> {
+    let until = store
+        .meta_get(BRIEF_SLOW_UNTIL)
+        .ok()??
+        .parse::<i64>()
+        .ok()?;
+    (until > crate::store::now()).then_some(until)
+}
+
+/// What a session's first message carries, and why, for `search` and
+/// `doctor`. `model` and `forced-model` mean the extraction model writes a
+/// brief; every other answer means the line asking the agent to recall:
+/// `line` (no model connected), `paused` (capture is paused, so nothing of
+/// the message goes to a model), `forced-line` (`NOESIS_BRIEF` in the
+/// daemon's environment), `off` (`noesis setup --brief false`) or `slow`
+/// (the model did not answer within the cap, see `BRIEF_SLOW_UNTIL`).
 ///
-/// Off by default, on a measurement (bench/README.md, "Once per session"):
-/// the brief got as many answers right as the line asking the agent to
-/// recall, on both task sets, and missed the bar set for it before the run
-/// (three more right than the product before either, of eighteen; it was
-/// two). It was cheaper per session and slower to the first answer. Kept
-/// as a knob so it can be measured again on a different store or model.
-fn brief_by_model() -> bool {
-    std::env::var("NOESIS_BRIEF").is_ok_and(|v| v.trim() == "model")
+/// On whenever a model is connected: measured (bench/README.md, "Once per
+/// session"), the brief got as many answers right as the line, for a quarter
+/// to a third less per session, at the price of a wait on the first message
+/// and a call to the user's provider. `NOESIS_BRIEF` overrides the store for
+/// the bench and the tests: `model` forces the brief, slow or not, anything
+/// else (`line`, `off`) the line. A pause overrides both.
+fn brief_mode(state: &AppState, store: &Store) -> &'static str {
+    if state.extractor.is_none() {
+        return "line";
+    }
+    if crate::watcher::capture_paused(store) {
+        return "paused";
+    }
+    match std::env::var("NOESIS_BRIEF") {
+        Ok(v) if v.trim() == "model" => "forced-model",
+        Ok(v) if !v.trim().is_empty() => "forced-line",
+        _ if store.meta_get(BRIEF_KEY).ok().flatten().as_deref() == Some("off") => "off",
+        _ if brief_slow_until(store).is_some() => "slow",
+        _ => "model",
+    }
+}
+
+#[derive(Deserialize)]
+struct BriefBody {
+    on: bool,
+}
+
+/// Turn the model-written brief off, or back on (`noesis setup --brief`).
+async fn brief(
+    State(state): State<AppState>,
+    Json(body): Json<BriefBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let store = state.store.lock().unwrap();
+    store
+        .meta_set(BRIEF_KEY, if body.on { "on" } else { "off" })
+        .map_err(db)?;
+    // Asked for by name: a model skipped as too slow is tried again now.
+    if body.on {
+        store.meta_delete(BRIEF_SLOW_UNTIL).map_err(db)?;
+    }
+    Ok(Json(
+        serde_json::json!({ "brief": brief_mode(&state, &store) }),
+    ))
 }
 
 /// What the agent should start the session's task with.
 ///
 /// One line asking the agent to look for itself, which it was measured to
-/// do every time it was asked (bench/README.md). With `brief_by_model` and
-/// an extraction model: the memories the model picks out of the search's
-/// candidates, printed as stored, and that line again when the model does
-/// not answer within `brief_budget`. Nothing when the store has nothing for
-/// this message, or the model says none of it applies.
+/// do every time it was asked (bench/README.md). With `by_model` (see
+/// `brief_mode`): the memories the model picks out of the search's
+/// candidates, printed as stored, and that line again when the model fails.
+/// A model that has not answered within `brief_budget` leaves this message
+/// with neither, and the session's next hook gets what it comes to
+/// (`park_brief`). Nothing when the store has nothing for this message, or
+/// the model says none of it applies.
 ///
 /// Pins are left out because the session's opening context already shows
 /// them, and what is never pushed stays unpushed here too.
-async fn brief_for(state: &AppState, task: &str, hits: &[crate::store::Hit]) -> Option<String> {
+async fn brief_for(
+    state: &AppState,
+    session: &str,
+    task: &str,
+    hits: &[crate::store::Hit],
+    by_model: bool,
+) -> Option<String> {
     let notes: Vec<String> = hits
         .iter()
         .filter(|h| {
@@ -1308,35 +1446,124 @@ async fn brief_for(state: &AppState, task: &str, hits: &[crate::store::Hit]) -> 
     if notes.is_empty() {
         return None;
     }
-    if state.extractor.is_none() || !brief_by_model() {
+    if !by_model {
         return Some(crate::hook::RECALL_NUDGE.to_string());
     }
     let (extractor, task, offered) = (state.extractor.clone(), task.to_string(), notes.clone());
-    // Known limit: a call that outlives the budget runs on in its thread and
-    // is paid for; only its answer is thrown away.
-    let call = tokio::task::spawn_blocking(move || {
+    let mut call = tokio::task::spawn_blocking(move || {
         extractor
             .as_ref()
             .as_ref()
             .map(|e| e.brief(&task, &offered))
     });
-    match tokio::time::timeout(brief_budget(), call).await {
-        Ok(Ok(Some(Ok(Some(picked))))) => {
-            let block = crate::hook::render_brief(picked.iter().map(|&i| notes[i].as_str()));
+    match tokio::time::timeout(brief_budget(), &mut call).await {
+        Ok(joined) => brief_said(joined, &notes, crate::hook::BRIEF_HEADING),
+        Err(_) => {
+            park_brief(state, session, call, notes);
+            None
+        }
+    }
+}
+
+type BriefCall = tokio::task::JoinHandle<Option<anyhow::Result<Option<Vec<usize>>>>>;
+
+/// What a finished brief call has the agent told: the notes the model
+/// picked under `heading`, nothing when it picked none, and the line asking
+/// the agent to recall when it failed.
+fn brief_said(
+    joined: Result<Option<anyhow::Result<Option<Vec<usize>>>>, tokio::task::JoinError>,
+    notes: &[String],
+    heading: &str,
+) -> Option<String> {
+    match joined {
+        Ok(Some(Ok(Some(picked)))) => {
+            let block =
+                crate::hook::render_brief(heading, picked.iter().map(|&i| notes[i].as_str()));
             (!block.is_empty()).then_some(block)
         }
-        Ok(Ok(Some(Err(e)))) => {
+        Ok(Some(Err(e))) => {
             tracing::warn!("brief: the model did not answer, asking the agent to recall: {e}");
             Some(crate::hook::RECALL_NUDGE.to_string())
         }
-        Err(_) => {
-            tracing::warn!(
-                "brief: no answer within {:?}, asking the agent to recall",
-                brief_budget()
-            );
-            Some(crate::hook::RECALL_NUDGE.to_string())
-        }
         _ => Some(crate::hook::RECALL_NUDGE.to_string()),
+    }
+}
+
+/// How many sessions' late briefs are kept at once, and for how long one
+/// nobody collected is: an hour, past which its session has moved on from
+/// the task it was for, or ended.
+const LATE_BRIEFS_MAX: usize = 64;
+const LATE_BRIEF_KEEP: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Let a brief call that missed the first message's wait run on, up to
+/// `brief_cap`, and keep what it comes to for the session's next hook
+/// (`take_late_brief`): the call is paid for either way, so its answer is
+/// not thrown away. A call that reaches the cap is ended as too slow and the
+/// model skipped for a day; one that fails sooner (a rate limit, a bad key)
+/// marks nothing. A compaction or a discard of the session drops the entry,
+/// and an answer that finds its entry gone, or taken over by a later call,
+/// is dropped with it.
+fn park_brief(state: &AppState, session: &str, call: BriefCall, notes: Vec<String>) {
+    let started = std::time::Instant::now();
+    {
+        let mut late = state.late_briefs.lock().unwrap();
+        late.retain(|_, (at, _)| at.elapsed() < LATE_BRIEF_KEEP);
+        if late.len() >= LATE_BRIEFS_MAX
+            && let Some(oldest) = late
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(k, _)| k.clone())
+        {
+            late.remove(&oldest);
+        }
+        late.insert(session.to_string(), (started, None));
+    }
+    let (state, session) = (state.clone(), session.to_string());
+    let left = brief_cap().saturating_sub(brief_budget());
+    tokio::spawn(async move {
+        // Known limit: a call ended at the cap runs on in its thread until the
+        // client's own timeout, and is paid for; only its answer is dropped.
+        let said = match tokio::time::timeout(left, call).await {
+            Ok(joined) => brief_said(joined, &notes, crate::hook::LATE_BRIEF_HEADING),
+            Err(_) => {
+                tracing::warn!(
+                    "brief: no answer within {:?}, asking the agent to recall; the model is \
+                     skipped for the brief for a day",
+                    brief_cap()
+                );
+                let until = crate::store::now() + BRIEF_SLOW_FOR;
+                let _ = state
+                    .store
+                    .lock()
+                    .unwrap()
+                    .meta_set(BRIEF_SLOW_UNTIL, &until.to_string());
+                Some(crate::hook::RECALL_NUDGE.to_string())
+            }
+        };
+        let said = said.map(|s| {
+            if s == crate::hook::RECALL_NUDGE {
+                crate::hook::LATE_RECALL_NUDGE.to_string()
+            } else {
+                s
+            }
+        });
+        let mut late = state.late_briefs.lock().unwrap();
+        if late.get(&session).is_some_and(|(at, _)| *at == started) {
+            match said {
+                Some(said) => late.insert(session, (started, Some(said))),
+                None => late.remove(&session),
+            };
+        }
+    });
+}
+
+/// The session's late brief, once, when its call has finished; nothing while
+/// it is still running.
+fn take_late_brief(state: &AppState, session: &str) -> Option<String> {
+    let mut late = state.late_briefs.lock().unwrap();
+    match late.get(session) {
+        Some((_, Some(_))) => late.remove(session).and_then(|(_, said)| said),
+        _ => None,
     }
 }
 
@@ -1351,16 +1578,27 @@ async fn search(
         q: crate::transcript::strip_private(&sq.q),
         ..sq
     };
-    let brief_due = sq
-        .session
-        .as_deref()
-        .is_some_and(|s| claim_brief(&state.store.lock().unwrap(), s));
+    // Due once per session window; written by the model or said as the line.
+    let (brief_due, by_model) = match sq.session.as_deref() {
+        Some(s) => {
+            let store = state.store.lock().unwrap();
+            let due = claim_brief(&store, s);
+            // A discarded session's message is not sent anywhere either.
+            let by_model = due
+                && matches!(brief_mode(&state, &store), "model" | "forced-model")
+                && !store.session_discarded(s);
+            (due, by_model)
+        }
+        None => (false, false),
+    };
     let limit = sq.limit;
     let filter = ListFilter {
         project: sq.project,
         kind: sq.kind,
-        // The brief chooses among more than the caller asked to see.
-        limit: if brief_due {
+        // The model chooses among more than the caller asked to see. Only
+        // then: a wider search changes which memories the recall block finds
+        // ranked near the top by both searches.
+        limit: if by_model {
             Some(limit.unwrap_or(30).max(BRIEF_CANDIDATES as i64))
         } else {
             limit
@@ -1431,7 +1669,16 @@ async fn search(
         _ => {}
     }
     let brief = match brief_due {
-        true => brief_for(&state, &sq.q, &hits).await,
+        true => {
+            brief_for(
+                &state,
+                sq.session.as_deref().unwrap_or_default(),
+                &sq.q,
+                &hits,
+                by_model,
+            )
+            .await
+        }
         false => None,
     };
     hits.truncate(limit.unwrap_or(30).clamp(1, 200) as usize);

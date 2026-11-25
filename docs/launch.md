@@ -99,6 +99,16 @@ automatic one, asks nothing: the download goes ahead and `noesis doctor`
 shows it. `noesis setup --local-embeddings false` stops using it and
 deletes it.
 
+**With an extraction model, a session starts with a brief.** A session's
+first message, and its first after a compaction, now carry the memories
+your model picks as applying to the task. That message waits for the model
+at most 1.5 seconds; a slower model's brief reaches the agent at its next
+step instead. The message with up to 30 memories goes to your provider in
+one call each time; a model that has not answered within 60 seconds is
+skipped for a day and the agent is asked to recall instead. No brief is
+sent while capture is paused. `noesis setup --brief false` turns it off, and `noesis doctor`
+says which your sessions get.
+
 ---
 
 *Fill in before posting:* `{{LOCOMO_F1}}`, `{{LOCOMO_JUDGE}}` from

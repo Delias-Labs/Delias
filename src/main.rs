@@ -62,6 +62,15 @@ enum Command {
         /// stops it being asked
         #[arg(long, num_args = 0..=1, default_missing_value = "true")]
         agent_writes: Option<bool>,
+        /// Whether a session's first message, and its first after a
+        /// compaction, carry a brief your extraction model writes from what
+        /// memory has for it: one call per session start and compaction. On
+        /// whenever a model is connected; `false` asks the agent to recall
+        /// instead
+        #[arg(long, num_args = 0..=1, default_missing_value = "true",
+              conflicts_with_all = ["key", "model", "local_embeddings", "agent_writes",
+                                    "steering_key", "steering_model"])]
+        brief: Option<bool>,
         /// Key for a decision model to answer the steering check — faster
         /// and cheaper than the model doing extraction, which answers it
         /// otherwise. Optional: with no key nothing about the check changes.
@@ -278,12 +287,16 @@ fn main() -> anyhow::Result<()> {
             (daily_check, auto) => cli::update_settings(&config, daily_check, auto),
         },
         Command::Setup {
+            brief: Some(on), ..
+        } => cli::brief(&config, on),
+        Command::Setup {
             key,
             model,
             local_embeddings,
             agent_writes,
             steering_key,
             steering_model,
+            brief: None,
         } => cli::setup(
             &config,
             key,

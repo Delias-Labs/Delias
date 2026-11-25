@@ -21,10 +21,27 @@ impl Daemon {
         Self::start_with(&[])
     }
 
+    /// The daemon creates its own store, as on a first install.
     fn start_with(extra: &[(&str, &str)]) -> Self {
+        Self::start_in(extra, None::<fn(&mut noesis::store::Store)>)
+    }
+
+    /// `start_with`, on a store `seed` fills before the daemon opens it.
+    fn start_seeded(extra: &[(&str, &str)], seed: impl FnOnce(&mut noesis::store::Store)) -> Self {
+        Self::start_in(extra, Some(seed))
+    }
+
+    fn start_in(
+        extra: &[(&str, &str)],
+        seed: Option<impl FnOnce(&mut noesis::store::Store)>,
+    ) -> Self {
         let port = free_port();
         let home = std::env::temp_dir().join(format!("noesis-it-{}-{port}", std::process::id()));
         std::fs::remove_dir_all(&home).ok();
+        if let Some(seed) = seed {
+            std::fs::create_dir_all(&home).unwrap();
+            seed(&mut noesis::store::Store::open(&home.join("noesis.db")).unwrap());
+        }
 
         let child = Command::new(env!("CARGO_BIN_EXE_noesis"))
             .args(["daemon", "run"])
@@ -45,6 +62,8 @@ impl Daemon {
             .env_remove("GEMINI_API_KEY")
             .env_remove("GOOGLE_API_KEY")
             .env_remove("NOESIS_EXTRACT_BASE_URL")
+            // The brief follows the store's switch, not a developer's shell.
+            .env_remove("NOESIS_BRIEF")
             // Probe no local runtimes: otherwise the suite passes or fails
             // depending on whether the developer happens to have Ollama up.
             .env("NOESIS_LOCAL_URL", "")
@@ -2450,6 +2469,16 @@ fn provider(
     content: &'static str,
     delay: Duration,
 ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    provider_with(content, delay, None)
+}
+
+/// `provider`, with an embeddings endpoint that answers each input with
+/// `embed`'s vector when one is given.
+fn provider_with(
+    content: &'static str,
+    delay: Duration,
+    embed: Option<fn(&str) -> Vec<f32>>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -2485,6 +2514,23 @@ fn provider(
                     }
                 }
                 let text = String::from_utf8_lossy(&raw).to_string();
+                if let (true, Some(embed)) = (text.starts_with("POST /v1/embeddings"), embed) {
+                    let body = &text[text.find("\r\n\r\n").unwrap() + 4..];
+                    let req: serde_json::Value = serde_json::from_str(body).unwrap();
+                    let data: Vec<serde_json::Value> = req["input"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|t| serde_json::json!({"embedding": embed(t.as_str().unwrap())}))
+                        .collect();
+                    let body = serde_json::json!({ "data": data }).to_string();
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    return;
+                }
                 if text.starts_with("POST /v1/embeddings") {
                     std::thread::sleep(delay);
                     let _ = write!(
@@ -2573,6 +2619,7 @@ fn a_session_is_asked_to_recall_once_and_again_after_a_compaction() {
         say("s2", "fix the invoice rounding bug").contains(NUDGE),
         "per session"
     );
+    assert_eq!(d.get("/api/status")["brief"], "line", "no model, no brief");
 
     let fresh = d
         .hook(
@@ -2586,10 +2633,11 @@ fn a_session_is_asked_to_recall_once_and_again_after_a_compaction() {
     );
 }
 
-/// With an extraction model the session is asked to recall too, and the model
-/// is not called: the brief it would pick is off unless asked for.
+/// `noesis setup --brief false` turns the brief off: with a model connected
+/// the session is asked to recall, and the model is not called. `--brief`
+/// turns it back on.
 #[test]
-fn with_a_model_the_session_is_still_asked_to_recall_by_default() {
+fn the_brief_can_be_turned_off_and_back_on() {
     let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::ZERO);
     let d = Daemon::start_with(&[
         ("NOESIS_EXTRACT_BASE_URL", &url),
@@ -2600,18 +2648,101 @@ fn with_a_model_the_session_is_still_asked_to_recall_by_default() {
         "/api/memories",
         serde_json::json!({"content": "invoice totals use banker's rounding", "project": "/work/demo"}),
     );
+    let (said, ok) = d.cli(&["setup", "--brief", "false"]);
+    assert!(ok && said.contains("noesis setup --brief"), "{said}");
+    assert_eq!(d.get("/api/status")["brief"], "off");
     let (out, _) = d.hook(
         "prompt",
         task("s1", "/work/demo", "fix the invoice rounding bug"),
     );
     assert!(out.contains(NUDGE) && !out.contains(BRIEF), "{out:?}");
     assert!(seen.lock().unwrap().is_empty(), "the model was called");
+
+    let (said, ok) = d.cli(&["setup", "--brief"]);
+    assert!(ok && said.contains("noesis setup --brief false"), "{said}");
+    assert_eq!(d.get("/api/status")["brief"], "model");
+    let (out, _) = d.hook(
+        "prompt",
+        task("s2", "/work/demo", "fix the invoice rounding bug"),
+    );
+    assert!(out.contains(BRIEF) && !out.contains(NUDGE), "{out:?}");
+    assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
-/// With the brief turned on, the first message carries the memories the model
-/// picked out of the search, printed as stored. What it is sent: the message
-/// without its private span, and the candidates without the pins (the
-/// session's opening context shows them) or anything never pushed.
+/// Only a brief the model writes searches wider than the hook asked: the
+/// recall block speaks what both searches rank near the top, and a deeper
+/// keyword pass would let in a memory it ranks below the hook's own depth.
+/// Fifteen memories outrank the ledger note on keywords; only the vectors
+/// put it first.
+#[test]
+fn the_search_widens_only_for_a_brief_the_model_writes() {
+    fn embed(text: &str) -> Vec<f32> {
+        let mut v = vec![0.0; 384];
+        let near = text == "fix the invoice rounding bug" || text.contains("ledger");
+        v[usize::from(!near)] = 1.0;
+        v
+    }
+    let (url, _) = provider_with(r#"{"notes": []}"#, Duration::ZERO, Some(embed));
+    // In the store before the daemon starts: its embedding pass looks once at
+    // startup and then every twenty seconds.
+    let d = Daemon::start_seeded(
+        &[
+            ("NOESIS_EXTRACT_BASE_URL", &url),
+            ("NOESIS_EXTRACT_API_KEY", "test"),
+            ("NOESIS_EXTRACT_MODEL", "test"),
+            ("NOESIS_EMBED_MODEL", "test-embed"),
+        ],
+        |store| {
+            let notes = std::iter::once(
+                "the quarterly ledger export reconciles each invoice against the bank feed"
+                    .to_string(),
+            )
+            .chain((0..15).map(|n| format!("invoice rounding bug {n} fixed")));
+            for content in notes {
+                let mut m = noesis::store::NewMemory::new(content);
+                m.project = Some("/work/demo".into());
+                store.insert(m).unwrap();
+            }
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let m = &d.get("/api/status")["memories"];
+        if m["embedded"] == 16 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "not embedded: {m}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let say = |s: &str| {
+        d.hook(
+            "prompt",
+            task(s, "/work/demo", "fix the invoice rounding bug"),
+        )
+        .0
+    };
+
+    d.cli(&["setup", "--brief", "false"]);
+    let line = say("s1");
+    assert!(line.contains(NUDGE), "{line:?}");
+    assert!(
+        !line.contains("ledger"),
+        "searched wider for the line: {line:?}"
+    );
+
+    d.cli(&["setup", "--brief"]);
+    let briefed = say("s2");
+    assert!(
+        briefed.contains("## Noesis recall") && briefed.contains("ledger"),
+        "the wider search for the brief: {briefed:?}"
+    );
+}
+
+/// With a model connected and nothing set, the first message carries the
+/// memories the model picked out of the search, printed as stored. What it
+/// is sent: the message without its private span, and the candidates without
+/// the pins (the session's opening context shows them) or anything never
+/// pushed.
 #[test]
 fn with_a_model_the_session_starts_with_the_memories_it_picked() {
     let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::ZERO);
@@ -2619,7 +2750,6 @@ fn with_a_model_the_session_starts_with_the_memories_it_picked() {
         ("NOESIS_EXTRACT_BASE_URL", &url),
         ("NOESIS_EXTRACT_API_KEY", "test"),
         ("NOESIS_EXTRACT_MODEL", "test"),
-        ("NOESIS_BRIEF", "model"),
     ]);
     for (content, agent) in [
         ("invoice totals use banker's rounding", "claude-code"),
@@ -2677,32 +2807,289 @@ fn with_a_model_the_session_starts_with_the_memories_it_picked() {
     );
 }
 
-/// A model that does not answer within the budget leaves the agent with the
-/// line asking it to recall, not with nothing.
+const LATE: &str = "## Noesis — what memory says about this session's first task";
+const LATE_NUDGE: &str = "If you have not looked in memory for this session's first task yet, call the noesis recall tool once";
+
+/// A daemon with a model behind `url`, one memory the brief can pick, and a
+/// transcript for session `s1`, for the brief that arrives late.
+fn late_brief_daemon(url: &str, extra: &[(&str, &str)]) -> (Daemon, PathBuf) {
+    let mut env = vec![
+        ("NOESIS_EXTRACT_BASE_URL", url),
+        ("NOESIS_EXTRACT_API_KEY", "test"),
+        ("NOESIS_EXTRACT_MODEL", "test"),
+    ];
+    env.extend_from_slice(extra);
+    let d = Daemon::start_with(&env);
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "invoice totals use banker's rounding", "project": "/work/demo"}),
+    );
+    let path = d.write_transcript("s1", &["hi"]);
+    (d, path)
+}
+
+fn tool_done(session: &str, path: &std::path::Path) -> serde_json::Value {
+    serde_json::json!({
+        "session_id": session, "transcript_path": path,
+        "hook_event_name": "PostToolUse", "tool_name": "Bash",
+    })
+}
+
+/// What a PostToolUse hook printed as the agent's context; empty for nothing.
+fn context_of(out: &str) -> String {
+    if out.trim().is_empty() {
+        return String::new();
+    }
+    let v: serde_json::Value = serde_json::from_str(out.trim())
+        .unwrap_or_else(|e| panic!("not the hook's JSON ({e}): {out}"));
+    v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// A model slower than the first message's wait does not hold the message:
+/// it goes on with neither the brief nor the line, and the brief, once the
+/// model has written it, reaches the main agent at its next tool call, once.
+/// A subagent's tool call does not take it, and the model is not marked slow.
 #[test]
-fn a_model_too_slow_for_the_first_message_falls_back_to_asking() {
+fn a_slow_model_s_brief_arrives_at_the_next_step() {
+    let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::from_secs(4));
+    let (d, path) = late_brief_daemon(&url, &[("NOESIS_BRIEF_MS", "1000")]);
+    let started = Instant::now();
+    let (out, _) = d.hook(
+        "prompt",
+        task("s1", "/work/demo", "fix the invoice rounding bug"),
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "waited for the model"
+    );
+    assert!(!out.contains(NUDGE) && !out.contains(BRIEF), "{out:?}");
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    let (out, _) = d.hook("tool-done", tool_done("s1", &path));
+    assert!(
+        context_of(&out).is_empty(),
+        "before the model answered: {out}"
+    );
+
+    std::thread::sleep(Duration::from_secs(6));
+    let mut from_subagent = tool_done("s1", &path);
+    from_subagent["agent_id"] = serde_json::json!("a1b2c3");
+    let (out, _) = d.hook("tool-done", from_subagent);
+    assert!(out.trim().is_empty(), "a subagent took it: {out}");
+    let said = context_of(&d.hook("tool-done", tool_done("s1", &path)).0);
+    assert!(
+        said.contains(LATE)
+            && said.contains("\n- invoice totals use banker's rounding\n")
+            && !said.contains(NUDGE),
+        "{said:?}"
+    );
+    let (out, _) = d.hook("tool-done", tool_done("s1", &path));
+    assert!(context_of(&out).is_empty(), "handed over twice: {out}");
+    assert_eq!(seen.lock().unwrap().len(), 1, "one call");
+    assert_eq!(d.get("/api/status")["brief"], "model", "marked slow");
+}
+
+/// A model that fails after the first message stopped waiting leaves the
+/// agent with the line at the session's next hook — here the user's next
+/// message — and marks nothing: a quick failure is not a slow model.
+#[test]
+fn a_late_failure_asks_the_agent_to_recall_and_marks_nothing() {
+    let (url, _) = provider(r#"{"answer": "none"}"#, Duration::from_secs(3));
+    let (d, path) = late_brief_daemon(&url, &[("NOESIS_BRIEF_MS", "1000")]);
+    let (out, _) = d.hook(
+        "prompt",
+        task("s1", "/work/demo", "fix the invoice rounding bug"),
+    );
+    assert!(!out.contains(NUDGE), "{out:?}");
+    std::thread::sleep(Duration::from_secs(5));
+    let (out, _) = d.hook("prompt", prompt("s1", &path, "ok"));
+    assert!(out.contains(LATE_NUDGE) && !out.contains(NUDGE), "{out:?}");
+    let (out, _) = d.hook("prompt", prompt("s1", &path, "ok"));
+    assert!(!out.contains(LATE_NUDGE), "said twice: {out:?}");
+    let status = d.get("/api/status");
+    assert_eq!(status["brief"], "model", "{status}");
+    assert!(status["brief_slow_until"].is_null(), "{status}");
+}
+
+/// A model that has not answered by the cap is given up on: the next hook
+/// asks the agent to recall, and the model is skipped for the brief for a
+/// day — the next session start neither waits for it nor calls it.
+#[test]
+fn a_model_past_the_cap_is_skipped_for_a_day() {
+    let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::from_secs(15));
+    let (d, path) = late_brief_daemon(
+        &url,
+        &[("NOESIS_BRIEF_MS", "500"), ("NOESIS_BRIEF_CAP_MS", "2000")],
+    );
+    let (out, _) = d.hook(
+        "prompt",
+        task("s1", "/work/demo", "fix the invoice rounding bug"),
+    );
+    assert!(!out.contains(NUDGE) && !out.contains(BRIEF), "{out:?}");
+    std::thread::sleep(Duration::from_secs(4));
+    let said = context_of(&d.hook("tool-done", tool_done("s1", &path)).0);
+    assert!(said.starts_with(LATE_NUDGE), "{said:?}");
+
+    let status = d.get("/api/status");
+    assert_eq!(status["brief"], "slow", "{status}");
+    let until = status["brief_slow_until"].as_i64().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    assert!(
+        (now + 23 * 3600..=now + 24 * 3600 + 5).contains(&until),
+        "{until}"
+    );
+    let started = Instant::now();
+    let (out, _) = d.hook(
+        "prompt",
+        task("s2", "/work/demo", "fix the invoice rounding bug"),
+    );
+    assert!(out.contains(NUDGE) && !out.contains(BRIEF), "{out:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "waited for the model again"
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1, "the model was asked again");
+
+    // Asked for by name, the model is tried again at once.
+    d.cli(&["setup", "--brief"]);
+    assert_eq!(d.get("/api/status")["brief"], "model");
+}
+
+/// A compaction drops a brief still being written: it was for the task the
+/// compaction summed up, and the next message is briefed afresh. So does
+/// discarding the session, whose memories are being thrown away.
+#[test]
+fn a_compaction_or_a_discard_drops_a_late_brief() {
     let (url, _) = provider(r#"{"notes": [0]}"#, Duration::from_secs(3));
-    let d = Daemon::start_with(&[
+    let (d, path) = late_brief_daemon(&url, &[("NOESIS_BRIEF_MS", "1000")]);
+    let gone = "dddddddd-1111-2222-3333-444444444444";
+    let gone_path = d.write_transcript(gone, &["hi"]);
+    for s in ["s1", gone] {
+        d.hook(
+            "prompt",
+            task(s, "/work/demo", "fix the invoice rounding bug"),
+        );
+    }
+    d.hook(
+        "session-start",
+        serde_json::json!({"session_id": "s1", "cwd": "/work/demo", "source": "compact"}),
+    );
+    let (_, ok) = d.cli(&["discard", gone]);
+    assert!(ok);
+    std::thread::sleep(Duration::from_secs(5));
+    let (out, _) = d.hook("tool-done", tool_done("s1", &path));
+    assert!(context_of(&out).is_empty(), "after a compaction: {out}");
+    let (out, _) = d.hook("tool-done", tool_done(gone, &gone_path));
+    assert!(context_of(&out).is_empty(), "after a discard: {out}");
+}
+
+/// A brief call still running when the daemon is told to stop does not keep
+/// the process alive: `install` starts the next daemon on the same store as
+/// soon as this one says it has gone.
+#[test]
+fn a_brief_call_in_flight_does_not_outlive_shutdown() {
+    let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::from_secs(20));
+    let mut d = Daemon::start_with(&[
         ("NOESIS_EXTRACT_BASE_URL", &url),
         ("NOESIS_EXTRACT_API_KEY", "test"),
         ("NOESIS_EXTRACT_MODEL", "test"),
-        ("NOESIS_BRIEF", "model"),
         ("NOESIS_BRIEF_MS", "300"),
     ]);
     d.post(
         "/api/memories",
         serde_json::json!({"content": "invoice totals use banker's rounding", "project": "/work/demo"}),
     );
-    let started = Instant::now();
+    d.hook(
+        "prompt",
+        task("s1", "/work/demo", "fix the invoice rounding bug"),
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    d.post("/api/shutdown", serde_json::json!({}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while d.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "still running after shutdown");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// `noesis pause` is for a whole sensitive session: its first message is not
+/// sent to the model for a brief, and neither is a discarded session's. The
+/// agent is asked to recall instead.
+#[test]
+fn a_paused_or_discarded_session_sends_nothing_for_a_brief() {
+    let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::ZERO);
+    let d = Daemon::start_with(&[
+        ("NOESIS_EXTRACT_BASE_URL", &url),
+        ("NOESIS_EXTRACT_API_KEY", "test"),
+        ("NOESIS_EXTRACT_MODEL", "test"),
+    ]);
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "invoice totals use banker's rounding", "project": "/work/demo"}),
+    );
+    let say = |s: &str| {
+        d.hook(
+            "prompt",
+            task(s, "/work/demo", "fix the invoice rounding bug"),
+        )
+        .0
+    };
+
+    let (_, ok) = d.cli(&["pause"]);
+    assert!(ok);
+    assert_eq!(d.get("/api/status")["brief"], "paused");
+    let out = say("s1");
+    assert!(out.contains(NUDGE) && !out.contains(BRIEF), "{out:?}");
+    assert!(seen.lock().unwrap().is_empty(), "sent while paused");
+
+    let (_, ok) = d.cli(&["resume"]);
+    assert!(ok);
+    let (_, ok) = d.cli(&["discard", "dddddddd-1111-2222-3333-444444444444"]);
+    assert!(ok);
+    let out = say("dddddddd-1111-2222-3333-444444444444");
+    assert!(out.contains(NUDGE) && !out.contains(BRIEF), "{out:?}");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "sent for a discarded session"
+    );
+
+    // The same message from a live session is briefed: what held it back
+    // above was the pause and the discard, not the setup.
+    let out = say("s3");
+    assert!(out.contains(BRIEF), "{out:?}");
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+/// A pause wins over `NOESIS_BRIEF=model` too: the environment forces the
+/// brief over the store's switch, never over a pause.
+#[test]
+fn a_pause_wins_over_a_forced_brief() {
+    let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::ZERO);
+    let d = Daemon::start_with(&[
+        ("NOESIS_EXTRACT_BASE_URL", &url),
+        ("NOESIS_EXTRACT_API_KEY", "test"),
+        ("NOESIS_EXTRACT_MODEL", "test"),
+        ("NOESIS_BRIEF", "model"),
+    ]);
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "invoice totals use banker's rounding", "project": "/work/demo"}),
+    );
+    let (_, ok) = d.cli(&["pause"]);
+    assert!(ok);
+    assert_eq!(d.get("/api/status")["brief"], "paused");
     let (out, _) = d.hook(
         "prompt",
         task("s1", "/work/demo", "fix the invoice rounding bug"),
     );
     assert!(out.contains(NUDGE) && !out.contains(BRIEF), "{out:?}");
-    assert!(
-        started.elapsed() < Duration::from_secs(3),
-        "waited for the model"
-    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(seen.lock().unwrap().is_empty(), "sent while paused");
 }
 
 /// An embedder slow to turn the message into a vector does not keep the
@@ -2716,6 +3103,8 @@ fn a_slow_embedder_does_not_keep_a_message_waiting() {
         ("NOESIS_EXTRACT_API_KEY", "test"),
         ("NOESIS_EXTRACT_MODEL", "test"),
         ("NOESIS_EMBED_MODEL", "test-embed"),
+        // The search's own deadline, not the brief's.
+        ("NOESIS_BRIEF", "line"),
     ]);
     d.post(
         "/api/memories",

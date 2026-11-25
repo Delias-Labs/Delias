@@ -54,24 +54,32 @@ anything that can change later. Skip what is already saved.";
 pub const RECALL_NUDGE: &str =
     "Before you start this task, call the noesis recall tool once with its topic in a few words.";
 
+/// The heading of a brief that came with the session's first message, and
+/// of one the model finished only after the agent had started on it.
+pub const BRIEF_HEADING: &str = "## Noesis — what memory says about this task";
+pub const LATE_BRIEF_HEADING: &str =
+    "## Noesis — what memory says about this session's first task (not ready when it began)";
+/// The recall request when it can only arrive after the agent has started.
+pub const LATE_RECALL_NUDGE: &str = "If you have not looked in memory for this session's first task yet, call the noesis recall tool once with its topic in a few words.";
+
 /// The memories an extraction model picked for this session's task, as
 /// stored. Empty when it picked none.
-pub fn render_brief<'a>(notes: impl Iterator<Item = &'a str>) -> String {
+pub fn render_brief<'a>(heading: &str, notes: impl Iterator<Item = &'a str>) -> String {
     let lines: String = notes.map(|n| format!("\n- {n}")).collect();
     if lines.is_empty() {
         return lines;
     }
-    format!("## Noesis — what memory says about this task\n{lines}\n")
+    format!("{heading}\n{lines}\n")
 }
 
-/// How long the prompt hook waits for the daemon's search: above the query
-/// embedding's deadline (2 s) plus the brief's own budget (capped at 25 s),
-/// both in the daemon, under the hook's own timeout. Every message waits this
-/// long at most rather than only the first, because only the daemon knows
-/// whether a brief is due (it claims it under its own lock) and whether a
-/// model writes it (its environment); a shorter wait would throw away a brief
-/// already claimed. Every other path of the search is bounded by the daemon.
-const SEARCH_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long the prompt hook waits for the daemon's search: the query
+/// embedding's deadline (2 s) plus the longest the brief can be waited for
+/// (6 s, `daemon::brief_budget`), both in the daemon, and 2 s for the keyword
+/// pass and a busy store. Every message gets this long rather than only the
+/// first, because only the daemon knows whether a brief is due (it claims it
+/// under its own lock); cut shorter, a claimed brief would be lost with the
+/// reply. Every other path of the search is bounded by the daemon.
+const SEARCH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub fn run(event: &str, config: &Config) {
     // Not on the per-turn events: this is a startup chore.
@@ -156,7 +164,13 @@ fn inject(config: &Config) -> anyhow::Result<()> {
 /// Once per session (its first message, and the first after a compaction)
 /// the same search also brings the brief: what memory has for the task the
 /// session starts with (see `daemon::brief_for`). It is the second value.
-fn recall(client: &ApiClient, payload: &serde_json::Value) -> anyhow::Result<(String, String)> {
+/// `late` is a brief arriving with this message for an earlier one, left
+/// out of the recall block like the brief itself.
+fn recall(
+    client: &ApiClient,
+    payload: &serde_json::Value,
+    late: &str,
+) -> anyhow::Result<(String, String)> {
     // What the user wrapped in <private> never reaches a search, and with it
     // an embedding provider, any more than it reaches extraction.
     let prompt = crate::transcript::strip_private(
@@ -186,7 +200,10 @@ fn recall(client: &ApiClient, payload: &serde_json::Value) -> anyhow::Result<(St
     let hits: Vec<crate::store::Hit> =
         serde_json::from_value(body["memories"].clone()).unwrap_or_default();
     let brief = body["brief"].as_str().unwrap_or_default().to_string();
-    Ok((render_recall(&unbriefed(&hits, &brief)), brief))
+    Ok((
+        render_recall(&unbriefed(&hits, &(brief.clone() + late))),
+        brief,
+    ))
 }
 
 /// What the per-turn recall speaks, less what the brief in the same message
@@ -219,15 +236,16 @@ fn on_prompt(config: &Config) -> anyhow::Result<()> {
         anyhow::bail!("daemon not running");
     }
     // Independent of each other: a one-word "go on" has nothing to recall
-    // against and may still close a portion.
-    let (found, brief) = recall(&client, &payload).unwrap_or_else(|e| {
+    // against and may still close a portion, or collect a late brief.
+    let (due, late) = save_due(&client, &payload).unwrap_or_default();
+    let (found, brief) = recall(&client, &payload, &late).unwrap_or_else(|e| {
         eprintln!("noesis: recall skipped: {e}");
         Default::default()
     });
-    let due = save_due(&client, &payload).unwrap_or(false);
     let said: Vec<&str> = [
         found.as_str(),
         brief.as_str(),
+        late.as_str(),
         if due { SAVE_REQUEST } else { "" },
     ]
     .into_iter()
@@ -262,12 +280,17 @@ fn on_tool_done(config: &Config) -> anyhow::Result<()> {
     }
     // No separate health check: this runs after every tool call, and the post
     // fails the same way a check would.
-    if save_due(&ApiClient::new(config), &payload)? {
+    let (due, late) = save_due(&ApiClient::new(config), &payload)?;
+    let said: Vec<&str> = [late.as_str(), if due { SAVE_REQUEST } else { "" }]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !said.is_empty() {
         println!(
             "{}",
             serde_json::json!({ "hookSpecificOutput": {
                 "hookEventName": "PostToolUse",
-                "additionalContext": SAVE_REQUEST,
+                "additionalContext": said.join("\n\n"),
             }})
         );
     }
@@ -275,10 +298,12 @@ fn on_tool_done(config: &Config) -> anyhow::Result<()> {
 }
 
 /// Is a portion of this session due to be saved? The daemon counts and
-/// records; asking it once is what marks the portion asked about.
-fn save_due(client: &ApiClient, payload: &serde_json::Value) -> anyhow::Result<bool> {
+/// records; asking it once is what marks the portion asked about. Second:
+/// the session's brief, when the model finished it only after the first
+/// message stopped waiting (`daemon::park_brief`), handed over once.
+fn save_due(client: &ApiClient, payload: &serde_json::Value) -> anyhow::Result<(bool, String)> {
     let Some(transcript) = payload.get("transcript_path").and_then(|p| p.as_str()) else {
-        return Ok(false);
+        return Ok(Default::default());
     };
     let body = client.post(
         "/api/stop",
@@ -289,9 +314,13 @@ fn save_due(client: &ApiClient, payload: &serde_json::Value) -> anyhow::Result<b
             "cwd": payload.get("cwd"),
             "session_id": payload.get("session_id"),
             "nudge": false,
+            "brief": true,
         }),
     )?;
-    Ok(body["save"].as_bool() == Some(true))
+    Ok((
+        body["save"].as_bool() == Some(true),
+        body["brief"].as_str().unwrap_or_default().to_string(),
+    ))
 }
 
 /// Below this many words a prompt is an acknowledgement, not a question.
@@ -572,7 +601,10 @@ mod tests {
             with("invoice totals round half even"),
             with("tests run serially"),
         ];
-        let brief = render_brief(["invoice totals round half even"].into_iter());
+        let brief = render_brief(
+            BRIEF_HEADING,
+            ["invoice totals round half even"].into_iter(),
+        );
         let spoken: Vec<&str> = unbriefed(&hits, &brief)
             .iter()
             .map(|h| h.memory.content.as_str())
