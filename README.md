@@ -150,6 +150,19 @@ older one. Known limit: export and import do not carry this, so in a restored st
 global memory shows beside the project's again.
 It is one file baked into the binary — no build step, no CDN, works offline.
 
+`noesis setup --person <name>` marks this install as one person's in a team: the memories it
+holds without a label, and everything it stores from then on, are labelled `person:<name>`; a
+memory imported with a label of its own keeps it. Today a label travels with its memory, through
+export and import, and shows in the dashboard and in `noesis doctor`, and nothing this install
+saves confirms or replaces a memory with another label. Sessions still see every label, until
+sessions can be given scopes of their own. A label is not a security boundary either: anyone who
+can open `~/.noesis/noesis.db` can read every memory in it, whatever its label. Running it again
+with another name renames the label on everything that carried the old one; there is no way back
+to no label yet. To restore an export from a labelled install, run it with the same name, before
+or after the import: until then the imported memories are someone else's to this install. A
+name that already labels memories here — imported ones — makes them this install's own, so pick
+one nobody else in the team uses.
+
 A **Map** tab draws what it knows as a radial tree over subjects, so "what does it think
 it knows about deploys" is a glance rather than a search. Clicking a branch takes you to
 those memories — the map is navigation, not a picture. Drawn as plain SVG for the same

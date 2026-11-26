@@ -84,6 +84,13 @@ enum Command {
         /// one is set
         #[arg(long)]
         steering_model: Option<String>,
+        /// Make this install one person's in a team: its unlabelled memories,
+        /// and everything it stores from now on, are labelled
+        /// `person:<name>`. Sessions still see every label. A short alias is
+        /// enough; it travels with exports
+        #[arg(long, conflicts_with_all = ["key", "model", "local_embeddings", "agent_writes",
+                                          "steering_key", "steering_model", "brief"])]
+        person: Option<String>,
     },
     /// Run the MCP server over stdio (used by agents, not by humans)
     #[command(hide = true)]
@@ -290,6 +297,9 @@ fn main() -> anyhow::Result<()> {
             brief: Some(on), ..
         } => cli::brief(&config, on),
         Command::Setup {
+            person: Some(name), ..
+        } => cli::person(&config, &name),
+        Command::Setup {
             key,
             model,
             local_embeddings,
@@ -297,6 +307,7 @@ fn main() -> anyhow::Result<()> {
             steering_key,
             steering_model,
             brief: None,
+            person: None,
         } => cli::setup(
             &config,
             key,

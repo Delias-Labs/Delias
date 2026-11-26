@@ -896,6 +896,10 @@ pub fn doctor(config: &Config) -> Result<()> {
         );
     }
 
+    if let Some(scope) = report["scope"].as_str() {
+        println!("· memory scope   {scope}");
+    }
+
     let cur = &report["cursors"];
     let (followed, missing, ahead) = (
         cur["followed"].as_i64().unwrap_or(0),
@@ -1854,6 +1858,21 @@ fn agent_writes(config: &Config, on: bool) -> Result<()> {
     if codex_changed {
         println!("\nRestart Codex sessions open now so the remember setting applies to them.");
     }
+    Ok(())
+}
+
+/// Make this install one person's in a team (`setup --person`).
+pub fn person(config: &Config, name: &str) -> Result<()> {
+    let body = client(config)?.post("/api/person", &json!({ "name": name.trim() }))?;
+    println!(
+        "· memory scope   {} — {} memories labelled",
+        body["scope"].as_str().unwrap_or_default(),
+        body["relabelled"]
+    );
+    println!(
+        "  The label travels with each memory through export and import. Sessions still see\n  \
+         every label, and a label does not protect the store file."
+    );
     Ok(())
 }
 

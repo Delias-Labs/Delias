@@ -333,6 +333,7 @@ function facets(m) {
   f.append(el("span", null, day(m.updated_at)));
   if (m.subject) { f.append(el("span", "sep", "·")); f.append(el("span", null, m.subject)); }
   if (m.project) { f.append(el("span", "sep", "·")); f.append(el("span", "path", m.project)); }
+  if (m.scope) { f.append(el("span", "sep", "·")); f.append(el("span", "tag", m.scope)); }
   return f;
 }
 

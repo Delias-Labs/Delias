@@ -3789,3 +3789,156 @@ fn an_agents_update_of_a_global_memory_in_other_words_hides_it_in_the_project() 
         "active"
     );
 }
+
+/// `setup --person` makes an install one person's in a team: what was
+/// stored before is relabelled, and everything stored after — by an agent
+/// through MCP, by the CLI, by a person through the API, by importing an
+/// export that has no labels — is that person's. Nothing a writer sends can
+/// put a memory in another scope, and the person's saves leave a team's
+/// memory alone.
+#[test]
+fn a_team_install_writes_personal() {
+    use std::io::{BufRead, Write};
+    let d = Daemon::start();
+    let before = d.post(
+        "/api/memories",
+        serde_json::json!({ "content": "the build uses make" }),
+    );
+    assert!(
+        before.get("scope").is_none(),
+        "labelled without --person: {before}"
+    );
+    let mut row = exported(
+        1,
+        "the deploy day is tuesday",
+        Some("/p"),
+        "claude-code",
+        Some("team:core"),
+    );
+    row["type"] = serde_json::json!("semantic");
+    row["subject"] = serde_json::json!("deploy day");
+    let team_id = row["id"].as_str().unwrap().to_string();
+    assert!(d.import(&[row]).1);
+
+    // A name typed with a space around it is the same name.
+    let (out, ok) = d.cli(&["setup", "--person", " ana "]);
+    assert!(
+        ok && out.contains("person:ana —") && out.contains("1 memories"),
+        "{out}"
+    );
+    assert_eq!(
+        d.get(&format!("/api/memories/{}", before["id"].as_str().unwrap()))["memory"]["scope"],
+        "person:ana"
+    );
+    assert_eq!(
+        d.get(&format!("/api/memories/{team_id}"))["memory"]["scope"],
+        "team:core"
+    );
+
+    // The API, a body naming a scope of its own, and an agent's save.
+    let manual = d.post(
+        "/api/memories",
+        serde_json::json!({ "content": "the tests run with nextest", "scope": "team:core" }),
+    );
+    assert_eq!(manual["scope"], "person:ana", "{manual}");
+    let saved = d.post(
+        "/api/memories",
+        serde_json::json!({
+            "content": "the deploy day is thursday", "type": "semantic", "subject": "deploy day",
+            "project": "/p", "source": "mcp",
+        }),
+    );
+    assert_eq!(saved["outcome"], "created", "{saved}");
+    assert_eq!(saved["scope"], "person:ana", "{saved}");
+    let theirs = d.get(&format!("/api/memories/{team_id}"));
+    assert_eq!(
+        (
+            theirs["memory"]["status"].as_str(),
+            theirs["memory"]["corroborations"].as_i64()
+        ),
+        (Some("active"), Some(0))
+    );
+    // The CLI.
+    let (out, ok) = d.cli(&["remember", "the linter is clippy"]);
+    assert!(ok, "{out}");
+    // The MCP server over stdio.
+    let mut shim = Command::new(env!("CARGO_BIN_EXE_noesis"))
+        .arg("mcp")
+        .env("NOESIS_HOME", &d.home)
+        .env("NOESIS_PORT", d.port.to_string())
+        .env("HOME", &d.home)
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .current_dir(&d.home)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = shim.stdin.take().unwrap();
+    let mut lines = std::io::BufReader::new(shim.stdout.take().unwrap()).lines();
+    let mut say = |m: serde_json::Value| writeln!(stdin, "{m}").unwrap();
+    say(
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}),
+    );
+    lines.next();
+    say(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    say(
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "remember", "arguments": {"content": "The user reviews every migration by hand."}}}),
+    );
+    let heard = lines.next().unwrap().unwrap();
+    let _ = shim.kill();
+    let _ = shim.wait();
+    assert!(heard.contains("\"id\":2"), "{heard}");
+    // An export from before labels.
+    assert!(
+        d.import(&[exported(
+            2,
+            "the docs live in the wiki",
+            None,
+            "claude-code",
+            None
+        )])
+        .1
+    );
+
+    let all = d.get("/api/memories?status=all&limit=100");
+    let all = all.as_array().unwrap();
+    assert_eq!(all.len(), 7, "{all:?}");
+    for m in all {
+        let want = if m["id"] == team_id.as_str() {
+            "team:core"
+        } else {
+            "person:ana"
+        };
+        assert_eq!(m["scope"], want, "{m}");
+    }
+
+    // The same name again changes nothing; another name takes the rows along.
+    let (out, ok) = d.cli(&["setup", "--person", "ana"]);
+    assert!(ok && out.contains("0 memories"), "{out}");
+    let (out, ok) = d.cli(&["setup", "--person", "ana-k"]);
+    assert!(ok && out.contains("6 memories"), "{out}");
+    assert_eq!(
+        d.get("/api/memories?view=person%3Aana-k&limit=100")
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+    assert_eq!(
+        d.get("/api/memories?view=person%3Aana&limit=100")
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let (out, ok) = d.cli(&["setup", "--person", "ana,bob"]);
+    assert!(!ok, "a name that cannot be a label was taken: {out}");
+    // What `doctor` prints its line from.
+    assert_eq!(
+        d.post("/api/doctor", serde_json::json!({}))["scope"],
+        "person:ana-k"
+    );
+}

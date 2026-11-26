@@ -5060,6 +5060,48 @@ mod tests {
         );
     }
 
+    /// In a team install what extraction finds is its person's, and is
+    /// weighed only against their memories: a team's on the same subject is
+    /// left as it is.
+    #[test]
+    fn extraction_writes_in_the_persons_scope() {
+        let s = Arc::new(Mutex::new(store()));
+        let team = {
+            let mut st = s.lock().unwrap();
+            st.set_person("ana").unwrap();
+            let mut n = as_new(&candidate("the project uses MySQL", Some("database")));
+            n.project = Some("/w".into());
+            n.scope = Some("team:core".into());
+            st.insert(n).unwrap().id
+        };
+        let path = transcript("person.jsonl");
+        let said = r#"{"type":"user","uuid":"u1","sessionId":"sess","message":{"role":"user","content":"we settled on Postgres"}}"#;
+        std::fs::write(&path, format!("{said}\n")).unwrap();
+        let end = std::fs::metadata(&path).unwrap().len();
+        s.lock()
+            .unwrap()
+            .enqueue(
+                "extract",
+                &serde_json::json!({"path": path, "start": 0, "end": end, "project": "/w"}),
+            )
+            .unwrap();
+        let llm = MockExtractor::returning(vec![candidate(
+            "the project uses Postgres",
+            Some("database"),
+        )]);
+        assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
+        let st = s.lock().unwrap();
+        let mine: Vec<_> = st
+            .list(&ListFilter::default())
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.content == "the project uses Postgres")
+            .collect();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].scope.as_deref(), Some("person:ana"));
+        untouched(&st, &team);
+    }
+
     #[test]
     fn a_report_never_replaces_what_the_user_said() {
         let mut s = store();

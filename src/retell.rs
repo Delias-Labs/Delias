@@ -1110,6 +1110,21 @@ mod tests {
         assert!(b.rules().is_empty());
     }
 
+    /// In a team install a rule said twice is pinned as its person's.
+    #[test]
+    fn a_pin_is_written_in_the_persons_scope() {
+        let b = Bench::new(&[
+            ("always answer in English", at(0.0)),
+            ("answer in English, always", at(1.0)),
+        ]);
+        b.store.lock().unwrap().set_person("ana").unwrap();
+        b.say("always answer in English", "s1", 0, None);
+        b.say("answer in English, always", "s2", 10, None);
+        let rules = b.rules();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].scope.as_deref(), Some("person:ana"));
+    }
+
     /// A rule said again lands in its own scope's pins: a pin of another,
     /// however close, is neither replaced nor counted as covering it.
     #[test]

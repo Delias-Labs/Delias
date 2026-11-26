@@ -137,6 +137,7 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .route("/api/mcp-ready", post(mcp_ready))
         .route("/api/agent-writes", post(agent_writes))
         .route("/api/brief", post(brief))
+        .route("/api/person", post(person))
         .route("/api/local-embeddings", post(local_embeddings))
         .route("/api/updates", post(updates))
         .route("/api/claude-dir", post(claude_dir))
@@ -456,6 +457,7 @@ async fn doctor(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
         }
 
         let (embedded, total) = store.lock().unwrap().embedding_coverage()?;
+        let scope = store.lock().unwrap().default_scope()?;
         let rules = store.lock().unwrap().rules(&View::default())?;
         let pinned = rules
             .iter()
@@ -467,6 +469,7 @@ async fn doctor(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
             "semantic": { "embedded": embedded, "total": total },
             "cursors": { "followed": cursors.len(), "missing": missing, "ahead": ahead },
             "rules": { "pinned": pinned, "candidates": rules.len() - pinned },
+            "scope": scope,
         }))
     })
     .await
@@ -1471,6 +1474,29 @@ async fn brief(
     }
     Ok(Json(
         serde_json::json!({ "brief": brief_mode(&state, &store) }),
+    ))
+}
+
+#[derive(Deserialize)]
+struct PersonBody {
+    name: String,
+}
+
+/// `noesis setup --person`: this store is one person's in a team.
+async fn person(
+    State(state): State<AppState>,
+    Json(body): Json<PersonBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let scope = crate::store::Scope::parse(&format!("person:{}", body.name))
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    let relabelled = state
+        .store
+        .lock()
+        .unwrap()
+        .set_person(&body.name)
+        .map_err(db)?;
+    Ok(Json(
+        serde_json::json!({ "scope": scope, "relabelled": relabelled }),
     ))
 }
 

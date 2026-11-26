@@ -28,3 +28,4 @@ index, then use the matching feature file as the recipe.
 - [Session start context](./session-start.md) — a new session opens with what the project already knows.
 - [Save request](./save-request.md) — the agent is asked, invisibly, to save after a portion of work.
 - [Restart line](./restart-line.md) — a session that cannot save is told once to restart.
+- [Memory scopes](./scopes.md) — one visibility rule, shadowing inside a project, a team member's personal label, and reconcile staying inside its scope.

@@ -1514,6 +1514,9 @@ impl Store {
         // A supersede link points at a *later* row; whichever order the file
         // is in, some link is checked before its target exists.
         tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+        // An unlabelled row joins this store's own scope: in a team install,
+        // its person's.
+        let default = scope_of(&tx, &NewMemory::new(String::new()))?;
         let mut added = 0;
         for m in rows {
             if get_tx(&tx, &m.id)?.is_some() {
@@ -1544,7 +1547,7 @@ impl Store {
                     0, // re-embedded here, by this store's own model
                     m.corroborations,
                     m.said_at.or(Some(m.created_at)),
-                    m.scope
+                    m.scope.as_ref().or(default.as_ref())
                 ],
             )?;
             if m.status == "active" {
@@ -1675,6 +1678,48 @@ impl Store {
     /// memory written today.
     pub fn default_scope(&self) -> rusqlite::Result<Option<String>> {
         self.scope_of(&NewMemory::new(String::new()))
+    }
+
+    /// Make this one person's store in a team: everything written from now
+    /// on, and everything here without a label, is `person:<name>`; rows
+    /// imported with another label keep it. Every status,
+    /// so a chain of versions stays in one scope; an earlier name's rows
+    /// follow to the new one, and the same name again changes nothing. One
+    /// transaction, so reconcile never sees half a store relabelled and
+    /// files a duplicate beside a row it could no longer see. Returns how
+    /// many rows were relabelled. `name` must already have passed
+    /// `Scope::parse` as `person:<name>`.
+    ///
+    /// A name that already labels rows here, which only an import can have
+    /// put there, makes them this store's own: restoring one's own export
+    /// needs exactly that, whichever of the two comes first.
+    ///
+    /// Known limit: there is no way back to an unlabelled store.
+    pub fn set_person(&mut self, name: &str) -> rusqlite::Result<usize> {
+        let label = format!("person:{name}");
+        let tx = self.conn.transaction()?;
+        let before: Option<String> = tx
+            .query_row("SELECT value FROM meta WHERE key = ?1", [PERSON], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [PERSON, name],
+        )?;
+        let mut n = tx.execute(
+            "UPDATE memories SET scope = ?1 WHERE scope IS NULL",
+            [&label],
+        )?;
+        if let Some(before) = before.filter(|b| b != name) {
+            n += tx.execute(
+                "UPDATE memories SET scope = ?1 WHERE scope = ?2",
+                [label, format!("person:{before}")],
+            )?;
+        }
+        tx.commit()?;
+        Ok(n)
     }
 
     /// Small key/value settings that belong to the store rather than to the
@@ -2546,11 +2591,26 @@ fn indexed_row(tx: &Connection, id: &str) -> rusqlite::Result<Option<IndexedRow>
     .optional()
 }
 
-/// The scope a new memory is written in: the one it names, else the store's
-/// default. One function, because the row written and the scope reconcile
-/// compares it within must never disagree.
-fn scope_of(_conn: &Connection, new: &NewMemory) -> rusqlite::Result<Option<String>> {
-    Ok(new.scope.clone())
+/// Meta: whose store this is in a team install, as `setup --person` named
+/// them. Read by `scope_of` and nothing else.
+const PERSON: &str = "person";
+
+/// The scope a new memory is written in: the one it names, else
+/// `person:<name>` in a team install, else none. One function, because the
+/// row written and the scope reconcile compares it within must never
+/// disagree. Nothing that writes through HTTP or MCP can name a scope, so in
+/// a team install everything new is personal by construction rather than by
+/// a check somewhere.
+fn scope_of(conn: &Connection, new: &NewMemory) -> rusqlite::Result<Option<String>> {
+    if new.scope.is_some() {
+        return Ok(new.scope.clone());
+    }
+    let person: Option<String> = conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", [PERSON], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(person.map(|name| format!("person:{name}")))
 }
 
 fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
