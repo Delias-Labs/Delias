@@ -1582,10 +1582,10 @@ fn search_can_be_narrowed_to_one_shelf() {
         "recall brings the global shelf"
     );
     assert_eq!(
-        found("&project=%2Fa&scope=only"),
+        found("&project=%2Fa&shelf=only"),
         vec!["the deploy runs on fridays"]
     );
-    assert_eq!(found("&scope=global"), vec!["the deploy needs a reviewer"]);
+    assert_eq!(found("&shelf=global"), vec!["the deploy needs a reviewer"]);
 
     // And a memory moves between shelves.
     let id = d.get("/api/memories?project=%2Fa")[0]["id"]
@@ -1596,12 +1596,12 @@ fn search_can_be_narrowed_to_one_shelf() {
         &format!("/api/memories/{id}/shelf"),
         serde_json::json!({ "project": null }),
     );
-    assert_eq!(found("&scope=global").len(), 2, "moved to the global shelf");
+    assert_eq!(found("&shelf=global").len(), 2, "moved to the global shelf");
     d.post(
         &format!("/api/memories/{id}/shelf"),
         serde_json::json!({ "project": "/a" }),
     );
-    assert_eq!(found("&scope=global").len(), 1, "and back");
+    assert_eq!(found("&shelf=global").len(), 1, "and back");
 }
 
 /// What the agent saves through the MCP server carries the session that
@@ -1744,7 +1744,7 @@ fn a_chat_server_with_no_project_saves_globally_and_recalls_everywhere() {
     // Nothing asks the chat to save, so neither its start nor its save tells
     // the hooks that an agent which is asked has the tool.
     assert_eq!(d.get("/api/status")["mcp_seen"], false);
-    let global = d.get("/api/memories?scope=global");
+    let global = d.get("/api/memories?shelf=global");
     assert!(
         global.to_string().contains("prefers answers in Russian"),
         "not on the global shelf: {global}"
@@ -3265,9 +3265,13 @@ fn a_v14_store_answers_as_it_did_before_scopes() {
     let d = Daemon::start_on_copy(&dir.join("noesis.db"));
     let mut differ = Vec::new();
     for entry in &golden {
-        let path = entry["path"].as_str().unwrap();
-        if let Some(at) = first_difference(&entry["response"], &d.get(path), String::new()) {
-            differ.push(format!("{path}\n  {at}"));
+        let asked = entry["path"].as_str().unwrap();
+        // The dashboard's shelf parameter was called `scope` then, and a
+        // tab left open across the upgrade still sends that.
+        for path in [asked.to_string(), asked.replace("scope=", "shelf=")] {
+            if let Some(at) = first_difference(&entry["response"], &d.get(&path), String::new()) {
+                differ.push(format!("{path}\n  {at}"));
+            }
         }
     }
     assert!(golden.len() >= 17, "the golden lost requests");

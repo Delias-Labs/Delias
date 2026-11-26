@@ -170,11 +170,15 @@ fn the_vector_scan_is_cheaper_than_an_index_would_be() {
 
     // Floor of -1: this measures the scan, so nothing should be filtered out
     // before it has been compared.
-    let found = store.nearest(&query, -1.0, None, 10).unwrap();
+    let found = store
+        .nearest(&query, -1.0, None, Default::default(), 10)
+        .unwrap();
     assert!(found.len() <= 10);
 
     let ms = median_ms(30, || {
-        store.nearest(&query, -1.0, None, 10).unwrap();
+        store
+            .nearest(&query, -1.0, None, Default::default(), 10)
+            .unwrap();
     });
     println!("vector scan over {SCALE} memories: {ms:7.2} ms");
     assert!(

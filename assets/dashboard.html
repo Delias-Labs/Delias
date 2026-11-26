@@ -541,13 +541,13 @@ async function fetchMemories(limit) {
   // see it — its own memories and the global ones together.
   const project = $("#project").value;
   const withGlobal = $("#with-global").checked;
-  if (project === GLOBAL) p.set("scope", "global");
+  if (project === GLOBAL) p.set("shelf", "global");
   else if (project) {
     p.set("project", project);
     // List and search default the other way round: a list shows one shelf,
     // search is recall and brings the global shelf along.
-    if (q && !withGlobal) p.set("scope", "only");
-    if (!q && withGlobal) p.set("scope", "with_global");
+    if (q && !withGlobal) p.set("shelf", "only");
+    if (!q && withGlobal) p.set("shelf", "with_global");
   }
   if ($("#type").value) p.set("type", $("#type").value);
   p.set("limit", String(limit));

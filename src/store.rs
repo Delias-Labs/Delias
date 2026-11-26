@@ -276,13 +276,16 @@ fn never_pushed_sql() -> String {
 /// rather than one `project = ? OR project IS NULL`: the OR kept SQLite off
 /// the project index, and it read every active row to keep a tenth of them
 /// (35 ms against 8 on 50,000 memories).
-fn nearest_sql(by_project: bool) -> String {
+fn nearest_sql(by_project: bool, shelf: Shelf) -> String {
     const ROWS: &str =
         "SELECT id, embedding FROM memories WHERE status='active' AND embedding IS NOT NULL";
-    if by_project {
-        format!("{ROWS} AND project = ?1 UNION ALL {ROWS} AND project IS NULL")
-    } else {
-        ROWS.to_string()
+    match (shelf, by_project) {
+        (Shelf::Global, _) => format!("{ROWS} AND project IS NULL"),
+        (Shelf::Own, true) => format!("{ROWS} AND project = ?1"),
+        (Shelf::WithGlobal, true) => {
+            format!("{ROWS} AND project = ?1 UNION ALL {ROWS} AND project IS NULL")
+        }
+        (_, false) => ROWS.to_string(),
     }
 }
 
@@ -447,6 +450,20 @@ impl NewMemory {
     }
 }
 
+/// Which shelves a reader sees: a project's own memories, the global shelf
+/// every project shares, or both — which is what a session in the project is
+/// given. Without a project there is no shelf to pick, and every project's
+/// memories are seen, except by `Global`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shelf {
+    #[default]
+    WithGlobal,
+    #[serde(rename = "only")]
+    Own,
+    Global,
+}
+
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct ListFilter {
     pub project: Option<String>,
@@ -456,11 +473,12 @@ pub struct ListFilter {
     pub status: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
-    /// Which shelf. `"global"`: only memories that belong to no project —
-    /// the ones every project's sessions see. `"with_global"`: `project` and
-    /// the global shelf together, which is what a session there is given.
-    /// Unset, `list` shows `project` alone.
-    pub scope: Option<String>,
+    /// Which shelf. Unset, `list` shows `project` alone and search is
+    /// recall: `project` and the global shelf together. Known limit: also
+    /// read as `scope`, its name until this release, so a dashboard left
+    /// open across the upgrade keeps its shelves; drop it a release later.
+    #[serde(alias = "scope")]
+    pub shelf: Option<Shelf>,
 }
 
 /// How far a transcript file has been read. `inode` catches the file being
@@ -919,7 +937,10 @@ impl Store {
     }
 
     pub fn explain_nearest(&self, project: &str) -> rusqlite::Result<String> {
-        self.explain(&nearest_sql(true), vec![Value::Text(project.into())])
+        self.explain(
+            &nearest_sql(true, Shelf::WithGlobal),
+            vec![Value::Text(project.into())],
+        )
     }
 
     pub fn explain_context(&self, project: &str) -> rusqlite::Result<String> {
@@ -950,9 +971,9 @@ fn list_sql(f: &ListFilter) -> (String, Vec<Value>) {
             }
             None => sql.push_str(" AND status = 'active'"),
         }
-        match (f.scope.as_deref(), &f.project) {
-            (Some("global"), _) => sql.push_str(" AND project IS NULL"),
-            (Some("with_global"), Some(p)) => {
+        match (f.shelf, &f.project) {
+            (Some(Shelf::Global), _) => sql.push_str(" AND project IS NULL"),
+            (Some(Shelf::WithGlobal), Some(p)) => {
                 sql.push_str(" AND (project = ? OR project IS NULL)");
                 args.push(Value::Text(p.clone()));
             }
@@ -1029,7 +1050,8 @@ impl Store {
     /// Unlike `list`, recall with a project also returns global memories:
     /// "prefers pnpm" has no project but still applies while working inside one.
     fn allowed_rows(&self, f: &ListFilter) -> rusqlite::Result<Option<HashSet<i64>>> {
-        if f.project.is_none() && f.kind.is_none() {
+        let shelf = f.shelf.unwrap_or_default();
+        if f.project.is_none() && f.kind.is_none() && shelf != Shelf::Global {
             return Ok(None);
         }
         let mut sql = String::from("SELECT rowid FROM memories WHERE status = 'active'");
@@ -1038,15 +1060,23 @@ impl Store {
             sql.push_str(" AND type = ?");
             args.push(Value::Text(k.clone()));
         }
-        if let Some(p) = &f.project {
-            // Two lookups, not an OR, for the reason `nearest_sql` gives.
-            let base = sql.clone();
-            sql.push_str(" AND project = ?");
-            args.push(Value::Text(p.clone()));
-            sql.push_str(&format!(" UNION ALL {base} AND project IS NULL"));
-            if let Some(k) = &f.kind {
-                args.push(Value::Text(k.clone()));
+        match (shelf, &f.project) {
+            (Shelf::Global, _) => sql.push_str(" AND project IS NULL"),
+            (Shelf::Own, Some(p)) => {
+                sql.push_str(" AND project = ?");
+                args.push(Value::Text(p.clone()));
             }
+            (Shelf::WithGlobal, Some(p)) => {
+                // Two lookups, not an OR, for the reason `nearest_sql` gives.
+                let base = sql.clone();
+                sql.push_str(" AND project = ?");
+                args.push(Value::Text(p.clone()));
+                sql.push_str(&format!(" UNION ALL {base} AND project IS NULL"));
+                if let Some(k) = &f.kind {
+                    args.push(Value::Text(k.clone()));
+                }
+            }
+            (_, None) => {}
         }
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params_from_iter(args.iter()), |r| r.get(0))?;
@@ -1146,7 +1176,10 @@ impl Store {
     ) -> rusqlite::Result<Option<Vec<(String, f32)>>> {
         let limit = f.limit.unwrap_or(30).clamp(1, 200) as usize;
         vector
-            .map(|(v, floor)| self.nearest(v, floor, f.project.as_deref(), limit * 3))
+            .map(|(v, floor)| {
+                let shelf = f.shelf.unwrap_or_default();
+                self.nearest(v, floor, f.project.as_deref(), shelf, limit * 3)
+            })
             .transpose()
     }
 
@@ -1340,10 +1373,16 @@ impl Store {
         query: &[f32],
         floor: f32,
         project: Option<&str>,
+        shelf: Shelf,
         limit: usize,
     ) -> rusqlite::Result<Vec<(String, f32)>> {
-        let args: Vec<Value> = project.map(|p| Value::Text(p.into())).into_iter().collect();
-        let mut stmt = self.conn.prepare_cached(&nearest_sql(project.is_some()))?;
+        let sql = nearest_sql(project.is_some(), shelf);
+        let args: Vec<Value> = project
+            .filter(|_| sql.contains("?1"))
+            .map(|p| Value::Text(p.into()))
+            .into_iter()
+            .collect();
+        let mut stmt = self.conn.prepare_cached(&sql)?;
         let mut rows = stmt.query(params_from_iter(args.iter()))?;
 
         // Nearest is not the same as related. Without a floor this always
@@ -2664,11 +2703,11 @@ mod tests {
         put("uses pnpm", Some("/a"));
         put("deploys on fridays", Some("/b"));
         put("prefers short answers", None);
-        let shelf = |project: Option<&str>, scope: Option<&str>| {
+        let shelf = |project: Option<&str>, shelf: Option<Shelf>| {
             let mut got: Vec<String> = s
                 .list(&ListFilter {
                     project: project.map(str::to_string),
-                    scope: scope.map(str::to_string),
+                    shelf,
                     ..Default::default()
                 })
                 .unwrap()
@@ -2679,9 +2718,12 @@ mod tests {
             got
         };
         assert_eq!(shelf(Some("/a"), None), vec!["uses pnpm"]);
-        assert_eq!(shelf(None, Some("global")), vec!["prefers short answers"]);
         assert_eq!(
-            shelf(Some("/a"), Some("with_global")),
+            shelf(None, Some(Shelf::Global)),
+            vec!["prefers short answers"]
+        );
+        assert_eq!(
+            shelf(Some("/a"), Some(Shelf::WithGlobal)),
             vec!["prefers short answers", "uses pnpm"]
         );
         assert_eq!(shelf(None, None).len(), 3);

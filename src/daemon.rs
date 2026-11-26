@@ -1264,10 +1264,11 @@ async fn supersede(
 struct SearchQuery {
     q: String,
     project: Option<String>,
-    /// For the dashboard's shelves: `"global"` keeps only memories with no
-    /// project, `"only"` only `project`'s own. Unset, search is what recall
-    /// is — a project and the global shelf together.
-    scope: Option<String>,
+    /// For the dashboard's shelves. Unset, search is what recall is — a
+    /// project and the global shelf together. Also read as `scope`, for the
+    /// reason `ListFilter::shelf` gives.
+    #[serde(alias = "scope")]
+    shelf: Option<crate::store::Shelf>,
     #[serde(rename = "type")]
     kind: Option<String>,
     limit: Option<i64>,
@@ -1594,6 +1595,7 @@ async fn search(
     let limit = sq.limit;
     let filter = ListFilter {
         project: sq.project,
+        shelf: Some(sq.shelf.unwrap_or_default()),
         kind: sq.kind,
         // The model chooses among more than the caller asked to see. Only
         // then: a wider search changes which memories the recall block finds
@@ -1649,7 +1651,7 @@ async fn search(
     };
     let t_vector = started.elapsed();
 
-    let hits = {
+    let mut hits = {
         let store = state.store.lock().unwrap();
         let semantic = store
             .meaning_side(
@@ -1659,15 +1661,6 @@ async fn search(
             .map_err(db)?;
         store.fuse(keyword, semantic, &filter).map_err(db)?
     };
-    // Narrowed after the search, not in it: recall's ranking is the one the
-    // dashboard should show. Known limit: a narrowed page can hold fewer
-    // than `limit`.
-    let mut hits = hits;
-    match sq.scope.as_deref() {
-        Some("global") => hits.retain(|h| h.memory.project.is_none()),
-        Some("only") => hits.retain(|h| h.memory.project == filter.project),
-        _ => {}
-    }
     let brief = match brief_due {
         true => {
             brief_for(
