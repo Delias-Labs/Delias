@@ -655,8 +655,9 @@ impl Store {
     /// The shown pins a waiting re-telling `id` re-words: those within
     /// `SAME_PIN` of its own wording, and those `observe` found beside it
     /// through the earlier sentence it repeats (a reversal can sit just under
-    /// the threshold of the pin it reverses). Empty unless it is a current
-    /// candidate with a project; only active pins of that project count.
+    /// the threshold of the pin it reverses), or what has since replaced them.
+    /// Empty unless it is a current candidate with a project; only active pins
+    /// of that project count.
     fn pins_reworded_by(&self, id: &str) -> rusqlite::Result<Vec<String>> {
         let row: Option<(Option<String>, Option<Vec<u8>>)> = self
             .conn
@@ -684,15 +685,13 @@ impl Store {
                 .collect(),
             None => Vec::new(),
         };
-        let mut stmt = self.conn.prepare(
-            "SELECT m.id FROM memories m, meta WHERE meta.key = ?1 \
-             AND m.status='active' AND m.agent=?2 AND m.project=?3 \
-             AND instr(',' || meta.value || ',', ',' || m.id || ',') > 0",
-        )?;
-        for pin in stmt.query_map(params![rewords_key(id), RETOLD, project], |r| {
-            r.get::<_, String>(0)
-        })? {
-            let pin = pin?;
+        let record = self.meta_get(&rewords_key(id))?.unwrap_or_default();
+        let named: Vec<String> = record
+            .split(',')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect();
+        for pin in current_pins(&self.conn, &project, &named, id)? {
             if !out.contains(&pin) {
                 out.push(pin);
             }
@@ -2064,6 +2063,12 @@ impl Store {
     /// not replace until approved (`release`), plus those of the candidates
     /// it replaces: a reversal said a third time still re-words the pin the
     /// second one did, though it may sit too far from that pin to find it.
+    /// A pin replaces those too, as approving the candidates it replaces
+    /// would have.
+    ///
+    /// A replaced candidate keeps its own record: discarding the session
+    /// that replaced it (`forget_session`) makes it current again, and it
+    /// must still re-word what it did.
     pub fn pin(
         &mut self,
         new: NewMemory,
@@ -2072,6 +2077,7 @@ impl Store {
         rewords: &[String],
     ) -> rusqlite::Result<Memory> {
         let candidate = new.agent == RETOLD_CANDIDATE;
+        let project = new.project.clone();
         let tx = self.conn.transaction()?;
         let m = insert_tx(&tx, new)?;
         tx.execute(
@@ -2092,14 +2098,18 @@ impl Store {
                     kept.push(pin.to_string());
                 }
             }
-            tx.execute("DELETE FROM meta WHERE key = ?1", [key])?;
         }
         kept.retain(|k| !replaces.contains(k));
-        if candidate && !kept.is_empty() {
-            tx.execute(
-                "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
-                params![rewords_key(&m.id), kept.join(",")],
-            )?;
+        if candidate {
+            if !kept.is_empty() {
+                tx.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                    params![rewords_key(&m.id), kept.join(",")],
+                )?;
+            }
+        } else if let Some(project) = &project {
+            let pins = current_pins(&tx, project, &kept, &m.id)?;
+            supersede_rows(&tx, &m.id, &pins)?;
         }
         tx.commit()?;
         Ok(m)
@@ -2132,6 +2142,35 @@ pub struct Earlier {
 /// Meta key holding the pins a waiting re-telling re-words: see `Store::pin`.
 fn rewords_key(candidate: &str) -> String {
     format!("retold_near:{candidate}")
+}
+
+/// The shown pins of `project` that the pins `named` in a re-telling's
+/// record are now, `not` aside: each followed along what superseded it, since
+/// the pin a waiting re-telling re-words may since have been replaced by a
+/// newer wording, said with a key or approved.
+fn current_pins(
+    conn: &Connection,
+    project: &str,
+    named: &[String],
+    not: &str,
+) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare_cached(
+        "WITH RECURSIVE head(id, n) AS (SELECT ?1, 0 UNION ALL \
+           SELECT m.superseded_by, head.n + 1 FROM memories m JOIN head ON m.id = head.id \
+           WHERE m.status = 'superseded' AND m.superseded_by IS NOT NULL AND head.n < 64) \
+         SELECT m.id FROM head JOIN memories m ON m.id = head.id \
+         WHERE m.status = 'active' AND m.agent = ?2 AND m.project = ?3",
+    )?;
+    let mut out = Vec::new();
+    for id in named {
+        for pin in stmt.query_map(params![id, RETOLD, project], |r| r.get::<_, String>(0))? {
+            let pin = pin?;
+            if pin != not && !out.contains(&pin) {
+                out.push(pin);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Mark the still-active rows of `olds` superseded by `by`, out of the index.

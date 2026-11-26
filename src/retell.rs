@@ -1474,18 +1474,113 @@ mod tests {
             b.say("no linter before pushing, never", "s4", 30, None),
             retold(false, 1)
         );
-        assert_eq!(
+        assert!(
             b.store
                 .lock()
                 .unwrap()
                 .meta_get(&format!("retold_near:{first}"))
-                .unwrap(),
-            None,
-            "a replaced candidate hands its record on"
+                .unwrap()
+                .is_some(),
+            "a replaced candidate keeps its record, for a discard to give back"
         );
         let rules = approve(&b, "no linter before pushing, never");
         assert_eq!(rules.len(), 1, "{rules:?}");
         assert_eq!(rules[0].content, "no linter before pushing, never");
+    }
+
+    /// The linter pin approved and a reversal of it waiting, which re-words
+    /// the pin only through the sentence it repeats (0.91, under SAME_PIN).
+    fn linter_reversal_waiting(b: &Bench) -> String {
+        b.say("always run the linter before pushing", "s1", 0, None);
+        b.say("always run the linter before you push", "s2", 10, None);
+        approve(b, "always run the linter before you push");
+        b.say("never run the linter before pushing", "s3", 20, None);
+        b.rules()
+            .into_iter()
+            .find(|r| r.agent == RETOLD_CANDIDATE)
+            .unwrap()
+            .id
+    }
+
+    fn linter_bench() -> Bench {
+        Bench::new(&[
+            ("always run the linter before pushing", at(-2.0)),
+            ("always run the linter before you push", at(0.0)),
+            ("never run the linter before pushing", at(deg(0.91))),
+            ("no linter before pushing, never", at(deg(0.91) + 3.0)),
+            ("always run the linter before a push", at(-1.0)),
+        ])
+    }
+
+    #[test]
+    fn a_waiting_reversal_admitted_with_a_key_takes_the_pin_it_re_words() {
+        let b = linter_bench();
+        linter_reversal_waiting(&b);
+        let pin = b
+            .rules()
+            .into_iter()
+            .find(|r| r.agent == RETOLD)
+            .unwrap()
+            .id;
+        // Close to the waiting reversal only; the model reads it as a rule.
+        let yes = says(Some(true));
+        assert!(matches!(
+            b.say("no linter before pushing, never", "s4", 30, Some(&yes)),
+            Seen::Retold {
+                active: true,
+                merged: 1,
+                ..
+            }
+        ));
+        let rules = b.rules();
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        assert_eq!(
+            (rules[0].content.as_str(), rules[0].agent.as_str()),
+            ("no linter before pushing, never", RETOLD)
+        );
+        let old = b.store.lock().unwrap().get(&pin).unwrap().unwrap();
+        assert_eq!(old.superseded_by.as_deref(), Some(rules[0].id.as_str()));
+    }
+
+    #[test]
+    fn a_waiting_reversal_follows_its_pin_when_a_key_replaces_it() {
+        let b = linter_bench();
+        linter_reversal_waiting(&b);
+        // Re-asserted with a key: close to the pin, not to the reversal.
+        let yes = says(Some(true));
+        b.say("always run the linter before a push", "s4", 30, Some(&yes));
+        assert_eq!(b.rules().len(), 2);
+        let rules = approve(&b, "never run the linter before pushing");
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        assert_eq!(rules[0].content, "never run the linter before pushing");
+    }
+
+    #[test]
+    fn discarding_the_branch_that_replaced_a_candidate_gives_back_its_record() {
+        let b = linter_bench();
+        linter_reversal_waiting(&b);
+        b.say("no linter before pushing, never", "s4", 30, None);
+        let (_, restored) = b.store.lock().unwrap().forget_session("s4").unwrap();
+        assert_eq!(restored, 1);
+        let rules = approve(&b, "never run the linter before pushing");
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        assert_eq!(rules[0].content, "never run the linter before pushing");
+    }
+
+    #[test]
+    fn approving_leaves_a_pin_moved_to_another_project_alone() {
+        let b = linter_bench();
+        linter_reversal_waiting(&b);
+        let pin = b
+            .rules()
+            .into_iter()
+            .find(|r| r.agent == RETOLD)
+            .unwrap()
+            .id;
+        assert!(b.store.lock().unwrap().move_to(&pin, Some("/x")).unwrap());
+        approve(&b, "never run the linter before pushing");
+        let moved = b.store.lock().unwrap().get(&pin).unwrap().unwrap();
+        assert_eq!(moved.status, "active");
     }
 
     #[test]
