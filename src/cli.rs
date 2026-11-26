@@ -352,13 +352,13 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     // whatever greeting the store remembers from before (see below).
     // Codex is asked too: a greeting may have come from there, and its
     // sessions lean on the store-wide flag alone.
-    let was_missing = read_json(&path)?.pointer("/mcpServers/noesis").is_none()
+    let was_missing = !has_mcp_entry(&path)?
         && !std::fs::read_to_string(Config::codex_home().join("config.toml"))
             .is_ok_and(|t| t.contains("[mcp_servers.noesis]"));
 
     if registered_with(&path, &exe)? {
         println!("· MCP server already registered");
-    } else if register_via_cli(&exe) {
+    } else if !has_mcp_entry(&path)? && register_via_cli(&exe) {
         println!("· registered MCP server via `claude mcp add`");
     } else {
         register_via_json(&path, &exe)?;
@@ -666,7 +666,8 @@ pub fn doctor(config: &Config) -> Result<()> {
         println!("· mcp server     registered");
     } else {
         problems += 1;
-        if register_via_cli(&exe) || register_via_json(&mcp, &exe).is_ok() {
+        let listed = has_mcp_entry(&mcp).unwrap_or(false);
+        if (!listed && register_via_cli(&exe)) || register_via_json(&mcp, &exe).is_ok() {
             fixed += 1;
             println!("· mcp server     was missing or stale — re-registered");
         } else {
@@ -1104,7 +1105,7 @@ fn confirm_yes(question: &str) -> Result<bool> {
 }
 
 /// Add our hook commands to `~/.claude/settings.json`, leaving every other hook
-/// exactly as it was. Returns how many were added.
+/// exactly as it was. Returns how many events were added or repointed.
 fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> {
     let mut root = read_json(path)?;
     if !root.is_object() {
@@ -1128,37 +1129,39 @@ fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> {
         }
     }
     for (event, subcommand) in crate::hook::EVENTS {
-        let command = format!("{exe} hook {subcommand}");
-        let groups = root["hooks"][event].as_array().cloned().unwrap_or_default();
-        let current = groups.iter().any(|g| {
-            g["hooks"].as_array().is_some_and(|hs| {
-                hs.iter()
-                    .any(|h| h["command"].as_str() == Some(command.as_str()))
-            })
-        });
-        if current {
-            continue;
-        }
-        // Ours is found by its subcommand, so a moved binary is updated rather
-        // than duplicated — and only our entry is taken out of a group. A user
-        // who put their own hook in the same group keeps it; a group is dropped
-        // only if ours was all it held.
-        let mut kept: Vec<serde_json::Value> = Vec::new();
-        for mut g in groups {
+        // Ours is found by its subcommand and repointed where it stands, so a
+        // moved binary is updated rather than duplicated, and the group it
+        // sits in — a matcher, a user's hook beside it — stays as it was.
+        let mut ours = 0;
+        let mut repointed = false;
+        let groups = root["hooks"].get_mut(event).and_then(|v| v.as_array_mut());
+        for g in groups.into_iter().flatten() {
             // `get_mut`, not indexing: indexing a string or number panics,
             // and would turn a `null` group into an object.
-            if let Some(hs) = g.get_mut("hooks").and_then(|h| h.as_array_mut()) {
-                let before = hs.len();
-                hs.retain(|h| !is_ours(h, subcommand));
-                if hs.is_empty() && before > 0 {
+            let hooks = g.get_mut("hooks").and_then(|h| h.as_array_mut());
+            for h in hooks.into_iter().flatten() {
+                if !is_ours(h, subcommand) {
                     continue;
                 }
+                ours += 1;
+                if let Some(new) = h["command"]
+                    .as_str()
+                    .and_then(|c| repoint(c, exe, subcommand))
+                {
+                    h["command"] = json!(new);
+                    repointed = true;
+                }
             }
-            kept.push(g);
         }
-        kept.push(json!({ "hooks": [{ "type": "command", "command": command }] }));
-        root["hooks"][event] = json!(kept);
-        added += 1;
+        if ours == 0 {
+            let mut groups = root["hooks"][event].as_array().cloned().unwrap_or_default();
+            let command = format!("{exe} hook {subcommand}");
+            groups.push(json!({ "hooks": [{ "type": "command", "command": command }] }));
+            root["hooks"][event] = json!(groups);
+        }
+        if ours == 0 || repointed {
+            added += 1;
+        }
     }
 
     if added > 0 {
@@ -1171,6 +1174,57 @@ fn is_ours(hook: &serde_json::Value, subcommand: &str) -> bool {
     hook["command"]
         .as_str()
         .is_some_and(|c| c.contains("noesis") && c.contains(&format!("hook {subcommand}")))
+}
+
+/// A hook command of ours, `[NAME=value ...] <binary> hook <subcommand>[...]`,
+/// with only the binary pointed at `exe`. The leading assignments are the
+/// user's — a second profile's `HOME=... NOESIS_PORT=...` is what sends the
+/// hook to that profile's daemon — and so is anything after the subcommand.
+/// `None` when it already points there, or when the binary is not one plain
+/// word: a wrapper the user wrote around us is theirs to keep.
+fn repoint(command: &str, exe: &str, subcommand: &str) -> Option<String> {
+    let rest = after_assignments(command);
+    let prefix = &command[..command.len() - rest.len()];
+    let at = rest.find(&format!(" hook {subcommand}"))?;
+    let binary = &rest[..at];
+    if binary == exe || binary.is_empty() || binary.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(format!("{prefix}{exe}{}", &rest[at..]))
+}
+
+/// `command` past its leading `NAME=value` words, as a shell reads them: a
+/// quoted value may hold spaces. The last word is the program, never an
+/// assignment.
+fn after_assignments(command: &str) -> &str {
+    let mut rest = command.trim_start();
+    loop {
+        let mut quote = None;
+        let end = rest
+            .char_indices()
+            .find(|&(_, c)| match quote {
+                Some(q) => {
+                    if c == q {
+                        quote = None;
+                    }
+                    false
+                }
+                None if c == '\'' || c == '"' => {
+                    quote = Some(c);
+                    false
+                }
+                None => c.is_whitespace(),
+            })
+            .map_or(rest.len(), |(i, _)| i);
+        let assigns = rest[..end].split_once('=').is_some_and(|(name, _)| {
+            name.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
+                && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+        });
+        if !assigns || end == rest.len() {
+            return rest;
+        }
+        rest = rest[end..].trim_start();
+    }
 }
 
 /// Write beside the target and rename: a crash mid-write must not eat a config
@@ -1222,16 +1276,24 @@ fn register_desktop(path: &std::path::Path, exe: &str) -> Result<bool> {
     if !root.is_object() {
         anyhow::bail!("{} is not a JSON object", path.display());
     }
-    let want = json!({ "command": exe, "args": ["mcp", "--no-project"] });
-    if root.pointer("/mcpServers/noesis") == Some(&want) {
-        return Ok(false);
-    }
+    let args = json!(["mcp", "--no-project"]);
     match root.get("mcpServers") {
         None | Some(serde_json::Value::Null) => root["mcpServers"] = json!({}),
         Some(v) if v.is_object() => {}
         Some(_) => anyhow::bail!("mcpServers in {} is not an object", path.display()),
     }
-    root["mcpServers"]["noesis"] = want;
+    match root["mcpServers"].get_mut("noesis") {
+        // Only the command and its arguments are ours: an `env` the user
+        // added, or any other key, stays.
+        Some(entry) if entry.is_object() => {
+            if entry["command"] == exe && entry["args"] == args {
+                return Ok(false);
+            }
+            entry["command"] = json!(exe);
+            entry["args"] = args;
+        }
+        _ => root["mcpServers"]["noesis"] = json!({ "command": exe, "args": args }),
+    }
     write_atomic(path, &root)?;
     Ok(true)
 }
@@ -1341,14 +1403,35 @@ fn register_codex_mcp(
     let want = agent_writes.unwrap_or_else(|| has(&text));
     let mut changed = false;
     if !text.contains(&block) {
-        // Missing or stale: every table of ours goes, and ours is written
-        // anew.
-        let mut out = without_tables(&text, |k| k.len() >= 2 && k[..2] == remember[..2]);
-        out = out.trim_end().to_string();
-        if !out.is_empty() {
-            out.push_str("\n\n");
+        // Missing or stale: our table is written anew where it stands, and
+        // only the keys we write are replaced. An `env` the user put in it,
+        // or under it as `[mcp_servers.noesis.env]`, stays: that is what
+        // points a second profile at its own daemon. (Known limit: a key of
+        // ours spread over several lines leaves its continuation behind.)
+        let mut out = String::new();
+        let (mut inside, mut placed) = (false, false);
+        for line in text.split_inclusive('\n') {
+            if let Some((array, keys)) = toml_header(line) {
+                inside = !array && keys == remember[..2];
+                if inside {
+                    out.push_str(&block);
+                    placed = true;
+                    continue;
+                }
+            }
+            let key = line.split('=').next().unwrap_or("").trim();
+            if inside && matches!(key, "command" | "args" | "default_tools_approval_mode") {
+                continue;
+            }
+            out.push_str(line);
         }
-        out.push_str(&block);
+        if !placed {
+            out = out.trim_end().to_string();
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(&block);
+        }
         text = out;
         changed = true;
     }
@@ -1437,12 +1520,31 @@ fn register_via_json(path: &std::path::Path, exe: &str) -> Result<()> {
     if !root.is_object() {
         anyhow::bail!("{} is not a JSON object", path.display());
     }
-    root["mcpServers"]["noesis"] = json!({
-        "type": "stdio",
-        "command": exe,
-        "args": ["mcp"],
-    });
+    match root.pointer_mut("/mcpServers/noesis") {
+        // An entry already there is repointed, not rewritten: its `env` (a
+        // second profile's HOME and port) and any other key are the user's.
+        Some(entry) if entry.is_object() => {
+            entry["command"] = json!(exe);
+            if entry["args"].get(0).and_then(|a| a.as_str()) != Some("mcp") {
+                entry["args"] = json!(["mcp"]);
+            }
+        }
+        _ => {
+            root["mcpServers"]["noesis"] = json!({
+                "type": "stdio",
+                "command": exe,
+                "args": ["mcp"],
+            })
+        }
+    }
     write_atomic(path, &root)
+}
+
+/// Whether Claude Code's config lists a `noesis` server at all. One that is
+/// there is repointed in place: `claude mcp remove` + `add` would write it
+/// anew and drop its `env`.
+fn has_mcp_entry(path: &std::path::Path) -> Result<bool> {
+    Ok(read_json(path)?.pointer("/mcpServers/noesis").is_some())
 }
 
 /// Point the steering check at a decision model of the user's own.
@@ -1980,8 +2082,8 @@ mod tests {
         assert_eq!(root["mcpServers"]["noesis"]["args"][0], "mcp");
     }
 
-    /// Only our entry leaves a group: a user's own hook in the same group,
-    /// and every other event, stay exactly as they were.
+    /// Only our entry changes: a user's own hook in the same group, and
+    /// every other event, stay exactly as they were.
     #[test]
     fn installing_hooks_never_removes_someone_elses() {
         let path = tmp_config("").with_file_name("settings.json");
@@ -2156,11 +2258,13 @@ mod tests {
             "model = \"gpt-5\"\n\n# my servers\n[mcp_servers.figma]\nurl = \"https://x\"\n"
         ));
         assert!(after.contains("[features]\nhooks = true\n"));
-        assert!(!after.contains("/old/noesis") && !after.contains("X = \"1\""));
+        assert!(!after.contains("/old/noesis"), "{after}");
         assert_eq!(after.matches("[mcp_servers.noesis]").count(), 1);
-        assert!(after.ends_with(
-            "[mcp_servers.noesis]\ncommand = \"/usr/local/bin/noesis\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n"
-        ));
+        // Rewritten where it stood, with the env the user gave it.
+        assert!(after.contains(
+            "[mcp_servers.noesis]\ncommand = \"/usr/local/bin/noesis\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\n\
+             [mcp_servers.noesis.env]\nX = \"1\"\n\n[features]"
+        ), "{after}");
 
         assert!(
             !register_codex_mcp(&path, "/usr/local/bin/noesis", Some(false)).unwrap(),
@@ -2323,6 +2427,130 @@ mod tests {
         assert_eq!(
             pre[0]["hooks"][0]["command"],
             "/new/noesis hook pre-compact"
+        );
+    }
+
+    /// A second profile's hooks carry `HOME=... NOESIS_PORT=...` in front
+    /// of the binary; that prefix is what sends them to its own daemon.
+    /// Install and doctor leave it alone when nothing moved, and when the
+    /// binary moved they repoint the binary and nothing else.
+    #[test]
+    fn a_hook_prefix_survives_install_and_a_moved_binary() {
+        let path = tmp_config("").with_file_name("settings.json");
+        let prefix = "HOME=/Users/me/.work-home NOESIS_PORT=5758 ";
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":"{prefix}/old/noesis hook stop"}}]}}]}}}}"#
+            ),
+        )
+        .unwrap();
+        let stop = |path: &std::path::Path| {
+            let root = read_json(path).unwrap();
+            let groups = root["hooks"]["Stop"].as_array().unwrap().clone();
+            assert_eq!(groups.len(), 1, "duplicated: {groups:?}");
+            groups[0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            install_hooks(&path, "/old/noesis").unwrap(),
+            crate::hook::EVENTS.len() - 1,
+            "only the missing events are added"
+        );
+        assert_eq!(stop(&path), format!("{prefix}/old/noesis hook stop"));
+        install_hooks(&path, "/new/noesis").unwrap();
+        assert_eq!(stop(&path), format!("{prefix}/new/noesis hook stop"));
+        assert_eq!(install_hooks(&path, "/new/noesis").unwrap(), 0);
+    }
+
+    #[test]
+    fn repointing_a_hook_changes_only_the_binary() {
+        let r = |c: &str| repoint(c, "/new/noesis", "stop");
+        assert_eq!(r("/new/noesis hook stop"), None, "already there");
+        assert_eq!(
+            r("/old/noesis hook stop").as_deref(),
+            Some("/new/noesis hook stop")
+        );
+        assert_eq!(
+            r("HOME='/Users/John Smith/w' A_1=\"x y\" /old/noesis hook stop 2>/dev/null")
+                .as_deref(),
+            Some("HOME='/Users/John Smith/w' A_1=\"x y\" /new/noesis hook stop 2>/dev/null")
+        );
+        // A wrapper the user wrote around us is theirs.
+        assert_eq!(r("bash -lc 'noesis hook stop'"), None);
+        assert_eq!(r("env NOESIS_PORT=1 noesis hook stop"), None);
+    }
+
+    /// The MCP entry's `env` (a second profile's HOME and port) and any key
+    /// the user added survive a moved binary.
+    #[test]
+    fn repointing_the_mcp_entry_keeps_its_env() {
+        let path = tmp_config(
+            r#"{"mcpServers":{"noesis":{"type":"stdio","command":"/old/noesis","args":["mcp"],"env":{"HOME":"/w","NOESIS_PORT":"5758"},"timeout":9}}}"#,
+        );
+        register_via_json(&path, "/new/noesis").unwrap();
+        assert_eq!(
+            read_json(&path).unwrap()["mcpServers"]["noesis"],
+            json!({"type":"stdio","command":"/new/noesis","args":["mcp"],
+                   "env":{"HOME":"/w","NOESIS_PORT":"5758"},"timeout":9})
+        );
+    }
+
+    #[test]
+    fn the_desktop_chat_entry_keeps_its_env() {
+        let path = tmp_config(
+            r#"{"mcpServers":{"noesis":{"command":"/old/noesis","args":["mcp"],"env":{"NOESIS_PORT":"5758"}}}}"#,
+        );
+        assert!(register_desktop(&path, "/bin/noesis").unwrap());
+        assert_eq!(
+            read_json(&path).unwrap()["mcpServers"]["noesis"],
+            json!({"command":"/bin/noesis","args":["mcp","--no-project"],"env":{"NOESIS_PORT":"5758"}})
+        );
+        assert!(!register_desktop(&path, "/bin/noesis").unwrap());
+    }
+
+    /// An `env` written inline in Codex's table survives a moved binary too.
+    #[test]
+    fn codex_keeps_an_inline_env_when_repointed() {
+        let path = tmp_config("").with_file_name("config.toml");
+        std::fs::write(
+            &path,
+            "[mcp_servers.noesis]\ncommand = \"/old\"\nargs = [\"mcp\"]\nenv = { NOESIS_PORT = \"5758\" }\n",
+        )
+        .unwrap();
+        assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[mcp_servers.noesis]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\
+             env = { NOESIS_PORT = \"5758\" }\n"
+        );
+        assert!(!register_codex_mcp(&path, "/n", Some(false)).unwrap());
+    }
+
+    /// What a first install writes for a single profile, byte for byte.
+    #[test]
+    fn a_first_install_writes_exactly_this() {
+        let path = tmp_config("");
+        register_via_json(&path, "/bin/noesis").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\n  \"mcpServers\": {\n    \"noesis\": {\n      \"type\": \"stdio\",\n      \
+             \"command\": \"/bin/noesis\",\n      \"args\": [\n        \"mcp\"\n      ]\n    }\n  }\n}"
+        );
+        let settings = path.with_file_name("settings.json");
+        install_hooks(&settings, "/bin/noesis").unwrap();
+        let mut want = serde_json::Map::new();
+        for (event, sub) in crate::hook::EVENTS {
+            want.insert(
+                event.to_string(),
+                json!([{ "hooks": [{ "type": "command", "command": format!("/bin/noesis hook {sub}") }] }]),
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(&settings).unwrap(),
+            serde_json::to_string_pretty(&json!({ "hooks": want })).unwrap()
         );
     }
 

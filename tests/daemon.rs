@@ -3119,3 +3119,121 @@ fn a_slow_embedder_does_not_keep_a_message_waiting() {
     assert!(ok && out.contains(NUDGE), "keywords still find it: {out:?}");
     assert!(waited < Duration::from_secs(5), "waited {waited:?}");
 }
+
+/// A Claude Code directory chosen with `CLAUDE_CONFIG_DIR`, holding a
+/// second profile's setup: hooks prefixed with that profile's HOME and port,
+/// and an MCP entry carrying them as `env`. Install and doctor read and write
+/// that directory, leave the profile's prefix and env exactly as they were,
+/// never ask `claude` to rewrite an entry that is already there, and write
+/// nothing beside HOME.
+#[test]
+fn install_and_doctor_keep_a_second_profile_as_it_was() {
+    let d = Daemon::start();
+    let exe = std::fs::canonicalize(env!("CARGO_BIN_EXE_noesis")).unwrap();
+    let exe = exe.to_string_lossy();
+    let config_dir = d.home.join("work-claude");
+    let bin = d.home.join("bin");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let prefix = format!("HOME=/Users/me/.work-home NOESIS_PORT={} ", d.port);
+    let mut hooks = serde_json::Map::new();
+    for (event, sub) in [
+        ("SessionStart", "session-start"),
+        ("UserPromptSubmit", "prompt"),
+        ("PostToolUse", "tool-done"),
+        ("PreCompact", "pre-compact"),
+        ("Stop", "stop"),
+        ("SessionEnd", "session-end"),
+    ] {
+        let command = format!("{prefix}{exe} hook {sub}");
+        hooks.insert(
+            event.into(),
+            serde_json::json!([{"hooks": [{"type": "command", "command": command}]}]),
+        );
+    }
+    let settings = config_dir.join("settings.json");
+    let settings_text = serde_json::to_string_pretty(&serde_json::json!({"hooks": hooks})).unwrap();
+    std::fs::write(&settings, &settings_text).unwrap();
+    // An old path, so the entry has to be repointed.
+    let mcp = config_dir.join(".claude.json");
+    let entry = |command: &str| {
+        serde_json::json!({"type": "stdio", "command": command, "args": ["mcp"],
+            "env": {"HOME": "/Users/me/.work-home", "NOESIS_PORT": d.port.to_string()}})
+    };
+    std::fs::write(
+        &mcp,
+        serde_json::json!({"mcpServers": {"noesis": entry("/moved/noesis")}}).to_string(),
+    )
+    .unwrap();
+    // A `claude` that only notes it was called: `mcp remove` + `add` would
+    // write the entry anew, without its env.
+    let calls = d.home.join("claude-calls");
+    let claude = bin.join("claude");
+    std::fs::write(
+        &claude,
+        format!("#!/bin/sh\necho \"$@\" >> {}\n", calls.display()),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let dir = config_dir.to_string_lossy().into_owned();
+    let extra = [("CLAUDE_CONFIG_DIR", dir.as_str()), ("PATH", path.as_str())];
+
+    d.install(&extra);
+    let after_install = (
+        std::fs::read_to_string(&settings).unwrap(),
+        serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&mcp).unwrap()).unwrap(),
+    );
+    let doctor = Command::new(env!("CARGO_BIN_EXE_noesis"))
+        .arg("doctor")
+        .env("NOESIS_HOME", &d.home)
+        .env("NOESIS_MODEL_URL", "")
+        .env("NOESIS_PORT", d.port.to_string())
+        .env("HOME", &d.home)
+        .env_remove("CODEX_HOME")
+        .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("OPENAI_API_KEY")
+        .env("NOESIS_LOCAL_URL", "")
+        .env("NOESIS_UPDATE_URL", "")
+        .envs(extra)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let doctor_out = String::from_utf8_lossy(&doctor.stdout).into_owned();
+    let after_doctor = std::fs::read_to_string(&settings).unwrap();
+    let mcp_after = std::fs::read_to_string(&mcp).unwrap();
+    d.post("/api/shutdown", serde_json::json!({}));
+
+    assert_eq!(after_install.0, settings_text, "install changed the hooks");
+    assert_eq!(after_install.1["mcpServers"]["noesis"], entry(&exe));
+    assert_eq!(after_doctor, settings_text, "doctor changed the hooks");
+    assert!(
+        doctor_out.contains("hooks          registered"),
+        "{doctor_out}"
+    );
+    assert!(
+        doctor_out.contains("mcp server     registered"),
+        "{doctor_out}"
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&mcp_after).unwrap()["mcpServers"]["noesis"],
+        entry(&exe)
+    );
+    assert!(
+        !d.home.join(".claude.json").exists(),
+        "wrote Claude Code's config beside HOME although CLAUDE_CONFIG_DIR is set"
+    );
+    assert!(
+        !d.home.join(".claude/settings.json").exists(),
+        "wrote hooks into HOME/.claude although CLAUDE_CONFIG_DIR is set"
+    );
+    assert!(
+        !calls.exists(),
+        "asked claude to rewrite an existing entry: {:?}",
+        std::fs::read_to_string(&calls)
+    );
+}
