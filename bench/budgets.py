@@ -10,7 +10,9 @@ stdio, and the two hooks that run on every user message and every tool call.
 
 --scopes measures the store as a team install would hold it: a tenth of it on
 the global shelf, every row labelled with one of five scopes (on a binary that
-has the column), and recall timed once more with a view naming three of them.
+has the column), a tenth of the project rows shadowing a global one (on a
+binary that has links), and recall timed once more with a view naming three
+of the scopes.
 An older binary ignores the labels and the view, which is what makes it the
 baseline: the same store and the same queries, without the work scopes add.
 
@@ -162,6 +164,15 @@ def main():
         if "scope" in [r[1] for r in db.execute("PRAGMA table_info(memories)")]:
             n = db.execute("UPDATE memories SET scope = 'team:t' || (rowid % 5)").rowcount
             print(f"scopes            {n} rows labelled with five scopes", flush=True)
+            if "shadows" in [r[1] for r in db.execute("PRAGMA table_info(memories)")]:
+                # Far more links than a real store holds: the check is timed
+                # with work to do, each to a global row of the same scope.
+                n = db.execute(
+                    "UPDATE memories SET shadows = (SELECT g.id FROM memories g "
+                    "WHERE g.status = 'active' AND g.project IS NULL AND g.scope = memories.scope "
+                    "AND g.rowid < memories.rowid ORDER BY g.rowid DESC LIMIT 1) "
+                    "WHERE project IS NOT NULL AND rowid % 10 = 0").rowcount
+                print(f"shadows           {n} project rows shadow a global one", flush=True)
         else:
             print("scopes            no scope column: this binary predates them", flush=True)
         db.commit(); db.close()

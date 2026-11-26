@@ -109,6 +109,16 @@ skipped for a day and the agent is asked to recall instead. No brief is
 sent while capture is paused. `noesis setup --brief false` turns it off, and `noesis doctor`
 says which your sessions get.
 
+**Inside a project, a global memory can drop out of what sessions see.**
+When a memory saved in a project replaces a global one, where before both
+were kept — said later, and called an update of it by your agent, your
+extraction model or a decision model, or, unless one of them called it a
+different fact, of the same subject and type making the same claim with a
+new value — that project's sessions are shown the project's memory and not
+the global one. Other projects still see the global one, and nothing is
+deleted. Only memories saved after the upgrade do this, so a store from an
+earlier build shows exactly what it did until then.
+
 ---
 
 *Fill in before posting:* `{{LOCOMO_F1}}`, `{{LOCOMO_JUDGE}}` from

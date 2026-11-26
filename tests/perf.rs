@@ -53,6 +53,8 @@ fn seeded(name: &str) -> Store {
     std::fs::remove_file(&path).ok();
     let mut store = Store::open(&path).unwrap();
 
+    // The global memory last stored in each scope, for project rows to shadow.
+    let mut globals = std::collections::HashMap::new();
     for i in 0..SCALE {
         let mut m = NewMemory::new(format!(
             "{} {} — note {i}",
@@ -64,7 +66,14 @@ fn seeded(name: &str) -> Store {
         // scopes, as a team install holds them.
         m.project = (i % 10 != 0).then(|| format!("/home/dev/project-{}", i % 20));
         m.scope = (i % 3 == 0).then(|| format!("team:t{}", i % 5));
-        store.insert(m).unwrap();
+        if m.project.is_some() && i % 7 == 0 {
+            m.shadows = globals.get(&m.scope).cloned();
+        }
+        let (global, scope) = (m.project.is_none(), m.scope.clone());
+        let id = store.insert(m).unwrap().id;
+        if global {
+            globals.insert(scope, id);
+        }
     }
     store
 }
@@ -196,6 +205,33 @@ fn the_hot_queries_never_sort_the_whole_table() {
             == 2,
         "a reader naming its scopes reads rows to check their labels:\n{scoped}"
     );
+
+    // Every read with the global shelf hides the global memories the
+    // project's own have replaced there. Those few links are looked up on
+    // their own index, and what they point at by id.
+    let reads = [
+        plan,
+        store.explain_context("/home/dev/project-3").unwrap(),
+        keyword,
+        scoped,
+        store.explain_list(&in_project).unwrap(),
+    ];
+    for plan in reads {
+        assert!(
+            plan.lines()
+                .any(|l| l.starts_with("SEARCH p USING COVERING INDEX idx_mem_shadows")),
+            "shadowing does not find its links on their index:\n{plan}"
+        );
+        assert!(
+            plan.lines()
+                .any(|l| l.starts_with("SEARCH g USING") && l.contains("(id=?)")),
+            "shadowing does not look up what a link names by id:\n{plan}"
+        );
+        assert!(
+            !plan.contains("SCAN p") && !plan.contains("SCAN g"),
+            "shadowing scans the table:\n{plan}"
+        );
+    }
 }
 
 #[test]

@@ -3578,3 +3578,214 @@ fn reconcile_never_crosses_scopes() {
         "active"
     );
 }
+
+/// Inside a project, a memory the agent says replaces a global one is shown
+/// instead of it, on every path a session reads by; other projects and the
+/// global shelf still see the global one, and both stay active. One the
+/// agent calls a different fact hides nothing, however alike its subject,
+/// and the global fact said again there is found as itself.
+#[test]
+fn inside_a_project_a_memory_that_replaces_a_global_one_hides_it() {
+    let d = Daemon::start();
+    let global = |content: &str, subject: &str| {
+        d.post(
+            "/api/memories",
+            serde_json::json!({"content": content, "type": "semantic", "subject": subject}),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    // The agent's save in /hashlock, asked about `asked` and answering `relation`.
+    let save = |content: &str, subject: &str, asked: &str, relation: &str| {
+        let body = serde_json::json!({
+            "content": content, "type": "semantic", "subject": subject,
+            "project": "/hashlock", "source": "mcp",
+        });
+        let question = d.post("/api/memories", body.clone());
+        assert_eq!(question["outcome"], "ask", "{question}");
+        assert_eq!(question["neighbours"][0]["id"], asked, "{question}");
+        let mut answer = body;
+        answer["relation"] = relation.into();
+        answer["relates_to"] = asked.into();
+        d.post("/api/memories", answer)
+    };
+    let english = global("The user wants answers in English.", "answer language");
+    let pnpm = global(
+        "The user prefers pnpm for every JavaScript project.",
+        "pnpm",
+    );
+    let russian = save(
+        "The user wants answers in Russian.",
+        "answer language",
+        &english,
+        "update",
+    );
+    assert_eq!(russian["outcome"], "created", "{russian}");
+    let lockfile = save(
+        "The pnpm lockfile is committed in this repo.",
+        "pnpm",
+        &pnpm,
+        "other",
+    );
+    assert_eq!(lockfile["outcome"], "created", "{lockfile}");
+
+    let ids = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let reads = |project: &str| {
+        [
+            ids(&d.get(&format!("/api/context?project={project}"))["memories"]),
+            ids(&d.get(&format!("/api/search?q=answers+pnpm&project={project}"))["memories"]),
+            ids(&d.get(&format!(
+                "/api/memories?project={project}&shelf=with_global"
+            ))),
+        ]
+    };
+    for seen in reads("%2Fhashlock") {
+        assert!(
+            seen.contains(&russian["id"].as_str().unwrap().to_string()),
+            "{seen:?}"
+        );
+        assert!(
+            !seen.contains(&english),
+            "English is shown in /hashlock: {seen:?}"
+        );
+        assert!(
+            seen.contains(&pnpm),
+            "pnpm is hidden in /hashlock: {seen:?}"
+        );
+    }
+    let md = d.get("/api/context?project=%2Fhashlock")["markdown"].to_string();
+    assert!(md.contains("Russian") && !md.contains("English"), "{md}");
+    for seen in reads("%2Felsewhere") {
+        assert!(seen.contains(&english), "{seen:?}");
+    }
+    assert!(ids(&d.get("/api/memories?shelf=global")).contains(&english));
+    for id in [&english, &pnpm] {
+        assert_eq!(
+            d.get(&format!("/api/memories/{id}"))["memory"]["status"],
+            "active"
+        );
+    }
+
+    let again = d.post(
+        "/api/memories",
+        serde_json::json!({
+            "content": "The user prefers pnpm for every JavaScript project.", "type": "semantic",
+            "subject": "pnpm", "project": "/hashlock", "source": "mcp",
+        }),
+    );
+    assert_eq!(
+        (again["outcome"].as_str(), again["id"].as_str()),
+        (Some("duplicate"), Some(pnpm.as_str())),
+        "{again}"
+    );
+}
+
+/// The default route, end to end through the MCP server: the agent saves
+/// in a project, is asked about the global memory on its subject, and
+/// answers "update" in words that share almost nothing with it. That verdict
+/// is what would replace it on one shelf, so inside the project the global
+/// memory is no longer shown; everywhere else it still is.
+#[test]
+fn an_agents_update_of_a_global_memory_in_other_words_hides_it_in_the_project() {
+    use std::io::{BufRead, Write};
+    let d = Daemon::start();
+    let english = d.post(
+        "/api/memories",
+        serde_json::json!({"content": "The user wants every answer, commit and comment in English.",
+            "type": "semantic", "subject": "language"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut shim = Command::new(env!("CARGO_BIN_EXE_noesis"))
+        .arg("mcp")
+        .env("NOESIS_HOME", &d.home)
+        .env("NOESIS_MODEL_URL", "")
+        .env("NOESIS_PORT", d.port.to_string())
+        .env("HOME", &d.home)
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .current_dir(&d.home)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut to = shim.stdin.take().unwrap();
+    let mut from = std::io::BufReader::new(shim.stdout.take().unwrap());
+    // A request is answered on one line; a notification is not.
+    let mut say = |m: serde_json::Value| {
+        writeln!(to, "{m}").unwrap();
+        let mut line = String::new();
+        if m.get("id").is_some() {
+            from.read_line(&mut line).unwrap();
+        }
+        line
+    };
+    say(
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "test", "version": "0"}}}),
+    );
+    say(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let mut remember = |id: u32, arguments: &serde_json::Value| {
+        say(
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
+            "name": "remember", "arguments": arguments}}),
+        )
+    };
+    let mut save = serde_json::json!({
+        "content": "In Hashlock replies to the user are in Russian.",
+        "type": "semantic", "subject": "language", "project": "/hashlock",
+    });
+    let asked = remember(2, &save);
+    assert!(
+        asked.contains("Not saved yet") && asked.contains(&english),
+        "{asked}"
+    );
+    save["relation"] = "update".into();
+    save["relates_to"] = english.clone().into();
+    let saved = remember(3, &save);
+    let _ = shim.kill();
+    let _ = shim.wait();
+    assert!(saved.contains("Remembered. id="), "{saved}");
+
+    let ids = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let reads = |project: &str| {
+        [
+            ids(&d.get(&format!("/api/context?project={project}"))["memories"]),
+            ids(&d.get(&format!(
+                "/api/search?q=answer+replies+language&project={project}"
+            ))["memories"]),
+            ids(&d.get(&format!(
+                "/api/memories?project={project}&shelf=with_global"
+            ))),
+        ]
+    };
+    for seen in reads("%2Fhashlock") {
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(
+            !seen.contains(&english),
+            "English is shown in /hashlock: {seen:?}"
+        );
+    }
+    for seen in reads("%2Felsewhere") {
+        assert_eq!(seen, vec![english.clone()]);
+    }
+    assert_eq!(
+        d.get(&format!("/api/memories/{english}"))["memory"]["status"],
+        "active"
+    );
+}

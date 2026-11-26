@@ -137,9 +137,17 @@ extraction. Memories belong to a project or to none — the global shelf, which 
 project's sessions are given — and the page shows one shelf at a time, the global one on
 its own, or a project with **+ global** ticked: everything a session there can recall.
 Which shelf a memory belongs on is yours to say: **Make global** moves one to every project,
-and **Move to** a chosen project moves it back. A global memory is not replaced by what one
-project later says — a change learned there is kept beside it — so edit it, or move it back,
-when it stops being true everywhere.
+and **Move to** a chosen project moves it back. A global memory is never replaced by what one
+project later says. Inside that project, though, a memory saved there that would replace it
+were both on one shelf is shown instead, and so is each later version of it: one said later
+that your agent, your extraction model or a decision model, asked about the two, called an
+update of it — or, unless one of them called it a different fact, one said later of the same
+subject and type making the same claim with a new value. Sharing a subject is not enough. Other projects
+still see the global one, nothing is deleted, and moving, forgetting or discarding the
+project's memory, or editing either, shows the global one there again. A newer version of the
+global memory is shown there beside the project's: what the project's memory replaced was the
+older one. Known limit: export and import do not carry this, so in a restored store such a
+global memory shows beside the project's again.
 It is one file baked into the binary — no build step, no CDN, works offline.
 
 A **Map** tab draws what it knows as a radial tree over subjects, so "what does it think

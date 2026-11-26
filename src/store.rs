@@ -200,8 +200,19 @@ const MIGRATIONS: &[&str] = &[
     // `idx_mem_scope` answers a reader that names its scopes from the index
     // alone, where otherwise every row of its shelves is read to check its
     // label (measured in bench/README.md, "Memory scopes").
+    //
+    // `shadows`: on a project memory, the global memory reconcile would have
+    // replaced with it but for the shelf, which that project's sessions are
+    // then not shown (see `View::select`). Set only by reconcile, cleared
+    // by a move or an edit, read only by that query; its index holds the
+    // few rows that have one.
+    // Known limit: export and import do not carry it, so in a restored store
+    // such a global memory is shown beside the project's again.
     "ALTER TABLE memories ADD COLUMN scope TEXT;
-     CREATE INDEX idx_mem_scope ON memories(status, project, scope);",
+     CREATE INDEX idx_mem_scope ON memories(status, project, scope);
+     ALTER TABLE memories ADD COLUMN shadows TEXT;
+     CREATE INDEX idx_mem_shadows ON memories(project, shadows, agent, scope)
+       WHERE status = 'active' AND shadows IS NOT NULL;",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
@@ -478,6 +489,11 @@ pub struct NewMemory {
     /// through HTTP or MCP gets to put a memory in a scope of its choosing.
     #[serde(skip)]
     pub scope: Option<String>,
+    /// The global memory this one is shown in place of inside its project.
+    /// Set by reconcile alone, never from a request body: a caller naming
+    /// it could hide any global memory. See `View::select`.
+    #[serde(skip)]
+    pub shadows: Option<String>,
 }
 
 impl NewMemory {
@@ -497,6 +513,7 @@ impl NewMemory {
             said_at: None,
             said_from: None,
             scope: None,
+            shadows: None,
         }
     }
 
@@ -601,12 +618,30 @@ impl View {
     }
 
     /// `SELECT {cols} FROM memories WHERE {base}`, narrowed to what this
-    /// reader sees: its shelves, and in each its scopes. One branch of a `UNION ALL` per shelf rather than one
-    /// `project = ? OR project IS NULL`: the OR kept SQLite off the project
-    /// index, and a vector search read every active row to keep a tenth of
-    /// them (35 ms against 8 on 50,000 memories). `base` takes `?`
-    /// placeholders only, since its arguments are repeated in each branch;
-    /// an ORDER BY appended to the result orders the whole of it.
+    /// reader sees: its shelves, in each its scopes, and inside a project
+    /// not the global memories that project's own have replaced there.
+    ///
+    /// One branch of a `UNION ALL` per shelf rather than one `project = ? OR
+    /// project IS NULL`: the OR kept SQLite off the project index, and a
+    /// vector search read every active row to keep a tenth of them (35 ms
+    /// against 8 on 50,000 memories). `base` takes `?` placeholders only,
+    /// since its arguments are repeated in each branch; an ORDER BY appended
+    /// to the result orders the whole of it.
+    ///
+    /// Shadowing: a global memory is never replaced by what one project says,
+    /// since it would vanish from every other project. Where reconcile would
+    /// have replaced it but for the shelf, it links the project memory to it
+    /// (`shadows`, see `extract::reconcile`), and inside that project the
+    /// global one is not shown. Only reconcile's judgment hides anything:
+    /// sharing a subject is not enough, as it was not enough to replace.
+    /// Nothing is changed or deleted. What shadows must be current and pushed
+    /// (a held memory hiding a pushed one would take the fact out of every
+    /// session, as `takes_a_pushed_fact_away` says of reconcile) and in the
+    /// global one's scope, so a reader that sees the one hidden sees what
+    /// hides it. The link names the row reconcile judged and does not follow
+    /// it: a newer version of the global memory is shown beside the
+    /// project's, since nothing judged the project's memory against it. One
+    /// uncorrelated subquery, run once per query on `idx_mem_shadows`.
     pub fn select(&self, cols: &str, base: &str, base_args: &[Value]) -> (String, Vec<Value>) {
         // Each branch: its shelf, if it has one. `Some(None)` is the global one.
         let branches: Vec<Option<Option<&String>>> = match (self.shelf, &self.project) {
@@ -639,6 +674,19 @@ impl View {
                     branch.push_str(" AND scope IS ?");
                     args.push(label.clone().map_or(Value::Null, Value::Text));
                 }
+            }
+            if shelf == Some(None)
+                && self.shelf == Shelf::WithGlobal
+                && let Some(project) = &self.project
+            {
+                branch.push_str(&format!(
+                    " AND rowid NOT IN (SELECT g.rowid FROM memories p JOIN memories g \
+                       ON g.id = p.shadows AND g.scope IS p.scope \
+                     WHERE p.project = ? AND p.status = 'active' AND p.shadows IS NOT NULL \
+                       AND p.agent NOT IN ({}))",
+                    never_pushed_sql()
+                ));
+                args.push(Value::Text(project.clone()));
             }
             sql.push(branch);
         }
@@ -750,6 +798,14 @@ impl Store {
             return Ok(None);
         };
         let m = insert_tx(&tx, new)?;
+        // A newer version of a project memory goes on showing in place of
+        // the global one the older version replaced there.
+        tx.execute(
+            "UPDATE memories SET shadows = \
+               (SELECT o.shadows FROM memories o WHERE o.id = ?2 AND o.project IS memories.project) \
+             WHERE id = ?1 AND shadows IS NULL",
+            params![m.id, old_id],
+        )?;
         tx.execute(
             "UPDATE memories SET status='superseded', superseded_by=?1, updated_at=?2 WHERE id=?3",
             params![m.id, now(), old_id],
@@ -1045,15 +1101,21 @@ impl Store {
     /// one every project's sessions share. A person's call, from the
     /// dashboard — neither route that writes memories can tell a preference
     /// that holds everywhere from a fact about one project. Current rows
-    /// only; history stays where it was said. Known limit: once global, a
-    /// memory is not replaced by what one project later says — reconcile
-    /// supersedes within a shelf only — so a change learned in one project
-    /// sits beside it there.
+    /// only; history stays where it was said. Once global, a memory is not
+    /// replaced by what one project later says — reconcile supersedes within
+    /// a shelf only — but inside that project a memory that would have
+    /// replaced it is shown instead (see `View::select`). A moved memory
+    /// stops shadowing anything: what reconcile judged held for the project
+    /// it was in. A global memory that moves keeps the links to it, so one
+    /// moved into the project that hid it and back is hidden there again:
+    /// harmless, as it is the same judgment of the same two texts.
     pub fn move_to(&self, id: &str, project: Option<&str>) -> rusqlite::Result<bool> {
         Ok(self.conn.execute(
             // `updated_at` left alone: a move is not news, and session-start
             // context ranks by it.
-            "UPDATE memories SET project=?2 WHERE id=?1 AND status='active'",
+            "UPDATE memories SET project=?2, \
+               shadows=CASE WHEN project IS ?2 THEN shadows END \
+             WHERE id=?1 AND status='active'",
             params![id, project],
         )? > 0)
     }
@@ -1074,6 +1136,15 @@ impl Store {
         let subject = subject
             .or_else(|| old.subject.clone())
             .filter(|s| !s.is_empty());
+        // A link is reconcile's judgment of two texts (see `View::select`):
+        // once either is rewritten it judged neither, so the global memory
+        // is shown again until a new save links it.
+        if content != old.content || subject != old.subject {
+            tx.execute(
+                "UPDATE memories SET shadows=NULL WHERE shadows IS NOT NULL AND (id=?1 OR shadows=?1)",
+                params![id],
+            )?;
+        }
         tx.execute(
             "UPDATE memories SET content=?1, subject=?2, version=version+1, updated_at=?3, embedded=0, \
              embedding=NULL \
@@ -2508,8 +2579,9 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
         scope,
     };
     // Written beside the row rather than through `Memory`, which has no
-    // field for it: nothing reads it back except `release`.
-    let held_agent = new.held_agent;
+    // field for either: nothing reads them back but `release` and
+    // `View::select`.
+    let (held_agent, shadows) = (new.held_agent, new.shadows);
     tx.execute(
         &format!(
             "INSERT INTO memories ({COLS}) VALUES \
@@ -2547,6 +2619,12 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
         tx.execute(
             "UPDATE memories SET held_agent=?2 WHERE id=?1",
             params![m.id, held],
+        )?;
+    }
+    if let Some(global) = shadows {
+        tx.execute(
+            "UPDATE memories SET shadows=?2 WHERE id=?1",
+            params![m.id, global],
         )?;
     }
     Ok(m)

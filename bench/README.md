@@ -901,6 +901,26 @@ not the one built into the binary; three runs, the range is theirs:
 Without the index every row of both shelves is read from the table to check its label,
 which is why v15 adds it.
 
+Shadowing adds one lookup to every read with the global shelf: the links (`shadows`) from
+a project's memories to the global ones they replaced there, found on `idx_mem_shadows`.
+The store above had 4,477 of them, a tenth of its project rows and far more than reconcile
+writes. With no view the rows took 2.65–2.78 ms median against 1.86–2.03 without the check,
+and 4.50–4.70 without the index; with the three-scope view, 1.80–1.89.
+
+The whole recall, `bench/budgets.py --scopes` on its own copy of that store per build,
+alternated base, series, base, series on this machine, nothing else running:
+
+| build | recall p95 | with a three-scope view | MCP recall p95 | server side p95 |
+|---|---|---|---|---|
+| 57a8c03, the base | 37.4, 34.1 ms | 36.9, 40.0 ms (no column, the view is ignored) | 34.1, 33.9 ms | 34.6, 34.5 ms |
+| the scopes series | 36.7, 37.1 ms | 37.4, 31.3 ms | 36.8, 37.2 ms | 35.3, 34.7 ms |
+
+The two builds sit within each other's spread, under the 50 ms budget. One run went over
+it: an earlier version of the series, which shadowed by subject alone, read 52.6 ms for
+recall with a view and 43.5 without, on a machine busy with other work. Two quiet reruns of
+that build minutes later read 36.4 and 31.6 with a view, 36.5 and 36.9 without. That build
+is gone.
+
 ## Does the agent read memory on its own? (2026-11-20)
 
 Across this machine's recent sessions Claude Code called `remember` 116 times and

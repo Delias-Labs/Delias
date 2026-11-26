@@ -313,13 +313,56 @@ pub fn reconcile(
             return Ok(Outcome::Duplicate(existing.id));
         }
     }
+    // A project memory that would replace a global one, were they on one
+    // shelf, cannot: the global one holds in every other project. Inside
+    // this project it is shown instead (see `View::select`), and each later
+    // version of it is too. What would replace it is what replaces on one
+    // shelf: an "update" verdict that may act (the loop below, from the
+    // agent, the extraction model or a decision model), else the subject
+    // rule. Judged here, before anything replaces anything in the project,
+    // so a newer version that makes the same claim again is linked on its
+    // own account.
+    if new.kind != "episodic" && new.project.is_some() {
+        let mut global = None;
+        for v in verdicts.iter().filter(|v| v.relation == Relation::Update) {
+            if let Some(existing) = store.get(&v.id)?
+                && existing.status == "active"
+                && existing.project.is_none()
+                && existing.kind != "episodic"
+                && existing.scope == scope
+                && may_replace(&new, &existing)
+            {
+                global = Some(existing);
+                break;
+            }
+        }
+        if global.is_none()
+            && let Some(subject) = new.subject.clone()
+        {
+            global = store
+                .find_by_subject(
+                    &subject,
+                    &new.kind,
+                    &View::exactly(None).within(scope.clone()),
+                )?
+                .filter(|g| subject_rule_holds(&new, candidate, verdicts, g));
+        }
+        if let Some(global) = global
+            && !said_earlier(&global)
+            && !order_unknown(&global)
+        {
+            lift_status_hold(&mut new, &global);
+            new.shadows = Some(global.id);
+        }
+    }
     for v in verdicts.iter().filter(|v| v.relation == Relation::Update) {
         if let Some(existing) = store.get(&v.id)?
             && existing.status == "active"
             && new.kind != "episodic"
             && existing.kind != "episodic"
             // A fact for every project is not replaced by one project's
-            // statement: it would vanish from all the others.
+            // statement: it would vanish from all the others. It is linked
+            // above instead.
             && existing.project == new.project
             && existing.scope == scope
             && may_replace(&new, &existing)
@@ -368,14 +411,7 @@ pub fn reconcile(
             &new.kind,
             &View::exactly(new.project.clone()).within(scope),
         )?
-        // Called a different fact by the model or the agent: this rule is
-        // exactly what would have erased one of the two.
-        && !verdicts
-            .iter()
-            .any(|v| v.relation == Relation::Other && v.id == existing.id)
-        && !is_duplicate(&existing.content, &candidate.content)
-        && is_same_claim(&existing.content, candidate)
-        && may_replace(&new, &existing)
+        && subject_rule_holds(&new, candidate, verdicts, &existing)
     {
         // Earlier, for certain, first: a batch always begins before it ends,
         // so asking "is the order unknown?" first would shadow this for good.
@@ -400,6 +436,25 @@ pub fn reconcile(
 
     new.confidence = candidate.confidence;
     Ok(Outcome::Created(store.insert(new)?.id))
+}
+
+/// May `existing`, found on the candidate's subject and type, be replaced by
+/// it under the subject rule? Not when the model or the agent called them
+/// different facts (this rule is exactly what would have erased one of the
+/// two), not when it is the same fact said again, and only when it is the
+/// same claim and `may_replace` allows it.
+fn subject_rule_holds(
+    new: &NewMemory,
+    candidate: &Extracted,
+    verdicts: &[Verdict],
+    existing: &crate::store::Memory,
+) -> bool {
+    !verdicts
+        .iter()
+        .any(|v| v.relation == Relation::Other && v.id == existing.id)
+        && !is_duplicate(&existing.content, &candidate.content)
+        && is_same_claim(&existing.content, candidate)
+        && may_replace(new, existing)
 }
 
 /// Does the candidate restate the claim an existing memory makes?
@@ -2176,6 +2231,395 @@ mod tests {
         created(reconcile(&mut s, &now, n, &verdicts).unwrap());
         assert_eq!(s.get(&global_id).unwrap().unwrap().status, "active");
         assert_eq!(s.get(&local_id).unwrap().unwrap().status, "active");
+    }
+
+    /// Reconcile a semantic memory said in `project` (`None`: the global
+    /// shelf), with the verdicts given.
+    fn say(
+        s: &mut Store,
+        content: &str,
+        subject: &str,
+        project: Option<&str>,
+        verdicts: &[Verdict],
+    ) -> Outcome {
+        let c = candidate(content, Some(subject));
+        let mut n = as_new(&c);
+        n.project = project.map(str::to_string);
+        reconcile(s, &c, n, verdicts).unwrap()
+    }
+
+    /// Whether a session in `project` is shown memory `id`, asked on every
+    /// path it reads by: its opening context, a recall and the dashboard's
+    /// list with the global shelf. They must agree.
+    fn shown_in(s: &Store, project: &str, id: &str) -> bool {
+        let view = View::in_project(project);
+        let filter = ListFilter {
+            view: view.clone(),
+            limit: Some(200),
+            ..Default::default()
+        };
+        let content = s.get(id).unwrap().unwrap().content;
+        let reads = [
+            s.context_for(&view, 100_000)
+                .unwrap()
+                .iter()
+                .any(|m| m.id == id),
+            s.search(&content, &filter)
+                .unwrap()
+                .iter()
+                .any(|h| h.memory.id == id),
+            s.list(&filter).unwrap().iter().any(|m| m.id == id),
+        ];
+        assert!(
+            reads.iter().all(|r| *r == reads[0]),
+            "{project} reads disagree about {content:?}: {reads:?}"
+        );
+        reads[0]
+    }
+
+    /// A project memory reconcile would have let replace a global one, but
+    /// for the shelf, is shown instead of it inside that project only. One
+    /// that merely shares the global one's subject and type hides nothing,
+    /// and the global fact said again there is still found as itself.
+    #[test]
+    fn inside_a_project_only_what_would_replace_a_global_memory_hides_it() {
+        let mut s = store();
+        let pnpm = created(say(
+            &mut s,
+            "The user prefers pnpm for every JavaScript project.",
+            "pnpm",
+            None,
+            &[],
+        ));
+        created(say(
+            &mut s,
+            "The pnpm lockfile is committed in this repo.",
+            "pnpm",
+            Some("/hashlock"),
+            &[],
+        ));
+        assert!(shown_in(&s, "/hashlock", &pnpm));
+        let again = say(
+            &mut s,
+            "The user prefers pnpm for every JavaScript project.",
+            "pnpm",
+            Some("/hashlock"),
+            &[],
+        );
+        assert_eq!(again, Outcome::Duplicate(pnpm));
+
+        let english = created(say(
+            &mut s,
+            "The user wants answers in English.",
+            "answer language",
+            None,
+            &[],
+        ));
+        let russian = created(say(
+            &mut s,
+            "The user wants answers in Russian.",
+            "answer language",
+            Some("/hashlock"),
+            &[],
+        ));
+        assert!(!shown_in(&s, "/hashlock", &english));
+        assert!(shown_in(&s, "/hashlock", &russian));
+        assert!(shown_in(&s, "/elsewhere", &english));
+        let global_shelf = ListFilter {
+            view: View::exactly(None),
+            ..Default::default()
+        };
+        assert!(
+            s.list(&global_shelf)
+                .unwrap()
+                .iter()
+                .any(|m| m.id == english)
+        );
+        for id in [&english, &russian] {
+            assert_eq!(s.get(id).unwrap().unwrap().status, "active");
+        }
+
+        // A status note that replaces a global one gives up its hold to do
+        // it, as it would on one shelf.
+        let tasks = created(say(
+            &mut s,
+            "The release has three open tasks.",
+            "release tasks",
+            None,
+            &[],
+        ));
+        let c = candidate("The release has one open task.", Some("release tasks"));
+        let mut n = as_new(&c);
+        n.project = Some("/hashlock".into());
+        n.agent = crate::store::TRANSIENT.into();
+        n.held_agent = Some("claude-code".into());
+        let note = created(reconcile(&mut s, &c, n, &[]).unwrap());
+        assert!(!shown_in(&s, "/hashlock", &tasks));
+        assert!(shown_in(&s, "/hashlock", &note));
+    }
+
+    /// The link lives as long as what holds it: each newer version of the
+    /// project memory carries it, and forgetting that memory, discarding the
+    /// session that said it, moving it to another project or editing either
+    /// memory shows the global one again.
+    #[test]
+    fn a_global_memory_stays_hidden_only_while_what_replaced_it_holds() {
+        let mut s = store();
+        let english = created(say(
+            &mut s,
+            "The user wants answers in English.",
+            "answer language",
+            None,
+            &[],
+        ));
+        let russian = created(say(
+            &mut s,
+            "The user wants answers in Russian.",
+            "answer language",
+            Some("/hashlock"),
+            &[],
+        ));
+        // Too unlike the global wording to replace it on its own account.
+        let update = Verdict {
+            id: russian.clone(),
+            relation: Relation::Update,
+        };
+        let Outcome::Superseded { new: newer, .. } = say(
+            &mut s,
+            "Answers here are in Russian, commit messages included.",
+            "answer language",
+            Some("/hashlock"),
+            &[update],
+        ) else {
+            panic!("the project memory was not replaced");
+        };
+        assert!(!shown_in(&s, "/hashlock", &english));
+        s.forget(&newer, false).unwrap();
+        assert!(shown_in(&s, "/hashlock", &english));
+
+        let c = candidate(
+            "The user wants answers in Russian.",
+            Some("answer language"),
+        );
+        let mut n = as_new(&c);
+        n.project = Some("/beta".into());
+        n.session_id = Some("branch".into());
+        created(reconcile(&mut s, &c, n, &[]).unwrap());
+        assert!(!shown_in(&s, "/beta", &english));
+        s.forget_session("branch").unwrap();
+        assert!(shown_in(&s, "/beta", &english));
+
+        let gamma = created(say(
+            &mut s,
+            "The user wants answers in Russian.",
+            "answer language",
+            Some("/gamma"),
+            &[],
+        ));
+        assert!(!shown_in(&s, "/gamma", &english));
+        s.move_to(&gamma, Some("/delta")).unwrap();
+        assert!(shown_in(&s, "/gamma", &english));
+        assert!(shown_in(&s, "/delta", &english));
+
+        // Rewriting either text undoes the judgment that linked them.
+        created(say(
+            &mut s,
+            "The user wants answers in Russian.",
+            "answer language",
+            Some("/epsilon"),
+            &[],
+        ));
+        assert!(!shown_in(&s, "/epsilon", &english));
+        s.edit(
+            &english,
+            Some("The user wants answers in German.".into()),
+            None,
+        )
+        .unwrap();
+        assert!(shown_in(&s, "/epsilon", &english), "an edited global hid");
+        let tabs = created(say(
+            &mut s,
+            "The user indents code with 2 spaces.",
+            "indentation",
+            None,
+            &[],
+        ));
+        let zeta = created(say(
+            &mut s,
+            "The user indents code with 4 spaces.",
+            "indentation",
+            Some("/zeta"),
+            &[],
+        ));
+        assert!(!shown_in(&s, "/zeta", &tabs));
+        s.edit(&zeta, None, Some("whitespace".into())).unwrap();
+        assert!(shown_in(&s, "/zeta", &tabs), "an edited override hid");
+    }
+
+    /// The default route: the agent is asked about the global memory and
+    /// answers "update". Its words need not overlap the global one's — the
+    /// verdict is what replaces on one shelf, so it is what links here. The
+    /// guards that stop an update replacing anything stop it linking too.
+    #[test]
+    fn an_update_verdict_against_a_global_memory_hides_it_in_the_project() {
+        let english = "The user wants every answer, commit and comment in English.";
+        let russian = "In Hashlock replies to the user are in Russian.";
+        let setup = || {
+            let mut s = store();
+            let g = created(say(&mut s, english, "language", None, &[]));
+            let mut c = candidate(russian, Some("language"));
+            c.confidence = 0.95;
+            let mut n = as_new(&c);
+            n.project = Some("/hashlock".into());
+            let update = Verdict {
+                id: g.clone(),
+                relation: Relation::Update,
+            };
+            (s, g, c, n, update)
+        };
+
+        let (mut s, g, c, n, update) = setup();
+        let mine = created(reconcile(&mut s, &c, n, std::slice::from_ref(&update)).unwrap());
+        assert!(
+            !shown_in(&s, "/hashlock", &g),
+            "the update left English shown"
+        );
+        assert!(shown_in(&s, "/hashlock", &mine));
+        assert!(shown_in(&s, "/elsewhere", &g));
+        assert_eq!(s.get(&g).unwrap().unwrap().status, "active");
+
+        // Without the verdict the words alone do not make it the same claim.
+        let (mut s, g, c, n, _) = setup();
+        created(reconcile(&mut s, &c, n, &[]).unwrap());
+        assert!(shown_in(&s, "/hashlock", &g), "a shared subject hid one");
+
+        let (mut s, g, c, mut n, update) = setup();
+        n.agent = crate::store::UNVOUCHED.into();
+        created(reconcile(&mut s, &c, n, &[update]).unwrap());
+        assert!(shown_in(&s, "/hashlock", &g), "a held memory hid one");
+
+        let (mut s, g, mut c, mut n, update) = setup();
+        (c.kind, n.kind) = ("episodic".into(), "episodic".into());
+        created(reconcile(&mut s, &c, n, &[update]).unwrap());
+        assert!(shown_in(&s, "/hashlock", &g), "an event hid one");
+
+        let (mut s, g, c, mut n, update) = setup();
+        n.said_at = Some(1);
+        created(reconcile(&mut s, &c, n, &[update]).unwrap());
+        assert!(shown_in(&s, "/hashlock", &g), "an older statement hid one");
+
+        let (mut s, g, c, n, _) = setup();
+        let mut theirs = s.get(&g).unwrap().unwrap();
+        theirs.id = "00000000-0000-7000-8000-000000000002".into();
+        theirs.scope = Some("team:core".into());
+        s.import(std::slice::from_ref(&theirs)).unwrap();
+        let update = Verdict {
+            id: theirs.id.clone(),
+            relation: Relation::Update,
+        };
+        let mine = created(reconcile(&mut s, &c, n, &[update]).unwrap());
+        assert!(
+            shown_in(&s, "/hashlock", &theirs.id),
+            "another scope's memory was hidden"
+        );
+        // Nor linked, which the read would forgive.
+        let link: Option<String> = s
+            .conn
+            .query_row("SELECT shadows FROM memories WHERE id=?1", [&mine], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(link, None, "linked across scopes");
+    }
+
+    /// What never hides a global memory, each case stopped by one guard: an
+    /// event, a memory held back, one in another scope, one said before the
+    /// global one, one whose order against it is unknown, and one the model
+    /// or the agent called a different fact.
+    #[test]
+    fn a_global_memory_is_hidden_by_nothing_reconcile_would_not_replace_it_with() {
+        let english = "The user wants answers in English.";
+        let russian = "The user wants answers in Russian.";
+        let shown = |s: &Store, id: &str| shown_in(s, "/hashlock", id);
+        let in_project = |kind: &str| {
+            let mut c = candidate(russian, Some("answer language"));
+            c.kind = kind.into();
+            let mut n = as_new(&c);
+            n.project = Some("/hashlock".into());
+            (c, n)
+        };
+        let global = |s: &mut Store, kind: &str| {
+            let mut c = candidate(english, Some("answer language"));
+            c.kind = kind.into();
+            s.insert(as_new(&c)).unwrap().id
+        };
+
+        let mut s = store();
+        let g = global(&mut s, "episodic");
+        let (c, n) = in_project("episodic");
+        created(reconcile(&mut s, &c, n, &[]).unwrap());
+        assert!(shown(&s, &g), "an event hid one");
+
+        let mut s = store();
+        let g = global(&mut s, "semantic");
+        let (c, mut n) = in_project("semantic");
+        n.agent = crate::store::UNVOUCHED.into();
+        created(reconcile(&mut s, &c, n, &[]).unwrap());
+        assert!(shown(&s, &g), "a held memory hid a pushed one");
+        // Nor does a held memory hide one if it holds a link anyway.
+        let (_, mut n) = in_project("semantic");
+        n.agent = crate::store::SUBAGENT.into();
+        n.shadows = Some(g.clone());
+        s.insert(n).unwrap();
+        assert!(shown(&s, &g), "a held memory's link hid a pushed one");
+
+        // The team's wording is the newer one, so it is what a lookup across
+        // scopes would pick: the link goes to this scope's own.
+        let mut s = store();
+        let own = global(&mut s, "semantic");
+        let mut theirs = s.get(&own).unwrap().unwrap();
+        theirs.id = "00000000-0000-7000-8000-000000000001".into();
+        theirs.scope = Some("team:core".into());
+        theirs.updated_at += 100;
+        s.import(&[theirs]).unwrap();
+        let team = "00000000-0000-7000-8000-000000000001".to_string();
+        let (c, n) = in_project("semantic");
+        created(reconcile(&mut s, &c, n, &[]).unwrap());
+        assert!(!shown(&s, &own), "this scope's own was left shown");
+        assert!(shown(&s, &team), "another scope's memory was hidden");
+        // And a link across scopes, however it got there, hides nothing.
+        let (_, mut n) = in_project("semantic");
+        n.shadows = Some(team.clone());
+        s.insert(n).unwrap();
+        assert!(shown(&s, &team), "a link across scopes hid a memory");
+
+        let mut s = store();
+        let g = global(&mut s, "semantic");
+        let (c, mut n) = in_project("semantic");
+        n.said_at = Some(1);
+        created(reconcile(&mut s, &c, n, &[]).unwrap());
+        assert!(shown(&s, &g), "an older statement hid a newer one");
+
+        // Said later, but from a stretch that began before the global one
+        // was said: which came first is unknown.
+        let mut s = store();
+        let mut g = as_new(&candidate(english, Some("answer language")));
+        g.said_at = Some(100);
+        let g = s.insert(g).unwrap().id;
+        let (c, mut n) = in_project("semantic");
+        (n.said_from, n.said_at) = (Some(50), Some(200));
+        created(reconcile(&mut s, &c, n, &[]).unwrap());
+        assert!(shown(&s, &g), "a statement of unknown order hid one");
+
+        let mut s = store();
+        let g = global(&mut s, "semantic");
+        let (c, n) = in_project("semantic");
+        let other = Verdict {
+            id: g.clone(),
+            relation: Relation::Other,
+        };
+        created(reconcile(&mut s, &c, n, &[other]).unwrap());
+        assert!(shown(&s, &g), "a different fact hid one");
     }
 
     /// Review finding: the agent can answer one question, so it is asked
