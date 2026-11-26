@@ -884,6 +884,23 @@ same file started in 80 ms instead of 20 and every hook paid the same, because m
 checks access to that folder on launch. The script copies the binary into its scratch
 home for that reason.
 
+## Memory scopes (2026-11-26)
+
+`bench/budgets.py --scopes` builds the store a team install would hold: 50,000 memories,
+a tenth on the global shelf, every row labelled with one of five scopes.
+`bench/scope_index.py` times, on a copy of it, the rows half a recall may answer from (one
+project and the global shelf), asked the way `View::select` asks. Python's SQLite 3.53.4,
+not the one built into the binary; three runs, the range is theirs:
+
+| rows asked for | median | p95 |
+|---|---|---|
+| no view | 1.86–2.03 ms | 1.93–2.75 ms |
+| a view naming three of the five scopes | 1.16–1.25 ms | 1.18–1.30 ms |
+| the same view without `idx_mem_scope` | 8.17–8.29 ms | 8.51–8.95 ms |
+
+Without the index every row of both shelves is read from the table to check its label,
+which is why v15 adds it.
+
 ## Does the agent read memory on its own? (2026-11-20)
 
 Across this machine's recent sessions Claude Code called `remember` 116 times and

@@ -193,6 +193,15 @@ const MIGRATIONS: &[&str] = &[
        UNIQUE (session, said_at, text)
      );
      CREATE INDEX idx_sentences_project ON user_sentences(project, said_at);",
+    // v15: whose a memory is — `person:ana`, `team:core` — beside where it
+    // holds, which `project` already says. NULL is no label, which is every
+    // row of a store used by one person. See `Scope`.
+    //
+    // `idx_mem_scope` answers a reader that names its scopes from the index
+    // alone, where otherwise every row of its shelves is read to check its
+    // label (measured in bench/README.md, "Memory scopes").
+    "ALTER TABLE memories ADD COLUMN scope TEXT;
+     CREATE INDEX idx_mem_scope ON memories(status, project, scope);",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
@@ -202,7 +211,7 @@ pub const SOURCES: [&str; 4] = ["extraction", "mcp", "import", "manual"];
 
 const COLS: &str = "id, type, content, subject, project, agent, session_id, source, source_ref, \
                     confidence, status, superseded_by, version, event_at, created_at, updated_at, embedded, \
-                    corroborations, said_at";
+                    corroborations, said_at, scope";
 
 /// The agent of a memory taken from a subagent's report: the subagent did
 /// the finding, and `agent` is the field that says who did.
@@ -298,6 +307,95 @@ pub struct Memory {
     /// it was saved. Absent for memories stored before this was kept.
     #[serde(default)]
     pub said_at: Option<i64>,
+    /// Whose it is, as a `Scope` label; absent when it has none. Left out
+    /// of JSON when absent, so an unlabelled store answers and exports as
+    /// it did before labels existed — and checked on the way in, since an
+    /// export file is the one way a label arrives from outside.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "scope_label"
+    )]
+    pub scope: Option<String>,
+}
+
+fn scope_label<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(d)?
+        .map(|s| Scope::parse(&s))
+        .transpose()
+        .map_err(serde::de::Error::custom)
+}
+
+/// A scope label, `kind:name`: `person:ana`, `team:core`, `role:reviewer`.
+///
+/// The daemon compares labels as strings and never reads meaning into them;
+/// this is the one check, made where a label comes in from outside (a
+/// request's `view=`, an import file, `setup --person`). `kind` is lowercase
+/// ASCII letters, digits and dashes, up to 32; `name` is 1 to 200 characters
+/// with no control characters and no comma, which separates labels in
+/// `view=`, and no space at either end, which would make `person:ana ` a
+/// second Ana. Split at the first colon, so a name may hold one.
+///
+/// `project` and `global` are refused as kinds: those are shelves, which
+/// `Memory::project` already answers, and one question gets one answer.
+pub struct Scope;
+
+impl Scope {
+    pub fn parse(label: &str) -> Result<String, String> {
+        let bad = |why: &str| Err(format!("scope \"{label}\": {why}"));
+        let Some((kind, name)) = label.split_once(':') else {
+            return bad("expected kind:name");
+        };
+        if kind.is_empty()
+            || kind.len() > 32
+            || !kind
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return bad("the kind is lowercase letters, digits and dashes, up to 32");
+        }
+        if matches!(kind, "project" | "global") {
+            return bad("a project or the global shelf is a shelf, not a scope");
+        }
+        let chars = name.chars().count();
+        if !(1..=200).contains(&chars)
+            || name.chars().any(|c| c.is_control() || c == ',')
+            || name.trim() != name
+        {
+            return bad(
+                "the name is 1 to 200 characters, with no comma or control characters \
+                 and no space at either end",
+            );
+        }
+        Ok(label.to_string())
+    }
+}
+
+/// Which scopes a reader sees.
+///
+/// Three cases rather than two flags, because reading and writing ask
+/// different questions and the type keeps them apart: a reader names the
+/// labels it may see, and reconcile compares within exactly one scope, the
+/// unlabelled one included.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum Scopes {
+    /// No condition at all: every reader today.
+    #[default]
+    All,
+    /// Any of these labels; an empty list sees nothing.
+    AnyOf(Vec<String>),
+    /// Exactly this scope, `None` being no label.
+    Is(Option<String>),
+}
+
+impl Scopes {
+    /// `view=a:b,c:d` as a request spells it.
+    pub fn parse_view(view: &str) -> Result<Scopes, String> {
+        view.split(',')
+            .map(Scope::parse)
+            .collect::<Result<_, _>>()
+            .map(Scopes::AnyOf)
+    }
 }
 
 impl Memory {
@@ -322,6 +420,7 @@ impl Memory {
             embedded: r.get(16)?,
             corroborations: r.get(17)?,
             said_at: r.get(18)?,
+            scope: r.get(19)?,
         })
     }
 }
@@ -375,6 +474,10 @@ pub struct NewMemory {
     /// Used to decide what it may replace; not stored.
     #[serde(skip)]
     pub said_from: Option<i64>,
+    /// Whose it is. Never accepted from a request body: nothing that writes
+    /// through HTTP or MCP gets to put a memory in a scope of its choosing.
+    #[serde(skip)]
+    pub scope: Option<String>,
 }
 
 impl NewMemory {
@@ -393,6 +496,7 @@ impl NewMemory {
             event_at: None,
             said_at: None,
             said_from: None,
+            scope: None,
         }
     }
 
@@ -446,7 +550,7 @@ impl Shelf {
     }
 }
 
-/// Who reads: which project, and which of its shelves.
+/// Who reads: which project, which of its shelves, and which scopes.
 ///
 /// Every read of memories goes through `select`, so what a reader may see is
 /// decided in one place rather than written out by each query.
@@ -455,6 +559,7 @@ pub struct View {
     /// `None`: every project.
     pub project: Option<String>,
     pub shelf: Shelf,
+    pub scopes: Scopes,
 }
 
 impl View {
@@ -462,7 +567,7 @@ impl View {
     pub fn in_project(project: &str) -> View {
         View {
             project: Some(project.to_string()),
-            shelf: Shelf::WithGlobal,
+            ..Default::default()
         }
     }
 
@@ -473,47 +578,59 @@ impl View {
             Some(_) => Shelf::Own,
             None => Shelf::Global,
         };
-        View { project, shelf }
+        View {
+            project,
+            shelf,
+            ..Default::default()
+        }
     }
 
     /// Nothing narrows it: every row of every project may answer.
     fn sees_everything(&self) -> bool {
-        self.project.is_none() && self.shelf != Shelf::Global
+        self.project.is_none() && self.shelf != Shelf::Global && self.scopes == Scopes::All
     }
 
     /// `SELECT {cols} FROM memories WHERE {base}`, narrowed to what this
-    /// reader sees. One branch of a `UNION ALL` per shelf rather than one
+    /// reader sees: its shelves, and in each its scopes. One branch of a `UNION ALL` per shelf rather than one
     /// `project = ? OR project IS NULL`: the OR kept SQLite off the project
     /// index, and a vector search read every active row to keep a tenth of
     /// them (35 ms against 8 on 50,000 memories). `base` takes `?`
     /// placeholders only, since its arguments are repeated in each branch;
     /// an ORDER BY appended to the result orders the whole of it.
     pub fn select(&self, cols: &str, base: &str, base_args: &[Value]) -> (String, Vec<Value>) {
-        let branches: Vec<Option<&String>> = match (self.shelf, &self.project) {
-            (Shelf::Global, _) => vec![None],
-            (_, None) => {
-                return (
-                    format!("SELECT {cols} FROM memories WHERE {base}"),
-                    base_args.to_vec(),
-                );
-            }
-            (Shelf::Own, Some(p)) => vec![Some(p)],
-            (Shelf::WithGlobal, Some(p)) => vec![Some(p), None],
+        // Each branch: its shelf, if it has one. `Some(None)` is the global one.
+        let branches: Vec<Option<Option<&String>>> = match (self.shelf, &self.project) {
+            (Shelf::Global, _) => vec![Some(None)],
+            (_, None) => vec![None],
+            (Shelf::Own, Some(p)) => vec![Some(Some(p))],
+            (Shelf::WithGlobal, Some(p)) => vec![Some(Some(p)), Some(None)],
         };
         let mut sql = Vec::with_capacity(branches.len());
         let mut args = Vec::new();
-        for project in branches {
+        for shelf in branches {
+            let mut branch = format!("SELECT {cols} FROM memories WHERE ({base})");
             args.extend_from_slice(base_args);
-            let shelf = match project {
-                Some(p) => {
+            match shelf {
+                Some(Some(p)) => {
+                    branch.push_str(" AND project = ?");
                     args.push(Value::Text(p.clone()));
-                    "project = ?"
                 }
-                None => "project IS NULL",
-            };
-            sql.push(format!(
-                "SELECT {cols} FROM memories WHERE ({base}) AND {shelf}"
-            ));
+                Some(None) => branch.push_str(" AND project IS NULL"),
+                None => {}
+            }
+            match &self.scopes {
+                Scopes::All => {}
+                Scopes::AnyOf(labels) => {
+                    let holes = vec!["?"; labels.len()].join(",");
+                    branch.push_str(&format!(" AND scope IN ({holes})"));
+                    args.extend(labels.iter().map(|l| Value::Text(l.clone())));
+                }
+                Scopes::Is(label) => {
+                    branch.push_str(" AND scope IS ?");
+                    args.push(label.clone().map_or(Value::Null, Value::Text));
+                }
+            }
+            sql.push(branch);
         }
         (sql.join(" UNION ALL "), args)
     }
@@ -984,6 +1101,12 @@ impl Store {
         self.explain(&sql, args)
     }
 
+    /// The plan for the rows a keyword recall with this filter may return.
+    pub fn explain_allowed(&self, f: &ListFilter) -> rusqlite::Result<String> {
+        let (sql, args) = allowed_sql(f);
+        self.explain(&sql, args)
+    }
+
     pub fn explain_nearest(&self, project: &str) -> rusqlite::Result<String> {
         let (sql, args) = nearest_sql(&View::in_project(project));
         self.explain(&sql, args)
@@ -1025,6 +1148,17 @@ fn list_sql(f: &ListFilter) -> (String, Vec<Value>) {
     args.push(Value::Integer(f.limit.unwrap_or(50).clamp(1, 1000)));
     args.push(Value::Integer(f.offset.unwrap_or(0).max(0)));
     (sql, args)
+}
+
+/// The rows a keyword recall with this filter may return.
+fn allowed_sql(f: &ListFilter) -> (String, Vec<Value>) {
+    let mut base = String::from("status = 'active'");
+    let mut args: Vec<Value> = Vec::new();
+    if let Some(k) = &f.kind {
+        base.push_str(" AND type = ?");
+        args.push(Value::Text(k.clone()));
+    }
+    f.view.select("rowid", &base, &args)
 }
 
 /// The rows a vector search compares against.
@@ -1109,13 +1243,7 @@ impl Store {
         if f.view.sees_everything() && f.kind.is_none() {
             return Ok(None);
         }
-        let mut base = String::from("status = 'active'");
-        let mut args: Vec<Value> = Vec::new();
-        if let Some(k) = &f.kind {
-            base.push_str(" AND type = ?");
-            args.push(Value::Text(k.clone()));
-        }
-        let (sql, args) = f.view.select("rowid", &base, &args);
+        let (sql, args) = allowed_sql(f);
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params_from_iter(args.iter()), |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>().map(Some)
@@ -1295,7 +1423,7 @@ impl Store {
             tx.execute(
                 &format!(
                     "INSERT INTO memories ({COLS}) VALUES \
-                     (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)"
+                     (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)"
                 ),
                 params![
                     m.id,
@@ -1316,7 +1444,8 @@ impl Store {
                     m.updated_at,
                     0, // re-embedded here, by this store's own model
                     m.corroborations,
-                    m.said_at.or(Some(m.created_at))
+                    m.said_at.or(Some(m.created_at)),
+                    m.scope
                 ],
             )?;
             if m.status == "active" {
@@ -2321,6 +2450,7 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
         embedded: 0,
         corroborations: 0,
         said_at: new.said_at.or(Some(ts)),
+        scope: new.scope,
     };
     // Written beside the row rather than through `Memory`, which has no
     // field for it: nothing reads it back except `release`.
@@ -2328,7 +2458,7 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
     tx.execute(
         &format!(
             "INSERT INTO memories ({COLS}) VALUES \
-             (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)"
+             (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)"
         ),
         params![
             m.id,
@@ -2349,7 +2479,8 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
             m.updated_at,
             m.embedded,
             m.corroborations,
-            m.said_at
+            m.said_at,
+            m.scope
         ],
     )?;
     fts_add(tx, tx.last_insert_rowid(), &m.content, m.subject.as_deref())?;
@@ -2726,26 +2857,31 @@ mod tests {
         );
     }
 
-    /// Every shelf with and without a project, by the rows `select` returns,
-    /// with an argument of the caller's in each branch.
+    /// Every shelf with and without a project, crossed with every way of
+    /// naming scopes, by the rows `select` returns — with an argument of the
+    /// caller's in each branch.
     #[test]
-    fn a_view_selects_its_shelves() {
+    fn a_view_selects_its_shelves_and_scopes() {
         let mut s = store();
-        for (content, project, kind) in [
-            ("a fact", Some("/a"), "semantic"),
-            ("a step", Some("/a"), "procedural"),
-            ("b fact", Some("/b"), "semantic"),
-            ("global fact", None, "semantic"),
+        for (content, project, kind, scope) in [
+            ("a fact", Some("/a"), "semantic", None),
+            ("a team fact", Some("/a"), "semantic", Some("team:a")),
+            ("a step", Some("/a"), "procedural", None),
+            ("b fact", Some("/b"), "semantic", Some("team:b")),
+            ("global fact", None, "semantic", None),
+            ("global team fact", None, "semantic", Some("team:a")),
         ] {
             let mut n = NewMemory::new(content);
             n.project = project.map(str::to_string);
             n.kind = kind.into();
+            n.scope = scope.map(str::to_string);
             s.insert(n).unwrap();
         }
-        let seen = |project: Option<&str>, shelf: Shelf| {
+        let seen = |project: Option<&str>, shelf: Shelf, scopes: &Scopes| {
             let view = View {
                 project: project.map(str::to_string),
                 shelf,
+                scopes: scopes.clone(),
             };
             let (sql, args) = view.select("content", "type = ?", &[Value::Text("semantic".into())]);
             let mut stmt = s.conn.prepare(&sql).unwrap();
@@ -2758,13 +2894,120 @@ mod tests {
             got
         };
         use Shelf::*;
-        assert_eq!(seen(Some("/a"), WithGlobal), ["a fact", "global fact"]);
-        assert_eq!(seen(Some("/a"), Own), ["a fact"]);
-        assert_eq!(seen(Some("/a"), Global), ["global fact"]);
-        assert_eq!(seen(None, WithGlobal), ["a fact", "b fact", "global fact"]);
-        assert_eq!(seen(None, Own), ["a fact", "b fact", "global fact"]);
-        assert_eq!(seen(None, Global), ["global fact"]);
-        assert_eq!(seen(Some("/nowhere"), Own), Vec::<String>::new());
+        let all = Scopes::All;
+        let team_a = Scopes::AnyOf(vec!["team:a".into()]);
+        let teams = Scopes::AnyOf(vec!["team:a".into(), "team:b".into()]);
+        let none = Scopes::AnyOf(vec![]);
+        let unlabelled = Scopes::Is(None);
+        let is_b = Scopes::Is(Some("team:b".into()));
+        let cases: [(Option<&str>, Shelf, &Scopes, &[&str]); 18] = [
+            (
+                Some("/a"),
+                WithGlobal,
+                &all,
+                &["a fact", "a team fact", "global fact", "global team fact"],
+            ),
+            (
+                Some("/a"),
+                WithGlobal,
+                &team_a,
+                &["a team fact", "global team fact"],
+            ),
+            (
+                Some("/a"),
+                WithGlobal,
+                &unlabelled,
+                &["a fact", "global fact"],
+            ),
+            (Some("/a"), Own, &all, &["a fact", "a team fact"]),
+            (Some("/a"), Own, &teams, &["a team fact"]),
+            (Some("/a"), Own, &is_b, &[]),
+            (
+                Some("/a"),
+                Global,
+                &all,
+                &["global fact", "global team fact"],
+            ),
+            (Some("/a"), Global, &none, &[]),
+            (Some("/a"), Global, &unlabelled, &["global fact"]),
+            (
+                None,
+                WithGlobal,
+                &all,
+                &[
+                    "a fact",
+                    "a team fact",
+                    "b fact",
+                    "global fact",
+                    "global team fact",
+                ],
+            ),
+            (
+                None,
+                WithGlobal,
+                &teams,
+                &["a team fact", "b fact", "global team fact"],
+            ),
+            (None, WithGlobal, &is_b, &["b fact"]),
+            (
+                None,
+                Own,
+                &all,
+                &[
+                    "a fact",
+                    "a team fact",
+                    "b fact",
+                    "global fact",
+                    "global team fact",
+                ],
+            ),
+            (None, Own, &none, &[]),
+            (None, Own, &unlabelled, &["a fact", "global fact"]),
+            (None, Global, &all, &["global fact", "global team fact"]),
+            (None, Global, &team_a, &["global team fact"]),
+            (Some("/nowhere"), Own, &all, &[]),
+        ];
+        for (project, shelf, scopes, want) in cases {
+            assert_eq!(
+                seen(project, shelf, scopes),
+                want,
+                "{project:?} {shelf:?} {scopes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_scope_label_is_checked_where_it_comes_in() {
+        for good in ["person:ana", "team:core", "role-2:a:b", "person:Ана Ш."] {
+            assert_eq!(Scope::parse(good).as_deref(), Ok(good));
+        }
+        let long = format!("person:{}", "x".repeat(201));
+        let kind = format!("{}:x", "k".repeat(33));
+        for bad in [
+            "",
+            "person",
+            ":ana",
+            "person:",
+            "Person:ana",
+            "team core:x",
+            "project:/a",
+            "global:x",
+            "person:a,b",
+            "person:a\nb",
+            "person: ana",
+            "person:ana ",
+            "person: ",
+            &long,
+            &kind,
+        ] {
+            assert!(Scope::parse(bad).is_err(), "{bad:?} was let in");
+        }
+        assert_eq!(
+            Scopes::parse_view("team:a,person:b"),
+            Ok(Scopes::AnyOf(vec!["team:a".into(), "person:b".into()]))
+        );
+        assert!(Scopes::parse_view("").is_err());
+        assert!(Scopes::parse_view("team:a,").is_err());
     }
 
     /// The three shelves a list can show: one project's own, the global one,
@@ -2786,6 +3029,7 @@ mod tests {
                     view: View {
                         project: project.map(str::to_string),
                         shelf: shelf.unwrap_or(Shelf::Own),
+                        ..Default::default()
                     },
                     ..Default::default()
                 })

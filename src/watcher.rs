@@ -2509,6 +2509,10 @@ mod tests {
                 .execute("ALTER TABLE memories DROP COLUMN held_agent", [])
                 .unwrap();
             s.conn.execute("DROP TABLE user_sentences", []).unwrap();
+            s.conn.execute("DROP INDEX idx_mem_scope", []).unwrap();
+            s.conn
+                .execute("ALTER TABLE memories DROP COLUMN scope", [])
+                .unwrap();
             s.conn.execute("PRAGMA user_version = 10", []).unwrap();
         }
         let s = Store::open(&db).unwrap();

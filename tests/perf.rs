@@ -18,7 +18,7 @@
 //! Run in release: timings in a debug build measure the debug build.
 
 use noesis::llm::EMBED_DIMS;
-use noesis::store::{ListFilter, NewMemory, Store, View};
+use noesis::store::{ListFilter, NewMemory, Scopes, Store, View};
 use std::time::Instant;
 
 /// Enough rows that an unindexed sort is visibly different from an index walk,
@@ -60,7 +60,10 @@ fn seeded(name: &str) -> Store {
             WORDS[(i * 7) % WORDS.len()]
         ));
         m.subject = Some(format!("topic {}", i % 400));
-        m.project = Some(format!("/home/dev/project-{}", i % 20));
+        // A tenth on the global shelf, and a third labelled with one of five
+        // scopes, as a team install holds them.
+        m.project = (i % 10 != 0).then(|| format!("/home/dev/project-{}", i % 20));
+        m.scope = (i % 3 == 0).then(|| format!("team:t{}", i % 5));
         store.insert(m).unwrap();
     }
     store
@@ -124,6 +127,13 @@ fn the_hot_queries_never_sort_the_whole_table() {
                 ..Default::default()
             },
         ),
+        (
+            "a project with the global shelf",
+            ListFilter {
+                view: View::in_project("/home/dev/project-3"),
+                ..Default::default()
+            },
+        ),
     ];
 
     for (what, filter) in listings {
@@ -148,8 +158,43 @@ fn the_hot_queries_never_sort_the_whole_table() {
     // the status index and read the whole store to keep one project's share.
     let plan = store.explain_nearest("/home/dev/project-3").unwrap();
     assert!(
-        plan.matches("project=?").count() == 2,
+        plan.lines()
+            .filter(|l| l.starts_with("SEARCH memories") && l.contains("project=?"))
+            .count()
+            == 2,
         "the vector search does not look its rows up by project:\n{plan}"
+    );
+
+    // A keyword recall looks its rows up the same way, and a reader that
+    // names its scopes finds them in the index without reading a row.
+    let in_project = ListFilter {
+        view: View::in_project("/home/dev/project-3"),
+        ..Default::default()
+    };
+    let keyword = store.explain_allowed(&in_project).unwrap();
+    assert!(
+        keyword
+            .lines()
+            .filter(|l| l.starts_with("SEARCH memories") && l.contains("project=?"))
+            .count()
+            == 2,
+        "the keyword recall does not look its rows up by project:\n{keyword}"
+    );
+    let named = ListFilter {
+        view: View {
+            scopes: Scopes::AnyOf(vec!["team:t1".into(), "team:t2".into()]),
+            ..View::in_project("/home/dev/project-3")
+        },
+        ..Default::default()
+    };
+    let scoped = store.explain_allowed(&named).unwrap();
+    assert!(
+        scoped
+            .lines()
+            .filter(|l| l.contains("COVERING INDEX idx_mem_scope") && l.contains("scope=?"))
+            .count()
+            == 2,
+        "a reader naming its scopes reads rows to check their labels:\n{scoped}"
     );
 }
 

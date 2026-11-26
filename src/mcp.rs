@@ -7,7 +7,7 @@
 
 use crate::api_client::ApiClient;
 use crate::config::Config;
-use crate::store::{ListFilter, Memory, NewMemory, Shelf, Store, View};
+use crate::store::{ListFilter, Memory, NewMemory, Scopes, Shelf, Store, View};
 use anyhow::Result;
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
@@ -310,6 +310,7 @@ impl NoesisMcp {
             view: View {
                 project: self.project(p.project),
                 shelf: Shelf::WithGlobal,
+                ..Default::default()
             },
             kind: p.kind,
             // Measured, not guessed: on a benchmark store the fact an agent
@@ -431,6 +432,7 @@ impl NoesisMcp {
             view: View {
                 project: self.project(p.project),
                 shelf: Shelf::Own,
+                ..Default::default()
             },
             kind: p.kind,
             limit: Some(p.limit.unwrap_or(20)),
@@ -640,6 +642,11 @@ fn filter_query(f: &ListFilter) -> String {
     }
     if f.view.project.is_some() || f.view.shelf == Shelf::Global {
         q.push_str(&format!("&shelf={}", f.view.shelf.as_str()));
+    }
+    // Known limit: `Scopes::Is` has no spelling here. Only reconcile builds
+    // it, inside the daemon, so no remote read ever needs one.
+    if let Scopes::AnyOf(labels) = &f.view.scopes {
+        q.push_str(&format!("&view={}", encode(&labels.join(","))));
     }
     if let Some(k) = &f.kind {
         q.push_str(&format!("&type={}", encode(k)));
@@ -865,6 +872,7 @@ mod tests {
             view: View {
                 project: Some("/tmp/my project".into()),
                 shelf: Shelf::Own,
+                scopes: Scopes::AnyOf(vec!["team:a".into(), "person:b c".into()]),
             },
             kind: Some("semantic".into()),
             limit: Some(8),
@@ -872,7 +880,7 @@ mod tests {
         };
         assert_eq!(
             filter_query(&f),
-            "&project=%2Ftmp%2Fmy%20project&shelf=only&type=semantic&limit=8"
+            "&project=%2Ftmp%2Fmy%20project&shelf=only&view=team%3Aa%2Cperson%3Ab%20c&type=semantic&limit=8"
         );
     }
 }

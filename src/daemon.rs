@@ -1,5 +1,5 @@
 use crate::config::Config;
-use crate::store::{ListFilter, Memory, NewMemory, Shelf, Store, View};
+use crate::store::{ListFilter, Memory, NewMemory, Scopes, Shelf, Store, View};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{delete, get, post, put};
@@ -59,6 +59,13 @@ type ApiResult<T> = Result<T, ApiError>;
 
 fn err(code: StatusCode, msg: impl std::fmt::Display) -> ApiError {
     (code, Json(serde_json::json!({ "error": msg.to_string() })))
+}
+
+/// `view=a:b,c:d`: the scopes a reader sees. Unset, every one of them.
+fn scopes(view: Option<&str>) -> ApiResult<Scopes> {
+    view.map_or(Ok(Scopes::All), |v| {
+        Scopes::parse_view(v).map_err(|e| err(StatusCode::BAD_REQUEST, e))
+    })
 }
 
 fn db(e: rusqlite::Error) -> ApiError {
@@ -909,6 +916,7 @@ struct ContextQuery {
     /// `compact`): a compaction makes its brief due again.
     session: Option<String>,
     source: Option<String>,
+    view: Option<String>,
 }
 
 /// What an agent should know before its first prompt.
@@ -921,6 +929,10 @@ async fn context(
     Query(q): Query<ContextQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let budget = q.budget.unwrap_or(4800).clamp(200, 40_000);
+    let view = View {
+        scopes: scopes(q.view.as_deref())?,
+        ..View::in_project(&q.project)
+    };
     let store = state.store.lock().unwrap();
     // What the brief said before the compaction is gone from the agent's
     // context with everything else, so the next message gets one again.
@@ -931,7 +943,6 @@ async fn context(
         // A late one too: it was for the task the compaction summed up.
         state.late_briefs.lock().unwrap().remove(session);
     }
-    let view = View::in_project(&q.project);
     let memories = store.context_for(&view, budget).map_err(db)?;
     // What the user had to say twice, in their words, ahead of the notes.
     let pins: Vec<Memory> = store
@@ -953,6 +964,7 @@ async fn context(
 #[derive(Deserialize)]
 struct RulesQuery {
     project: Option<String>,
+    view: Option<String>,
 }
 
 /// Pins and candidates, newest re-telling first, for `noesis rules`.
@@ -963,6 +975,7 @@ async fn rules(
     let store = state.store.lock().unwrap();
     let view = View {
         project: q.project,
+        scopes: scopes(q.view.as_deref())?,
         ..Default::default()
     };
     let rules = store.rules(&view).map_err(db)?;
@@ -983,6 +996,7 @@ struct ListQuery {
     status: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
+    view: Option<String>,
 }
 
 async fn list(
@@ -993,6 +1007,7 @@ async fn list(
         view: View {
             project: q.project,
             shelf: q.shelf.unwrap_or(Shelf::Own),
+            scopes: scopes(q.view.as_deref())?,
         },
         kind: q.kind,
         status: q.status,
@@ -1306,6 +1321,7 @@ struct SearchQuery {
     /// The prompt hook's session: on its first message (and the first after
     /// a compaction) the reply also carries `brief`.
     session: Option<String>,
+    view: Option<String>,
 }
 
 /// How long a search waits for its query's vector before answering on
@@ -1628,6 +1644,7 @@ async fn search(
         view: View {
             project: sq.project,
             shelf: sq.shelf.unwrap_or_default(),
+            scopes: scopes(sq.view.as_deref())?,
         },
         kind: sq.kind,
         // The model chooses among more than the caller asked to see. Only

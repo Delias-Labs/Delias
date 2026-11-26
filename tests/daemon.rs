@@ -3312,3 +3312,210 @@ fn first_difference(
         _ => Some(format!("{at}: then {then}, now {now}")),
     }
 }
+
+/// A row as an export file holds it, labelled `scope` when given.
+fn exported(
+    id: u32,
+    content: &str,
+    project: Option<&str>,
+    agent: &str,
+    scope: Option<&str>,
+) -> serde_json::Value {
+    let mut m = serde_json::json!({
+        "id": format!("00000000-0000-7000-8000-{id:012}"),
+        "type": "procedural", "content": content, "subject": null, "project": project,
+        "agent": agent, "session_id": null, "source": "import", "source_ref": null,
+        "confidence": 0.9, "status": "active", "superseded_by": null, "version": 1,
+        "event_at": null, "created_at": 1767225600 + id as i64,
+        "updated_at": 1767225600 + id as i64, "embedded": 0, "corroborations": 0,
+        "said_at": 1767225600 + id as i64,
+    });
+    if let Some(s) = scope {
+        m["scope"] = serde_json::json!(s);
+    }
+    m
+}
+
+impl Daemon {
+    /// Import these rows through the CLI, as a person restoring an export does.
+    fn import(&self, rows: &[serde_json::Value]) -> (String, bool) {
+        let file = self.home.join(format!("import-{}.json", rows.len()));
+        std::fs::write(&file, serde_json::json!({ "memories": rows }).to_string()).unwrap();
+        self.cli(&["import", file.to_str().unwrap()])
+    }
+
+    fn status_of(&self, path: &str) -> u16 {
+        match self.agent.get(self.url(path)).call() {
+            Ok(r) => r.status().as_u16(),
+            Err(ureq::Error::StatusCode(c)) => c,
+            Err(e) => panic!("GET {path}: {e}"),
+        }
+    }
+}
+
+/// A reader that names scopes sees those and only those, on every path that
+/// reads memories; one that names none sees everything, as before.
+#[test]
+fn a_view_returns_only_its_scopes() {
+    let d = Daemon::start();
+    let (out, ok) = d.import(&[
+        exported(
+            1,
+            "the deploy goes out on fridays",
+            Some("/p"),
+            "claude-code",
+            Some("team:a"),
+        ),
+        exported(
+            2,
+            "the deploy needs a ticket",
+            Some("/p"),
+            "claude-code",
+            Some("team:b"),
+        ),
+        exported(
+            3,
+            "the deploy runs the tests first",
+            Some("/p"),
+            "claude-code",
+            None,
+        ),
+        exported(
+            4,
+            "answer the deploy questions in english",
+            Some("/p"),
+            "retold",
+            Some("team:a"),
+        ),
+        exported(
+            5,
+            "keep the deploy log short",
+            Some("/p"),
+            "retold",
+            Some("team:b"),
+        ),
+    ]);
+    assert!(ok, "{out}");
+    let contents = |v: &serde_json::Value| -> Vec<String> {
+        let mut c: Vec<String> = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["content"].as_str().unwrap().to_string())
+            .collect();
+        c.sort();
+        c
+    };
+    let read = |view: &str| {
+        (
+            contents(&d.get(&format!("/api/search?q=deploy&project=%2Fp{view}"))["memories"]),
+            contents(&d.get(&format!("/api/memories?project=%2Fp{view}"))),
+            contents(&d.get(&format!("/api/context?project=%2Fp{view}"))["memories"]),
+            contents(&d.get(&format!("/api/rules?project=%2Fp{view}"))["rules"]),
+        )
+    };
+    let (search, list, context, rules) = read("&view=team%3Aa");
+    assert_eq!(
+        search,
+        [
+            "answer the deploy questions in english",
+            "the deploy goes out on fridays"
+        ]
+    );
+    assert_eq!(list, search);
+    assert_eq!(context, ["the deploy goes out on fridays"]);
+    assert_eq!(rules, ["answer the deploy questions in english"]);
+    let (search, list, context, rules) = read("&view=team%3Aa%2Cteam%3Ab");
+    assert_eq!(
+        (search.len(), list.len(), context.len(), rules.len()),
+        (4, 4, 2, 2)
+    );
+    let (search, list, context, rules) = read("");
+    assert_eq!(
+        (search.len(), list.len(), context.len(), rules.len()),
+        (5, 5, 3, 2)
+    );
+    // The markdown a session starts with follows the view too.
+    let md = d.get("/api/context?project=%2Fp&view=team%3Ab")["markdown"].to_string();
+    assert!(
+        md.contains("needs a ticket") && md.contains("deploy log short"),
+        "{md}"
+    );
+    assert!(
+        !md.contains("fridays") && !md.contains("tests first"),
+        "{md}"
+    );
+    for bad in ["project%3Ax", "", "team%3Aa%2C", "Team%3Aa"] {
+        for path in [
+            "/api/search?q=deploy&",
+            "/api/memories?",
+            "/api/context?project=%2Fp&",
+            "/api/rules?",
+        ] {
+            assert_eq!(
+                d.status_of(&format!("{path}view={bad}")),
+                400,
+                "{path}view={bad}"
+            );
+        }
+    }
+}
+
+/// A label goes out in an export and comes back in an import; a file from
+/// before labels comes in unlabelled; a file with a bad label is refused
+/// whole.
+#[test]
+fn export_and_import_keep_the_scope() {
+    let d = Daemon::start();
+    let (out, ok) = d.import(&[
+        exported(
+            1,
+            "the release train leaves on mondays",
+            Some("/p"),
+            "claude-code",
+            Some("team:core"),
+        ),
+        exported(
+            2,
+            "the user prefers short answers",
+            None,
+            "claude-code",
+            None,
+        ),
+    ]);
+    assert!(ok, "{out}");
+    let file = d.home.join("export.json");
+    let (out, ok) = d.cli(&["export", "--out", file.to_str().unwrap()]);
+    assert!(ok, "{out}");
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let rows = doc["memories"].as_array().unwrap();
+    assert_eq!(rows[0]["scope"], "team:core");
+    // Unlabelled rows are written as they were before labels existed.
+    assert!(rows[1].get("scope").is_none(), "{}", rows[1]);
+
+    let other = Daemon::start();
+    let (out, ok) = other.cli(&["import", file.to_str().unwrap()]);
+    assert!(ok, "{out}");
+    let back = other.get("/api/memories?view=team%3Acore");
+    assert_eq!(back.as_array().unwrap().len(), 1, "{back}");
+    assert_eq!(back[0]["scope"], "team:core");
+    assert_eq!(other.get("/api/memories").as_array().unwrap().len(), 2);
+
+    let (_, ok) = other.import(&[
+        exported(3, "a fine row", None, "claude-code", None),
+        exported(
+            4,
+            "a row with a shelf for a label",
+            None,
+            "claude-code",
+            Some("project:/p"),
+        ),
+    ]);
+    assert!(!ok, "a file with a bad label was imported");
+    assert_eq!(
+        other.get("/api/memories").as_array().unwrap().len(),
+        2,
+        "part of it came in"
+    );
+}
