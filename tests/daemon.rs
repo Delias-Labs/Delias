@@ -3188,6 +3188,14 @@ fn install_and_doctor_keep_a_second_profile_as_it_was() {
         std::fs::read_to_string(&settings).unwrap(),
         serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&mcp).unwrap()).unwrap(),
     );
+    // Moved again before doctor runs, so doctor takes its own repair path:
+    // an entry that is listed must be repointed in place, never handed to
+    // `claude mcp remove` + `add`, which would drop its env.
+    std::fs::write(
+        &mcp,
+        serde_json::json!({"mcpServers": {"noesis": entry("/moved/noesis")}}).to_string(),
+    )
+    .unwrap();
     let doctor = Command::new(env!("CARGO_BIN_EXE_noesis"))
         .arg("doctor")
         .env("NOESIS_HOME", &d.home)
@@ -3216,7 +3224,7 @@ fn install_and_doctor_keep_a_second_profile_as_it_was() {
         "{doctor_out}"
     );
     assert!(
-        doctor_out.contains("mcp server     registered"),
+        doctor_out.contains("mcp server     was missing or stale — re-registered"),
         "{doctor_out}"
     );
     assert_eq!(

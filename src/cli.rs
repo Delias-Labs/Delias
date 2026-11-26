@@ -699,7 +699,7 @@ pub fn doctor(config: &Config) -> Result<()> {
         n => {
             problems += 1;
             fixed += 1;
-            println!("· hooks          {n} were missing — re-registered");
+            println!("· hooks          {n} needed repair — fixed");
         }
     }
     // Reported, not only acted on: the mode spends the agent's own tokens,
@@ -1105,7 +1105,8 @@ fn confirm_yes(question: &str) -> Result<bool> {
 }
 
 /// Add our hook commands to `~/.claude/settings.json`, leaving every other hook
-/// exactly as it was. Returns how many events were added or repointed.
+/// exactly as it was. Returns how many events were added, repointed or rid of
+/// a duplicate.
 fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> {
     let mut root = read_json(path)?;
     if !root.is_object() {
@@ -1132,34 +1133,51 @@ fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> {
         // Ours is found by its subcommand and repointed where it stands, so a
         // moved binary is updated rather than duplicated, and the group it
         // sits in — a matcher, a user's hook beside it — stays as it was.
-        let mut ours = 0;
-        let mut repointed = false;
-        let groups = root["hooks"].get_mut(event).and_then(|v| v.as_array_mut());
-        for g in groups.into_iter().flatten() {
-            // `get_mut`, not indexing: indexing a string or number panics,
-            // and would turn a `null` group into an object.
-            let hooks = g.get_mut("hooks").and_then(|h| h.as_array_mut());
-            for h in hooks.into_iter().flatten() {
-                if !is_ours(h, subcommand) {
-                    continue;
-                }
-                ours += 1;
-                if let Some(new) = h["command"]
-                    .as_str()
-                    .and_then(|c| repoint(c, exe, subcommand))
-                {
-                    h["command"] = json!(new);
-                    repointed = true;
-                }
-            }
+        // A later hook of ours that, once repointed, is the same command
+        // under the same matcher as one already kept would run it twice, so
+        // it goes, and its group with it when it was all the group held.
+        // Anything else stays: a second profile's prefix, another matcher.
+        let mut kept: Vec<(Option<serde_json::Value>, String)> = Vec::new();
+        let mut changed = false;
+        if let Some(groups) = root["hooks"].get_mut(event).and_then(|v| v.as_array_mut()) {
+            groups.retain_mut(|g| {
+                let matcher = g.get("matcher").cloned();
+                // `get_mut`, not indexing: indexing a string or number panics,
+                // and would turn a `null` group into an object.
+                let Some(hooks) = g.get_mut("hooks").and_then(|h| h.as_array_mut()) else {
+                    return true;
+                };
+                let before = hooks.len();
+                hooks.retain_mut(|h| {
+                    let Some(command) = h["command"]
+                        .as_str()
+                        .filter(|_| is_ours(h, subcommand, exe))
+                    else {
+                        return true;
+                    };
+                    let new = repoint(command, exe, subcommand);
+                    let command = new.clone().unwrap_or_else(|| command.to_string());
+                    if kept.iter().any(|(m, c)| *m == matcher && *c == command) {
+                        changed = true;
+                        return false;
+                    }
+                    if let Some(new) = new {
+                        h["command"] = json!(new);
+                        changed = true;
+                    }
+                    kept.push((matcher.clone(), command));
+                    true
+                });
+                before == 0 || !hooks.is_empty()
+            });
         }
-        if ours == 0 {
+        if kept.is_empty() {
             let mut groups = root["hooks"][event].as_array().cloned().unwrap_or_default();
             let command = format!("{exe} hook {subcommand}");
             groups.push(json!({ "hooks": [{ "type": "command", "command": command }] }));
             root["hooks"][event] = json!(groups);
         }
-        if ours == 0 || repointed {
+        if kept.is_empty() || changed {
             added += 1;
         }
     }
@@ -1170,10 +1188,28 @@ fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> {
     Ok(added)
 }
 
-fn is_ours(hook: &serde_json::Value, subcommand: &str) -> bool {
-    hook["command"]
-        .as_str()
-        .is_some_and(|c| c.contains("noesis") && c.contains(&format!("hook {subcommand}")))
+/// Whether a hook runs our `hook <subcommand>`: the word before it, quotes
+/// aside, is `exe` or a program named `noesis`. Only the name, not "noesis"
+/// anywhere: a user's `noesis-notify.sh hook stop` is theirs, and treating
+/// it as ours would repoint it at us. A wrapper (`bash -lc 'noesis hook
+/// stop'`) still counts, so it is not run twice by a hook added beside it.
+fn is_ours(hook: &serde_json::Value, subcommand: &str, exe: &str) -> bool {
+    let Some(command) = hook["command"].as_str() else {
+        return false;
+    };
+    let Some(at) = command.find(&format!(" hook {subcommand}")) else {
+        return false;
+    };
+    let program = command[..at]
+        .rsplit(char::is_whitespace)
+        .next()
+        .unwrap_or("")
+        .trim_matches(['"', '\'']);
+    program == exe
+        || matches!(
+            program.rsplit(['/', '\\']).next(),
+            Some("noesis" | "noesis.exe")
+        )
 }
 
 /// A hook command of ours, `[NAME=value ...] <binary> hook <subcommand>[...]`,
@@ -1406,22 +1442,47 @@ fn register_codex_mcp(
         // Missing or stale: our table is written anew where it stands, and
         // only the keys we write are replaced. An `env` the user put in it,
         // or under it as `[mcp_servers.noesis.env]`, stays: that is what
-        // points a second profile at its own daemon. (Known limit: a key of
-        // ours spread over several lines leaves its continuation behind.)
+        // points a second profile at its own daemon. A key is found bare or
+        // quoted, and a value spread over several lines (an array, a `"""`
+        // or `'''` string) is followed to its end, ours to be dropped whole,
+        // anyone else's to be kept whole without its lines being read as
+        // keys or headers. (Known limit: a dotted `mcp_servers.noesis.command
+        // = ...` written outside the table is not found.)
         let mut out = String::new();
         let (mut inside, mut placed) = (false, false);
+        // A value still open from an earlier line, and whether it is ours.
+        let (mut open, mut dropping) = ((0, None), false);
         for line in text.split_inclusive('\n') {
-            if let Some((array, keys)) = toml_header(line) {
+            let header = toml_header(line);
+            // A header ends brackets that never closed — a broken file, and
+            // the tables after it are still the user's — but inside a
+            // multi-line string every line is the string's.
+            if open.1.is_some() || (open.0 > 0 && header.is_none()) {
+                open = still_open(line, open);
+                if !dropping {
+                    out.push_str(line);
+                }
+                continue;
+            }
+            open = (0, None);
+            if let Some((array, keys)) = header {
                 inside = !array && keys == remember[..2];
-                if inside {
-                    out.push_str(&block);
-                    placed = true;
+                out.push_str(if inside { &block } else { line });
+                placed |= inside;
+                continue;
+            }
+            if let Some((key, value)) = line.split_once('=')
+                && !line.trim_start().starts_with('#')
+            {
+                open = still_open(value, (0, None));
+                dropping = inside
+                    && matches!(
+                        unquoted(key.trim()),
+                        "command" | "args" | "default_tools_approval_mode"
+                    );
+                if dropping {
                     continue;
                 }
-            }
-            let key = line.split('=').next().unwrap_or("").trim();
-            if inside && matches!(key, "command" | "args" | "default_tools_approval_mode") {
-                continue;
             }
             out.push_str(line);
         }
@@ -1466,6 +1527,55 @@ fn ours_only(text: &str, keys: &[&str]) -> bool {
         }
     }
     body == ["approval_mode=\"approve\""]
+}
+
+/// A TOML key without the quotes around it: `"command"` and `'command'` are
+/// `command`.
+fn unquoted(key: &str) -> &str {
+    for q in ['"', '\''] {
+        if let Some(k) = key.strip_prefix(q).and_then(|k| k.strip_suffix(q)) {
+            return k;
+        }
+    }
+    key
+}
+
+/// What of a value is still open after `line`, starting from `open`: how
+/// many `[` and `{`, and the quote of a multi-line string (`"""` or `'''`).
+/// Brackets inside strings and anything after a `#` comment do not count.
+fn still_open(line: &str, open: (usize, Option<u8>)) -> (usize, Option<u8>) {
+    let (mut depth, mut long) = open;
+    let mut quote = None; // a one-line string
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        // A run of three to five quotes closes a multi-line string: up to two
+        // of them may be its last characters.
+        let run = b[i..].iter().take_while(|&&x| x == c).count();
+        match (long, quote, c) {
+            (Some(b'"'), _, b'\\') => i += 1,
+            (Some(q), _, _) if c == q && run >= 3 => {
+                long = None;
+                i += run - 1;
+            }
+            (Some(_), _, _) => {}
+            (None, Some(q), _) if c == q => quote = None,
+            (None, Some(b'"'), b'\\') => i += 1,
+            (None, Some(_), _) => {}
+            (None, None, b'"' | b'\'') if run >= 3 => {
+                long = Some(c);
+                i += 2;
+            }
+            (None, None, b'"' | b'\'') => quote = Some(c),
+            (None, None, b'#') => break,
+            (None, None, b'[' | b'{') => depth += 1,
+            (None, None, b']' | b'}') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    (depth, long)
 }
 
 /// `text` without the tables whose keys `drop` picks. Every header ends the
@@ -2527,6 +2637,146 @@ mod tests {
              env = { NOESIS_PORT = \"5758\" }\n"
         );
         assert!(!register_codex_mcp(&path, "/n", Some(false)).unwrap());
+    }
+
+    /// An `args` array spread over lines is replaced whole, not cut after
+    /// its first line.
+    #[test]
+    fn codex_drops_every_line_of_a_multiline_args() {
+        let path = tmp_config("").with_file_name("config.toml");
+        std::fs::write(
+            &path,
+            "[mcp_servers.noesis]\ncommand = \"/old\"\nargs = [\n  \"mcp\", # ours\n  \"x]\",\n]\nenv = { NOESIS_PORT = \"5758\" }\n\n[other]\na = [\n 1,\n]\n",
+        )
+        .unwrap();
+        assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            after,
+            "[mcp_servers.noesis]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\
+             env = { NOESIS_PORT = \"5758\" }\n\n[other]\na = [\n 1,\n]\n"
+        );
+    }
+
+    /// `"command" = ...` is the same key as `command = ...`: left in, the
+    /// table would hold it twice and Codex would refuse the whole file.
+    #[test]
+    fn codex_replaces_a_quoted_key_of_ours() {
+        let path = tmp_config("").with_file_name("config.toml");
+        std::fs::write(
+            &path,
+            "[mcp_servers.noesis]\n\"command\" = \"/old\"\n'args' = [\"mcp\"]\n\"env\" = { A = \"1\" }\n",
+        )
+        .unwrap();
+        assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            after,
+            "[mcp_servers.noesis]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\
+             \"env\" = { A = \"1\" }\n"
+        );
+    }
+
+    /// A value of ours that is a multi-line string goes with every line of
+    /// it, brackets and quotes inside included, and the user's key after it
+    /// stays; a user's multi-line string is kept whole, even a line of it
+    /// that reads like a key of ours or a header.
+    #[test]
+    fn codex_follows_a_multiline_string_to_its_end() {
+        let path = tmp_config("").with_file_name("config.toml");
+        std::fs::write(
+            &path,
+            "[mcp_servers.noesis]\nargs = [\"\"\"\nmcp ] \" #\n\"\"\"\"]\nenv = { A = \"1\" }\n\
+             command = \'\'\'\n/old]\n[x]\n\'\'\'\nnote = \'\'\'\ncommand = 1\n[y]\n\'\'\'\nb = 2\n",
+        )
+        .unwrap();
+        assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[mcp_servers.noesis]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\
+             env = { A = \"1\" }\nnote = \'\'\'\ncommand = 1\n[y]\n\'\'\'\nb = 2\n"
+        );
+    }
+
+    /// A later hook of ours that, repointed, is the same command under the
+    /// same matcher as one already kept would run twice: it goes, and its
+    /// group when it held nothing else. The user's hooks beside it stay.
+    #[test]
+    fn a_duplicate_hook_of_ours_is_dropped_and_no_one_elses() {
+        let path = tmp_config("").with_file_name("settings.json");
+        let first = "NOESIS_PORT=5758 /old/noesis hook stop 2>/dev/null";
+        std::fs::write(
+            &path,
+            json!({"hooks": {"Stop": [
+                {"hooks": [{"type": "command", "command": "my-linter"},
+                           {"type": "command", "command": first}]},
+                {"hooks": [{"type": "command", "command": "/old/noesis hook stop"}]},
+                {"hooks": [{"type": "command", "command": "/new/noesis hook stop"}]},
+                {"hooks": [{"type": "command", "command": "/old/noesis hook stop"},
+                           {"type": "command", "command": "say hi"}]},
+                {"matcher": "x", "hooks": [{"type": "command", "command": "/new/noesis hook stop"},
+                                           {"type": "command", "command": "say done"}]},
+                {"hooks": []}
+            ]}})
+            .to_string(),
+        )
+        .unwrap();
+        install_hooks(&path, "/new/noesis").unwrap();
+        assert_eq!(
+            read_json(&path).unwrap()["hooks"]["Stop"],
+            json!([
+                {"hooks": [{"type": "command", "command": "my-linter"},
+                           {"type": "command", "command": "NOESIS_PORT=5758 /new/noesis hook stop 2>/dev/null"}]},
+                {"hooks": [{"type": "command", "command": "/new/noesis hook stop"}]},
+                {"hooks": [{"type": "command", "command": "say hi"}]},
+                {"matcher": "x", "hooks": [{"type": "command", "command": "/new/noesis hook stop"},
+                                           {"type": "command", "command": "say done"}]},
+                {"hooks": []}
+            ])
+        );
+        assert_eq!(install_hooks(&path, "/new/noesis").unwrap(), 0);
+    }
+
+    /// Hooks that only look like a duplicate all stay: a second profile's
+    /// prefix, a user's script whose name holds "noesis", a matcher group
+    /// beside an unconditional one, and a wrapper is not doubled.
+    #[test]
+    fn hooks_that_only_look_alike_all_stay() {
+        let cmd = |c: &str| json!({"type": "command", "command": c});
+        let cases = [
+            (
+                "Stop",
+                json!([{"hooks": [cmd("/old/noesis hook stop"),
+                                  cmd("HOME=/p2 NOESIS_PORT=5758 /old/noesis hook stop")]}]),
+                json!([{"hooks": [cmd("/new/noesis hook stop"),
+                                  cmd("HOME=/p2 NOESIS_PORT=5758 /new/noesis hook stop")]}]),
+            ),
+            (
+                "Stop",
+                json!([{"hooks": [cmd("/old/noesis hook stop"),
+                                  cmd("~/bin/noesis-notify.sh hook stop --say done")]}]),
+                json!([{"hooks": [cmd("/new/noesis hook stop"),
+                                  cmd("~/bin/noesis-notify.sh hook stop --say done")]}]),
+            ),
+            (
+                "SessionStart",
+                json!([{"matcher": "compact", "hooks": [cmd("/old/noesis hook session-start")]},
+                       {"hooks": [cmd("/old/noesis hook session-start")]}]),
+                json!([{"matcher": "compact", "hooks": [cmd("/new/noesis hook session-start")]},
+                       {"hooks": [cmd("/new/noesis hook session-start")]}]),
+            ),
+            (
+                "Stop",
+                json!([{"hooks": [cmd("bash -lc 'noesis hook stop'")]}]),
+                json!([{"hooks": [cmd("bash -lc 'noesis hook stop'")]}]),
+            ),
+        ];
+        for (event, before, after) in cases {
+            let path = tmp_config("").with_file_name("settings.json");
+            std::fs::write(&path, json!({"hooks": {event: before}}).to_string()).unwrap();
+            install_hooks(&path, "/new/noesis").unwrap();
+            assert_eq!(read_json(&path).unwrap()["hooks"][event], after, "{before}");
+        }
     }
 
     /// What a first install writes for a single profile, byte for byte.
