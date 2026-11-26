@@ -3309,6 +3309,14 @@ fn first_difference(
                     .then(|| format!("{at}: then {} items, now {}", a.len(), b.len()))
             }),
         _ if then == now => None,
+        // A score computed on another CPU can differ in its last digit;
+        // that is rounding, not a changed answer.
+        (serde_json::Value::Number(a), serde_json::Value::Number(b))
+            if matches!((a.as_f64(), b.as_f64()), (Some(x), Some(y))
+                if (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0)) =>
+        {
+            None
+        }
         _ => Some(format!("{at}: then {then}, now {now}")),
     }
 }
