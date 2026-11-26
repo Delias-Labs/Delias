@@ -152,11 +152,14 @@ fn as_candidate(new: &NewMemory) -> Extracted {
 pub fn gray_question(store: &Store, new: &NewMemory) -> Result<Option<crate::store::Memory>> {
     let candidate = as_candidate(new);
     if candidate.confidence >= MIN_CONFIDENCE {
+        // Only its own scope: an answer about another's memory could not act.
+        let scope = store.scope_of(new)?;
         let filter = ListFilter {
             view: View {
                 project: new.project.clone(),
                 ..Default::default()
-            },
+            }
+            .within(scope.clone()),
             limit: Some(5),
             ..Default::default()
         };
@@ -164,13 +167,14 @@ pub fn gray_question(store: &Store, new: &NewMemory) -> Result<Option<crate::sto
             !waiting_retelling(&h.memory) && is_duplicate(&h.memory.content, &candidate.content)
         });
         if !already_known {
-            let near: Vec<_> = gray_neighbours(store, &candidate, new.project.as_deref())?
-                .into_iter()
-                .filter(|m| {
-                    (m.subject.is_some() && m.subject == candidate.subject)
-                        || similarity(&m.content, &candidate.content) >= ASK_FLOOR
-                })
-                .collect();
+            let near: Vec<_> =
+                gray_neighbours(store, &candidate, new.project.as_deref(), scope.clone())?
+                    .into_iter()
+                    .filter(|m| {
+                        (m.subject.is_some() && m.subject == candidate.subject)
+                            || similarity(&m.content, &candidate.content) >= ASK_FLOOR
+                    })
+                    .collect();
             // One question, about the memory the rules would act on: the one
             // the subject rule picks — same subject, same type, this exact
             // project — else the closest by text. An agent can answer only
@@ -178,7 +182,11 @@ pub fn gray_question(store: &Store, new: &NewMemory) -> Result<Option<crate::sto
             // hit from search may be global or of another type, and not it.
             let rule_target = match (&candidate.subject, candidate.kind.as_str()) {
                 (Some(subject), kind) if kind != "episodic" => store
-                    .find_by_subject(subject, kind, &View::exactly(new.project.clone()))?
+                    .find_by_subject(
+                        subject,
+                        kind,
+                        &View::exactly(new.project.clone()).within(scope),
+                    )?
                     .filter(|m| {
                         !waiting_retelling(m) && !is_duplicate(&m.content, &candidate.content)
                     }),
@@ -268,11 +276,15 @@ pub fn reconcile(
         return Ok(Outcome::Rejected("failed validation"));
     }
 
+    // Every rule below compares within the scope it will be written in: a
+    // memory in another is never confirmed, replaced or filed under.
+    let scope = store.scope_of(&new)?;
     let filter = ListFilter {
         view: View {
             project: new.project.clone(),
             ..Default::default()
-        },
+        }
+        .within(scope.clone()),
         limit: Some(5),
         ..Default::default()
     };
@@ -294,6 +306,7 @@ pub fn reconcile(
     for v in verdicts.iter().filter(|v| v.relation == Relation::Same) {
         if let Some(existing) = store.get(&v.id)?
             && existing.status == "active"
+            && existing.scope == scope
             && !waiting_retelling(&existing)
         {
             store.corroborate(&existing.id, candidate.confidence)?;
@@ -308,10 +321,13 @@ pub fn reconcile(
             // A fact for every project is not replaced by one project's
             // statement: it would vanish from all the others.
             && existing.project == new.project
+            && existing.scope == scope
             && may_replace(&new, &existing)
         {
             if said_earlier(&existing) {
-                let m = store.record_superseded(new, &existing.id)?;
+                let m = store
+                    .record_superseded(new, &existing.id)?
+                    .ok_or_else(|| anyhow::anyhow!("memory vanished mid-supersede"))?;
                 return Ok(Outcome::Historical(m.id));
             }
             if order_unknown(&existing) {
@@ -347,8 +363,11 @@ pub fn reconcile(
     // not a newer statement of their decision. The two stand side by side.
     if new.kind != "episodic"
         && let Some(subject) = new.subject.clone()
-        && let Some(existing) =
-            store.find_by_subject(&subject, &new.kind, &View::exactly(new.project.clone()))?
+        && let Some(existing) = store.find_by_subject(
+            &subject,
+            &new.kind,
+            &View::exactly(new.project.clone()).within(scope),
+        )?
         // Called a different fact by the model or the agent: this rule is
         // exactly what would have erased one of the two.
         && !verdicts
@@ -361,7 +380,9 @@ pub fn reconcile(
         // Earlier, for certain, first: a batch always begins before it ends,
         // so asking "is the order unknown?" first would shadow this for good.
         if said_earlier(&existing) {
-            let m = store.record_superseded(new, &existing.id)?;
+            let m = store
+                .record_superseded(new, &existing.id)?
+                .ok_or_else(|| anyhow::anyhow!("memory vanished mid-supersede"))?;
             return Ok(Outcome::Historical(m.id));
         }
         if !order_unknown(&existing) {
@@ -1144,12 +1165,14 @@ fn gray_neighbours(
     store: &Store,
     c: &Extracted,
     project: Option<&str>,
+    scope: Option<String>,
 ) -> Result<Vec<crate::store::Memory>> {
     let filter = ListFilter {
         view: View {
             project: project.map(str::to_string),
             ..Default::default()
-        },
+        }
+        .within(scope.clone()),
         limit: Some(1),
         ..Default::default()
     };
@@ -1163,7 +1186,7 @@ fn gray_neighbours(
         && let Some(m) = store.find_by_subject(
             subject,
             &c.kind,
-            &View::exactly(project.map(str::to_string)),
+            &View::exactly(project.map(str::to_string)).within(scope),
         )?
         && !near.iter().any(|n| n.id == m.id)
     {
@@ -1197,11 +1220,13 @@ fn judge_gray_zone(
     let mut asked: Vec<(usize, String)> = Vec::new();
     {
         let store = store.lock().unwrap();
+        // What extraction writes takes the default scope.
+        let scope = store.default_scope()?;
         for (i, c) in candidates.iter().enumerate() {
             if c.confidence < MIN_CONFIDENCE {
                 continue;
             }
-            for m in gray_neighbours(&store, c, project)? {
+            for m in gray_neighbours(&store, c, project, scope.clone())? {
                 pairs.push((m.content, c.content.clone()));
                 asked.push((i, m.id));
             }
@@ -2040,6 +2065,87 @@ mod tests {
         };
         created(reconcile(&mut s, &here, new, std::slice::from_ref(&v)).unwrap());
         assert_eq!(s.get(&id).unwrap().unwrap().status, "active");
+    }
+
+    /// A memory in another scope, as an import from a team would bring it.
+    fn in_team(s: &mut Store, content: &str, subject: Option<&str>) -> String {
+        let mut n = as_new(&candidate(content, subject));
+        n.scope = Some("team:core".into());
+        s.insert(n).unwrap().id
+    }
+
+    fn untouched(s: &Store, id: &str) {
+        let m = s.get(id).unwrap().unwrap();
+        assert_eq!(
+            (m.status.as_str(), m.corroborations),
+            ("active", 0),
+            "another scope's memory was changed"
+        );
+    }
+
+    /// Reconcile, guard by guard: nothing in another scope is confirmed,
+    /// replaced, filed under or asked about. Each case is the one a single
+    /// guard stops; the rest of reconcile would act on it.
+    #[test]
+    fn the_same_words_in_another_scope_are_a_new_memory() {
+        let mut s = store();
+        let team = in_team(&mut s, "Deploys happen on Fridays.", None);
+        let c = candidate("Deploys happen on Fridays.", None);
+        created(reconcile(&mut s, &c, as_new(&c), &[]).unwrap());
+        untouched(&s, &team);
+    }
+
+    #[test]
+    fn a_same_verdict_on_another_scopes_memory_confirms_nothing() {
+        let mut s = store();
+        let team = in_team(&mut s, "Deploys happen on Fridays.", None);
+        let c = candidate("Friday is the deploy day here.", None);
+        let v = Verdict {
+            id: team.clone(),
+            relation: Relation::Same,
+        };
+        created(reconcile(&mut s, &c, as_new(&c), &[v]).unwrap());
+        untouched(&s, &team);
+    }
+
+    #[test]
+    fn an_update_verdict_on_another_scopes_memory_replaces_nothing() {
+        let mut s = store();
+        let team = in_team(&mut s, "Deploys happen on Fridays.", None);
+        let c = candidate("Deploys moved to Thursdays.", None);
+        let v = Verdict {
+            id: team.clone(),
+            relation: Relation::Update,
+        };
+        created(reconcile(&mut s, &c, as_new(&c), &[v]).unwrap());
+        untouched(&s, &team);
+    }
+
+    #[test]
+    fn the_subject_rule_stays_inside_its_scope() {
+        let mut s = store();
+        let team = in_team(&mut s, "Deploys happen on Fridays.", Some("deploy day"));
+        let c = candidate("Deploys happen on Thursdays.", Some("deploy day"));
+        created(reconcile(&mut s, &c, as_new(&c), &[]).unwrap());
+        untouched(&s, &team);
+        // Said earlier than the team's, it is not filed into its history either.
+        let mut s = store();
+        let team = in_team(&mut s, "Deploys happen on Fridays.", Some("deploy day"));
+        let mut old = as_new(&c);
+        old.said_at = Some(1);
+        created(reconcile(&mut s, &c, old, &[]).unwrap());
+        untouched(&s, &team);
+    }
+
+    #[test]
+    fn nobody_is_asked_about_another_scopes_memory() {
+        let mut s = store();
+        in_team(&mut s, "Deploys happen on Fridays.", Some("deploy day"));
+        let mut n = NewMemory::new("Deploys happen on Thursdays.");
+        n.subject = Some("deploy day".into());
+        assert!(gray_question(&s, &n).unwrap().is_none());
+        let c = candidate("Deploys happen on Thursdays.", Some("deploy day"));
+        assert!(gray_neighbours(&s, &c, None, None).unwrap().is_empty());
     }
 
     /// Review finding: an "update" that may not act (here: across scopes)

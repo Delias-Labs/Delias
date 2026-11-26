@@ -585,6 +585,16 @@ impl View {
         }
     }
 
+    /// The same shelves, in exactly one scope: what a new memory in `scope`
+    /// is compared against. Reconcile never reaches across scopes, so no
+    /// memory confirms, replaces or is asked about one in another.
+    pub fn within(self, scope: Option<String>) -> View {
+        View {
+            scopes: Scopes::Is(scope),
+            ..self
+        }
+    }
+
     /// Nothing narrows it: every row of every project may answer.
     fn sees_everything(&self) -> bool {
         self.project.is_none() && self.shelf != Shelf::Global && self.scopes == Scopes::All
@@ -732,8 +742,11 @@ impl Store {
         let tx = self.conn.transaction()?;
         // Only what is current can be replaced. Superseding an old version
         // re-pointed its link and left two versions of the fact active;
-        // superseding a forgotten one brought it back.
-        let Some(old) = indexed_row(&tx, old_id)?.filter(|r| r.active) else {
+        // superseding a forgotten one brought it back. And only from inside
+        // its scope: checked here as well as by reconcile, so a caller that
+        // never goes through reconcile cannot change another scope's memory.
+        let scope = scope_of(&tx, &new)?;
+        let Some(old) = indexed_row(&tx, old_id)?.filter(|r| r.active && r.scope == scope) else {
             return Ok(None);
         };
         let m = insert_tx(&tx, new)?;
@@ -748,8 +761,17 @@ impl Store {
 
     /// Store a memory that is already out of date: said before `by`, which
     /// holds the claim now. It joins `by`'s version history rather than
-    /// being dropped, and never reaches the search index.
-    pub fn record_superseded(&mut self, new: NewMemory, by: &str) -> rusqlite::Result<Memory> {
+    /// being dropped, and never reaches the search index. `None` when `by`
+    /// is not there or is in another scope: a chain of versions stays in one.
+    pub fn record_superseded(
+        &mut self,
+        new: NewMemory,
+        by: &str,
+    ) -> rusqlite::Result<Option<Memory>> {
+        let scope = scope_of(&self.conn, &new)?;
+        if indexed_row(&self.conn, by)?.is_none_or(|r| r.scope != scope) {
+            return Ok(None);
+        }
         // The same old wording, told again or re-read by a retried job, is
         // already in the history; it is not added twice.
         let known: Option<String> = self
@@ -763,7 +785,7 @@ impl Store {
         if let Some(id) = known
             && let Some(m) = self.get(&id)?
         {
-            return Ok(m);
+            return Ok(Some(m));
         }
         let tx = self.conn.transaction()?;
         let m = insert_tx(&tx, new)?;
@@ -775,11 +797,11 @@ impl Store {
             params![by, m.id],
         )?;
         tx.commit()?;
-        Ok(Memory {
+        Ok(Some(Memory {
             status: "superseded".into(),
             superseded_by: Some(by.to_string()),
             ..m
-        })
+        }))
     }
 
     /// Let a held-back memory be pushed after all.
@@ -842,22 +864,28 @@ impl Store {
     /// Empty unless it is a current candidate with a project; only active pins
     /// of that project count.
     fn pins_reworded_by(&self, id: &str) -> rusqlite::Result<Vec<String>> {
-        let row: Option<(Option<String>, Option<Vec<u8>>)> = self
+        let row = self
             .conn
             .query_row(
-                "SELECT project, embedding FROM memories \
+                "SELECT project, embedding, scope FROM memories \
                  WHERE id=?1 AND agent=?2 AND status='active'",
                 params![id, RETOLD_CANDIDATE],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<Vec<u8>>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((Some(project), blob)) = row else {
+        let Some((Some(project), blob, scope)) = row else {
             return Ok(Vec::new());
         };
         let mut out: Vec<String> = match blob {
             Some(blob) => self
                 .pins_near(
-                    &View::exactly(Some(project.clone())),
+                    &View::exactly(Some(project.clone())).within(scope),
                     &decode_vector(&blob),
                     crate::retell::SAME_PIN,
                     "active",
@@ -1565,6 +1593,17 @@ impl Store {
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         scored.truncate(limit);
         Ok(scored)
+    }
+
+    /// The scope `new` will be written in: see `scope_of`.
+    pub fn scope_of(&self, new: &NewMemory) -> rusqlite::Result<Option<String>> {
+        scope_of(&self.conn, new)
+    }
+
+    /// The scope of a memory written without naming one, which is every
+    /// memory written today.
+    pub fn default_scope(&self) -> rusqlite::Result<Option<String>> {
+        self.scope_of(&NewMemory::new(String::new()))
     }
 
     /// Small key/value settings that belong to the store rather than to the
@@ -2351,7 +2390,9 @@ fn rewords_key(candidate: &str) -> String {
 /// The shown pins of `project` that the pins `named` in a re-telling's
 /// record are now, `not` aside: each followed along what superseded it, since
 /// the pin a waiting re-telling re-words may since have been replaced by a
-/// newer wording, said with a key or approved.
+/// newer wording, said with a key or approved. By project and not by `View`:
+/// both callers hand the result to `supersede_rows`, which leaves alone
+/// every row outside the scope of the pin that replaces them.
 fn current_pins(
     conn: &Connection,
     project: &str,
@@ -2377,10 +2418,14 @@ fn current_pins(
     Ok(out)
 }
 
-/// Mark the still-active rows of `olds` superseded by `by`, out of the index.
+/// Mark the still-active rows of `olds` superseded by `by`, out of the index:
+/// those in `by`'s scope, since a chain of versions stays in one.
 fn supersede_rows(tx: &Connection, by: &str, olds: &[String]) -> rusqlite::Result<()> {
+    let Some(scope) = indexed_row(tx, by)?.map(|r| r.scope) else {
+        return Ok(());
+    };
     for old in olds {
-        if let Some(row) = indexed_row(tx, old)?.filter(|r| r.active) {
+        if let Some(row) = indexed_row(tx, old)?.filter(|r| r.active && r.scope == scope) {
             tx.execute(
                 "UPDATE memories SET status='superseded', superseded_by=?1, updated_at=?2 \
                  WHERE id=?3",
@@ -2400,6 +2445,7 @@ struct IndexedRow {
     content: String,
     subject: Option<String>,
     active: bool,
+    scope: Option<String>,
 }
 
 impl IndexedRow {
@@ -2413,7 +2459,7 @@ impl IndexedRow {
 
 fn indexed_row(tx: &Connection, id: &str) -> rusqlite::Result<Option<IndexedRow>> {
     tx.query_row(
-        "SELECT rowid, content, subject, status FROM memories WHERE id=?1",
+        "SELECT rowid, content, subject, status, scope FROM memories WHERE id=?1",
         [id],
         |r| {
             Ok(IndexedRow {
@@ -2422,14 +2468,23 @@ fn indexed_row(tx: &Connection, id: &str) -> rusqlite::Result<Option<IndexedRow>
                 content: r.get(1)?,
                 subject: r.get(2)?,
                 active: r.get::<_, String>(3)? == "active",
+                scope: r.get(4)?,
             })
         },
     )
     .optional()
 }
 
+/// The scope a new memory is written in: the one it names, else the store's
+/// default. One function, because the row written and the scope reconcile
+/// compares it within must never disagree.
+fn scope_of(_conn: &Connection, new: &NewMemory) -> rusqlite::Result<Option<String>> {
+    Ok(new.scope.clone())
+}
+
 fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
     let ts = now();
+    let scope = scope_of(tx, &new)?;
     let m = Memory {
         id: Uuid::now_v7().to_string(),
         kind: new.kind,
@@ -2450,7 +2505,7 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
         embedded: 0,
         corroborations: 0,
         said_at: new.said_at.or(Some(ts)),
-        scope: new.scope,
+        scope,
     };
     // Written beside the row rather than through `Memory`, which has no
     // field for it: nothing reads it back except `release`.
@@ -3010,6 +3065,85 @@ mod tests {
         assert!(Scopes::parse_view("team:a,").is_err());
     }
 
+    fn team(content: &str) -> NewMemory {
+        let mut n = NewMemory::new(content);
+        n.scope = Some("team:core".into());
+        n
+    }
+
+    /// Replacing, and filing into history, stay inside a scope however the
+    /// call arrives: these are the store's own checks, not reconcile's.
+    #[test]
+    fn a_memory_is_replaced_only_from_inside_its_scope() {
+        let mut s = store();
+        let held = s.insert(team("deploys happen on fridays")).unwrap();
+        assert!(
+            s.supersede(&held.id, NewMemory::new("deploys moved to thursdays"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            s.record_superseded(NewMemory::new("deploys were on mondays"), &held.id)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(s.get(&held.id).unwrap().unwrap().status, "active");
+        assert_eq!(s.chain(&held.id).unwrap().len(), 1);
+        assert!(
+            s.supersede(&held.id, team("deploys moved to thursdays"))
+                .unwrap()
+                .is_some(),
+            "and from inside it, it is"
+        );
+    }
+
+    /// A pin replaces, and a waiting re-telling re-words, only pins of its
+    /// own scope — named outright or found by meaning.
+    #[test]
+    fn a_pin_replaces_and_rewords_only_pins_of_its_scope() {
+        let mut s = store();
+        let v = [1.0, 0.0, 0.0];
+        let pin = |content: &str, agent: &str, scope: Option<&str>| {
+            let mut n = NewMemory::new(content);
+            n.kind = "procedural".into();
+            n.project = Some("/w".into());
+            n.agent = agent.into();
+            n.scope = scope.map(str::to_string);
+            n
+        };
+        let theirs = s
+            .pin(
+                pin("always answer in english", RETOLD, Some("team:core")),
+                &v,
+                &[],
+                &[],
+            )
+            .unwrap();
+        s.pin(
+            pin("answer in english, always", RETOLD, None),
+            &v,
+            std::slice::from_ref(&theirs.id),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(s.get(&theirs.id).unwrap().unwrap().status, "active");
+        let waiting = s
+            .pin(
+                pin("english answers, always", RETOLD_CANDIDATE, None),
+                &v,
+                &[],
+                &[],
+            )
+            .unwrap();
+        assert!(
+            !s.pins_reworded_by(&waiting.id)
+                .unwrap()
+                .contains(&theirs.id)
+        );
+        assert!(s.release(&waiting.id).unwrap());
+        assert_eq!(s.get(&theirs.id).unwrap().unwrap().status, "active");
+    }
+
     /// The three shelves a list can show: one project's own, the global one,
     /// and one project as its sessions see it.
     #[test]
@@ -3080,6 +3214,7 @@ mod tests {
         // into that fact's history — never current, so never brought back.
         let older = s
             .record_superseded(from("the database was mysql", "trunk"), &settled.id)
+            .unwrap()
             .unwrap();
         let draft = s.insert(from("try redis for the cache", "branch")).unwrap();
         s.supersede(&draft.id, from("try memcached for the cache", "branch"))
@@ -3163,9 +3298,11 @@ mod tests {
             .unwrap();
         let feb = s
             .record_superseded(NewMemory::new("budget is $40K"), &may.id)
+            .unwrap()
             .unwrap();
         let again = s
             .record_superseded(NewMemory::new("budget is $40K"), &may.id)
+            .unwrap()
             .unwrap();
         assert_eq!(feb.id, again.id, "the same old wording is kept once");
         assert_eq!(s.chain(&may.id).unwrap().len(), 3);

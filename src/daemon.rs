@@ -1299,6 +1299,17 @@ async fn supersede(
     new.validate()
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     let mut store = state.store.lock().unwrap();
+    let scope = store.scope_of(&new).map_err(db)?;
+    if store
+        .get(&id)
+        .map_err(db)?
+        .is_some_and(|old| old.scope != scope)
+    {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "that memory is in another scope, and a memory is replaced only from inside its own",
+        ));
+    }
     store
         .supersede(&id, new)
         .map_err(db)?

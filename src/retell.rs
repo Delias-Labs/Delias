@@ -535,7 +535,8 @@ pub fn observe(
             // or to the earlier one it repeats — which is often the very
             // sentence a pin holds, where the new one, a reversal say, may
             // sit just under the pin's own threshold.
-            let shelf = View::exactly(Some(s.project.clone()));
+            // The scope its pin will be written in, and only that one's pins.
+            let shelf = View::exactly(Some(s.project.clone())).within(st.default_scope()?);
             let mut near = st.pins_near(&shelf, &vector, SAME_PIN, "active")?;
             for pin in st.pins_near(&shelf, &earlier.vector, SAME_PIN, "active")? {
                 if !near.contains(&pin) {
@@ -1107,6 +1108,38 @@ mod tests {
             Seen::Again
         );
         assert!(b.rules().is_empty());
+    }
+
+    /// A rule said again lands in its own scope's pins: a pin of another,
+    /// however close, is neither replaced nor counted as covering it.
+    #[test]
+    fn a_rule_said_again_never_touches_another_scopes_pin() {
+        let b = Bench::new(&[
+            ("always answer in English", at(0.0)),
+            ("answer in English, always", at(1.0)),
+        ]);
+        let mut theirs = NewMemory::new("always answer in English");
+        theirs.kind = "procedural".into();
+        theirs.project = Some("/w".into());
+        theirs.agent = RETOLD.into();
+        theirs.scope = Some("team:core".into());
+        let theirs = b
+            .store
+            .lock()
+            .unwrap()
+            .pin(theirs, &at(0.0), &[], &[])
+            .unwrap();
+        let yes = says(Some(true));
+        b.say("always answer in English", "s1", 0, Some(&yes));
+        let Seen::Retold { active, merged, .. } =
+            b.say("answer in English, always", "s2", 10, Some(&yes))
+        else {
+            panic!("not taken as said again");
+        };
+        assert!(active);
+        assert_eq!(merged, 0, "another scope's pin was taken as this one's");
+        let st = b.store.lock().unwrap();
+        assert_eq!(st.get(&theirs.id).unwrap().unwrap().status, "active");
     }
 
     #[test]

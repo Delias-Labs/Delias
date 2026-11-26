@@ -3519,3 +3519,62 @@ fn export_and_import_keep_the_scope() {
         "part of it came in"
     );
 }
+
+/// What an agent saves meets another scope's memory on the same subject, in
+/// the same words, and by direct replacement: each time that memory is left
+/// exactly as it was.
+#[test]
+fn reconcile_never_crosses_scopes() {
+    let d = Daemon::start();
+    let mut row = exported(
+        1,
+        "the deploy day is tuesday",
+        Some("/p"),
+        "claude-code",
+        Some("team:core"),
+    );
+    row["type"] = serde_json::json!("semantic");
+    row["subject"] = serde_json::json!("deploy day");
+    let id = row["id"].as_str().unwrap().to_string();
+    let (out, ok) = d.import(&[row]);
+    assert!(ok, "{out}");
+    let save = |content: &str| {
+        d.post(
+            "/api/memories",
+            serde_json::json!({
+                "content": content, "type": "semantic", "subject": "deploy day",
+                "project": "/p", "source": "mcp",
+            }),
+        )
+    };
+    // The same words first, then the same subject: the second is asked about
+    // the first, which is its own scope's, and never about theirs.
+    let saved = save("the deploy day is tuesday");
+    assert_eq!(saved["outcome"], "created", "{saved}");
+    assert!(saved.get("scope").is_none(), "{saved}");
+    let saved = save("the deploy day is thursday");
+    assert!(
+        saved["outcome"] == "created"
+            || (saved["outcome"] == "ask" && !saved["neighbours"].to_string().contains(&id)),
+        "{saved}"
+    );
+    let theirs = d.get(&format!("/api/memories/{id}"));
+    assert_eq!(theirs["memory"]["status"], "active", "{theirs}");
+    assert_eq!(theirs["memory"]["corroborations"], 0, "{theirs}");
+    assert_eq!(theirs["chain"].as_array().unwrap().len(), 1, "{theirs}");
+
+    let status = d
+        .agent
+        .post(d.url(&format!("/api/memories/{id}/supersede")))
+        .send_json(serde_json::json!({ "content": "the deploy day is wednesday" }))
+        .map(|r| r.status().as_u16())
+        .unwrap_or_else(|e| match e {
+            ureq::Error::StatusCode(c) => c,
+            e => panic!("{e}"),
+        });
+    assert_eq!(status, 409);
+    assert_eq!(
+        d.get(&format!("/api/memories/{id}"))["memory"]["status"],
+        "active"
+    );
+}
