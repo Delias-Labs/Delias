@@ -23,7 +23,7 @@
 //! Russian and English; other languages are matched by the English cues alone.
 
 use crate::llm::{AnyEmbedder, Voucher};
-use crate::store::{NewMemory, RETOLD, RETOLD_CANDIDATE, Store};
+use crate::store::{NewMemory, RETOLD, RETOLD_CANDIDATE, Store, View};
 use crate::transcript::{Entry, Role};
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
@@ -535,17 +535,18 @@ pub fn observe(
             // or to the earlier one it repeats — which is often the very
             // sentence a pin holds, where the new one, a reversal say, may
             // sit just under the pin's own threshold.
-            let mut near = st.pins_near(&s.project, &vector, SAME_PIN, "active")?;
-            for pin in st.pins_near(&s.project, &earlier.vector, SAME_PIN, "active")? {
+            let shelf = View::exactly(Some(s.project.clone()));
+            let mut near = st.pins_near(&shelf, &vector, SAME_PIN, "active")?;
+            for pin in st.pins_near(&shelf, &earlier.vector, SAME_PIN, "active")? {
                 if !near.contains(&pin) {
                     near.push(pin);
                 }
             }
             let forgotten = !st
-                .pins_near(&s.project, &vector, SAME_PIN, "forgotten")?
+                .pins_near(&shelf, &vector, SAME_PIN, "forgotten")?
                 .is_empty()
                 || !st
-                    .pins_near(&s.project, &earlier.vector, SAME_PIN, "forgotten")?
+                    .pins_near(&shelf, &earlier.vector, SAME_PIN, "forgotten")?
                     .is_empty();
             (earlier, near, forgotten, crate::watcher::pause_windows(&st))
         };
@@ -1003,7 +1004,11 @@ mod tests {
         }
 
         fn rules(&self) -> Vec<Memory> {
-            self.store.lock().unwrap().rules(Some("/w")).unwrap()
+            self.store
+                .lock()
+                .unwrap()
+                .rules(&View::in_project("/w"))
+                .unwrap()
         }
     }
 
@@ -1056,7 +1061,7 @@ mod tests {
             b.store
                 .lock()
                 .unwrap()
-                .context_for("/w", 4000)
+                .context_for(&View::in_project("/w"), 4000)
                 .unwrap()
                 .is_empty(),
             "a candidate is never put in front of a session"
@@ -1220,7 +1225,9 @@ mod tests {
             assert!(st.release(&id).unwrap());
             assert_eq!(st.get(&id).unwrap().unwrap().agent, RETOLD);
             assert!(
-                st.context_for("/w", 4000).unwrap().is_empty(),
+                st.context_for(&View::in_project("/w"), 4000)
+                    .unwrap()
+                    .is_empty(),
                 "shown in its own block, not twice"
             );
         }

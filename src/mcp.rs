@@ -7,7 +7,7 @@
 
 use crate::api_client::ApiClient;
 use crate::config::Config;
-use crate::store::{ListFilter, Memory, NewMemory, Store};
+use crate::store::{ListFilter, Memory, NewMemory, Shelf, Store, View};
 use anyhow::Result;
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
@@ -307,7 +307,10 @@ impl NoesisMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let backend = self.backend.clone();
         let filter = ListFilter {
-            project: self.project(p.project),
+            view: View {
+                project: self.project(p.project),
+                shelf: Shelf::WithGlobal,
+            },
             kind: p.kind,
             // Measured, not guessed: on a benchmark store the fact an agent
             // was asking about reached a window of 8 only 63% of the time,
@@ -425,7 +428,10 @@ impl NoesisMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let backend = self.backend.clone();
         let filter = ListFilter {
-            project: self.project(p.project),
+            view: View {
+                project: self.project(p.project),
+                shelf: Shelf::Own,
+            },
             kind: p.kind,
             limit: Some(p.limit.unwrap_or(20)),
             ..Default::default()
@@ -625,10 +631,15 @@ fn encode(s: &str) -> String {
 }
 
 /// Filter fields as `&k=v` pairs (leading `&`, empty when nothing is set).
+/// The shelf is said whenever it decides anything, since list and search
+/// default to different ones.
 fn filter_query(f: &ListFilter) -> String {
     let mut q = String::new();
-    if let Some(p) = &f.project {
+    if let Some(p) = &f.view.project {
         q.push_str(&format!("&project={}", encode(p)));
+    }
+    if f.view.project.is_some() || f.view.shelf == Shelf::Global {
+        q.push_str(&format!("&shelf={}", f.view.shelf.as_str()));
     }
     if let Some(k) = &f.kind {
         q.push_str(&format!("&type={}", encode(k)));
@@ -851,14 +862,17 @@ mod tests {
     fn filter_query_encodes_and_stays_empty_when_unset() {
         assert_eq!(filter_query(&ListFilter::default()), "");
         let f = ListFilter {
-            project: Some("/tmp/my project".into()),
+            view: View {
+                project: Some("/tmp/my project".into()),
+                shelf: Shelf::Own,
+            },
             kind: Some("semantic".into()),
             limit: Some(8),
             ..Default::default()
         };
         assert_eq!(
             filter_query(&f),
-            "&project=%2Ftmp%2Fmy%20project&type=semantic&limit=8"
+            "&project=%2Ftmp%2Fmy%20project&shelf=only&type=semantic&limit=8"
         );
     }
 }

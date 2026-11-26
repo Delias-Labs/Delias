@@ -1,5 +1,5 @@
 use crate::config::Config;
-use crate::store::{ListFilter, Memory, NewMemory, Store};
+use crate::store::{ListFilter, Memory, NewMemory, Shelf, Store, View};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{delete, get, post, put};
@@ -449,7 +449,7 @@ async fn doctor(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
         }
 
         let (embedded, total) = store.lock().unwrap().embedding_coverage()?;
-        let rules = store.lock().unwrap().rules(None)?;
+        let rules = store.lock().unwrap().rules(&View::default())?;
         let pinned = rules
             .iter()
             .filter(|m| m.agent == crate::store::RETOLD)
@@ -931,10 +931,11 @@ async fn context(
         // A late one too: it was for the task the compaction summed up.
         state.late_briefs.lock().unwrap().remove(session);
     }
-    let memories = store.context_for(&q.project, budget).map_err(db)?;
+    let view = View::in_project(&q.project);
+    let memories = store.context_for(&view, budget).map_err(db)?;
     // What the user had to say twice, in their words, ahead of the notes.
     let pins: Vec<Memory> = store
-        .rules(Some(&q.project))
+        .rules(&view)
         .map_err(db)?
         .into_iter()
         .filter(|m| m.agent == crate::store::RETOLD)
@@ -960,14 +961,44 @@ async fn rules(
     Query(q): Query<RulesQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.lock().unwrap();
-    let rules = store.rules(q.project.as_deref()).map_err(db)?;
+    let view = View {
+        project: q.project,
+        ..Default::default()
+    };
+    let rules = store.rules(&view).map_err(db)?;
     Ok(Json(serde_json::json!({ "rules": rules })))
+}
+
+#[derive(Deserialize)]
+struct ListQuery {
+    project: Option<String>,
+    /// Unset, a list shows `project`'s own shelf. Known limit: also read as
+    /// `scope`, its name until this release, so a dashboard left open across
+    /// the upgrade keeps its shelves; drop it a release later.
+    #[serde(alias = "scope")]
+    shelf: Option<Shelf>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    /// Unset: active only; "all": any status; otherwise an exact status.
+    status: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
 }
 
 async fn list(
     State(state): State<AppState>,
-    Query(filter): Query<ListFilter>,
+    Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<Vec<Memory>>> {
+    let filter = ListFilter {
+        view: View {
+            project: q.project,
+            shelf: q.shelf.unwrap_or(Shelf::Own),
+        },
+        kind: q.kind,
+        status: q.status,
+        limit: q.limit,
+        offset: q.offset,
+    };
     let store = state.store.lock().unwrap();
     Ok(Json(store.list(&filter).map_err(db)?))
 }
@@ -1266,9 +1297,9 @@ struct SearchQuery {
     project: Option<String>,
     /// For the dashboard's shelves. Unset, search is what recall is — a
     /// project and the global shelf together. Also read as `scope`, for the
-    /// reason `ListFilter::shelf` gives.
+    /// reason `ListQuery::shelf` gives.
     #[serde(alias = "scope")]
-    shelf: Option<crate::store::Shelf>,
+    shelf: Option<Shelf>,
     #[serde(rename = "type")]
     kind: Option<String>,
     limit: Option<i64>,
@@ -1594,8 +1625,10 @@ async fn search(
     };
     let limit = sq.limit;
     let filter = ListFilter {
-        project: sq.project,
-        shelf: Some(sq.shelf.unwrap_or_default()),
+        view: View {
+            project: sq.project,
+            shelf: sq.shelf.unwrap_or_default(),
+        },
         kind: sq.kind,
         // The model chooses among more than the caller asked to see. Only
         // then: a wider search changes which memories the recall block finds

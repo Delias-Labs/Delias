@@ -60,7 +60,7 @@ fn unix(ts: &str) -> f64 {
 }
 
 fn shown(store: &Mutex<Store>, agent: &str) -> (usize, usize) {
-    let rules = store.lock().unwrap().rules(None).unwrap();
+    let rules = store.lock().unwrap().rules(&Default::default()).unwrap();
     let pins: Vec<_> = rules.iter().filter(|m| m.agent == agent).collect();
     (
         pins.len(),

@@ -6,7 +6,7 @@
 //! what keeps the store from becoming an append-only landfill.
 
 use crate::llm::{BatchResult, Extracted, Extractor, Relation};
-use crate::store::{ListFilter, NewMemory, Store};
+use crate::store::{ListFilter, NewMemory, Store, View};
 use crate::transcript::{Role, parse_chunk};
 use anyhow::{Context, Result};
 use std::io::{Read, Seek, SeekFrom};
@@ -153,7 +153,10 @@ pub fn gray_question(store: &Store, new: &NewMemory) -> Result<Option<crate::sto
     let candidate = as_candidate(new);
     if candidate.confidence >= MIN_CONFIDENCE {
         let filter = ListFilter {
-            project: new.project.clone(),
+            view: View {
+                project: new.project.clone(),
+                ..Default::default()
+            },
             limit: Some(5),
             ..Default::default()
         };
@@ -175,7 +178,7 @@ pub fn gray_question(store: &Store, new: &NewMemory) -> Result<Option<crate::sto
             // hit from search may be global or of another type, and not it.
             let rule_target = match (&candidate.subject, candidate.kind.as_str()) {
                 (Some(subject), kind) if kind != "episodic" => store
-                    .find_by_subject(subject, kind, new.project.as_deref())?
+                    .find_by_subject(subject, kind, &View::exactly(new.project.clone()))?
                     .filter(|m| {
                         !waiting_retelling(m) && !is_duplicate(&m.content, &candidate.content)
                     }),
@@ -266,7 +269,10 @@ pub fn reconcile(
     }
 
     let filter = ListFilter {
-        project: new.project.clone(),
+        view: View {
+            project: new.project.clone(),
+            ..Default::default()
+        },
         limit: Some(5),
         ..Default::default()
     };
@@ -342,7 +348,7 @@ pub fn reconcile(
     if new.kind != "episodic"
         && let Some(subject) = new.subject.clone()
         && let Some(existing) =
-            store.find_by_subject(&subject, &new.kind, new.project.as_deref())?
+            store.find_by_subject(&subject, &new.kind, &View::exactly(new.project.clone()))?
         // Called a different fact by the model or the agent: this rule is
         // exactly what would have erased one of the two.
         && !verdicts
@@ -1140,7 +1146,10 @@ fn gray_neighbours(
     project: Option<&str>,
 ) -> Result<Vec<crate::store::Memory>> {
     let filter = ListFilter {
-        project: project.map(str::to_string),
+        view: View {
+            project: project.map(str::to_string),
+            ..Default::default()
+        },
         limit: Some(1),
         ..Default::default()
     };
@@ -1151,7 +1160,11 @@ fn gray_neighbours(
         .collect();
     if c.kind != "episodic"
         && let Some(subject) = &c.subject
-        && let Some(m) = store.find_by_subject(subject, &c.kind, project)?
+        && let Some(m) = store.find_by_subject(
+            subject,
+            &c.kind,
+            &View::exactly(project.map(str::to_string)),
+        )?
         && !near.iter().any(|n| n.id == m.id)
     {
         near.push(m);
@@ -3147,7 +3160,10 @@ mod tests {
         {
             let store = s.lock().unwrap();
             assert!(
-                store.context_for("/w", 4000).unwrap().is_empty(),
+                store
+                    .context_for(&View::in_project("/w"), 4000)
+                    .unwrap()
+                    .is_empty(),
                 "a status note was put in front of a new session"
             );
             assert!(
@@ -3162,7 +3178,14 @@ mod tests {
             s.lock().unwrap().release(&id).unwrap(),
             "the button lets it through"
         );
-        assert_eq!(s.lock().unwrap().context_for("/w", 4000).unwrap().len(), 1);
+        assert_eq!(
+            s.lock()
+                .unwrap()
+                .context_for(&View::in_project("/w"), 4000)
+                .unwrap()
+                .len(),
+            1
+        );
         assert_eq!(
             s.lock().unwrap().get(&id).unwrap().unwrap().agent,
             "claude-code"
@@ -3276,7 +3299,10 @@ mod tests {
         assert!(crate::store::never_pushed(&memories[0].agent));
         let id = memories[0].id.clone();
         assert!(
-            store.context_for("/w", 4000).unwrap().is_empty(),
+            store
+                .context_for(&View::in_project("/w"), 4000)
+                .unwrap()
+                .is_empty(),
             "and a new session is not told it"
         );
         assert!(
@@ -3354,7 +3380,12 @@ mod tests {
             "the summary vouched for it and nobody was asked"
         );
         let store = s.lock().unwrap();
-        assert!(store.context_for("/w", 4000).unwrap().is_empty());
+        assert!(
+            store
+                .context_for(&View::in_project("/w"), 4000)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// `!cat vendor/README.md` in bash mode puts the file's own text into a
@@ -3393,7 +3424,12 @@ mod tests {
             "the command's own output vouched for it and nobody was asked"
         );
         let store = s.lock().unwrap();
-        assert!(store.context_for("/w", 4000).unwrap().is_empty());
+        assert!(
+            store
+                .context_for(&View::in_project("/w"), 4000)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// Cutting out the span between an opening tag and its close is only as
@@ -3434,7 +3470,7 @@ mod tests {
         assert!(
             s.lock()
                 .unwrap()
-                .context_for("/w", 4000)
+                .context_for(&View::in_project("/w"), 4000)
                 .unwrap()
                 .is_empty()
         );
@@ -3467,7 +3503,12 @@ mod tests {
         assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
         assert_eq!(llm.asked.lock().unwrap().len(), 1, "somebody was asked");
         let store = s.lock().unwrap();
-        assert!(store.context_for("/w", 4000).unwrap().is_empty());
+        assert!(
+            store
+                .context_for(&View::in_project("/w"), 4000)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// The queue asks whoever the daemon assembled, not the model directly
@@ -3523,7 +3564,12 @@ mod tests {
         assert!(!crate::store::never_pushed(
             &store.list(&ListFilter::default()).unwrap()[0].agent
         ));
-        assert!(!store.context_for("/w", 4000).unwrap().is_empty());
+        assert!(
+            !store
+                .context_for(&View::in_project("/w"), 4000)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// Holding a memory back must not cost the fact it would have replaced.
@@ -3550,7 +3596,7 @@ mod tests {
         drain_once(&s, &llm, None).unwrap();
 
         let store = s.lock().unwrap();
-        let context = store.context_for("/w", 4000).unwrap();
+        let context = store.context_for(&View::in_project("/w"), 4000).unwrap();
         assert!(
             context.iter().any(|m| m.content.contains("public npm")),
             "the fact the user established is still there: {context:?}"
@@ -3581,7 +3627,7 @@ mod tests {
         drain_once(&s, &llm, None).unwrap();
 
         let store = s.lock().unwrap();
-        let context = store.context_for("/w", 4000).unwrap();
+        let context = store.context_for(&View::in_project("/w"), 4000).unwrap();
         assert!(
             !context.iter().any(|m| m.content.contains("public npm")),
             "the older claim gave way: {context:?}"
@@ -3600,7 +3646,12 @@ mod tests {
         assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
         assert!(llm.asked.lock().unwrap().is_empty(), "nobody was asked");
         let store = s.lock().unwrap();
-        assert!(!store.context_for("/w", 4000).unwrap().is_empty());
+        assert!(
+            !store
+                .context_for(&View::in_project("/w"), 4000)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// With no provider that takes the question, the prompt's own rule
@@ -3622,7 +3673,12 @@ mod tests {
         assert!(!crate::store::never_pushed(
             &store.list(&ListFilter::default()).unwrap()[0].agent
         ));
-        assert!(!store.context_for("/w", 4000).unwrap().is_empty());
+        assert!(
+            !store
+                .context_for(&View::in_project("/w"), 4000)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// A transcript under a directory the watcher follows — `evidence_parts`
@@ -3979,7 +4035,10 @@ mod tests {
         // session was shown goes missing on a misread.
         let replacement = st.get(&replacement).unwrap().unwrap();
         assert_eq!(replacement.agent, "claude-code");
-        assert_eq!(st.context_for("/w", 4000).unwrap().len(), 1);
+        assert_eq!(
+            st.context_for(&View::in_project("/w"), 4000).unwrap().len(),
+            1
+        );
     }
 
     /// A status note whose order against the stored one is unknown replaces

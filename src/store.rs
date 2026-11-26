@@ -271,35 +271,6 @@ fn never_pushed_sql() -> String {
         .join(",")
 }
 
-/// The rows a vector search compares against. With a project, the same rule
-/// as recall — its memories and the global shelf — asked as two lookups
-/// rather than one `project = ? OR project IS NULL`: the OR kept SQLite off
-/// the project index, and it read every active row to keep a tenth of them
-/// (35 ms against 8 on 50,000 memories).
-fn nearest_sql(by_project: bool, shelf: Shelf) -> String {
-    const ROWS: &str =
-        "SELECT id, embedding FROM memories WHERE status='active' AND embedding IS NOT NULL";
-    match (shelf, by_project) {
-        (Shelf::Global, _) => format!("{ROWS} AND project IS NULL"),
-        (Shelf::Own, true) => format!("{ROWS} AND project = ?1"),
-        (Shelf::WithGlobal, true) => {
-            format!("{ROWS} AND project = ?1 UNION ALL {ROWS} AND project IS NULL")
-        }
-        (_, false) => ROWS.to_string(),
-    }
-}
-
-fn context_sql() -> String {
-    format!(
-        "SELECT id, type, content, subject, project, agent, session_id, source, \
-         source_ref, confidence, status, superseded_by, version, event_at, created_at, \
-         updated_at, embedded, corroborations, said_at FROM memories \
-         WHERE status='active' AND (project = ?1 OR project IS NULL) \
-         AND agent NOT IN ({}, '{RETOLD}') ORDER BY updated_at DESC LIMIT 300",
-        never_pushed_sql()
-    )
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Memory {
     pub id: String,
@@ -464,21 +435,98 @@ pub enum Shelf {
     Global,
 }
 
-#[derive(Debug, Default, Clone, Deserialize)]
-pub struct ListFilter {
+impl Shelf {
+    /// As the `shelf=` parameter spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Shelf::WithGlobal => "with_global",
+            Shelf::Own => "only",
+            Shelf::Global => "global",
+        }
+    }
+}
+
+/// Who reads: which project, and which of its shelves.
+///
+/// Every read of memories goes through `select`, so what a reader may see is
+/// decided in one place rather than written out by each query.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct View {
+    /// `None`: every project.
     pub project: Option<String>,
-    #[serde(rename = "type")]
+    pub shelf: Shelf,
+}
+
+impl View {
+    /// A project as its sessions see it: its own memories and the global ones.
+    pub fn in_project(project: &str) -> View {
+        View {
+            project: Some(project.to_string()),
+            shelf: Shelf::WithGlobal,
+        }
+    }
+
+    /// One shelf and only it: a project's, or the global one for `None`.
+    /// What a new memory is compared against to replace one.
+    pub fn exactly(project: Option<String>) -> View {
+        let shelf = match project {
+            Some(_) => Shelf::Own,
+            None => Shelf::Global,
+        };
+        View { project, shelf }
+    }
+
+    /// Nothing narrows it: every row of every project may answer.
+    fn sees_everything(&self) -> bool {
+        self.project.is_none() && self.shelf != Shelf::Global
+    }
+
+    /// `SELECT {cols} FROM memories WHERE {base}`, narrowed to what this
+    /// reader sees. One branch of a `UNION ALL` per shelf rather than one
+    /// `project = ? OR project IS NULL`: the OR kept SQLite off the project
+    /// index, and a vector search read every active row to keep a tenth of
+    /// them (35 ms against 8 on 50,000 memories). `base` takes `?`
+    /// placeholders only, since its arguments are repeated in each branch;
+    /// an ORDER BY appended to the result orders the whole of it.
+    pub fn select(&self, cols: &str, base: &str, base_args: &[Value]) -> (String, Vec<Value>) {
+        let branches: Vec<Option<&String>> = match (self.shelf, &self.project) {
+            (Shelf::Global, _) => vec![None],
+            (_, None) => {
+                return (
+                    format!("SELECT {cols} FROM memories WHERE {base}"),
+                    base_args.to_vec(),
+                );
+            }
+            (Shelf::Own, Some(p)) => vec![Some(p)],
+            (Shelf::WithGlobal, Some(p)) => vec![Some(p), None],
+        };
+        let mut sql = Vec::with_capacity(branches.len());
+        let mut args = Vec::new();
+        for project in branches {
+            args.extend_from_slice(base_args);
+            let shelf = match project {
+                Some(p) => {
+                    args.push(Value::Text(p.clone()));
+                    "project = ?"
+                }
+                None => "project IS NULL",
+            };
+            sql.push(format!(
+                "SELECT {cols} FROM memories WHERE ({base}) AND {shelf}"
+            ));
+        }
+        (sql.join(" UNION ALL "), args)
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct ListFilter {
+    pub view: View,
     pub kind: Option<String>,
     /// None = active only; "all" = any status; otherwise an exact status.
     pub status: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
-    /// Which shelf. Unset, `list` shows `project` alone and search is
-    /// recall: `project` and the global shelf together. Known limit: also
-    /// read as `scope`, its name until this release, so a dashboard left
-    /// open across the upgrade keeps its shelves; drop it a release later.
-    #[serde(alias = "scope")]
-    pub shelf: Option<Shelf>,
 }
 
 /// How far a transcript file has been read. `inode` catches the file being
@@ -692,7 +740,7 @@ impl Store {
         let mut out: Vec<String> = match blob {
             Some(blob) => self
                 .pins_near(
-                    &project,
+                    &View::exactly(Some(project.clone())),
                     &decode_vector(&blob),
                     crate::retell::SAME_PIN,
                     "active",
@@ -937,14 +985,13 @@ impl Store {
     }
 
     pub fn explain_nearest(&self, project: &str) -> rusqlite::Result<String> {
-        self.explain(
-            &nearest_sql(true, Shelf::WithGlobal),
-            vec![Value::Text(project.into())],
-        )
+        let (sql, args) = nearest_sql(&View::in_project(project));
+        self.explain(&sql, args)
     }
 
     pub fn explain_context(&self, project: &str) -> rusqlite::Result<String> {
-        self.explain(&context_sql(), vec![Value::Text(project.into())])
+        let (sql, args) = context_sql(&View::in_project(project));
+        self.explain(&sql, args)
     }
 
     /// The values are bound even though the plan does not depend on them:
@@ -960,38 +1007,47 @@ impl Store {
 /// Built here rather than inline so the gate can explain the same SQL that
 /// runs, instead of a copy of it that drifts.
 fn list_sql(f: &ListFilter) -> (String, Vec<Value>) {
-    {
-        let mut sql = format!("SELECT {COLS} FROM memories WHERE 1=1");
-        let mut args: Vec<Value> = Vec::new();
-        match f.status.as_deref() {
-            Some("all") => {}
-            Some(s) => {
-                sql.push_str(" AND status = ?");
-                args.push(Value::Text(s.into()));
-            }
-            None => sql.push_str(" AND status = 'active'"),
-        }
-        match (f.shelf, &f.project) {
-            (Some(Shelf::Global), _) => sql.push_str(" AND project IS NULL"),
-            (Some(Shelf::WithGlobal), Some(p)) => {
-                sql.push_str(" AND (project = ? OR project IS NULL)");
-                args.push(Value::Text(p.clone()));
-            }
-            (_, Some(p)) => {
-                sql.push_str(" AND project = ?");
-                args.push(Value::Text(p.clone()));
-            }
-            (_, None) => {}
-        }
-        if let Some(k) = &f.kind {
-            sql.push_str(" AND type = ?");
-            args.push(Value::Text(k.clone()));
-        }
-        sql.push_str(" ORDER BY updated_at DESC LIMIT ? OFFSET ?");
-        args.push(Value::Integer(f.limit.unwrap_or(50).clamp(1, 1000)));
-        args.push(Value::Integer(f.offset.unwrap_or(0).max(0)));
-        (sql, args)
+    let mut base = String::from(match f.status.as_deref() {
+        Some("all") => "1",
+        Some(_) => "status = ?",
+        None => "status = 'active'",
+    });
+    let mut args: Vec<Value> = Vec::new();
+    if let Some(s) = f.status.as_deref().filter(|s| *s != "all") {
+        args.push(Value::Text(s.into()));
     }
+    if let Some(k) = &f.kind {
+        base.push_str(" AND type = ?");
+        args.push(Value::Text(k.clone()));
+    }
+    let (mut sql, mut args) = f.view.select(COLS, &base, &args);
+    sql.push_str(" ORDER BY updated_at DESC LIMIT ? OFFSET ?");
+    args.push(Value::Integer(f.limit.unwrap_or(50).clamp(1, 1000)));
+    args.push(Value::Integer(f.offset.unwrap_or(0).max(0)));
+    (sql, args)
+}
+
+/// The rows a vector search compares against.
+fn nearest_sql(view: &View) -> (String, Vec<Value>) {
+    view.select(
+        "id, embedding",
+        "status='active' AND embedding IS NOT NULL",
+        &[],
+    )
+}
+
+/// The candidates for a session's opening context.
+fn context_sql(view: &View) -> (String, Vec<Value>) {
+    let (mut sql, args) = view.select(
+        COLS,
+        &format!(
+            "status='active' AND agent NOT IN ({}, '{RETOLD}')",
+            never_pushed_sql()
+        ),
+        &[],
+    );
+    sql.push_str(" ORDER BY updated_at DESC LIMIT 300");
+    (sql, args)
 }
 
 impl Store {
@@ -1050,34 +1106,16 @@ impl Store {
     /// Unlike `list`, recall with a project also returns global memories:
     /// "prefers pnpm" has no project but still applies while working inside one.
     fn allowed_rows(&self, f: &ListFilter) -> rusqlite::Result<Option<HashSet<i64>>> {
-        let shelf = f.shelf.unwrap_or_default();
-        if f.project.is_none() && f.kind.is_none() && shelf != Shelf::Global {
+        if f.view.sees_everything() && f.kind.is_none() {
             return Ok(None);
         }
-        let mut sql = String::from("SELECT rowid FROM memories WHERE status = 'active'");
+        let mut base = String::from("status = 'active'");
         let mut args: Vec<Value> = Vec::new();
         if let Some(k) = &f.kind {
-            sql.push_str(" AND type = ?");
+            base.push_str(" AND type = ?");
             args.push(Value::Text(k.clone()));
         }
-        match (shelf, &f.project) {
-            (Shelf::Global, _) => sql.push_str(" AND project IS NULL"),
-            (Shelf::Own, Some(p)) => {
-                sql.push_str(" AND project = ?");
-                args.push(Value::Text(p.clone()));
-            }
-            (Shelf::WithGlobal, Some(p)) => {
-                // Two lookups, not an OR, for the reason `nearest_sql` gives.
-                let base = sql.clone();
-                sql.push_str(" AND project = ?");
-                args.push(Value::Text(p.clone()));
-                sql.push_str(&format!(" UNION ALL {base} AND project IS NULL"));
-                if let Some(k) = &f.kind {
-                    args.push(Value::Text(k.clone()));
-                }
-            }
-            (_, None) => {}
-        }
+        let (sql, args) = f.view.select("rowid", &base, &args);
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params_from_iter(args.iter()), |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>().map(Some)
@@ -1176,10 +1214,7 @@ impl Store {
     ) -> rusqlite::Result<Option<Vec<(String, f32)>>> {
         let limit = f.limit.unwrap_or(30).clamp(1, 200) as usize;
         vector
-            .map(|(v, floor)| {
-                let shelf = f.shelf.unwrap_or_default();
-                self.nearest(v, floor, f.project.as_deref(), shelf, limit * 3)
-            })
+            .map(|(v, floor)| self.nearest(v, floor, &f.view, limit * 3))
             .transpose()
     }
 
@@ -1372,16 +1407,10 @@ impl Store {
         &self,
         query: &[f32],
         floor: f32,
-        project: Option<&str>,
-        shelf: Shelf,
+        view: &View,
         limit: usize,
     ) -> rusqlite::Result<Vec<(String, f32)>> {
-        let sql = nearest_sql(project.is_some(), shelf);
-        let args: Vec<Value> = project
-            .filter(|_| sql.contains("?1"))
-            .map(|p| Value::Text(p.into()))
-            .into_iter()
-            .collect();
+        let (sql, args) = nearest_sql(view);
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let mut rows = stmt.query(params_from_iter(args.iter()))?;
 
@@ -1812,21 +1841,21 @@ impl Store {
     }
 
     /// The active memory on this topic, if there is one. Subject plus type plus
-    /// project is what identifies "the same fact, restated".
+    /// shelf is what identifies "the same fact, restated".
     pub fn find_by_subject(
         &self,
         subject: &str,
         kind: &str,
-        project: Option<&str>,
+        view: &View,
     ) -> rusqlite::Result<Option<Memory>> {
-        let sql = format!(
-            "SELECT {COLS} FROM memories WHERE status='active' AND subject=?1 AND type=?2 \
-             AND project IS ?3 ORDER BY updated_at DESC LIMIT 1"
+        let (mut sql, args) = view.select(
+            COLS,
+            "status='active' AND subject=? AND type=?",
+            &[Value::Text(subject.into()), Value::Text(kind.into())],
         );
+        sql.push_str(" ORDER BY updated_at DESC LIMIT 1");
         self.conn
-            .query_row(&sql, params![subject, kind, project], |r| {
-                Memory::from_row(r)
-            })
+            .query_row(&sql, params_from_iter(args.iter()), Memory::from_row)
             .optional()
     }
 
@@ -1838,9 +1867,10 @@ impl Store {
     /// Semantic and procedural memories lead because they stay true; episodic
     /// ones follow, newest first, and only a few — what happened in March is
     /// rarely what you need today.
-    pub fn context_for(&self, project: &str, budget_chars: usize) -> rusqlite::Result<Vec<Memory>> {
-        let mut stmt = self.conn.prepare(&context_sql())?;
-        let rows = stmt.query_map(params![project], Memory::from_row)?;
+    pub fn context_for(&self, view: &View, budget_chars: usize) -> rusqlite::Result<Vec<Memory>> {
+        let (sql, args) = context_sql(view);
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), Memory::from_row)?;
         let mut candidates: Vec<Memory> = rows.collect::<rusqlite::Result<_>>()?;
 
         // Scored in Rust rather than SQL: EXP() needs a SQLite built with math
@@ -2062,30 +2092,31 @@ impl Store {
         Ok(best)
     }
 
-    /// The pins and candidates of a project with this `status` whose wording
+    /// The pins and candidates `view` sees with this `status` whose wording
     /// is at least `floor` close to `vector`: (id, agent).
     ///
     /// Not one forgotten by `forget_session`: a dropped branch takes back
     /// what it said, which is not the user deciding a rule should go.
     pub fn pins_near(
         &self,
-        project: &str,
+        view: &View,
         vector: &[f32],
         floor: f32,
         status: &str,
     ) -> rusqlite::Result<Vec<(String, String)>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id, agent, embedding FROM memories m WHERE status=?4 AND project=?1 \
-             AND agent IN (?2, ?3) AND embedding IS NOT NULL \
-             AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?5 || m.session_id)",
-        )?;
-        let mut rows = stmt.query(params![
-            project,
-            RETOLD,
-            RETOLD_CANDIDATE,
-            status,
-            DISCARDED
-        ])?;
+        let (sql, args) = view.select(
+            "id, agent, embedding",
+            "status=? AND agent IN (?, ?) AND embedding IS NOT NULL \
+             AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ? || memories.session_id)",
+            &[
+                Value::Text(status.into()),
+                Value::Text(RETOLD.into()),
+                Value::Text(RETOLD_CANDIDATE.into()),
+                Value::Text(DISCARDED.into()),
+            ],
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query(params_from_iter(args.iter()))?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             if dot_bytes(vector, row.get_ref(2)?.as_blob()?) >= floor {
@@ -2154,15 +2185,20 @@ impl Store {
         Ok(m)
     }
 
-    /// Current pins and candidates, newest re-telling first: a project's and
-    /// the global shelf's (where one is put by hand), or every project's.
-    pub fn rules(&self, project: Option<&str>) -> rusqlite::Result<Vec<Memory>> {
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {COLS} FROM memories WHERE status='active' AND agent IN (?1, ?2) \
-             AND (?3 IS NULL OR project = ?3 OR project IS NULL) \
-             ORDER BY said_at DESC, rowid DESC"
-        ))?;
-        stmt.query_map(params![RETOLD, RETOLD_CANDIDATE, project], Memory::from_row)?
+    /// Current pins and candidates `view` sees, newest re-telling first.
+    pub fn rules(&self, view: &View) -> rusqlite::Result<Vec<Memory>> {
+        // `seq` because an ORDER BY over a UNION can name only what it returns.
+        let (mut sql, args) = view.select(
+            &format!("{COLS}, rowid AS seq"),
+            "status='active' AND agent IN (?, ?)",
+            &[
+                Value::Text(RETOLD.into()),
+                Value::Text(RETOLD_CANDIDATE.into()),
+            ],
+        );
+        sql.push_str(" ORDER BY said_at DESC, seq DESC");
+        let mut stmt = self.conn.prepare(&sql)?;
+        stmt.query_map(params_from_iter(args.iter()), Memory::from_row)?
             .collect()
     }
 }
@@ -2632,7 +2668,7 @@ mod tests {
         s.insert(wrong_kind).unwrap();
 
         let filter = |kind: Option<&str>| ListFilter {
-            project: Some("/mine".into()),
+            view: View::in_project("/mine"),
             kind: kind.map(String::from),
             limit: Some(5),
             ..Default::default()
@@ -2671,7 +2707,7 @@ mod tests {
             !s.search(
                 "short answers",
                 &ListFilter {
-                    project: Some("/b".into()),
+                    view: View::in_project("/b"),
                     ..Default::default()
                 },
             )
@@ -2690,6 +2726,47 @@ mod tests {
         );
     }
 
+    /// Every shelf with and without a project, by the rows `select` returns,
+    /// with an argument of the caller's in each branch.
+    #[test]
+    fn a_view_selects_its_shelves() {
+        let mut s = store();
+        for (content, project, kind) in [
+            ("a fact", Some("/a"), "semantic"),
+            ("a step", Some("/a"), "procedural"),
+            ("b fact", Some("/b"), "semantic"),
+            ("global fact", None, "semantic"),
+        ] {
+            let mut n = NewMemory::new(content);
+            n.project = project.map(str::to_string);
+            n.kind = kind.into();
+            s.insert(n).unwrap();
+        }
+        let seen = |project: Option<&str>, shelf: Shelf| {
+            let view = View {
+                project: project.map(str::to_string),
+                shelf,
+            };
+            let (sql, args) = view.select("content", "type = ?", &[Value::Text("semantic".into())]);
+            let mut stmt = s.conn.prepare(&sql).unwrap();
+            let mut got: Vec<String> = stmt
+                .query_map(params_from_iter(args.iter()), |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            got.sort();
+            got
+        };
+        use Shelf::*;
+        assert_eq!(seen(Some("/a"), WithGlobal), ["a fact", "global fact"]);
+        assert_eq!(seen(Some("/a"), Own), ["a fact"]);
+        assert_eq!(seen(Some("/a"), Global), ["global fact"]);
+        assert_eq!(seen(None, WithGlobal), ["a fact", "b fact", "global fact"]);
+        assert_eq!(seen(None, Own), ["a fact", "b fact", "global fact"]);
+        assert_eq!(seen(None, Global), ["global fact"]);
+        assert_eq!(seen(Some("/nowhere"), Own), Vec::<String>::new());
+    }
+
     /// The three shelves a list can show: one project's own, the global one,
     /// and one project as its sessions see it.
     #[test]
@@ -2706,8 +2783,10 @@ mod tests {
         let shelf = |project: Option<&str>, shelf: Option<Shelf>| {
             let mut got: Vec<String> = s
                 .list(&ListFilter {
-                    project: project.map(str::to_string),
-                    shelf,
+                    view: View {
+                        project: project.map(str::to_string),
+                        shelf: shelf.unwrap_or(Shelf::Own),
+                    },
                     ..Default::default()
                 })
                 .unwrap()
@@ -2795,7 +2874,7 @@ mod tests {
         s.insert(big).unwrap();
         s.insert(NewMemory::new("the deploy runs on GitHub Actions"))
             .unwrap();
-        let ctx = s.context_for("/w", 500).unwrap();
+        let ctx = s.context_for(&View::in_project("/w"), 500).unwrap();
         assert!(ctx.iter().any(|m| m.content.contains("GitHub Actions")));
     }
 
@@ -3113,7 +3192,7 @@ mod tests {
         );
         assert_eq!(
             s.list(&ListFilter {
-                project: Some("/tmp/p1".into()),
+                view: View::exactly(Some("/tmp/p1".into())),
                 ..Default::default()
             })
             .unwrap()
@@ -3246,7 +3325,7 @@ mod tests {
         s.insert(reported).unwrap();
 
         let pushed: Vec<String> = s
-            .context_for("/p", 4000)
+            .context_for(&View::in_project("/p"), 4000)
             .unwrap()
             .into_iter()
             .map(|m| m.content)
@@ -3329,7 +3408,7 @@ mod tests {
             );
         }
 
-        let ctx = s.context_for("/p", 4800).unwrap();
+        let ctx = s.context_for(&View::in_project("/p"), 4800).unwrap();
         let kinds: Vec<&str> = ctx.iter().map(|m| m.kind.as_str()).collect();
         assert_eq!(
             kinds.iter().filter(|k| **k == "episodic").count(),
@@ -3359,7 +3438,7 @@ mod tests {
             0.9,
         );
 
-        let ctx = s.context_for("/p", 4800).unwrap();
+        let ctx = s.context_for(&View::in_project("/p"), 4800).unwrap();
         let text: String = ctx
             .iter()
             .map(|m| m.content.clone())
@@ -3385,7 +3464,7 @@ mod tests {
                 0.9,
             );
         }
-        let ctx = s.context_for("/p", 600).unwrap();
+        let ctx = s.context_for(&View::in_project("/p"), 600).unwrap();
         let used: usize = ctx.iter().map(|m| m.content.chars().count()).sum();
         assert!(used <= 600, "used {used}");
         assert!(!ctx.is_empty(), "a tight budget still returns something");
@@ -3401,7 +3480,11 @@ mod tests {
             Some("/other"),
             0.9,
         );
-        assert!(s.context_for("/fresh", 4800).unwrap().is_empty());
+        assert!(
+            s.context_for(&View::in_project("/fresh"), 4800)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -3415,7 +3498,7 @@ mod tests {
         s.forget(&gone.id, false).unwrap();
 
         let text: String = s
-            .context_for("/p", 4800)
+            .context_for(&View::in_project("/p"), 4800)
             .unwrap()
             .iter()
             .map(|m| m.content.clone())
@@ -3441,7 +3524,7 @@ mod tests {
                 params![now() + 100, weak.id],
             )
             .unwrap();
-        let ctx = s.context_for("/p", 4800).unwrap();
+        let ctx = s.context_for(&View::in_project("/p"), 4800).unwrap();
         assert_eq!(
             ctx[0].id, strong.id,
             "a confident old fact beats a shaky new one"
@@ -3460,9 +3543,18 @@ mod tests {
         new.agent = UNVOUCHED.into();
         let id = s.insert(new).unwrap().id;
 
-        assert!(s.context_for("/w", 4000).unwrap().is_empty(), "held");
+        assert!(
+            s.context_for(&View::in_project("/w"), 4000)
+                .unwrap()
+                .is_empty(),
+            "held"
+        );
         assert!(s.release(&id).unwrap());
-        assert_eq!(s.context_for("/w", 4000).unwrap().len(), 1, "offered");
+        assert_eq!(
+            s.context_for(&View::in_project("/w"), 4000).unwrap().len(),
+            1,
+            "offered"
+        );
 
         // Twice is not an error but changes nothing, and a memory nobody
         // was holding cannot be released into something else.
@@ -3519,7 +3611,7 @@ mod tests {
             );
         }
         assert_eq!(
-            s.context_for("/w", 4000).unwrap().len(),
+            s.context_for(&View::in_project("/w"), 4000).unwrap().len(),
             NEVER_PUSHED.len(),
             "every one of them offered"
         );
@@ -3532,7 +3624,9 @@ mod tests {
         for agent in NEVER_PUSHED {
             assert!(never_pushed(agent));
             assert!(
-                context_sql().contains(&format!("'{agent}'")),
+                context_sql(&View::default())
+                    .0
+                    .contains(&format!("'{agent}'")),
                 "{agent} is kept out of the hook but not out of the query"
             );
         }

@@ -18,7 +18,7 @@
 //! Run in release: timings in a debug build measure the debug build.
 
 use noesis::llm::EMBED_DIMS;
-use noesis::store::{ListFilter, NewMemory, Store};
+use noesis::store::{ListFilter, NewMemory, Store, View};
 use std::time::Instant;
 
 /// Enough rows that an unindexed sort is visibly different from an index walk,
@@ -112,14 +112,14 @@ fn the_hot_queries_never_sort_the_whole_table() {
         (
             "one project",
             ListFilter {
-                project: Some("/home/dev/project-3".into()),
+                view: View::exactly(Some("/home/dev/project-3".into())),
                 ..Default::default()
             },
         ),
         (
             "one project, one type",
             ListFilter {
-                project: Some("/home/dev/project-3".into()),
+                view: View::exactly(Some("/home/dev/project-3".into())),
                 kind: Some("semantic".into()),
                 ..Default::default()
             },
@@ -170,15 +170,11 @@ fn the_vector_scan_is_cheaper_than_an_index_would_be() {
 
     // Floor of -1: this measures the scan, so nothing should be filtered out
     // before it has been compared.
-    let found = store
-        .nearest(&query, -1.0, None, Default::default(), 10)
-        .unwrap();
+    let found = store.nearest(&query, -1.0, &View::default(), 10).unwrap();
     assert!(found.len() <= 10);
 
     let ms = median_ms(30, || {
-        store
-            .nearest(&query, -1.0, None, Default::default(), 10)
-            .unwrap();
+        store.nearest(&query, -1.0, &View::default(), 10).unwrap();
     });
     println!("vector scan over {SCALE} memories: {ms:7.2} ms");
     assert!(
@@ -217,7 +213,7 @@ fn recall_and_listing_stay_fast_at_scale() {
             Box::new(|| {
                 store
                     .list(&ListFilter {
-                        project: Some(project.clone()),
+                        view: View::exactly(Some(project.clone())),
                         limit: Some(100),
                         ..Default::default()
                     })
@@ -237,7 +233,9 @@ fn recall_and_listing_stay_fast_at_scale() {
             "context for injection",
             60.0,
             Box::new(|| {
-                store.context_for(&project, 2000).unwrap();
+                store
+                    .context_for(&View::in_project(&project), 2000)
+                    .unwrap();
             }),
         ),
     ];
