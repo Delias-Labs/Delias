@@ -3,6 +3,8 @@
 #   nv up | doctor | api METHOD PATH [JSON] | transcript SESSION MSG... |
 #   hook EVENT SESSION [PROMPT] | mcp TOOL JSON_ARGS | cli ARGS... | evidence NAME CMD... | down
 # RUN_ID selects the instance (default: verify). State: $TMPDIR/noesis-verify-$RUN_ID.
+# NV_DB=<file> at `up` starts on a copy of that store; NV_CWD=<dir> at `hook` is the
+# directory the agent reports working in (default: the instance's project/).
 # Evidence survives `down`: <repo>/target/verify-evidence/$RUN_ID.
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -34,7 +36,8 @@ up)
   mkdir -p "$RUN/home/.claude/projects" "$RUN/home/project" "$EVIDENCE"
   # A copy outside ~/Documents: macOS adds ~50 ms to every launch from there,
   # and a rebuild mid-run must not swap the binary under the instance.
-  cp "$REPO/target/release/noesis" "$RUN/noesis"
+  cp "${CARGO_TARGET_DIR:-$REPO/target}/release/noesis" "$RUN/noesis"
+  if [ -n "${NV_DB:-}" ]; then mkdir -p "$RUN/home/.noesis"; cp "$NV_DB" "$RUN/home/.noesis/noesis.db"; fi
   PORT=$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
   printf 'BIN=%q\nHOME_DIR=%q\nPORT=%s\n' "$RUN/noesis" "$RUN/home" "$PORT" > "$STATE"
   # exec, so the pid recorded is the daemon's own and `down` stops exactly it.
@@ -84,7 +87,7 @@ hook)
   case "$ev" in session-start) name=SessionStart;; prompt) name=UserPromptSubmit;; tool-done) name=PostToolUse;;
     stop) name=Stop;; pre-compact) name=PreCompact;; session-end) name=SessionEnd;; *) die "unknown event $ev";; esac
   python3 -I -c 'import json,sys;print(json.dumps({"session_id":sys.argv[1],"transcript_path":sys.argv[2],"cwd":sys.argv[5],"hook_event_name":sys.argv[3],"prompt":sys.argv[4],"tool_name":"Bash","stop_hook_active":False}))' \
-    "$s" "$f" "$name" "$prompt" "$HOME_DIR/project" | envrun "$BIN" hook "$ev"
+    "$s" "$f" "$name" "$prompt" "${NV_CWD:-$HOME_DIR/project}" | envrun "$BIN" hook "$ev"
   ;;
 mcp)
   # One MCP tool call over stdio, the transport Claude Code and Codex use,

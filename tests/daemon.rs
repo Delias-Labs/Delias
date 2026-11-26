@@ -23,25 +23,30 @@ impl Daemon {
 
     /// The daemon creates its own store, as on a first install.
     fn start_with(extra: &[(&str, &str)]) -> Self {
-        Self::start_in(extra, None::<fn(&mut noesis::store::Store)>)
+        Self::start_in(extra, |_| {})
     }
 
     /// `start_with`, on a store `seed` fills before the daemon opens it.
     fn start_seeded(extra: &[(&str, &str)], seed: impl FnOnce(&mut noesis::store::Store)) -> Self {
-        Self::start_in(extra, Some(seed))
+        Self::start_in(extra, |home| {
+            seed(&mut noesis::store::Store::open(&home.join("noesis.db")).unwrap())
+        })
     }
 
-    fn start_in(
-        extra: &[(&str, &str)],
-        seed: Option<impl FnOnce(&mut noesis::store::Store)>,
-    ) -> Self {
+    /// On a copy of a store file that nothing but the daemon opens.
+    fn start_on_copy(db: &std::path::Path) -> Self {
+        Self::start_in(&[], |home| {
+            std::fs::copy(db, home.join("noesis.db")).unwrap();
+        })
+    }
+
+    /// `prepare` gets the empty home before the daemon starts in it.
+    fn start_in(extra: &[(&str, &str)], prepare: impl FnOnce(&std::path::Path)) -> Self {
         let port = free_port();
         let home = std::env::temp_dir().join(format!("noesis-it-{}-{port}", std::process::id()));
         std::fs::remove_dir_all(&home).ok();
-        if let Some(seed) = seed {
-            std::fs::create_dir_all(&home).unwrap();
-            seed(&mut noesis::store::Store::open(&home.join("noesis.db")).unwrap());
-        }
+        std::fs::create_dir_all(&home).unwrap();
+        prepare(&home);
 
         let child = Command::new(env!("CARGO_BIN_EXE_noesis"))
             .args(["daemon", "run"])
@@ -3244,4 +3249,62 @@ fn install_and_doctor_keep_a_second_profile_as_it_was() {
         "asked claude to rewrite an existing entry: {:?}",
         std::fs::read_to_string(&calls)
     );
+}
+
+/// The store of the last commit before memory scopes (d75ce98), and what
+/// that binary answered on it (`tests/fixtures/v14/make.sh`). Two projects,
+/// the global shelf, a chain of versions, a held memory, a pin and a
+/// candidate, a discarded session that gave back what it replaced, and near
+/// misses for shadowing. A newer binary answers every one of these requests
+/// the same.
+#[test]
+fn a_v14_store_answers_as_it_did_before_scopes() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v14");
+    let golden: Vec<serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("golden.json")).unwrap()).unwrap();
+    let d = Daemon::start_on_copy(&dir.join("noesis.db"));
+    let mut differ = Vec::new();
+    for entry in &golden {
+        let path = entry["path"].as_str().unwrap();
+        if let Some(at) = first_difference(&entry["response"], &d.get(path), String::new()) {
+            differ.push(format!("{path}\n  {at}"));
+        }
+    }
+    assert!(golden.len() >= 17, "the golden lost requests");
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
+
+/// Where two answers first differ, as a path of keys and indexes with the
+/// value on each side; `None` when they are equal. Key order is not a
+/// difference, as it is not to `==`.
+fn first_difference(
+    then: &serde_json::Value,
+    now: &serde_json::Value,
+    at: String,
+) -> Option<String> {
+    use serde_json::Value::{Array, Object};
+    match (then, now) {
+        (Object(a), Object(b)) => a
+            .keys()
+            .chain(b.keys().filter(|k| !a.contains_key(*k)))
+            .find_map(|k| {
+                let none = serde_json::Value::Null;
+                let (x, y) = (a.get(k).unwrap_or(&none), b.get(k).unwrap_or(&none));
+                match (a.contains_key(k), b.contains_key(k)) {
+                    (true, true) => first_difference(x, y, format!("{at}.{k}")),
+                    _ => Some(format!("{at}.{k}: then {x}, now {y} (missing on one side)")),
+                }
+            }),
+        (Array(a), Array(b)) => a
+            .iter()
+            .zip(b)
+            .enumerate()
+            .find_map(|(i, (x, y))| first_difference(x, y, format!("{at}[{i}]")))
+            .or_else(|| {
+                (a.len() != b.len())
+                    .then(|| format!("{at}: then {} items, now {}", a.len(), b.len()))
+            }),
+        _ if then == now => None,
+        _ => Some(format!("{at}: then {then}, now {now}")),
+    }
 }

@@ -6,7 +6,13 @@ with the local embedder, and times what the table lists: binary size, idle
 memory, cold start, recall by keyword and by meaning, an MCP tool call over
 stdio, and the two hooks that run on every user message and every tool call.
 
-    python3 bench/budgets.py [--memories 50000] [--embed-model-dir ~/.noesis/models]
+    python3 bench/budgets.py [--memories 50000] [--embed-model-dir ~/.noesis/models] [--scopes]
+
+--scopes measures the store as a team install would hold it: a tenth of it on
+the global shelf, every row labelled with one of five scopes (on a binary that
+has the column), and recall timed once more with a view naming three of them.
+An older binary ignores the labels and the view, which is what makes it the
+baseline: the same store and the same queries, without the work scopes add.
 
 Costs no tokens. Embedding 50,000 memories locally is the slow part.
 """
@@ -32,9 +38,12 @@ def sentence(rnd):
     return " ".join(words(rnd, rnd.randint(10, 22))).capitalize() + "."
 
 
-def fixture(n, path):
+def fixture(n, path, scopes=False):
     rnd = random.Random(20260928)
     projects = [f"/work/project-{i:02d}" for i in range(20)] + [None]
+    # With scopes, a tenth global: what makes the shadowing check do work.
+    shelf = (lambda: None if rnd.random() < 0.1 else rnd.choice(projects[:-1])) if scopes \
+        else (lambda: rnd.choice(projects))
     mems = []
     t = int(time.time()) - 365 * 86400
     for i in range(n):
@@ -44,7 +53,7 @@ def fixture(n, path):
             "type": rnd.choice(["semantic", "semantic", "procedural", "episodic"]),
             "content": sentence(rnd),
             "subject": " ".join(words(rnd, 2)),
-            "project": rnd.choice(projects),
+            "project": shelf(),
             "agent": "", "session_id": None, "source": "import", "source_ref": None,
             "confidence": 0.9, "status": "active", "superseded_by": None, "version": 1,
             "event_at": None, "created_at": ts, "updated_at": ts, "said_at": ts,
@@ -79,6 +88,8 @@ def main():
     ap.add_argument("--port", default="5897")
     ap.add_argument("--rewrite-text", action="store_true",
                     help="with --home: give the kept rows the current fixture's text")
+    ap.add_argument("--scopes", action="store_true",
+                    help="a tenth global, five scope labels, and recall timed with a view too")
     ap.add_argument("--home", help="keep the store here and reuse it on the next run, "
                     "so its vectors are computed once rather than every time")
     a = ap.parse_args()
@@ -122,7 +133,7 @@ def main():
         print(f"reusing           {home}", flush=True)
     else:
         fx = os.path.join(home, "fixture.jsonld")
-        fixture(a.memories, fx)
+        fixture(a.memories, fx, a.scopes)
         t = time.time()
         done = run("import", fx)
         if done.returncode != 0:
@@ -143,6 +154,18 @@ def main():
         d.terminate(); d.wait()
     print(f"cold start        median {statistics.median(starts) * 1000:.0f} ms", flush=True)
 
+    if a.scopes:
+        # After the starts above, so a binary with the column has migrated
+        # the store. Five labels by rowid: deterministic, and every row has one.
+        import sqlite3
+        db = sqlite3.connect(os.path.join(env["NOESIS_HOME"], "noesis.db"))
+        if "scope" in [r[1] for r in db.execute("PRAGMA table_info(memories)")]:
+            n = db.execute("UPDATE memories SET scope = 'team:t' || (rowid % 5)").rowcount
+            print(f"scopes            {n} rows labelled with five scopes", flush=True)
+        else:
+            print("scopes            no scope column: this binary predates them", flush=True)
+        db.commit(); db.close()
+
     # Run in the foreground, the daemon logs to stderr; kept for the stages.
     daemon_log = os.path.join(home, "daemon.log")
     daemon = subprocess.Popen([EXE, "daemon", "run"], env=env, stdout=subprocess.DEVNULL,
@@ -162,7 +185,7 @@ def main():
         queries = [" ".join(words(rnd, 2)) for _ in range(200)]
         proj = "/work/project-03"
 
-        search = lambda q: get(f"/api/search?q={urllib.parse.quote(q)}&project={urllib.parse.quote(proj)}&limit=30", a.port)[0]
+        search = lambda q, extra="": get(f"/api/search?q={urllib.parse.quote(q)}&project={urllib.parse.quote(proj)}&limit=30{extra}", a.port)[0]
 
         # While the embedder works through the whole store — what someone who
         # just installed the local model, or said yes to history, lives with.
@@ -185,6 +208,12 @@ def main():
             search(q)
         mean = [search(q) for q in queries]
         print(f"recall            p95 {pct(mean, .95):.1f} ms (keyword + meaning)", flush=True)
+        if a.scopes:
+            view = "&view=" + urllib.parse.quote("team:t0,team:t1,team:t2")
+            for q in queries[:10]:
+                search(q, view)
+            viewed = [search(q, view) for q in queries]
+            print(f"recall with view  p95 {pct(viewed, .95):.1f} ms (three of five scopes)", flush=True)
 
         # The two hooks on the hot path, cold processes as the agent runs them.
         tpath = os.path.join(home, ".claude", "projects", "-work-project-03", "s.jsonl")
