@@ -29,7 +29,7 @@ pub const TRIED: &str = "update_tried:";
 /// elsewhere; set empty, nothing is looked up at all (the test suite, and
 /// anyone who wants this binary never to reach the network on its own).
 fn latest_url() -> Option<String> {
-    match std::env::var("NOESIS_UPDATE_URL") {
+    match crate::config::var("DELIAS_UPDATE_URL") {
         Ok(url) if url.is_empty() => None,
         Ok(url) => Some(url),
         Err(_) => Some(format!(
@@ -250,7 +250,7 @@ pub fn run(check: bool, yes: bool) -> Result<()> {
         .parent()
         .context("the running binary has no directory")?
         .to_path_buf();
-    let url = std::env::var("NOESIS_INSTALLER_URL")
+    let url = crate::config::var("DELIAS_INSTALLER_URL")
         .unwrap_or_else(|_| format!("https://raw.githubusercontent.com/{REPO}/{tag}/install.sh"));
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(60)))

@@ -2833,7 +2833,7 @@ fn corroborated(current: f64, incoming: f64) -> f64 {
 /// measurement behind the local figure, and why there is no clean gap to put
 /// a floor in, is on `local_embed::FLOOR`.
 fn floor_override() -> Option<f32> {
-    std::env::var("NOESIS_EMBED_FLOOR").ok()?.parse().ok()
+    crate::config::var("DELIAS_EMBED_FLOOR").ok()?.parse().ok()
 }
 
 fn encode_vector(v: &[f32]) -> Vec<u8> {

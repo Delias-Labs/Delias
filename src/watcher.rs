@@ -35,7 +35,7 @@ const BATCH_CHARS: usize = 2_000;
 pub(crate) fn batch_chars() -> usize {
     static VALUE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *VALUE.get_or_init(|| {
-        match std::env::var("NOESIS_BATCH_CHARS") {
+        match crate::config::var("DELIAS_BATCH_CHARS") {
             Err(_) => BATCH_CHARS,
             Ok(v) => match v.trim().parse::<usize>() {
                 Ok(n) if n > 0 => n,
@@ -426,7 +426,7 @@ const AGENT_BATCH_CHARS: usize = 2_000;
 /// it — the same knob extraction has in `batch_chars`.
 fn agent_batch_chars() -> usize {
     static VALUE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *VALUE.get_or_init(|| match std::env::var("NOESIS_AGENT_BATCH_CHARS") {
+    *VALUE.get_or_init(|| match crate::config::var("DELIAS_AGENT_BATCH_CHARS") {
         Err(_) => AGENT_BATCH_CHARS,
         Ok(v) => match v.trim().parse::<usize>() {
             Ok(n) if n > 0 => n,
@@ -2152,7 +2152,7 @@ mod tests {
     /// one job holding a megabyte of text — far past a single extraction call.
     #[test]
     fn a_long_backlog_is_cut_into_batches_on_line_boundaries() {
-        if std::env::var_os("NOESIS_BATCH_CHARS").is_some() {
+        if crate::config::var_os("DELIAS_BATCH_CHARS").is_some() {
             return; // the fixture below is sized for the compiled default
         }
         let f = Fixture::new();

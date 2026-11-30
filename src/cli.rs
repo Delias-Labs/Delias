@@ -646,6 +646,14 @@ pub fn doctor(config: &Config) -> Result<()> {
     let exe = exe.canonicalize().unwrap_or(exe);
     let exe = exe.to_string_lossy().to_string();
 
+    let old_names = crate::rename::old_vars_in_use();
+    if !old_names.is_empty() {
+        println!(
+            "· old names      {} still set — they work until the next release; rename them DELIAS_*",
+            old_names.join(", ")
+        );
+    }
+
     let client = ApiClient::new(config);
     match client.healthy() {
         true => println!("· daemon         running on {}", config.base_url()),
@@ -659,6 +667,29 @@ pub fn doctor(config: &Config) -> Result<()> {
                 Err(e) => println!("· daemon         cannot start: {e}"),
             }
         }
+    }
+    // After the daemon, which is what carries an old store over.
+    let home = Config::load().home;
+    let backup = home.join(crate::rename::BACKUP);
+    if backup.exists() {
+        println!(
+            "· old store      {} is a full copy from before the rename, forgotten and discarded \
+             memories included; delete it once everything works",
+            backup.display()
+        );
+    }
+    let base = crate::config::var_os("DELIAS_HOME")
+        .is_none()
+        .then(dirs::home_dir)
+        .flatten();
+    if let Some(left) = crate::rename::stranded(&home, base.as_deref()) {
+        problems += 1;
+        println!(
+            "· old store      {} is never read — the store in use is in {}; move what you need, \
+             then remove it",
+            left.display(),
+            home.display()
+        );
     }
 
     let mcp = Config::claude_json_path();
@@ -2055,7 +2086,10 @@ fn stop_daemon(config: &Config, client: &ApiClient) {
         if left.is_zero() {
             break;
         }
-        if !client.healthy_within(left.min(std::time::Duration::from_secs(1))) && !pid.exists() {
+        if !client.healthy_within(left.min(std::time::Duration::from_secs(1)))
+            && !pid.exists()
+            && !crate::rename::old_daemon_alive(&config.home)
+        {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));

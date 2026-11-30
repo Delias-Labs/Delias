@@ -49,7 +49,7 @@ const MODEL: &str = "intfloat/multilingual-e5-small";
 /// to measure an alternative against it. Not a setting — a changed model
 /// invalidates every stored vector, and that is a decision, not a knob.
 fn model() -> String {
-    std::env::var("NOESIS_LOCAL_EMBED_MODEL").unwrap_or_else(|_| MODEL.to_string())
+    crate::config::var("DELIAS_LOCAL_EMBED_MODEL").unwrap_or_else(|_| MODEL.to_string())
 }
 
 /// e5 is trained with these; without them its vectors are measurably worse.
@@ -166,7 +166,7 @@ struct WorkerReply {
 /// The binary to run as the worker: this one, unless a test says otherwise
 /// (a test binary is not `noesis`).
 fn worker_exe() -> Result<PathBuf> {
-    match std::env::var_os("NOESIS_WORKER_EXE") {
+    match crate::config::var_os("DELIAS_WORKER_EXE") {
         Some(p) => Ok(PathBuf::from(p)),
         None => Ok(std::env::current_exe()?),
     }
@@ -566,7 +566,7 @@ const DEFAULT_MODEL_URL: &str = "https://huggingface.co";
 impl LocalModel {
     /// `resolved` is whatever could make vectors at startup.
     pub fn new(home: &Path, resolved: Option<AnyEmbedder>) -> Arc<Self> {
-        let base = std::env::var("NOESIS_MODEL_URL")
+        let base = crate::config::var("DELIAS_MODEL_URL")
             .unwrap_or_else(|_| DEFAULT_MODEL_URL.to_string())
             .trim()
             .trim_end_matches('/')

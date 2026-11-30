@@ -952,7 +952,7 @@ impl Compute {
             let Some(key) = spec.env_keys.iter().find_map(non_empty_env) else {
                 continue;
             };
-            let model = std::env::var("NOESIS_EXTRACT_MODEL")
+            let model = crate::config::var("DELIAS_EXTRACT_MODEL")
                 .unwrap_or_else(|_| spec.default_model.to_string());
             return if spec.base_url.is_empty() {
                 Self::Anthropic { key, model }
@@ -1190,7 +1190,7 @@ impl Compute {
                 ..
             } => (base_url.clone(), key.clone(), label.clone()),
         };
-        let model = std::env::var("NOESIS_EMBED_MODEL")
+        let model = crate::config::var("DELIAS_EMBED_MODEL")
             .ok()
             .or_else(|| {
                 PROVIDERS
@@ -1215,18 +1215,20 @@ impl Compute {
 }
 
 fn non_empty_env(name: &&str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+    crate::config::var(name)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
 }
 
 /// `NOESIS_EXTRACT_BASE_URL` + friends, for CI and for pointing at anything we
 /// have never heard of.
 fn env_override() -> Option<Compute> {
-    let base_url = non_empty_env(&"NOESIS_EXTRACT_BASE_URL")?;
+    let base_url = non_empty_env(&"DELIAS_EXTRACT_BASE_URL")?;
     Some(Compute::OpenAiCompatible {
         label: "custom".into(),
         base_url,
-        key: non_empty_env(&"NOESIS_EXTRACT_API_KEY").unwrap_or_default(),
-        model: non_empty_env(&"NOESIS_EXTRACT_MODEL").unwrap_or_else(|| "local".into()),
+        key: non_empty_env(&"DELIAS_EXTRACT_API_KEY").unwrap_or_default(),
+        model: non_empty_env(&"DELIAS_EXTRACT_MODEL").unwrap_or_else(|| "local".into()),
     })
 }
 
@@ -1284,7 +1286,7 @@ pub fn detect_local() -> Option<Compute> {
     // Ollama on another host or port has no other way to be found, and the
     // test suite needs a way to say "probe nothing" so it does not depend on
     // what happens to be listening on the machine running it.
-    let overridden = std::env::var("NOESIS_LOCAL_URL").ok();
+    let overridden = crate::config::var("DELIAS_LOCAL_URL").ok();
     let candidates: Vec<(&str, &str)> = match overridden.as_deref() {
         None => LOCAL_RUNTIMES.to_vec(),
         Some("") => Vec::new(),
@@ -2176,7 +2178,7 @@ static MEMORY_SCHEMA: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLo
 /// using their agent for planning, writing or research would see the same
 /// thin result, so the instructions are a setting rather than a constant.
 pub fn system_prompt() -> String {
-    std::env::var("NOESIS_EXTRACT_PROMPT")
+    crate::config::var("DELIAS_EXTRACT_PROMPT")
         .ok()
         .filter(|p| !p.trim().is_empty())
         .unwrap_or_else(|| SYSTEM_PROMPT.to_string())

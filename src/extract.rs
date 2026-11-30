@@ -1891,7 +1891,7 @@ mod live_probe {
     #[test]
     #[ignore]
     fn what_the_model_would_see() {
-        let Some(path) = std::env::var_os("NOESIS_PROBE") else {
+        let Some(path) = crate::config::var_os("DELIAS_PROBE") else {
             return;
         };
         let end = std::fs::metadata(&path).unwrap().len();
@@ -5158,9 +5158,9 @@ mod gray_zone {
     fn gray_zone_with_the_model() {
         use crate::llm::{Extractor, OpenAiCompatible, Relation};
         let (Ok(base), Ok(key), Ok(model)) = (
-            std::env::var("NOESIS_RELATE_BASE"),
-            std::env::var("NOESIS_RELATE_KEY"),
-            std::env::var("NOESIS_RELATE_MODEL"),
+            crate::config::var("DELIAS_RELATE_BASE"),
+            crate::config::var("DELIAS_RELATE_KEY"),
+            crate::config::var("DELIAS_RELATE_MODEL"),
         ) else {
             return;
         };
@@ -5214,7 +5214,7 @@ mod gray_zone {
     #[test]
     #[ignore]
     fn gray_zone_calibration() {
-        let Some(home) = std::env::var_os("NOESIS_CALIBRATE_HOME") else {
+        let Some(home) = crate::config::var_os("DELIAS_CALIBRATE_HOME") else {
             return;
         };
         let e = crate::local_embed::LocalEmbedder::load(std::path::Path::new(&home)).unwrap();

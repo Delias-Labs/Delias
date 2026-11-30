@@ -233,7 +233,7 @@ enum DaemonAction {
 fn main() -> anyhow::Result<()> {
     // `NOESIS_LOG=debug` for the timings and decisions the daemon otherwise
     // keeps to itself; anything unparseable means INFO.
-    let level = std::env::var("NOESIS_LOG")
+    let level = noesis::config::var("DELIAS_LOG")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(tracing::Level::INFO);

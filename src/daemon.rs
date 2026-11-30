@@ -74,13 +74,23 @@ fn db(e: rusqlite::Error) -> ApiError {
 }
 
 pub fn run(config: Config) -> anyhow::Result<()> {
+    // The port first. A second daemon started in a race used to spawn its
+    // workers, claim a job, and only then find the port taken and exit —
+    // leaving that job stranded. (Jobs a stopped daemon left running are put
+    // back by the extraction loop, once they are older than any job runs.)
+    // And before the store: the daemon that holds the port is the only one
+    // that may carry a store from before the rename over.
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.port));
+    let listener = std::net::TcpListener::bind(addr)?;
+    listener.set_nonblocking(true)?;
+    let config = config.migrated()?;
     config.ensure_home()?;
     let store = Store::open(&config.db_path())?;
     crate::watcher::load_claude_dirs(&store);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let result = rt.block_on(serve(config, store));
+    let result = rt.block_on(serve(config, store, listener));
     // Not the default drop, which waits for every blocking call still running:
     // one whose caller gave up on it (a brief, a query's vector) can hold a
     // stopped daemon alive for its client's whole timeout, while `install`
@@ -90,7 +100,11 @@ pub fn run(config: Config) -> anyhow::Result<()> {
     result
 }
 
-async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
+async fn serve(
+    config: Config,
+    store: Store,
+    listener: std::net::TcpListener,
+) -> anyhow::Result<()> {
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::mpsc::channel::<()>(1);
     // Resolved once at startup: saved settings first, then whatever key or
     // local model the environment already offers.
@@ -157,12 +171,8 @@ async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         .layer(axum::middleware::from_fn(check_host))
         .with_state(state.clone());
 
-    // The port first. A second daemon started in a race used to spawn its
-    // workers, claim a job, and only then find the port taken and exit —
-    // leaving that job stranded. (Jobs a stopped daemon left running are put
-    // back by the extraction loop, once they are older than any job runs.)
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.port));
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let listener = tokio::net::TcpListener::from_std(listener)?;
+    let addr = listener.local_addr()?;
 
     // A download a restart interrupted carries on — after the port, so a
     // daemon that lost the race never starts one.
@@ -1363,7 +1373,7 @@ const BRIEF_CANDIDATES: usize = 30;
 /// capped at 6 s, the budget this used to have, so that after
 /// `QUERY_EMBED_WAIT` it stays under the 10 s the prompt hook waits.
 fn brief_budget() -> std::time::Duration {
-    ms_from_env("NOESIS_BRIEF_MS", 1_500).min(std::time::Duration::from_secs(6))
+    ms_from_env("DELIAS_BRIEF_MS", 1_500).min(std::time::Duration::from_secs(6))
 }
 
 /// How long a brief call that missed `brief_budget` may go on in the
@@ -1376,11 +1386,11 @@ fn brief_budget() -> std::time::Duration {
 /// mark the model; and a brief later than a minute is late for a task that
 /// has been going on that long.
 fn brief_cap() -> std::time::Duration {
-    ms_from_env("NOESIS_BRIEF_CAP_MS", 60_000)
+    ms_from_env("DELIAS_BRIEF_CAP_MS", 60_000)
 }
 
 fn ms_from_env(name: &str, default: u64) -> std::time::Duration {
-    let ms = std::env::var(name)
+    let ms = crate::config::var(name)
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(default);
@@ -1445,7 +1455,7 @@ fn brief_mode(state: &AppState, store: &Store) -> &'static str {
     if crate::watcher::capture_paused(store) {
         return "paused";
     }
-    match std::env::var("NOESIS_BRIEF") {
+    match crate::config::var("DELIAS_BRIEF") {
         Ok(v) if v.trim() == "model" => "forced-model",
         Ok(v) if !v.trim().is_empty() => "forced-line",
         _ if store.meta_get(BRIEF_KEY).ok().flatten().as_deref() == Some("off") => "off",

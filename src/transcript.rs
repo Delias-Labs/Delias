@@ -1184,7 +1184,7 @@ mod live_probe {
     #[test]
     #[ignore]
     fn against_a_real_transcript() {
-        let Some(path) = std::env::var_os("NOESIS_PROBE") else {
+        let Some(path) = crate::config::var_os("DELIAS_PROBE") else {
             return;
         };
         let bytes = std::fs::read(&path).unwrap();

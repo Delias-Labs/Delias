@@ -29,14 +29,14 @@ impl Daemon {
     /// `start_with`, on a store `seed` fills before the daemon opens it.
     fn start_seeded(extra: &[(&str, &str)], seed: impl FnOnce(&mut noesis::store::Store)) -> Self {
         Self::start_in(extra, |home| {
-            seed(&mut noesis::store::Store::open(&home.join("noesis.db")).unwrap())
+            seed(&mut noesis::store::Store::open(&home.join("delias.db")).unwrap())
         })
     }
 
     /// On a copy of a store file that nothing but the daemon opens.
     fn start_on_copy(db: &std::path::Path) -> Self {
         Self::start_in(&[], |home| {
-            std::fs::copy(db, home.join("noesis.db")).unwrap();
+            std::fs::copy(db, home.join("delias.db")).unwrap();
         })
     }
 
@@ -1404,7 +1404,7 @@ fn a_new_version_is_mentioned_once_at_stop() {
     assert!(ok && out.is_empty(), "{out}");
 
     // What the daily look would have found.
-    let store = noesis::store::Store::open(&d.home.join("noesis.db")).unwrap();
+    let store = noesis::store::Store::open(&d.home.join("delias.db")).unwrap();
     store
         .meta_set(noesis::update::LATEST_KEY, "v999.0.0")
         .unwrap();
@@ -1947,7 +1947,7 @@ fn install_with_an_embedding_provider_leaves_local_embeddings_alone() {
     d.post("/api/shutdown", serde_json::json!({}));
     assert_eq!(status, "not_needed");
     assert!(!out.contains("--local-embeddings"), "{out}");
-    let store = noesis::store::Store::open(&d.home.join("noesis.db")).unwrap();
+    let store = noesis::store::Store::open(&d.home.join("delias.db")).unwrap();
     assert_eq!(
         store.meta_get(noesis::local_embed::META_KEY).unwrap(),
         None,
@@ -2069,7 +2069,7 @@ fn a_daemon_that_loses_the_port_starts_no_download() {
     let d = Daemon::start();
     let home = d.home.join("second");
     std::fs::create_dir_all(&home).unwrap();
-    noesis::store::Store::open(&home.join("noesis.db"))
+    noesis::store::Store::open(&home.join("delias.db"))
         .unwrap()
         .meta_set(noesis::local_embed::META_KEY, "on")
         .unwrap();
@@ -2343,7 +2343,7 @@ fn a_shim_greets_once_whatever_it_is_asked() {
 fn discard_refuses_an_id_that_is_not_one_id() {
     let d = Daemon::start();
     let discarded = || -> i64 {
-        rusqlite::Connection::open(d.home.join("noesis.db"))
+        rusqlite::Connection::open(d.home.join("delias.db"))
             .unwrap()
             .query_row(
                 "SELECT count(*) FROM meta WHERE key LIKE 'discarded:%'",
