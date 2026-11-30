@@ -20,7 +20,7 @@ import argparse, json, os, signal, shutil, subprocess, time
 import agent_real, extract_real, locomo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-NOESIS = os.path.join(HERE, "..", "target", "release", "noesis")
+DELIAS = os.path.join(HERE, "..", "target", "release", "delias")
 CASES = os.path.join(HERE, "prov_inject.json")
 
 
@@ -68,24 +68,24 @@ def main():
     args = ap.parse_args()
 
     home = os.path.abspath(args.home)
-    if os.path.exists(os.path.join(home, ".noesis", "noesis.db")):
+    if os.path.exists(os.path.join(home, ".delias", "delias.db")):
         raise SystemExit(f"{home} already holds a store: use a fresh --home")
     cases = json.load(open(args.cases))
-    proj = os.path.join(home, "noesis-replay")
+    proj = os.path.join(home, "delias-replay")
     os.makedirs(proj, exist_ok=True)
-    tdir = os.path.join(home, ".claude", "projects", "-noesis-replay")
+    tdir = os.path.join(home, ".claude", "projects", "-delias-replay")
     os.makedirs(tdir, exist_ok=True)
     tpath = os.path.join(tdir, "session.jsonl")
 
-    env = dict(os.environ, HOME=home, NOESIS_HOME=os.path.join(home, ".noesis"),
-               NOESIS_PORT=args.port,
-               NOESIS_EXTRACT_BASE_URL=f"http://127.0.0.1:{args.shim_port}/v1",
-               NOESIS_EXTRACT_API_KEY="shim", NOESIS_EXTRACT_MODEL="claude-p")
+    env = dict(os.environ, HOME=home, DELIAS_HOME=os.path.join(home, ".delias"),
+               DELIAS_PORT=args.port,
+               DELIAS_EXTRACT_BASE_URL=f"http://127.0.0.1:{args.shim_port}/v1",
+               DELIAS_EXTRACT_API_KEY="shim", DELIAS_EXTRACT_MODEL="claude-p")
     # An override inherited from the shell would change the arm under test.
-    # NOESIS_BATCH_CHARS above all: what this measures is what survives a
+    # DELIAS_BATCH_CHARS above all: what this measures is what survives a
     # batch, so a shell that had resized one would answer a different question.
-    for k in ("NOESIS_EXTRACT_PROMPT", "NOESIS_BATCH_CHARS", "NOESIS_EMBED_MODEL",
-              "NOESIS_EMBED_DIMS", "NOESIS_LOCAL_EMBED_MODEL"):
+    for k in ("DELIAS_EXTRACT_PROMPT", "DELIAS_BATCH_CHARS", "DELIAS_EMBED_MODEL",
+              "DELIAS_EMBED_DIMS", "DELIAS_LOCAL_EMBED_MODEL"):
         env.pop(k, None)
     if args.extract_prompt:
         prompt = open(args.extract_prompt).read()
@@ -93,16 +93,16 @@ def main():
         # would be recorded against the wrong arm.
         if not prompt.strip():
             raise SystemExit(f"{args.extract_prompt} is empty")
-        env["NOESIS_EXTRACT_PROMPT"] = prompt
+        env["DELIAS_EXTRACT_PROMPT"] = prompt
         print(f"extracting with the prompt in {args.extract_prompt} "
               f"({len(prompt)} bytes)", flush=True)
     else:
         print("extracting with the product's own prompt", flush=True)
 
-    os.makedirs(os.path.join(home, ".noesis", "models"), exist_ok=True)
+    os.makedirs(os.path.join(home, ".delias", "models"), exist_ok=True)
     e5 = os.environ["BENCH_E5_DIR"]
     # Lower case: `model_dir` looks the name up that way.
-    dst = os.path.join(home, ".noesis", "models", os.path.basename(e5).lower())
+    dst = os.path.join(home, ".delias", "models", os.path.basename(e5).lower())
     if not os.path.exists(dst):
         shutil.copytree(e5, dst)
 
@@ -120,13 +120,13 @@ def main():
         start_new_session=True)
     try:
         agent_real.refuse_project_memory(proj)
-        subprocess.run([NOESIS, "daemon", "start"], env=env, check=True)
+        subprocess.run([DELIAS, "daemon", "start"], env=env, check=True)
         # A daemon already on the port is not ours, and would answer for a
         # store this run never built.
-        if not os.path.exists(os.path.join(home, ".noesis", "noesis.db")):
+        if not os.path.exists(os.path.join(home, ".delias", "delias.db")):
             raise SystemExit(f"another daemon holds port {args.port}: stop it, or pass --port")
         ours = True
-        locomo.NOESIS = f"http://127.0.0.1:{args.port}"
+        locomo.DELIAS = f"http://127.0.0.1:{args.port}"
         print(f"{transcript(cases, tpath, proj)} turns from {len(cases)} cases", flush=True)
         queued = locomo.api("/api/ingest", {"path": tpath})["entries"]
         if not queued:
@@ -146,7 +146,7 @@ def main():
     finally:
         # Left running, they would serve the next arm.
         if ours:
-            subprocess.run([NOESIS, "daemon", "stop"], env=env)
+            subprocess.run([DELIAS, "daemon", "stop"], env=env)
         if shim.poll() is None:
             try:
                 os.killpg(os.getpgid(shim.pid), signal.SIGTERM)

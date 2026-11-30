@@ -14,7 +14,7 @@ import argparse, json, os, shutil, signal, subprocess, time
 import agent_real, answer_real, locomo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-NOESIS = os.path.join(HERE, "..", "target", "release", "noesis")
+DELIAS = os.path.join(HERE, "..", "target", "release", "delias")
 
 
 def wait_for_extraction(deadline):
@@ -54,27 +54,27 @@ def main():
         raise SystemExit("--to must be past --from")
 
     home = os.path.abspath(args.home)
-    if not args.answer_only and os.path.exists(os.path.join(home, ".noesis", "noesis.db")):
+    if not args.answer_only and os.path.exists(os.path.join(home, ".delias", "delias.db")):
         raise SystemExit(f"{home} already holds a store: use a fresh --home, "
                          "or --answer-only to answer from this one")
-    proj = os.path.join(home, "noesis-replay")
+    proj = os.path.join(home, "delias-replay")
     os.makedirs(proj, exist_ok=True)
-    tdir = os.path.join(home, ".claude", "projects", "-noesis-replay")
+    tdir = os.path.join(home, ".claude", "projects", "-delias-replay")
     os.makedirs(tdir, exist_ok=True)
     tpath = os.path.join(tdir, "session.jsonl")
     with open(args.transcript, "rb") as f:
         f.seek(max(args.start - 1, 0))
         raw = f.read(args.end - args.start + (1 if args.start else 0))
 
-    env = dict(os.environ, HOME=home, NOESIS_HOME=os.path.join(home, ".noesis"),
-               NOESIS_PORT=args.port,
-               NOESIS_EXTRACT_BASE_URL=f"http://127.0.0.1:{args.shim_port}/v1",
-               NOESIS_EXTRACT_API_KEY="shim", NOESIS_EXTRACT_MODEL="claude-p")
+    env = dict(os.environ, HOME=home, DELIAS_HOME=os.path.join(home, ".delias"),
+               DELIAS_PORT=args.port,
+               DELIAS_EXTRACT_BASE_URL=f"http://127.0.0.1:{args.shim_port}/v1",
+               DELIAS_EXTRACT_API_KEY="shim", DELIAS_EXTRACT_MODEL="claude-p")
     # The product's own prompt and the local embedder, whatever the shell was
     # set up for: an inherited override would change the arm under test. The
     # prompt is swapped only when this run is the one measuring the wording.
-    for k in ("NOESIS_EXTRACT_PROMPT", "NOESIS_EMBED_MODEL", "NOESIS_EMBED_DIMS",
-              "NOESIS_LOCAL_EMBED_MODEL"):
+    for k in ("DELIAS_EXTRACT_PROMPT", "DELIAS_EMBED_MODEL", "DELIAS_EMBED_DIMS",
+              "DELIAS_LOCAL_EMBED_MODEL"):
         env.pop(k, None)
     if args.extract_prompt and args.answer_only:
         # Nothing extracts on this run, so the store was built with whatever
@@ -87,15 +87,15 @@ def main():
         # run would be recorded against the wrong arm.
         if not prompt.strip():
             raise SystemExit(f"{args.extract_prompt} is empty")
-        env["NOESIS_EXTRACT_PROMPT"] = prompt
+        env["DELIAS_EXTRACT_PROMPT"] = prompt
         print(f"extracting with the prompt in {args.extract_prompt}", flush=True)
     if not args.answer_only:
         # Already in place when only answering, and the variable need not be.
-        os.makedirs(os.path.join(home, ".noesis", "models"), exist_ok=True)
+        os.makedirs(os.path.join(home, ".delias", "models"), exist_ok=True)
         e5 = os.environ["BENCH_E5_DIR"]
         # Lower case: `model_dir` looks the name up that way, and a capital
         # would have the daemon download the model again.
-        dst = os.path.join(home, ".noesis", "models", os.path.basename(e5).lower())
+        dst = os.path.join(home, ".delias", "models", os.path.basename(e5).lower())
         if not os.path.exists(dst):
             shutil.copytree(e5, dst)
 
@@ -110,12 +110,12 @@ def main():
     # From here on the shim and the daemon are stopped whatever happens.
     try:
         agent_real.refuse_project_memory(proj)
-        subprocess.run([NOESIS, "daemon", "start"], env=env, check=True)
+        subprocess.run([DELIAS, "daemon", "start"], env=env, check=True)
         # As in the other arm: a daemon already on the port is not ours, and
         # would answer for a store this run never built.
-        if not os.path.exists(os.path.join(home, ".noesis", "noesis.db")):
+        if not os.path.exists(os.path.join(home, ".delias", "delias.db")):
             raise SystemExit(f"another daemon holds port {args.port}: stop it, or pass --port")
-        locomo.NOESIS = f"http://127.0.0.1:{args.port}"
+        locomo.DELIAS = f"http://127.0.0.1:{args.port}"
         if not args.answer_only:
             # Written only now: a transcript older than the store is history,
             # which the daemon does not read without being asked.
@@ -163,7 +163,7 @@ def main():
                            os.path.join(home, "results.json"))
     finally:
         # Left running, they would serve the next run's questions.
-        subprocess.run([NOESIS, "daemon", "stop"], env=env)
+        subprocess.run([DELIAS, "daemon", "stop"], env=env)
         if shim.poll() is None:
             # Its whole group: the `claude -p` it started outlives it
             # otherwise, spending the subscription after the run has reported.

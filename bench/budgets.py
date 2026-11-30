@@ -6,7 +6,7 @@ with the local embedder, and times what the table lists: binary size, idle
 memory, cold start, recall by keyword and by meaning, an MCP tool call over
 stdio, and the two hooks that run on every user message and every tool call.
 
-    python3 bench/budgets.py [--memories 50000] [--embed-model-dir ~/.noesis/models] [--scopes]
+    python3 bench/budgets.py [--memories 50000] [--embed-model-dir ~/.delias/models] [--scopes]
 
 --scopes measures the store as a team install would hold it: a tenth of it on
 the global shelf, every row labelled with one of five scopes (on a binary that
@@ -21,8 +21,8 @@ Costs no tokens. Embedding 50,000 memories locally is the slow part.
 import argparse, json, os, random, shutil, statistics, subprocess, sys, tempfile, time, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# NOESIS_BENCH_EXE measures another build, e.g. an older commit against the same store.
-EXE = os.environ.get("NOESIS_BENCH_EXE") or os.path.join(HERE, "..", "target", "release", "noesis")
+# DELIAS_BENCH_EXE measures another build, e.g. an older commit against the same store.
+EXE = os.environ.get("DELIAS_BENCH_EXE") or os.path.join(HERE, "..", "target", "release", "delias")
 # Words as they fall in real text: a few very common, most rare (Zipf). A
 # small vocabulary made every two-word query match a third of the store,
 # which timed the ranking of seventeen thousand rows rather than a recall.
@@ -61,7 +61,7 @@ def fixture(n, path, scopes=False):
             "event_at": None, "created_at": ts, "updated_at": ts, "said_at": ts,
             "embedded": 0, "corroborations": 0,
         })
-    json.dump({"@context": {"@vocab": "https://noesis.dev/vocab#", "memories": {"@container": "@list"}},
+    json.dump({"@context": {"@vocab": "https://delias.dev/vocab#", "memories": {"@container": "@list"}},
                "@type": "Export", "version": 1, "exported_at": int(time.time()), "memories": mems},
               open(path, "w"))
 
@@ -86,7 +86,7 @@ def rss_mb(pid):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--memories", type=int, default=50_000)
-    ap.add_argument("--embed-model-dir", default=os.path.expanduser("~/.noesis/models"))
+    ap.add_argument("--embed-model-dir", default=os.path.expanduser("~/.delias/models"))
     ap.add_argument("--port", default="5897")
     ap.add_argument("--rewrite-text", action="store_true",
                     help="with --home: give the kept rows the current fixture's text")
@@ -100,22 +100,22 @@ def main():
         sys.exit(f"something already answers on port {a.port}: it would be measured instead of this store")
     except OSError:
         pass
-    home = os.path.abspath(a.home) if a.home else tempfile.mkdtemp(prefix="noesis-budgets-")
-    reuse = os.path.exists(os.path.join(home, ".noesis", "noesis.db"))
-    env = dict(os.environ, HOME=home, NOESIS_HOME=os.path.join(home, ".noesis"), NOESIS_PORT=a.port,
-               NOESIS_LOG="debug", NOESIS_UPDATE_URL="")
+    home = os.path.abspath(a.home) if a.home else tempfile.mkdtemp(prefix="delias-budgets-")
+    reuse = os.path.exists(os.path.join(home, ".delias", "delias.db"))
+    env = dict(os.environ, HOME=home, DELIAS_HOME=os.path.join(home, ".delias"), DELIAS_PORT=a.port,
+               DELIAS_LOG="debug", DELIAS_UPDATE_URL="")
     for k in list(env):
-        if k.endswith("_API_KEY") or k.startswith("NOESIS_EXTRACT"):
+        if k.endswith("_API_KEY") or k.startswith("DELIAS_EXTRACT"):
             env.pop(k)
-    os.makedirs(env["NOESIS_HOME"], exist_ok=True)
+    os.makedirs(env["DELIAS_HOME"], exist_ok=True)
     if not reuse and os.path.isdir(a.embed_model_dir):
-        shutil.copytree(a.embed_model_dir, os.path.join(env["NOESIS_HOME"], "models"))
+        shutil.copytree(a.embed_model_dir, os.path.join(env["DELIAS_HOME"], "models"))
     # Run a copy from the scratch home: macOS checks access to ~/Documents on
     # every launch from there, which added ~50 ms to each start and each hook
     # — a cost of where this checkout lives, not of the binary a user installs.
     global EXE
-    shutil.copy2(EXE, os.path.join(home, "noesis"))
-    EXE = os.path.join(home, "noesis")
+    shutil.copy2(EXE, os.path.join(home, "delias"))
+    EXE = os.path.join(home, "delias")
     run = lambda *args, **kw: subprocess.run([EXE, *args], env=env, capture_output=True, text=True, **kw)
 
     print(f"binary            {os.path.getsize(EXE) / 2**20:.1f} MiB", flush=True)
@@ -123,7 +123,7 @@ def main():
         # New text for the same rows: vector search costs the same whatever
         # text the vectors stand for, so the slow embedding pass is skipped.
         import sqlite3
-        db = sqlite3.connect(os.path.join(env["NOESIS_HOME"], "noesis.db"))
+        db = sqlite3.connect(os.path.join(env["DELIAS_HOME"], "delias.db"))
         rnd = random.Random(20260928)
         rows = [r[0] for r in db.execute("SELECT rowid FROM memories ORDER BY rowid")]
         db.executemany("UPDATE memories SET content=?, subject=? WHERE rowid=?",
@@ -160,7 +160,7 @@ def main():
         # After the starts above, so a binary with the column has migrated
         # the store. Five labels by rowid: deterministic, and every row has one.
         import sqlite3
-        db = sqlite3.connect(os.path.join(env["NOESIS_HOME"], "noesis.db"))
+        db = sqlite3.connect(os.path.join(env["DELIAS_HOME"], "delias.db"))
         if "scope" in [r[1] for r in db.execute("PRAGMA table_info(memories)")]:
             n = db.execute("UPDATE memories SET scope = 'team:t' || (rowid % 5)").rowcount
             print(f"scopes            {n} rows labelled with five scopes", flush=True)
@@ -239,7 +239,7 @@ def main():
                 subprocess.run([EXE, "hook", hook], env=env, input=json.dumps(payload), capture_output=True, text=True)
                 xs.append(time.perf_counter() - t)
             print(f"hook {hook:<12} p95 {pct(xs, .95):.1f} ms (process + daemon)", flush=True)
-        t = time.perf_counter(); subprocess.run([EXE, "--version"], env=env, capture_output=True); print(f"process spawn     {(time.perf_counter() - t) * 1000:.1f} ms (noesis --version)", flush=True)
+        t = time.perf_counter(); subprocess.run([EXE, "--version"], env=env, capture_output=True); print(f"process spawn     {(time.perf_counter() - t) * 1000:.1f} ms (delias --version)", flush=True)
 
         # MCP over stdio, framing included.
         shim = subprocess.Popen([EXE, "mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

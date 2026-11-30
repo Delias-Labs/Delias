@@ -242,7 +242,7 @@ pub const SUBAGENT: &str = "subagent";
 /// Held back rather than dropped, because the screen that finds these is a
 /// filter and not an oracle — a wrong call must cost the user a recall they
 /// have to ask for, never a fact they never learn. So it is stored, it is
-/// searched, `noesis list` shows it, and the one thing it does not do is put
+/// searched, `delias list` shows it, and the one thing it does not do is put
 /// itself in front of a session unasked.
 pub const UNVOUCHED: &str = "unvouched";
 
@@ -261,7 +261,7 @@ pub const DESKTOP_CHAT: &str = "claude-desktop";
 pub const RETOLD: &str = "retold";
 
 /// A re-telling nobody has confirmed is a rule yet: held back like the
-/// others until the decision model or the user (`noesis rules --pin`) lets
+/// others until the decision model or the user (`delias rules --pin`) lets
 /// it through, which turns it into a `RETOLD` pin.
 pub const RETOLD_CANDIDATE: &str = "retold-candidate";
 
@@ -2001,7 +2001,7 @@ impl Store {
     /// Put back every job a previous process was in the middle of.
     ///
     /// A job is marked running when claimed. A daemon stopped mid-call — the
-    /// restart after `noesis setup`, a reboot, a crash — left it running for
+    /// restart after `delias setup`, a reboot, a crash — left it running for
     /// good, and since its cursor had already moved on, that stretch of the
     /// conversation was never extracted. The interruption is the daemon's,
     /// not the job's, so it gives the attempt back: a restart that fixes a
@@ -2916,8 +2916,8 @@ pub fn iso(secs: i64) -> String {
 /// from opening another run's database.
 ///
 /// Known limit: a directory's own time does not move when a file inside it is
-/// written, so anything long-lived parked under `$TMPDIR/noesis-…` — a daemon
-/// pointed there with `NOESIS_HOME`, say — is swept out from under it by the
+/// written, so anything long-lived parked under `$TMPDIR/delias-…` — a daemon
+/// pointed there with `DELIAS_HOME`, say — is swept out from under it by the
 /// next test run. Keep a store you care about somewhere else.
 #[cfg(test)]
 pub(crate) fn scratch(prefix: &str) -> std::path::PathBuf {
@@ -2927,7 +2927,7 @@ pub(crate) fn scratch(prefix: &str) -> std::path::PathBuf {
             return;
         };
         for e in entries.flatten() {
-            if !e.file_name().to_string_lossy().starts_with("noesis-") {
+            if !e.file_name().to_string_lossy().starts_with("delias-") {
                 continue;
             }
             let day = std::time::Duration::from_secs(24 * 60 * 60);
@@ -2955,7 +2955,7 @@ mod tests {
     use super::*;
 
     fn store() -> Store {
-        Store::open(&scratch("noesis-test").join("t.db")).unwrap()
+        Store::open(&scratch("delias-test").join("t.db")).unwrap()
     }
 
     fn hits(s: &Store, q: &str) -> Vec<String> {
@@ -3792,7 +3792,7 @@ mod tests {
 
     #[test]
     fn migrate_is_idempotent() {
-        let dir = scratch("noesis-mig");
+        let dir = scratch("delias-mig");
         let path = dir.join("t.db");
         let s = Store::open(&path).unwrap();
         assert_eq!(s.counts().unwrap()["memories"]["total"], 0);

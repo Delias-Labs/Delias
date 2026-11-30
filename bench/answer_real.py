@@ -104,10 +104,10 @@ def main():
     ap.add_argument("--out")
     args = ap.parse_args()
 
-    locomo.NOESIS = f"http://127.0.0.1:{args.port}"
+    locomo.DELIAS = f"http://127.0.0.1:{args.port}"
     # Never the home itself: the transcript the questions were written from
     # lives there, and `claude -p` may read the files around it.
-    cwd = os.path.join(args.home, "noesis-replay")
+    cwd = os.path.join(args.home, "delias-replay")
     os.makedirs(cwd, exist_ok=True)
     agent_real.refuse_project_memory(cwd)
     questions = json.load(open(args.questions))

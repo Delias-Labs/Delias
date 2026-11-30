@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Run LoCoMo against a live Noesis daemon.
+"""Run LoCoMo against a live Delias daemon.
 
 LoCoMo is multi-session conversation between two friends, with questions whose
 answers are spread across months of chat. It is the benchmark the memory tools
-in this space quote, which is the only reason to use it: it measures Noesis
-somewhere other than where Noesis lives.
+in this space quote, which is the only reason to use it: it measures Delias
+somewhere other than where Delias lives.
 
 That gap is the headline caveat and is not hidden. The extraction prompt says
 "a transcript of a developer working with an AI coding agent", the salience
@@ -38,7 +38,7 @@ MODEL = os.environ.get("BENCH_MODEL", "gemini-3.5-flash-lite")
 # published comparisons use, so a figure judged by it is comparable to theirs
 # by construction rather than by hope. `bench/judges.py` re-runs this.
 JUDGE_MODEL = os.environ.get("BENCH_JUDGE_MODEL", "gpt-4o-mini")
-NOESIS = os.environ.get("NOESIS_URL", "http://127.0.0.1:5757")
+DELIAS = os.environ.get("DELIAS_URL", "http://127.0.0.1:5757")
 
 # Category 5 is adversarial: the question presupposes something never said, and
 # the correct behaviour is to decline. Scored separately, because a system that
@@ -143,7 +143,7 @@ def chat(messages, temperature=0.0, retries=10, model=None):
                     # rejects urllib's default User-Agent outright (error
                     # 1010), before the request is ever a request. Any other
                     # string is fine; the default is the one on the list.
-                    "user-agent": "noesis-bench/1.0",
+                    "user-agent": "delias-bench/1.0",
                 },
             )
             def call():
@@ -185,7 +185,7 @@ def chat(messages, temperature=0.0, retries=10, model=None):
 
 
 def api(path, body=None):
-    url = f"{NOESIS}{path}"
+    url = f"{DELIAS}{path}"
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
         url, data, {"content-type": "application/json"} if data else {}

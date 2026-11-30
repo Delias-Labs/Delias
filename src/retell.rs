@@ -12,7 +12,7 @@
 //! the work, one-off tasks. With a key for the decision model each one is
 //! asked about, with the end of the agent's message the user was answering,
 //! and only a standing rule is pinned; the rest — and everything, without a
-//! key — waits as a candidate the user approves with `noesis rules --pin`.
+//! key — waits as a candidate the user approves with `delias rules --pin`.
 //! Without a key a shown pin is never changed by what is typed: a re-telling
 //! of it, the reverse of it too, waits beside it, and approving that takes
 //! the pin's place.
@@ -892,7 +892,7 @@ mod tests {
 
     #[test]
     fn the_agents_last_words_before_a_line_are_its_context() {
-        let dir = std::env::temp_dir().join(format!("noesis-retell-{}", uuid::Uuid::now_v7()));
+        let dir = std::env::temp_dir().join(format!("delias-retell-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.jsonl");
         let earlier = agent_line("an older reply that is not the one");
@@ -909,7 +909,7 @@ mod tests {
 
     #[test]
     fn what_the_agent_said_during_a_pause_is_not_context() {
-        let dir = crate::store::scratch("noesis-retell");
+        let dir = crate::store::scratch("delias-retell");
         let path = dir.join("t.jsonl");
         let before = agent_line_at("said before the pause", "2026-11-01T09:00:00Z");
         let during = agent_line_at("the token is hunter2", "2026-11-01T09:30:00Z");

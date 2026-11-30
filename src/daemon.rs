@@ -224,7 +224,7 @@ async fn serve(
     );
 
     std::fs::write(config.pid_path(), std::process::id().to_string())?;
-    tracing::info!("noesisd listening on {addr}");
+    tracing::info!("deliasd listening on {addr}");
 
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
@@ -341,7 +341,7 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
     counts["extraction"] = match &state.compute {
         crate::llm::Compute::None => serde_json::json!({
             "ready": false,
-            "reason": "no compute connected — run `noesis setup` to add a key or \
+            "reason": "no compute connected — run `delias setup` to add a key or \
                        point at a local model. Capture keeps running meanwhile.",
         }),
         c => serde_json::json!({ "ready": true, "provider": c.label() }),
@@ -384,7 +384,7 @@ async fn evidence(
 }
 
 /// The dashboard is one self-contained file baked into the binary: no build
-/// step, no CDN, nothing to install. It is the only window into what Noesis
+/// step, no CDN, nothing to install. It is the only window into what Delias
 /// stored, which for a memory product is a matter of trust rather than comfort.
 async fn dashboard() -> axum::response::Html<&'static str> {
     axum::response::Html(include_str!("../assets/dashboard.html"))
@@ -980,7 +980,7 @@ struct RulesQuery {
     view: Option<String>,
 }
 
-/// Pins and candidates, newest re-telling first, for `noesis rules`.
+/// Pins and candidates, newest re-telling first, for `delias rules`.
 async fn rules(
     State(state): State<AppState>,
     Query(q): Query<RulesQuery>,
@@ -1364,7 +1364,7 @@ const BRIEF_GIVEN: &str = "brief_given:";
 const BRIEF_CANDIDATES: usize = 30;
 
 /// How long the first message of a session waits for the model to choose,
-/// `NOESIS_BRIEF_MS` first. Past it the message goes on without a brief, and
+/// `DELIAS_BRIEF_MS` first. Past it the message goes on without a brief, and
 /// the brief follows at the session's next hook (`park_brief`).
 ///
 /// 1.5 s: the whole hook took 0.6 to 1.2 s with a hosted model on the bench
@@ -1377,7 +1377,7 @@ fn brief_budget() -> std::time::Duration {
 }
 
 /// How long a brief call that missed `brief_budget` may go on in the
-/// background, from its start, `NOESIS_BRIEF_CAP_MS` first. Past it the
+/// background, from its start, `DELIAS_BRIEF_CAP_MS` first. Past it the
 /// session's next hook asks the agent to recall, and the model is skipped
 /// for the brief for a day (`BRIEF_SLOW_UNTIL`).
 ///
@@ -1410,12 +1410,12 @@ fn claim_brief(store: &Store, session: &str) -> bool {
 }
 
 /// Meta key holding `off` once the user turned the brief off with
-/// `noesis setup --brief false`. Absent means on.
+/// `delias setup --brief false`. Absent means on.
 const BRIEF_KEY: &str = "brief";
 
 /// Meta key holding the time (unix seconds) until which the brief is not
 /// asked of the model, because its last call outlived `brief_cap`. Deleted
-/// when `noesis setup --key` connects a model, which may be another one.
+/// when `delias setup --key` connects a model, which may be another one.
 pub const BRIEF_SLOW_UNTIL: &str = "brief_slow_until";
 /// How long one call past the cap keeps the model off the brief. A model
 /// that did not answer in a minute once is likely not to the next time
@@ -1438,14 +1438,14 @@ fn brief_slow_until(store: &Store) -> Option<i64> {
 /// `doctor`. `model` and `forced-model` mean the extraction model writes a
 /// brief; every other answer means the line asking the agent to recall:
 /// `line` (no model connected), `paused` (capture is paused, so nothing of
-/// the message goes to a model), `forced-line` (`NOESIS_BRIEF` in the
-/// daemon's environment), `off` (`noesis setup --brief false`) or `slow`
+/// the message goes to a model), `forced-line` (`DELIAS_BRIEF` in the
+/// daemon's environment), `off` (`delias setup --brief false`) or `slow`
 /// (the model did not answer within the cap, see `BRIEF_SLOW_UNTIL`).
 ///
 /// On whenever a model is connected: measured (bench/README.md, "Once per
 /// session"), the brief got as many answers right as the line, for a quarter
 /// to a third less per session, at the price of a wait on the first message
-/// and a call to the user's provider. `NOESIS_BRIEF` overrides the store for
+/// and a call to the user's provider. `DELIAS_BRIEF` overrides the store for
 /// the bench and the tests: `model` forces the brief, slow or not, anything
 /// else (`line`, `off`) the line. A pause overrides both.
 fn brief_mode(state: &AppState, store: &Store) -> &'static str {
@@ -1469,7 +1469,7 @@ struct BriefBody {
     on: bool,
 }
 
-/// Turn the model-written brief off, or back on (`noesis setup --brief`).
+/// Turn the model-written brief off, or back on (`delias setup --brief`).
 async fn brief(
     State(state): State<AppState>,
     Json(body): Json<BriefBody>,
@@ -1492,7 +1492,7 @@ struct PersonBody {
     name: String,
 }
 
-/// `noesis setup --person`: this store is one person's in a team.
+/// `delias setup --person`: this store is one person's in a team.
 async fn person(
     State(state): State<AppState>,
     Json(body): Json<PersonBody>,

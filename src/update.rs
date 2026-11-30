@@ -11,7 +11,7 @@ use std::io::{IsTerminal, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const REPO: &str = "lexaisnotdead/Noesis";
+pub const REPO: &str = "lexaisnotdead/Delias";
 /// Meta: "off" stops the daily look for a new version.
 pub const CHECK_KEY: &str = "update_check";
 /// Meta: "on" installs a new version without asking.
@@ -25,7 +25,7 @@ pub const TOLD: &str = "update_told:";
 /// one is not retried every hour.
 pub const TRIED: &str = "update_tried:";
 
-/// Where the newest release is described. `NOESIS_UPDATE_URL` points it
+/// Where the newest release is described. `DELIAS_UPDATE_URL` points it
 /// elsewhere; set empty, nothing is looked up at all (the test suite, and
 /// anyone who wants this binary never to reach the network on its own).
 fn latest_url() -> Option<String> {
@@ -51,7 +51,7 @@ pub fn latest() -> Result<Option<String>> {
         .into();
     let response = agent
         .get(&url)
-        .header("User-Agent", concat!("noesis/", env!("CARGO_PKG_VERSION")))
+        .header("User-Agent", concat!("delias/", env!("CARGO_PKG_VERSION")))
         .header("Accept", "application/vnd.github+json")
         .call();
     let mut response = match response {
@@ -182,7 +182,7 @@ pub fn tick(store: &Arc<Mutex<Store>>, log: &std::path::Path) {
     }
     s.meta_set(&tried, &crate::store::now().to_string()).ok();
     drop(s);
-    tracing::info!("installing Noesis {tag} by itself, as set");
+    tracing::info!("installing Delias {tag} by itself, as set");
     // A process of its own: installing restarts this daemon, and the update
     // has to outlive it.
     let started = std::env::current_exe().and_then(|exe| {
@@ -202,14 +202,14 @@ pub fn tick(store: &Arc<Mutex<Store>>, log: &std::path::Path) {
     }
 }
 
-/// `noesis update`: say whether a newer version is out, and install it when
+/// `delias update`: say whether a newer version is out, and install it when
 /// the user agrees (or passed `--yes`).
 pub fn run(check: bool, yes: bool) -> Result<()> {
     let current = env!("CARGO_PKG_VERSION");
     let tag = match latest() {
         Ok(Some(tag)) => tag,
         Ok(None) if latest_url().is_none() => {
-            println!("· looking for updates is turned off here (NOESIS_UPDATE_URL is empty)");
+            println!("· looking for updates is turned off here (DELIAS_UPDATE_URL is empty)");
             return Ok(());
         }
         Ok(None) => {
@@ -219,18 +219,18 @@ pub fn run(check: bool, yes: bool) -> Result<()> {
         Err(e) => anyhow::bail!("could not find out the latest version: {e:#}"),
     };
     if !newer(&tag) {
-        println!("· Noesis {current} is the latest");
+        println!("· Delias {current} is the latest");
         return Ok(());
     }
-    println!("· Noesis {tag} is out (this is {current})");
+    println!("· Delias {tag} is out (this is {current})");
     if check {
-        println!("  To install it: noesis update");
+        println!("  To install it: delias update");
         return Ok(());
     }
     if !yes {
         if !std::io::stdin().is_terminal() {
             println!(
-                "  Not a terminal, so nothing is installed. To install it: noesis update --yes"
+                "  Not a terminal, so nothing is installed. To install it: delias update --yes"
             );
             return Ok(());
         }
@@ -309,7 +309,7 @@ pub fn run(check: bool, yes: bool) -> Result<()> {
         .status()
         .context("running the new version's install")?;
     if !registered.success() {
-        anyhow::bail!("{tag} is in place but its install failed: run `noesis install`");
+        anyhow::bail!("{tag} is in place but its install failed: run `delias install`");
     }
     Ok(())
 }
@@ -333,7 +333,7 @@ mod tests {
 
     #[test]
     fn a_new_version_is_told_once_and_not_when_it_installs_itself() {
-        let s = Store::open(&crate::store::scratch("noesis-update").join("t.db")).unwrap();
+        let s = Store::open(&crate::store::scratch("delias-update").join("t.db")).unwrap();
         assert_eq!(worth_telling(&s), None, "nothing found yet");
         s.meta_set(LATEST_KEY, "v999.0.0").unwrap();
         assert_eq!(worth_telling(&s).as_deref(), Some("v999.0.0"));

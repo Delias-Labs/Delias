@@ -223,7 +223,7 @@ fn via_editor(initial: &str) -> Result<String> {
     let editor = std::env::var("EDITOR")
         .or_else(|_| std::env::var("VISUAL"))
         .unwrap_or_else(|_| "vi".into());
-    let path = std::env::temp_dir().join(format!("noesis-edit-{}.txt", std::process::id()));
+    let path = std::env::temp_dir().join(format!("delias-edit-{}.txt", std::process::id()));
     std::fs::write(&path, initial)?;
     let status = std::process::Command::new(&editor).arg(&path).status()?;
     if !status.success() {
@@ -258,7 +258,7 @@ pub fn rules(config: &Config, pin: Option<String>, forget: Option<String>) -> Re
             m.status == "active"
                 && [crate::store::RETOLD, crate::store::RETOLD_CANDIDATE]
                     .contains(&m.agent.as_str()),
-            "{id} is not a current rule or candidate — `noesis rules` lists them"
+            "{id} is not a current rule or candidate — `delias rules` lists them"
         );
         Ok(m)
     };
@@ -283,7 +283,7 @@ pub fn rules(config: &Config, pin: Option<String>, forget: Option<String>) -> Re
         client.delete(&format!("/api/memories/{}", encode(&id)))?;
         println!("forgotten: {}", m.content);
         println!(
-            "it does not come back however often you say it; `noesis forget {id} --hard` \
+            "it does not come back however often you say it; `delias forget {id} --hard` \
              deletes it, after which it can be noticed anew"
         );
         return Ok(());
@@ -320,7 +320,7 @@ pub fn rules(config: &Config, pin: Option<String>, forget: Option<String>) -> Re
             println!();
         }
         println!(
-            "Waiting for you — `noesis rules --pin <id>` shows one, `noesis rules forget <id>` drops it:"
+            "Waiting for you — `delias rules --pin <id>` shows one, `delias rules forget <id>` drops it:"
         );
         waiting.iter().for_each(|m| line(m));
     }
@@ -354,7 +354,8 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     // sessions lean on the store-wide flag alone.
     let was_missing = !has_mcp_entry(&path)?
         && !std::fs::read_to_string(Config::codex_home().join("config.toml")).is_ok_and(|t| {
-            t.contains("[mcp_servers.delias]") || t.contains("[mcp_servers.noesis]")
+            t.contains("[mcp_servers.delias]")
+                || t.contains(&format!("[mcp_servers.{}]", crate::rename::OLD))
         });
 
     if registered_with(&path, &exe)? {
@@ -417,7 +418,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
         return local;
     }
     if codex {
-        println!("\nIn Codex, approve Noesis's hooks once with /hooks.");
+        println!("\nIn Codex, approve Delias's hooks once with /hooks.");
     }
     // Said out loud, and not only to the user with no model: the mode spends
     // the agent's own tokens and, in Codex, changes what it may do unasked.
@@ -426,7 +427,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
         if codex {
             println!("So its remember tool saves without a prompt; forget still asks.");
         }
-        println!("To stop it being asked:  noesis setup --agent-writes false");
+        println!("To stop it being asked:  delias setup --agent-writes false");
     }
     match crate::llm::Compute::detect(config.saved_compute()) {
         crate::llm::Compute::None => {
@@ -459,7 +460,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     history
 }
 
-/// Everything other memory tools do only going forward, Noesis can also do
+/// Everything other memory tools do only going forward, Delias can also do
 /// backwards: the transcripts are already on this machine. That is the whole
 /// difference between a first session that knows the project and one that is
 /// empty — so it is worth asking properly rather than doing it silently.
@@ -477,11 +478,11 @@ fn offer_history(config: &Config) -> Result<()> {
     // reading every transcript for a number nobody answers is only a wait.
     if !std::io::stdin().is_terminal() {
         println!("  Not a terminal, so nothing from before is read. To distil it later:");
-        println!("    noesis history\n");
+        println!("    delias history\n");
         return Ok(());
     }
 
-    println!("\n  Noesis can distil them now, so your next session starts knowing your");
+    println!("\n  Delias can distil them now, so your next session starts knowing your");
     println!("  projects instead of starting empty. Counting what that would take…");
     let calls = crate::watcher::history_calls();
     // Half README's per-call figure: a history is a backlog, and a backlog
@@ -495,7 +496,7 @@ fn offer_history(config: &Config) -> Result<()> {
 
     if !confirm("  Distil these past sessions?")? {
         println!("\n· leaving history alone; new sessions are captured from here on");
-        println!("  Changed your mind later:  noesis history\n");
+        println!("  Changed your mind later:  delias history\n");
         set_history(config, false)?;
         return Ok(());
     }
@@ -540,7 +541,7 @@ fn set_history(config: &Config, distil: bool) -> Result<()> {
     match crate::llm::Compute::detect(config.saved_compute()) {
         crate::llm::Compute::None => {
             println!("  Nothing is distilled until a model is connected — the queue waits.");
-            println!("  Connect one with `noesis setup`.\n");
+            println!("  Connect one with `delias setup`.\n");
             Ok(())
         }
         found => {
@@ -596,13 +597,13 @@ fn watch_first_memories(client: &ApiClient) -> Result<()> {
             println!(
                 "  {batched} portion(s) went out as one batch, at half the price of asking\n\
                  \x20 one at a time. They come back within the day, usually within the\n\
-                 \x20 hour; `noesis list` will show them as they land.\n"
+                 \x20 hour; `delias list` will show them as they land.\n"
             );
         } else {
             // True whether the calls are still running or the filter found
             // nothing worth keeping, and we cannot tell those apart here.
             println!(
-                "  Nothing has landed yet — `noesis list` will show memories as they appear.\n"
+                "  Nothing has landed yet — `delias list` will show memories as they appear.\n"
             );
         }
         return Ok(());
@@ -622,8 +623,8 @@ fn watch_first_memories(client: &ApiClient) -> Result<()> {
         );
         println!("within the day, usually within the hour.");
     }
-    println!("\nThe rest keeps distilling in the background. `noesis list` shows everything,");
-    println!("`noesis dashboard` lets you correct or delete any of it.\n");
+    println!("\nThe rest keeps distilling in the background. `delias list` shows everything,");
+    println!("`delias dashboard` lets you correct or delete any of it.\n");
     Ok(())
 }
 
@@ -787,7 +788,7 @@ pub fn doctor(config: &Config) -> Result<()> {
     match &compute {
         crate::llm::Compute::None => {
             problems += 1;
-            println!("· extraction     no model connected — run `noesis setup`");
+            println!("· extraction     no model connected — run `delias setup`");
         }
         found => println!("· extraction     {}", found.label()),
     }
@@ -801,16 +802,16 @@ pub fn doctor(config: &Config) -> Result<()> {
             Some("model") => println!(
                 "· first message  a brief your extraction model writes, one call per session \
                  start and compaction; one not ready within {} s follows at the agent's next \
-                 step — to turn it off: noesis setup --brief false",
+                 step — to turn it off: delias setup --brief false",
                 secs("brief_budget_ms", 1500)
             ),
             Some("off") => println!(
                 "· first message  brief turned off; the agent is asked to recall — \
-                 noesis setup --brief turns it back on"
+                 delias setup --brief turns it back on"
             ),
             Some("slow") => println!(
                 "· first message  brief skipped until {}: your extraction model did not answer \
-                 within {} s; the agent is asked to recall instead — noesis setup --brief tries \
+                 within {} s; the agent is asked to recall instead — delias setup --brief tries \
                  again now",
                 iso(status["brief_slow_until"].as_i64().unwrap_or(0)),
                 secs("brief_cap_ms", 60_000)
@@ -820,8 +821,8 @@ pub fn doctor(config: &Config) -> Result<()> {
                  nothing goes to your model for a brief"
             ),
             Some(forced @ ("forced-model" | "forced-line")) => println!(
-                "· first message  {} — NOESIS_BRIEF in the daemon's environment decides, and \
-                 noesis setup --brief has no effect while it is set",
+                "· first message  {} — DELIAS_BRIEF in the daemon's environment decides, and \
+                 delias setup --brief has no effect while it is set",
                 match forced {
                     "forced-model" => "a brief your extraction model writes",
                     _ => "the agent is asked to recall",
@@ -835,10 +836,10 @@ pub fn doctor(config: &Config) -> Result<()> {
         let u = &status["updates"];
         match (u["check"].as_bool(), u["available"].as_str()) {
             (Some(false), _) => println!(
-                "· updates        not looked for — noesis update --daily-check true, or noesis update"
+                "· updates        not looked for — delias update --daily-check true, or delias update"
             ),
             (_, Some(version)) => {
-                println!("· updates        Noesis {version} is out — noesis update")
+                println!("· updates        Delias {version} is out — delias update")
             }
             (Some(true), None) => println!(
                 "· updates        looked for daily; {} installed by itself",
@@ -889,15 +890,15 @@ pub fn doctor(config: &Config) -> Result<()> {
             }
             (_, _, l) if l.starts_with("failed") => {
                 problems += 1;
-                format!("local model {l} — to try again: noesis setup --local-embeddings")
+                format!("local model {l} — to try again: delias setup --local-embeddings")
             }
             (_, _, "off") => "off — the local model is turned off, so recall is keyword-only. \
-                 `noesis setup --local-embeddings` turns it on"
+                 `delias setup --local-embeddings` turns it on"
                 .to_string(),
             (_, 0, _) => "nothing stored yet".to_string(),
             (0, t, _) => format!(
                 "off — {t} memories have no vector. \
-                 `noesis setup --local-embeddings` turns it on without a provider"
+                 `delias setup --local-embeddings` turns it on without a provider"
             ),
             (e, t, _) if e < t => {
                 format!("{e} of {t} memories have vectors, the rest catching up")
@@ -913,7 +914,7 @@ pub fn doctor(config: &Config) -> Result<()> {
         rules["candidates"].as_i64().unwrap_or(0),
     );
     if rules["noticing"].as_bool() == Some(true) {
-        println!("· rules          {pinned} pinned, {waiting} waiting for you — noesis rules");
+        println!("· rules          {pinned} pinned, {waiting} waiting for you — delias rules");
         match config.steering_key() {
             Some(_) => {
                 println!(
@@ -964,7 +965,7 @@ pub fn doctor(config: &Config) -> Result<()> {
             .map(|s| s["capture_paused"].as_bool().unwrap_or(false))
             .unwrap_or(false);
         if paused {
-            println!("· capture        PAUSED — nothing is being remembered (`noesis resume`)");
+            println!("· capture        PAUSED — nothing is being remembered (`delias resume`)");
         }
     }
 
@@ -1027,7 +1028,7 @@ pub fn local_embeddings(config: &Config, on: bool) -> Result<()> {
             }
         }
         println!("  Recall is keyword-only unless your provider makes vectors.");
-        println!("  To turn it back on:  noesis setup --local-embeddings");
+        println!("  To turn it back on:  delias setup --local-embeddings");
         return Ok(());
     }
 
@@ -1057,7 +1058,7 @@ pub fn local_embeddings(config: &Config, on: bool) -> Result<()> {
                     println!();
                 }
                 anyhow::bail!(
-                    "local embeddings {s}\n  To try again:  noesis setup --local-embeddings"
+                    "local embeddings {s}\n  To try again:  delias setup --local-embeddings"
                 );
             }
             _ => {
@@ -1097,19 +1098,19 @@ fn offer_local_embeddings(client: &ApiClient) -> Result<()> {
         }
         s if s.starts_with("failed") => {
             println!("· local embeddings {s}");
-            println!("  To try again:  noesis setup --local-embeddings");
+            println!("  To try again:  delias setup --local-embeddings");
             return Ok(());
         }
         _ => return Ok(()),
     }
     println!(
         "\n· your provider makes no vectors, so recall by meaning downloads a local model in \
-         the background\n  ({LOCAL_MODEL_SIZES}). To turn it off: noesis setup --local-embeddings false"
+         the background\n  ({LOCAL_MODEL_SIZES}). To turn it off: delias setup --local-embeddings false"
     );
     let yes = !std::io::stdin().is_terminal() || confirm_yes("  Download it?")?;
     client.post("/api/local-embeddings", &json!({ "on": yes }))?;
     if !yes {
-        println!("· left off; recall stays keyword-only. Later:  noesis setup --local-embeddings");
+        println!("· left off; recall stays keyword-only. Later:  delias setup --local-embeddings");
     }
     Ok(())
 }
@@ -1122,7 +1123,7 @@ pub fn capture(config: &Config, paused: bool) -> Result<()> {
     if paused {
         println!("· capture paused — nothing said from here on is remembered");
         println!("  Anything written while paused is skipped, not deferred.");
-        println!("  Resume with: noesis resume");
+        println!("  Resume with: delias resume");
     } else {
         println!("· capture resumed");
     }
@@ -1269,9 +1270,9 @@ fn rename_permission_rules() -> usize {
 }
 
 /// Whether a hook runs our `hook <subcommand>`: the word before it, quotes
-/// aside, is `exe` or a program named `noesis`. Only the name, not "noesis"
-/// anywhere: a user's `noesis-notify.sh hook stop` is theirs, and treating
-/// it as ours would repoint it at us. A wrapper (`bash -lc 'noesis hook
+/// aside, is `exe` or a program named `delias`. Only the name, not "delias"
+/// anywhere: a user's `delias-notify.sh hook stop` is theirs, and treating
+/// it as ours would repoint it at us. A wrapper (`bash -lc 'delias hook
 /// stop'`) still counts, so it is not run twice by a hook added beside it.
 fn is_ours(hook: &serde_json::Value, subcommand: &str, exe: &str) -> bool {
     let Some(command) = hook["command"].as_str() else {
@@ -1291,7 +1292,7 @@ fn is_ours(hook: &serde_json::Value, subcommand: &str, exe: &str) -> bool {
 
 /// A hook command of ours, `[NAME=value ...] <binary> hook <subcommand>[...]`,
 /// with only the binary pointed at `exe`. The leading assignments are the
-/// user's — a second profile's `HOME=... NOESIS_PORT=...` is what sends the
+/// user's — a second profile's `HOME=... DELIAS_PORT=...` is what sends the
 /// hook to that profile's daemon — and so is anything after the subcommand.
 /// `None` when it already points there, or when the binary is not one plain
 /// word: a wrapper the user wrote around us is theirs to keep.
@@ -1354,7 +1355,7 @@ fn write_text_atomic(path: &std::path::Path, text: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("noesis-tmp");
+    let tmp = path.with_extension("delias-tmp");
     std::fs::write(&tmp, text)?;
     #[cfg(unix)]
     {
@@ -1385,7 +1386,7 @@ fn desktop_config_path() -> Option<std::path::PathBuf> {
     dir.is_dir().then(|| dir.join("claude_desktop_config.json"))
 }
 
-/// Point the chat's `noesis` server at this binary, serving no single
+/// Point the chat's `delias` server at this binary, serving no single
 /// project. Everything else in the file is left as it was. Returns whether
 /// anything changed.
 fn register_desktop(path: &std::path::Path, exe: &str) -> Result<bool> {
@@ -1488,7 +1489,7 @@ fn install_codex(exe: &str, agent_writes: Option<bool>) -> Result<bool> {
     Ok(true)
 }
 
-/// Point Codex's `[mcp_servers.noesis]` at this binary, leaving every other
+/// Point Codex's `[mcp_servers.delias]` at this binary, leaving every other
 /// table in `config.toml` as it was. Returns whether anything changed.
 ///
 /// Edited as text, not parsed and written back: a TOML round trip reorders
@@ -1527,12 +1528,12 @@ fn register_codex_mcp(
     if !text.contains(&block) {
         // Missing or stale: our table is written anew where it stands, and
         // only the keys we write are replaced. An `env` the user put in it,
-        // or under it as `[mcp_servers.noesis.env]`, stays: that is what
+        // or under it as `[mcp_servers.delias.env]`, stays: that is what
         // points a second profile at its own daemon. A key is found bare or
         // quoted, and a value spread over several lines (an array, a `"""`
         // or `'''` string) is followed to its end, ours to be dropped whole,
         // anyone else's to be kept whole without its lines being read as
-        // keys or headers. (Known limit: a dotted `mcp_servers.noesis.command
+        // keys or headers. (Known limit: a dotted `mcp_servers.delias.command
         // = ...` written outside the table is not found.)
         let mut out = String::new();
         let (mut inside, mut placed) = (false, false);
@@ -1598,7 +1599,7 @@ fn register_codex_mcp(
     Ok(changed)
 }
 
-/// Does the table `keys` hold only what Noesis writes into it?
+/// Does the table `keys` hold only what Delias writes into it?
 fn ours_only(text: &str, keys: &[&str]) -> bool {
     let mut inside = false;
     let mut body = Vec::new();
@@ -1682,8 +1683,8 @@ pub(crate) fn without_tables(text: &str, drop: impl Fn(&[String]) -> bool) -> St
 }
 
 /// The keys of the table a TOML header line opens, and whether it is an
-/// array of tables: `[ mcp_servers."noesis" ] # note` is `mcp_servers`,
-/// `noesis`. Quotes are honoured, so `"noesis.dev"` is one key and a `#`
+/// array of tables: `[ mcp_servers."delias" ] # note` is `mcp_servers`,
+/// `delias`. Quotes are honoured, so `"delias.dev"` is one key and a `#`
 /// inside quotes is not a comment. `None` for any line that is not a header.
 pub(crate) fn toml_header(line: &str) -> Option<(bool, Vec<String>)> {
     let t = line.trim_start();
@@ -1737,7 +1738,7 @@ fn register_via_json(path: &std::path::Path, exe: &str) -> Result<()> {
     write_atomic(path, &root)
 }
 
-/// Whether Claude Code's config lists a `noesis` server at all. One that is
+/// Whether Claude Code's config lists a `delias` server at all. One that is
 /// there is repointed in place: `claude mcp remove` + `add` would write it
 /// anew and drop its `env`.
 fn has_mcp_entry(path: &std::path::Path) -> Result<bool> {
@@ -1810,7 +1811,7 @@ pub fn setup(
     {
         anyhow::bail!(
             "--steering-model names the decision model that answers the steering check, \
-             and nothing asks it without a key: run `noesis setup --steering-key <KEY> \
+             and nothing asks it without a key: run `delias setup --steering-key <KEY> \
              --steering-model {steering_model}`."
         );
     }
@@ -1880,7 +1881,7 @@ pub fn setup(
         }
         found => {
             println!("Extraction is already connected: {}", found.label());
-            println!("\nTo change it: noesis setup --key <KEY> [--model <MODEL>]");
+            println!("\nTo change it: delias setup --key <KEY> [--model <MODEL>]");
             Ok(())
         }
     }
@@ -1934,9 +1935,9 @@ fn agent_writes(config: &Config, on: bool) -> Result<()> {
     // A session open now is followed from this point: what was said before
     // the mode is history to it and is not read.
     println!("· sessions open now are asked about what is said from here on, not before —");
-    println!("  once their Noesis tools have connected (one open since before install needs");
+    println!("  once their Delias tools have connected (one open since before install needs");
     println!("  a restart)");
-    println!("· run `noesis install` if you have not since updating, to add the hooks");
+    println!("· run `delias install` if you have not since updating, to add the hooks");
     // Claude Code reads hooks live; whether Codex re-reads its config
     // mid-session is unchecked, so a restart is advised.
     if codex_changed {
@@ -1970,11 +1971,11 @@ pub fn brief(config: &Config, on: bool) -> Result<()> {
             println!("  brief your extraction model writes: one call per session start and");
             println!("  compaction. The message does not wait for a slow model: its brief");
             println!(
-                "  follows at the agent's next step. To turn it off:  noesis setup --brief false"
+                "  follows at the agent's next step. To turn it off:  delias setup --brief false"
             );
         }
         Some("forced-model" | "forced-line") => {
-            println!("· saved, but NOESIS_BRIEF in the daemon's environment decides until it is");
+            println!("· saved, but DELIAS_BRIEF in the daemon's environment decides until it is");
             println!("  unset");
         }
         Some("paused") if on => {
@@ -1982,18 +1983,18 @@ pub fn brief(config: &Config, on: bool) -> Result<()> {
             println!("  recall instead, and nothing goes to your model for a brief");
         }
         _ if on => {
-            println!("· on, once an extraction model is connected (noesis setup --key <KEY>);");
+            println!("· on, once an extraction model is connected (delias setup --key <KEY>);");
             println!("  until then the agent is asked to recall on a session's first message");
         }
         _ => {
             println!("· brief off: a session's first message asks the agent to recall instead");
-            println!("  To turn it back on:  noesis setup --brief");
+            println!("  To turn it back on:  delias setup --brief");
         }
     }
     Ok(())
 }
 
-/// `noesis update --daily-check …` / `--auto …`: kept by the daemon, which
+/// `delias update --daily-check …` / `--auto …`: kept by the daemon, which
 /// is what looks and installs.
 pub fn update_settings(
     config: &Config,
@@ -2014,7 +2015,7 @@ pub fn update_settings(
         if on("auto") {
             "on"
         } else {
-            "off — `noesis update` installs it when you choose"
+            "off — `delias update` installs it when you choose"
         }
     );
     if on("auto") && !on("check") {
@@ -2042,7 +2043,7 @@ pub(crate) fn guess_provider(key: &str) -> Option<&'static str> {
 }
 
 /// The onboarding moment. Ordered by how little the user has to give up:
-/// free first, paid last.
+/// free first.
 fn print_choices(agent_writes: bool) {
     if agent_writes {
         println!("Your agent is already writing memories as it works — that part needs no key,");
@@ -2056,18 +2057,16 @@ fn print_choices(agent_writes: bool) {
     }
     println!("  1. Free Google key — 2 minutes, no card required");
     println!("     https://aistudio.google.com/apikey");
-    println!("     then: noesis setup --key <KEY>\n");
+    println!("     then: delias setup --key <KEY>\n");
     println!("  2. A model already on this machine (Ollama, LM Studio)");
-    println!("     start it and run: noesis setup      (it will be found automatically)\n");
+    println!("     start it and run: delias setup      (it will be found automatically)\n");
     println!("  3. A key you already have — Anthropic, OpenAI, OpenRouter, Groq");
-    println!("     noesis setup --key <KEY>            (the provider is inferred)\n");
-    println!("  4. Let us run it for you — Noesis Pro, nothing to configure");
-    println!("     https://noesis.dev/pro\n");
+    println!("     delias setup --key <KEY>            (the provider is inferred)\n");
     println!("Until then capture keeps running and the queue waits, so nothing is lost");
     println!("by deciding later.\n");
     println!("The agent is asked through a hook: if you have updated and not run");
-    println!("`noesis install` since, run it, or nothing is asking it yet.");
-    println!("To stop it being asked: noesis setup --agent-writes false");
+    println!("`delias install` since, run it, or nothing is asking it yet.");
+    println!("To stop it being asked: delias setup --agent-writes false");
 }
 
 /// What answers the steering question, and — for someone who already has a
@@ -2110,7 +2109,7 @@ fn print_steering(config: &Config, has_model: bool) {
         println!("                 each memory your agent saves, and each sentence you re-tell");
         println!("                 with your earlier wording of it and the last 400 characters");
         println!("                 of the agent's message before it, would go to it.");
-        println!("                   noesis setup --steering-key \"${var}\"");
+        println!("                   delias setup --steering-key \"${var}\"");
     }
 }
 
@@ -2193,11 +2192,11 @@ pub fn status(config: &Config) -> Result<()> {
         Ok(s) => {
             println!("daemon: running on {}", config.base_url());
             if s["capture_paused"].as_bool().unwrap_or(false) {
-                println!("capture: PAUSED — run `noesis resume` to start remembering again");
+                println!("capture: PAUSED — run `delias resume` to start remembering again");
             }
             println!("{}", serde_json::to_string_pretty(&s)?);
         }
-        Err(_) => println!("daemon: not running (try `noesis daemon start`)"),
+        Err(_) => println!("daemon: not running (try `delias daemon start`)"),
     }
     Ok(())
 }
@@ -2213,7 +2212,7 @@ pub fn export(config: &Config, out: Option<std::path::PathBuf>) -> Result<()> {
     let rows = store.export_all()?;
     let doc = json!({
         "@context": {
-            "@vocab": "https://noesis.dev/vocab#",
+            "@vocab": "https://delias.dev/vocab#",
             "memories": { "@container": "@list" },
         },
         "@type": "Export",
@@ -2254,7 +2253,7 @@ pub fn import(config: &Config, file: std::path::PathBuf) -> Result<()> {
     // the envelope is there to describe the file, not to gate it.
     let rows: Vec<crate::store::Memory> =
         serde_json::from_value(doc.get("memories").cloned().unwrap_or(doc))
-            .context("this is not a Noesis export")?;
+            .context("this is not a Delias export")?;
     let mut store = crate::store::Store::open(&config.db_path())?;
     let added = store.import(&rows)?;
     println!(

@@ -26,7 +26,7 @@ const DEBOUNCE: Duration = Duration::from_secs(2);
 /// the system prompt again on every call.
 const BATCH_CHARS: usize = 2_000;
 
-/// How much salient text a batch holds, `NOESIS_BATCH_CHARS` first.
+/// How much salient text a batch holds, `DELIAS_BATCH_CHARS` first.
 ///
 /// A knob because it is what the size was settled with, and what a later
 /// model or a different kind of session would have to be settled with again:
@@ -42,7 +42,7 @@ pub(crate) fn batch_chars() -> usize {
                 // Said out loud: a measurement launched for one size and run
                 // at another is a number recorded against the wrong thing.
                 _ => {
-                    tracing::warn!("NOESIS_BATCH_CHARS={v} is not a size; using {BATCH_CHARS}");
+                    tracing::warn!("DELIAS_BATCH_CHARS={v} is not a size; using {BATCH_CHARS}");
                     BATCH_CHARS
                 }
             },
@@ -82,7 +82,7 @@ const IDLE_TICK: Duration = Duration::from_secs(60);
 /// How long to wait before starting a watcher that failed.
 const WATCH_RETRY: Duration = Duration::from_secs(30);
 
-/// Whether transcripts that existed before Noesis did should be read.
+/// Whether transcripts that existed before Delias did should be read.
 ///
 /// Not a default we get to pick silently. A fresh install finds months of past
 /// conversations sitting on disk, and distilling them means sending a slice of
@@ -422,7 +422,7 @@ const AGENT_ASK_TTL: i64 = 30 * 60;
 /// and 6000 (bench/README.md, AW6): both lost nine to eleven answers of 50.
 const AGENT_BATCH_CHARS: usize = 2_000;
 
-/// `AGENT_BATCH_CHARS`, or `NOESIS_AGENT_BATCH_CHARS` when a measurement sets
+/// `AGENT_BATCH_CHARS`, or `DELIAS_AGENT_BATCH_CHARS` when a measurement sets
 /// it — the same knob extraction has in `batch_chars`.
 fn agent_batch_chars() -> usize {
     static VALUE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -432,7 +432,7 @@ fn agent_batch_chars() -> usize {
             Ok(n) if n > 0 => n,
             _ => {
                 tracing::warn!(
-                    "NOESIS_AGENT_BATCH_CHARS={v} is not a size; using {AGENT_BATCH_CHARS}"
+                    "DELIAS_AGENT_BATCH_CHARS={v} is not a size; using {AGENT_BATCH_CHARS}"
                 );
                 AGENT_BATCH_CHARS
             }
@@ -635,7 +635,7 @@ pub fn capture_paused(store: &Store) -> bool {
         .is_some_and(|v| v == "paused")
 }
 
-/// Was this transcript already on disk before Noesis was installed?
+/// Was this transcript already on disk before Delias was installed?
 ///
 /// The distinction matters: skipping a file because it is history is right,
 /// skipping the opening messages of a session happening right now is data loss.
@@ -838,7 +838,7 @@ pub fn sources() -> Vec<(PathBuf, usize)> {
 }
 
 /// Whether a path handed in from outside — a hook's stdin, a stored job — is
-/// inside a directory Noesis follows. Both sides are resolved first: on macOS
+/// inside a directory Delias follows. Both sides are resolved first: on macOS
 /// /var is a symlink to /private/var, and comparing a resolved path with a raw
 /// root rejects perfectly legitimate transcripts.
 pub fn is_followed(path: &Path) -> bool {
@@ -1874,7 +1874,7 @@ fn watch_loop(store: &Arc<Mutex<Store>>) -> anyhow::Result<()> {
     let mut watcher = notify::recommended_watcher(move |res| {
         let _ = tx.send(res);
     })?;
-    // Only directories that exist: Noesis does not create an agent's home
+    // Only directories that exist: Delias does not create an agent's home
     // for an agent that is not installed.
     // Known limit: a Codex installed while the daemon runs is not watched until
     // restart; the idle flush still walks it, so its sessions arrive once quiet.
@@ -1951,7 +1951,7 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            let dir = crate::store::scratch("noesis-watch");
+            let dir = crate::store::scratch("delias-watch");
             let store = Arc::new(Mutex::new(Store::open(&dir.join("t.db")).unwrap()));
             Self {
                 store,
@@ -1960,9 +1960,9 @@ mod tests {
         }
 
         /// A machine where months of transcripts already existed before
-        /// Noesis was ever installed.
+        /// Delias was ever installed.
         fn with_prior_history() -> Self {
-            let dir = crate::store::scratch("noesis-watch");
+            let dir = crate::store::scratch("delias-watch");
             let path = dir.join("session.jsonl");
             std::fs::write(&path, "").unwrap();
             // The file has to be strictly older than the store, and the cutoff
@@ -2278,7 +2278,7 @@ mod tests {
     /// falls back to the project's.
     #[test]
     fn each_session_is_pointed_at_its_own_stretch() {
-        let s = Store::open(&crate::store::scratch("noesis-ask").join("t.db")).unwrap();
+        let s = Store::open(&crate::store::scratch("delias-ask").join("t.db")).unwrap();
         record_agent_ask(&s, "/p", Some("first"), "transcript:/a#0").unwrap();
         let later = serde_json::json!({ "ref": "transcript:/b#0", "at": crate::store::now() + 1 });
         s.meta_set(&format!("{AGENT_ASK}/p"), &later.to_string())
@@ -2489,7 +2489,7 @@ mod tests {
     /// it was kept.
     #[test]
     fn a_pause_from_before_the_log_is_carried_into_it() {
-        let dir = crate::store::scratch("noesis-pauselog");
+        let dir = crate::store::scratch("delias-pauselog");
         let db = dir.join("t.db");
         {
             // As the older version left it: one window, no log.
@@ -2939,7 +2939,7 @@ mod tests {
     /// A Claude directory a hook reports is followed from then on.
     #[test]
     fn a_reported_claude_dir_is_followed() {
-        let dir = crate::store::scratch("noesis-claude-dir");
+        let dir = crate::store::scratch("delias-claude-dir");
         let file = dir.join("projects").join("-w").join("s.jsonl");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "").unwrap();
@@ -2995,7 +2995,7 @@ mod tests {
     fn a_short_session_nobody_flushed_is_remembered_once_it_goes_quiet() {
         // One short session, no hook, and no event the watcher kept: it never
         // fills a batch, so it never gets a cursor.
-        let root = crate::store::scratch("noesis-chores");
+        let root = crate::store::scratch("delias-chores");
         let file = root.join("-home-dev-project").join("short-session.jsonl");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let store = Arc::new(Mutex::new(Store::open(&root.join("t.db")).unwrap()));
@@ -3164,7 +3164,7 @@ mod tests {
 
     #[test]
     fn transcripts_are_found_at_their_depth_and_no_deeper() {
-        let root = crate::store::scratch("noesis-depth");
+        let root = crate::store::scratch("delias-depth");
         for p in [
             "claude/-home-dev-p/session.jsonl",
             "claude/-home-dev-p/session/subagents/agent-1.jsonl",
@@ -3206,7 +3206,7 @@ mod tests {
     /// when the next greeting comes.
     #[test]
     fn a_greeting_counts_for_its_own_process_only() {
-        let root = crate::store::scratch("noesis-mcp-process");
+        let root = crate::store::scratch("delias-mcp-process");
         let s = Store::open(&root.join("t.db")).unwrap();
         let sessions = root.join("claude/sessions");
         std::fs::create_dir_all(&sessions).unwrap();

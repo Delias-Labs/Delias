@@ -28,7 +28,7 @@ pub fn spawn(store: Arc<Mutex<Store>>, shared: Arc<OnceLock<AnyEmbedder>>) {
     if shared.get().is_none() {
         tracing::info!(
             "no embedder yet: recall is keyword-only until the provider or the local \
-             model can make vectors. `noesis doctor` says which it is waiting for."
+             model can make vectors. `delias doctor` says which it is waiting for."
         );
     }
 

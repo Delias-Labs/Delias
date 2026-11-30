@@ -48,7 +48,7 @@ def extract(model, text):
     }).encode()
     req = urllib.request.Request(f"{BASE}/chat/completions", body, {
         "content-type": "application/json", "authorization": f"Bearer {KEY}",
-        "user-agent": "noesis-bench/1.0"})
+        "user-agent": "delias-bench/1.0"})
 
     def call():
         # Matches the daemon's own global timeout. A reasoning model can spend

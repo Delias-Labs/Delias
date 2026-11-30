@@ -37,7 +37,7 @@ def ask(stored, candidate):
     }).encode()
     req = urllib.request.Request(f"{base}/chat/completions", body, {
         "content-type": "application/json", "authorization": f"Bearer {key}",
-        "user-agent": "noesis-bench/1.0"})
+        "user-agent": "delias-bench/1.0"})
     out = json.load(urllib.request.urlopen(req, timeout=120))
     text = out["choices"][0]["message"]["content"] or ""
     m = re.search(r'"relation"\s*:\s*"(\w+)"', text)

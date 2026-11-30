@@ -89,7 +89,7 @@ mod tests {
     /// Canonical, because `resolve` is: on macOS `/var` is a symlink to
     /// `/private/var`, so a raw temp path would never equal what comes back.
     fn tmp() -> PathBuf {
-        let d = crate::store::scratch("noesis-proj");
+        let d = crate::store::scratch("delias-proj");
         std::fs::canonicalize(&d).unwrap()
     }
 

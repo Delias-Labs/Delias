@@ -10,7 +10,7 @@ Once a portion of a session has gathered (about 2,000 characters of what was sai
 
 ## How to get to it (user POV)
 
-- Work in a Claude Code or Codex session with Noesis installed; the agent saves without the user seeing a thing.
+- Work in a Claude Code or Codex session with Delias installed; the agent saves without the user seeing a thing.
 
 ## Driving it with nv
 
@@ -21,7 +21,7 @@ Preconditions:
 - **Gather a portion.** Run `L=$(python3 -c 'print("we deploy the pipeline on every push to main "*50)')` and `$NV transcript s2 "$L" "$L"`.
 - **Before any agent connected.** Run `$NV evidence ask-without-tool hook prompt s2 "go on"`. Stdout is empty.
 - **An agent connects.** Run `$NV api POST /api/mcp-ready '{}'` (what a long-lived MCP server sends when it starts).
-- **Ask.** Run `$NV evidence ask hook prompt s2 "go on"`. Stdout starts `Noesis: when you have finished what was asked`.
+- **Ask.** Run `$NV evidence ask hook prompt s2 "go on"`. Stdout starts `Delias: when you have finished what was asked`.
 - **Once.** Run `$NV evidence ask-again hook prompt s2 "go on"`. Stdout is empty.
 
 ## Gotchas

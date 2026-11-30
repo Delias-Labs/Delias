@@ -1,14 +1,14 @@
-# Noesis verification map
+# Delias verification map
 
-The maintained source for verifying what agents and users meet in Noesis. Read this
+The maintained source for verifying what agents and users meet in Delias. Read this
 index, then use the matching feature file as the recipe.
 
 ## Baseline preconditions
 
-- `NV=.claude/skills/verify-noesis/nv`, run from the repository root.
+- `NV=.claude/skills/verify-delias/nv`, run from the repository root.
 - `$NV up` then `$NV doctor` report the instance's own pid, port and version.
 - The instance has no keys and no embedding model: keyword recall, no extraction.
-- Never drive port 5757 or `~/.noesis`.
+- Never drive port 5757 or `~/.delias`.
 - An MCP `remember` counts as an agent having connected (the daemon treats a save as proof); `recall` and `list` do not. Journeys that need no agent connected (restart line, save request) run on their own `RUN_ID` or before any `remember`.
 
 ## Driving conventions

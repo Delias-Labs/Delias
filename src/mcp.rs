@@ -189,7 +189,7 @@ pub struct ListParams {
 }
 
 #[derive(Clone)]
-pub struct NoesisMcp {
+pub struct DeliasMcp {
     backend: Backend,
     /// The project a stdio shim serves (its working directory). The HTTP
     /// endpoint has no single project, so callers there pass one explicitly.
@@ -207,7 +207,7 @@ pub struct NoesisMcp {
     tool_router: ToolRouter<Self>,
 }
 
-impl NoesisMcp {
+impl DeliasMcp {
     pub fn new(backend: Backend, default_project: Option<String>) -> Self {
         Self {
             backend,
@@ -291,7 +291,7 @@ fn render(value: &serde_json::Value, empty: &str) -> String {
 }
 
 #[tool_router(router = tool_router)]
-impl NoesisMcp {
+impl DeliasMcp {
     #[tool(
         description = "Search the user's persistent memory for facts, decisions, preferences \
                        and earlier context. Call this before assuming you lack context about \
@@ -448,13 +448,13 @@ impl NoesisMcp {
     }
 }
 
-impl NoesisMcp {
+impl DeliasMcp {
     /// Tell the daemon an agent with these tools exists — which is what the
     /// hooks wait to hear before they ask anyone to save. Once per handler,
     /// at the client's first request of any kind: a handshake when there is
     /// one, otherwise the first tool request, since a client of the
     /// 2026-07-28 revision may skip both `initialize` and `server/discover`.
-    /// Not when the binary starts: running `noesis mcp` by hand would
+    /// Not when the binary starts: running `delias mcp` by hand would
     /// otherwise set a store-wide flag with no session behind it. (The
     /// daemon's stateless HTTP transport makes a handler per request, so
     /// there it runs per request — a read of one indexed row after the
@@ -495,13 +495,13 @@ impl NoesisMcp {
 }
 
 #[tool_handler(router = self.tool_router)]
-impl ServerHandler for NoesisMcp {
+impl ServerHandler for DeliasMcp {
     fn get_info(&self) -> ServerConfig {
         self.greet();
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("noesis", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new("delias", env!("CARGO_PKG_VERSION")))
             .with_instructions(
-            "Noesis is the user's persistent memory, independent of any single agent or session. \
+            "Delias is the user's persistent memory, independent of any single agent or session. \
              Call recall when you need context you do not have; call remember when the user \
              tells you something that will still matter next week. It runs outside any \
              sandbox you work in, so a shell there may not reach it: to tell whether it is \
@@ -512,7 +512,7 @@ impl ServerHandler for NoesisMcp {
 
 /// A stdio client's every request, greeted before it is served: only the
 /// handshake reaches `get_info`, and a client may skip the handshake.
-struct Greeting(NoesisMcp);
+struct Greeting(DeliasMcp);
 
 impl rmcp::Service<rmcp::RoleServer> for Greeting {
     fn handle_request(
@@ -575,7 +575,7 @@ fn current_session() -> Option<String> {
         .map(str::to_string)
 }
 
-/// stdio transport, spawned per agent by Claude Code (`noesis mcp`).
+/// stdio transport, spawned per agent by Claude Code (`delias mcp`).
 pub fn serve_stdio(config: &Config, no_project: bool) -> Result<()> {
     let api = ApiClient::new(config);
     api.ensure_daemon()?;
@@ -587,7 +587,7 @@ pub fn serve_stdio(config: &Config, no_project: bool) -> Result<()> {
         .then(|| std::env::current_dir().ok())
         .flatten()
         .map(|p| crate::project::resolve(&p).to_string_lossy().into_owned());
-    let mut handler = NoesisMcp::new(Backend::Remote(Arc::new(api)), project);
+    let mut handler = DeliasMcp::new(Backend::Remote(Arc::new(api)), project);
     handler.session = own_session();
     handler.chat = no_project;
 
@@ -605,10 +605,10 @@ pub fn serve_stdio(config: &Config, no_project: bool) -> Result<()> {
 pub fn http_service(
     store: Arc<Mutex<Store>>,
     vouch: Arc<Option<Box<dyn crate::llm::Voucher>>>,
-) -> StreamableHttpService<NoesisMcp, LocalSessionManager> {
+) -> StreamableHttpService<DeliasMcp, LocalSessionManager> {
     StreamableHttpService::new(
         move || {
-            Ok(NoesisMcp::new(
+            Ok(DeliasMcp::new(
                 Backend::Direct(store.clone(), vouch.clone()),
                 None,
             ))
@@ -663,7 +663,7 @@ mod tests {
     use crate::store::{NewMemory, Store};
 
     fn store() -> Arc<Mutex<Store>> {
-        let dir = crate::store::scratch("noesis-mcp");
+        let dir = crate::store::scratch("delias-mcp");
         let db = dir.join(format!("{}.db", uuid::Uuid::now_v7()));
         Arc::new(Mutex::new(Store::open(&db).unwrap()))
     }

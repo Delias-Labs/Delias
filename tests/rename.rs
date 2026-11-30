@@ -101,7 +101,7 @@ fn ids(db: &Path) -> Vec<String> {
 /// log, as a daemon that died without checkpointing leaves it.
 fn old_store(dir: &Path) -> Vec<String> {
     std::fs::create_dir_all(dir).unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v14/noesis.db");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v14/delias.db");
     std::fs::copy(fixture, dir.join("noesis.db")).unwrap();
     let mut store = delias::store::Store::open(&dir.join("noesis.db")).unwrap();
     let row = serde_json::json!({

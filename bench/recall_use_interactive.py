@@ -3,7 +3,7 @@
 Skills served over MCP reach only an interactive session, so this runs `claude`
 in a tmux pane on a private socket instead of `claude -p`. The prompt is typed
 once the MCP server is connected (`ready()`): given as the initial prompt it
-raced the connection and the first turn had no noesis tools or skill. A Stop hook touches <markers>/<session id>, and the session
+raced the connection and the first turn had no delias tools or skill. A Stop hook touches <markers>/<session id>, and the session
 is ended with /exit once the marker appears. The workspace-trust screen is
 accepted; any other dialog makes the run "blocked" rather than a hang. The
 transcript (~/.claude/projects/*/<sid>.jsonl) is parsed for the tool calls and
@@ -12,7 +12,7 @@ the final answer; the cost is Claude Code's own figure, which it writes to
 """
 import glob, json, os, shlex, subprocess, time
 
-SOCKET = "noesis-recall-use"
+SOCKET = "delias-recall-use"
 SKILL_TOOLS = {"Skill", "ReadMcpResourceTool", "ListMcpResourcesTool"}
 
 
@@ -139,9 +139,9 @@ def parse_transcript(path):
                 texts.append(c["text"])
             elif c.get("type") == "tool_use":
                 name = c.get("name", "")
-                if name == "mcp__noesis__recall":
+                if name == "mcp__delias__recall":
                     row["recall_calls"] += 1
-                elif name == "mcp__noesis__list":
+                elif name == "mcp__delias__list":
                     row["list_calls"] += 1
                 else:
                     row["other_tools"].append(name if name not in SKILL_TOOLS else f"{name}:{json.dumps(c.get('input'))}")

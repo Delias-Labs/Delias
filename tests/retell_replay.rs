@@ -113,7 +113,7 @@ fn replay_transcripts() {
 
     let home = delias::config::Config::load().home;
     // SAFETY: set before any thread of this test starts a worker.
-    unsafe { std::env::set_var("NOESIS_WORKER_EXE", env!("CARGO_BIN_EXE_delias")) };
+    unsafe { std::env::set_var("DELIAS_WORKER_EXE", env!("CARGO_BIN_EXE_delias")) };
     let embedder = AnyEmbedder::Local(Box::new(
         delias::local_embed::LocalEmbedder::load(&home).expect("the local model"),
     ));

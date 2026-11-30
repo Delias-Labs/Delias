@@ -6,7 +6,7 @@ use delias::{api_client, cli, daemon, hook, mcp};
 #[command(
     name = "delias",
     version,
-    about = "Noesis — local memory layer for AI agents"
+    about = "Delias — local memory layer for AI agents"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -20,9 +20,9 @@ enum Command {
         #[command(subcommand)]
         action: DaemonAction,
     },
-    /// Register Noesis with Claude Code and Codex, and start the daemon
+    /// Register Delias with Claude Code and Codex, and start the daemon
     Install {
-        /// Run by `noesis update` with the new binary: register, restart the
+        /// Run by `delias update` with the new binary: register, restart the
         /// daemon, and leave out the first-install onboarding
         #[arg(long, hide = true)]
         after_update: bool,
@@ -120,7 +120,7 @@ enum Command {
     Pause,
     /// Start remembering again
     Resume,
-    /// Distil sessions that happened before Noesis was installed
+    /// Distil sessions that happened before Delias was installed
     History {
         /// Do not read them — follow transcripts from here on instead
         #[arg(long)]
@@ -231,7 +231,7 @@ enum DaemonAction {
 }
 
 fn main() -> anyhow::Result<()> {
-    // `NOESIS_LOG=debug` for the timings and decisions the daemon otherwise
+    // `DELIAS_LOG=debug` for the timings and decisions the daemon otherwise
     // keeps to itself; anything unparseable means INFO.
     let level = delias::config::var("DELIAS_LOG")
         .ok()

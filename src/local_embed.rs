@@ -24,7 +24,7 @@
 //! The daemon owns the download (see `LocalModel`): one writer for the
 //! model directory, in the background, resumed after a restart.
 //!
-//! The model runs in a child process — the same binary, `noesis embed-worker`
+//! The model runs in a child process — the same binary, `delias embed-worker`
 //! — started on the first query and ended after ten idle minutes. Not for
 //! isolation's sake, though it gives that too: because dropping the model
 //! inside the daemon gave back 4 MB of 150. The system allocator keeps freed
@@ -164,7 +164,7 @@ struct WorkerReply {
 }
 
 /// The binary to run as the worker: this one, unless a test says otherwise
-/// (a test binary is not `noesis`).
+/// (a test binary is not `delias`).
 fn worker_exe() -> Result<PathBuf> {
     match crate::config::var_os("DELIAS_WORKER_EXE") {
         Some(p) => Ok(PathBuf::from(p)),
@@ -254,7 +254,7 @@ impl LocalEmbedder {
 }
 
 /// The worker's side: load the model, then answer one request per line until
-/// the daemon closes the pipe. `noesis embed-worker <model dir>`.
+/// the daemon closes the pipe. `delias embed-worker <model dir>`.
 pub fn serve_worker(dir: &Path) -> Result<()> {
     use std::io::{BufRead, Write};
     let mut engine = Engine::new(dir)?;
@@ -447,7 +447,7 @@ fn download(dir: &Path, base: &str, stop: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
-/// `noesis embed-worker --halve <model dir>`: the f32 weights to f16, and
+/// `delias embed-worker --halve <model dir>`: the f32 weights to f16, and
 /// the tokenizer to its compact form, in a process that ends afterwards.
 pub fn halve(dir: &Path) -> Result<()> {
     let f32_path = dir.join("model.f32.safetensors");
@@ -554,7 +554,7 @@ enum Job {
 /// vectorising loop share, and the one download allowed to fill it.
 pub struct LocalModel {
     home: PathBuf,
-    /// Where models are fetched from; `None` when `NOESIS_MODEL_URL` is set
+    /// Where models are fetched from; `None` when `DELIAS_MODEL_URL` is set
     /// empty, which is how tests and offline machines say "never".
     base: Option<String>,
     pub embedder: Arc<OnceLock<AnyEmbedder>>,
@@ -714,7 +714,7 @@ impl LocalModel {
             let base = self
                 .base
                 .as_deref()
-                .context("downloads disabled (NOESIS_MODEL_URL is empty)")?;
+                .context("downloads disabled (DELIAS_MODEL_URL is empty)")?;
             download(&model_dir(&self.home), base, stop)?;
         }
         LocalEmbedder::load(&self.home)
@@ -740,10 +740,10 @@ fn remove_model(home: &Path) -> std::io::Result<u64> {
 mod tests {
     use super::*;
 
-    const DISABLED: &str = "downloads disabled (NOESIS_MODEL_URL is empty)";
+    const DISABLED: &str = "downloads disabled (DELIAS_MODEL_URL is empty)";
 
     fn fixture() -> (PathBuf, Store) {
-        let home = crate::store::scratch("noesis-local");
+        let home = crate::store::scratch("delias-local");
         let store = Store::open(&home.join("t.db")).unwrap();
         (home, store)
     }

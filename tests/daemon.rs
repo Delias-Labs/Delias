@@ -1,6 +1,6 @@
 //! End-to-end tests against the real binary.
 //!
-//! These spawn `noesis daemon run` as a subprocess and talk to it over HTTP,
+//! These spawn `delias daemon run` as a subprocess and talk to it over HTTP,
 //! exactly as the CLI, the hooks and the MCP shim do. That is the layer unit
 //! tests cannot reach: the bug where `list` reported an empty store against a
 //! full database lived precisely in the seam between two processes.
@@ -43,17 +43,17 @@ impl Daemon {
     /// `prepare` gets the empty home before the daemon starts in it.
     fn start_in(extra: &[(&str, &str)], prepare: impl FnOnce(&std::path::Path)) -> Self {
         let port = free_port();
-        let home = std::env::temp_dir().join(format!("noesis-it-{}-{port}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("delias-it-{}-{port}", std::process::id()));
         std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(&home).unwrap();
         prepare(&home);
 
         let child = Command::new(env!("CARGO_BIN_EXE_delias"))
             .args(["daemon", "run"])
-            .env("NOESIS_HOME", &home)
+            .env("DELIAS_HOME", &home)
             // Never download the local embedding model: 471 MB, and online.
-            .env("NOESIS_MODEL_URL", "")
-            .env("NOESIS_PORT", port.to_string())
+            .env("DELIAS_MODEL_URL", "")
+            .env("DELIAS_PORT", port.to_string())
             // Point capture at an empty tree so the test never reads the
             // developer's own transcripts.
             .env("HOME", &home)
@@ -66,14 +66,16 @@ impl Daemon {
             .env_remove("OPENAI_API_KEY")
             .env_remove("GEMINI_API_KEY")
             .env_remove("GOOGLE_API_KEY")
+            .env_remove("DELIAS_EXTRACT_BASE_URL")
             .env_remove("NOESIS_EXTRACT_BASE_URL")
             // The brief follows the store's switch, not a developer's shell.
+            .env_remove("DELIAS_BRIEF")
             .env_remove("NOESIS_BRIEF")
             // Probe no local runtimes: otherwise the suite passes or fails
             // depending on whether the developer happens to have Ollama up.
-            .env("NOESIS_LOCAL_URL", "")
+            .env("DELIAS_LOCAL_URL", "")
             // Nor GitHub, for a new version.
-            .env("NOESIS_UPDATE_URL", "")
+            .env("DELIAS_UPDATE_URL", "")
             .envs(extra.iter().copied())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -330,9 +332,9 @@ impl Daemon {
         use std::io::Write;
         let mut child = Command::new(env!("CARGO_BIN_EXE_delias"))
             .args(["hook", event])
-            .env("NOESIS_HOME", &self.home)
-            .env("NOESIS_MODEL_URL", "")
-            .env("NOESIS_PORT", self.port.to_string())
+            .env("DELIAS_HOME", &self.home)
+            .env("DELIAS_MODEL_URL", "")
+            .env("DELIAS_PORT", self.port.to_string())
             .env("HOME", &self.home)
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
@@ -386,7 +388,7 @@ fn a_new_session_starts_knowing_what_earlier_ones_established() {
 
     let (context, ok) = d.hook("session-start", serde_json::json!({"cwd": "/work/demo"}));
     assert!(ok, "a hook must never fail the session");
-    assert!(context.contains("## Noesis memory"));
+    assert!(context.contains("## Delias memory"));
     assert!(context.contains("GitHub Actions"));
     assert!(context.contains("linter"));
     assert!(
@@ -439,9 +441,9 @@ impl Daemon {
     fn cli(&self, args: &[&str]) -> (String, bool) {
         let out = Command::new(env!("CARGO_BIN_EXE_delias"))
             .args(args)
-            .env("NOESIS_HOME", &self.home)
-            .env("NOESIS_MODEL_URL", "")
-            .env("NOESIS_PORT", self.port.to_string())
+            .env("DELIAS_HOME", &self.home)
+            .env("DELIAS_MODEL_URL", "")
+            .env("DELIAS_PORT", self.port.to_string())
             .env("HOME", &self.home)
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
@@ -449,9 +451,9 @@ impl Daemon {
             .env_remove("OPENAI_API_KEY")
             .env_remove("GEMINI_API_KEY")
             .env_remove("GOOGLE_API_KEY")
-            .env("NOESIS_LOCAL_URL", "")
+            .env("DELIAS_LOCAL_URL", "")
             // Nor GitHub, for a new version.
-            .env("NOESIS_UPDATE_URL", "")
+            .env("DELIAS_UPDATE_URL", "")
             .output()
             .unwrap();
         (
@@ -755,7 +757,7 @@ fn the_dashboard_is_served_whole_from_the_binary() {
     assert_eq!(resp.status().as_u16(), 200);
     let html = resp.body_mut().read_to_string().unwrap();
 
-    assert!(html.contains("<title>Noesis</title>"));
+    assert!(html.contains("<title>Delias</title>"));
     assert!(html.contains("</html>"), "the whole document is served");
     assert!(
         !html.contains("http://") && !html.contains("https://"),
@@ -872,7 +874,7 @@ fn without_a_key_capture_continues_and_says_why() {
     assert_eq!(status["extraction"]["ready"], false);
     let reason = status["extraction"]["reason"].as_str().unwrap();
     assert!(
-        reason.contains("noesis setup"),
+        reason.contains("delias setup"),
         "the reason must name the command that fixes it, got: {reason}"
     );
     assert!(
@@ -917,15 +919,15 @@ fn ingest_refuses_paths_outside_the_transcript_tree() {
 #[test]
 fn memory_survives_a_daemon_restart() {
     let port = free_port();
-    let home = std::env::temp_dir().join(format!("noesis-restart-{}-{port}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("delias-restart-{}-{port}", std::process::id()));
     std::fs::remove_dir_all(&home).ok();
 
     let spawn = || {
         Command::new(env!("CARGO_BIN_EXE_delias"))
             .args(["daemon", "run"])
-            .env("NOESIS_HOME", &home)
-            .env("NOESIS_MODEL_URL", "")
-            .env("NOESIS_PORT", port.to_string())
+            .env("DELIAS_HOME", &home)
+            .env("DELIAS_MODEL_URL", "")
+            .env("DELIAS_PORT", port.to_string())
             .env("HOME", &home)
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
@@ -1041,7 +1043,7 @@ fn a_write_from_another_site_is_refused() {
 /// the user once to restart, and only where that would help.
 ///
 /// Hooks reach sessions that are already open; an MCP server reaches only
-/// sessions started after it was registered. So between installing Noesis
+/// sessions started after it was registered. So between installing Delias
 /// and restarting the agent, the half that asks works and the half that
 /// saves does not — and the ask arrives as a blocked stop, which the
 /// interface draws in red. A whole session of those, with nothing saved at
@@ -1207,9 +1209,9 @@ fn installing_the_server_again_forgets_the_old_greeting() {
     let install = || {
         let out = Command::new(env!("CARGO_BIN_EXE_delias"))
             .arg("install")
-            .env("NOESIS_HOME", &d.home)
-            .env("NOESIS_MODEL_URL", "")
-            .env("NOESIS_PORT", d.port.to_string())
+            .env("DELIAS_HOME", &d.home)
+            .env("DELIAS_MODEL_URL", "")
+            .env("DELIAS_PORT", d.port.to_string())
             .env("HOME", &d.home)
             // No `claude` to call: the entry is written to the file instead.
             .env("PATH", "/usr/bin:/bin")
@@ -1217,9 +1219,9 @@ fn installing_the_server_again_forgets_the_old_greeting() {
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("OPENAI_API_KEY")
-            .env("NOESIS_LOCAL_URL", "")
+            .env("DELIAS_LOCAL_URL", "")
             // Nor GitHub, for a new version.
-            .env("NOESIS_UPDATE_URL", "")
+            .env("DELIAS_UPDATE_URL", "")
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
@@ -1248,10 +1250,10 @@ fn setup_says_what_turning_the_mode_on_changes() {
     let setup = |on: &str| {
         let out = Command::new(env!("CARGO_BIN_EXE_delias"))
             .args(["setup", "--agent-writes", on])
-            .env("NOESIS_UPDATE_URL", "")
-            .env("NOESIS_HOME", &d.home)
-            .env("NOESIS_MODEL_URL", "")
-            .env("NOESIS_PORT", d.port.to_string())
+            .env("DELIAS_UPDATE_URL", "")
+            .env("DELIAS_HOME", &d.home)
+            .env("DELIAS_MODEL_URL", "")
+            .env("DELIAS_PORT", d.port.to_string())
             .env("HOME", &d.home)
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
@@ -1293,7 +1295,7 @@ fn serve(body: &'static str) -> String {
     url
 }
 
-/// `noesis update` with the release and the installer it would fetch
+/// `delias update` with the release and the installer it would fetch
 /// pointed at stand-ins.
 fn update(d: &Daemon, release: &str, installer: &str, args: &[&str]) -> (String, bool) {
     // A copy, so what an installer places replaces it and not the build.
@@ -1305,18 +1307,18 @@ fn update(d: &Daemon, release: &str, installer: &str, args: &[&str]) -> (String,
     let out = Command::new(&exe)
         .arg("update")
         .args(args)
-        .env("NOESIS_HOME", &d.home)
-        .env("NOESIS_MODEL_URL", "")
-        .env("NOESIS_PORT", d.port.to_string())
+        .env("DELIAS_HOME", &d.home)
+        .env("DELIAS_MODEL_URL", "")
+        .env("DELIAS_PORT", d.port.to_string())
         .env("HOME", &d.home)
         .env("PATH", "/usr/bin:/bin")
         .env_remove("CODEX_HOME")
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("OPENAI_API_KEY")
-        .env("NOESIS_LOCAL_URL", "")
-        .env("NOESIS_UPDATE_URL", release)
-        .env("NOESIS_INSTALLER_URL", installer)
+        .env("DELIAS_LOCAL_URL", "")
+        .env("DELIAS_UPDATE_URL", release)
+        .env("DELIAS_INSTALLER_URL", installer)
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
@@ -1613,9 +1615,9 @@ fn the_mcp_server_signs_what_it_saves_with_its_session() {
     let d = Daemon::start();
     let mut shim = Command::new(env!("CARGO_BIN_EXE_delias"))
         .arg("mcp")
-        .env("NOESIS_HOME", &d.home)
-        .env("NOESIS_MODEL_URL", "")
-        .env("NOESIS_PORT", d.port.to_string())
+        .env("DELIAS_HOME", &d.home)
+        .env("DELIAS_MODEL_URL", "")
+        .env("DELIAS_PORT", d.port.to_string())
         .env("HOME", &d.home)
         .env("CLAUDE_CODE_SESSION_ID", "cccccccc-3333")
         .env_remove("CLAUDE_CONFIG_DIR")
@@ -1698,11 +1700,11 @@ fn a_chat_server_with_no_project_saves_globally_and_recalls_everywhere() {
     .unwrap();
     let mut shim = Command::new(env!("CARGO_BIN_EXE_delias"))
         .args(["mcp", "--no-project"])
-        .env("NOESIS_HOME", &d.home)
-        .env("NOESIS_MODEL_URL", "")
-        .env("NOESIS_PORT", d.port.to_string())
+        .env("DELIAS_HOME", &d.home)
+        .env("DELIAS_MODEL_URL", "")
+        .env("DELIAS_PORT", d.port.to_string())
         .env("HOME", &d.home)
-        .env("NOESIS_UPDATE_URL", "")
+        .env("DELIAS_UPDATE_URL", "")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CLAUDE_CONFIG_DIR")
         .current_dir(&d.home)
@@ -1849,15 +1851,15 @@ fn what_the_agent_saves_when_asked_points_to_the_stretch() {
 }
 
 impl Daemon {
-    /// `noesis install` against this daemon's home as `curl | sh` without a
+    /// `delias install` against this daemon's home as `curl | sh` without a
     /// terminal runs it: stdin closed, no `claude`, no ambient keys, nothing
     /// downloaded. `extra` adds to the environment.
     fn install(&self, extra: &[(&str, &str)]) -> String {
         let out = Command::new(env!("CARGO_BIN_EXE_delias"))
             .arg("install")
-            .env("NOESIS_HOME", &self.home)
-            .env("NOESIS_MODEL_URL", "")
-            .env("NOESIS_PORT", self.port.to_string())
+            .env("DELIAS_HOME", &self.home)
+            .env("DELIAS_MODEL_URL", "")
+            .env("DELIAS_PORT", self.port.to_string())
             .env("HOME", &self.home)
             .env("PATH", "/usr/bin:/bin")
             .env_remove("CODEX_HOME")
@@ -1866,10 +1868,12 @@ impl Daemon {
             .env_remove("OPENAI_API_KEY")
             .env_remove("GEMINI_API_KEY")
             .env_remove("GOOGLE_API_KEY")
+            .env_remove("DELIAS_EXTRACT_BASE_URL")
             .env_remove("NOESIS_EXTRACT_BASE_URL")
+            .env_remove("DELIAS_EMBED_MODEL")
             .env_remove("NOESIS_EMBED_MODEL")
-            .env("NOESIS_LOCAL_URL", "")
-            .env("NOESIS_UPDATE_URL", "")
+            .env("DELIAS_LOCAL_URL", "")
+            .env("DELIAS_UPDATE_URL", "")
             .envs(extra.iter().copied())
             .stdin(std::process::Stdio::null())
             .output()
@@ -1898,7 +1902,7 @@ impl Daemon {
     }
 }
 
-const NO_DOWNLOADS: &str = "failed: downloads disabled (NOESIS_MODEL_URL is empty)";
+const NO_DOWNLOADS: &str = "failed: downloads disabled (DELIAS_MODEL_URL is empty)";
 
 /// Nothing is downloaded until someone decides; on, the daemon tries (and
 /// here, offline, says why it could not); off is off.
@@ -1924,11 +1928,11 @@ fn install_without_a_terminal_turns_local_embeddings_on_once() {
     d.post("/api/shutdown", serde_json::json!({}));
     assert_eq!(status, NO_DOWNLOADS, "install did not turn it on");
     assert!(
-        first.contains("noesis setup --local-embeddings false"),
+        first.contains("delias setup --local-embeddings false"),
         "no opt-out named: {first}"
     );
     assert!(
-        !second.contains("noesis setup --local-embeddings false"),
+        !second.contains("delias setup --local-embeddings false"),
         "announced a second time: {second}"
     );
 }
@@ -1940,8 +1944,8 @@ fn install_with_an_embedding_provider_leaves_local_embeddings_alone() {
     let d = Daemon::start();
     let out = d.install(&[
         // Nothing listens there, and nothing here calls it.
-        ("NOESIS_EXTRACT_BASE_URL", "http://127.0.0.1:9"),
-        ("NOESIS_EMBED_MODEL", "test-embed"),
+        ("DELIAS_EXTRACT_BASE_URL", "http://127.0.0.1:9"),
+        ("DELIAS_EMBED_MODEL", "test-embed"),
     ]);
     let status = d.get("/api/status")["local_embeddings"].clone();
     d.post("/api/shutdown", serde_json::json!({}));
@@ -1962,9 +1966,9 @@ fn setup_local_embeddings_reports_the_download_and_turns_it_off() {
     let d = Daemon::start();
     let out = Command::new(env!("CARGO_BIN_EXE_delias"))
         .args(["setup", "--local-embeddings"])
-        .env("NOESIS_HOME", &d.home)
-        .env("NOESIS_MODEL_URL", "")
-        .env("NOESIS_PORT", d.port.to_string())
+        .env("DELIAS_HOME", &d.home)
+        .env("DELIAS_MODEL_URL", "")
+        .env("DELIAS_PORT", d.port.to_string())
         .env("HOME", &d.home)
         .output()
         .unwrap();
@@ -1991,7 +1995,7 @@ fn switching_to_a_provider_without_embeddings_turns_local_embeddings_on() {
     assert_eq!(before, "not_needed");
     assert!(!with.contains("--local-embeddings"), "{with}");
     assert!(
-        without.contains("noesis setup --local-embeddings false"),
+        without.contains("delias setup --local-embeddings false"),
         "{without}"
     );
     assert_eq!(after, NO_DOWNLOADS);
@@ -2043,15 +2047,15 @@ fn model_host() -> String {
 fn a_fresh_download_is_halved_by_the_worker_not_the_daemon() {
     let host = model_host();
     let d = Daemon::start_with(&[
-        ("NOESIS_MODEL_URL", &host),
-        ("NOESIS_WORKER_EXE", "/nonexistent/noesis"),
+        ("DELIAS_MODEL_URL", &host),
+        ("DELIAS_WORKER_EXE", "/nonexistent/delias"),
     ]);
     d.post("/api/local-embeddings", serde_json::json!({"on": true}));
     let without = d.local_embeddings_settled();
     drop(d);
     assert!(without.contains("embed-worker --halve"), "{without}");
 
-    let d = Daemon::start_with(&[("NOESIS_MODEL_URL", &host)]);
+    let d = Daemon::start_with(&[("DELIAS_MODEL_URL", &host)]);
     d.post("/api/local-embeddings", serde_json::json!({"on": true}));
     assert_eq!(d.local_embeddings_settled(), "ready");
     let dir = d.home.join("models/multilingual-e5-small");
@@ -2076,19 +2080,20 @@ fn a_daemon_that_loses_the_port_starts_no_download() {
     let models = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_delias"))
         .args(["daemon", "run"])
-        .env("NOESIS_HOME", &home)
+        .env("DELIAS_HOME", &home)
         .env(
-            "NOESIS_MODEL_URL",
+            "DELIAS_MODEL_URL",
             format!("http://{}", models.local_addr().unwrap()),
         )
-        .env("NOESIS_PORT", d.port.to_string())
+        .env("DELIAS_PORT", d.port.to_string())
         .env("HOME", &home)
-        .env("NOESIS_LOCAL_URL", "")
-        .env("NOESIS_UPDATE_URL", "")
+        .env("DELIAS_LOCAL_URL", "")
+        .env("DELIAS_UPDATE_URL", "")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("OPENAI_API_KEY")
         .env_remove("GEMINI_API_KEY")
         .env_remove("GOOGLE_API_KEY")
+        .env_remove("DELIAS_EXTRACT_BASE_URL")
         .env_remove("NOESIS_EXTRACT_BASE_URL")
         .output()
         .unwrap();
@@ -2107,15 +2112,15 @@ fn a_daemon_that_loses_the_port_starts_no_download() {
 fn the_daemon_outlives_the_terminal_that_started_it() {
     use std::os::unix::process::CommandExt;
     let port = free_port();
-    let home = std::env::temp_dir().join(format!("noesis-hup-{}-{port}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("delias-hup-{}-{port}", std::process::id()));
     std::fs::remove_dir_all(&home).ok();
     let cli = Command::new(env!("CARGO_BIN_EXE_delias"))
         .arg("list")
-        .env("NOESIS_HOME", &home)
-        .env("NOESIS_MODEL_URL", "")
-        .env("NOESIS_LOCAL_URL", "")
-        .env("NOESIS_UPDATE_URL", "")
-        .env("NOESIS_PORT", port.to_string())
+        .env("DELIAS_HOME", &home)
+        .env("DELIAS_MODEL_URL", "")
+        .env("DELIAS_LOCAL_URL", "")
+        .env("DELIAS_UPDATE_URL", "")
+        .env("DELIAS_PORT", port.to_string())
         .env("HOME", &home)
         .env_remove("CODEX_HOME")
         .env_remove("CLAUDE_CONFIG_DIR")
@@ -2123,6 +2128,7 @@ fn the_daemon_outlives_the_terminal_that_started_it() {
         .env_remove("OPENAI_API_KEY")
         .env_remove("GEMINI_API_KEY")
         .env_remove("GOOGLE_API_KEY")
+        .env_remove("DELIAS_EXTRACT_BASE_URL")
         .env_remove("NOESIS_EXTRACT_BASE_URL")
         .process_group(0)
         .stdin(std::process::Stdio::null())
@@ -2156,7 +2162,7 @@ fn the_daemon_outlives_the_terminal_that_started_it() {
     );
 }
 
-/// A `noesis mcp` shim against this daemon, spoken to line by line over its
+/// A `delias mcp` shim against this daemon, spoken to line by line over its
 /// stdin and stdout, as an agent speaks to it.
 struct Shim {
     child: Child,
@@ -2174,11 +2180,11 @@ impl Shim {
         let mut child = Command::new(env!("CARGO_BIN_EXE_delias"))
             .arg("mcp")
             .args(args)
-            .env("NOESIS_HOME", home)
-            .env("NOESIS_MODEL_URL", "")
-            .env("NOESIS_PORT", port.to_string())
+            .env("DELIAS_HOME", home)
+            .env("DELIAS_MODEL_URL", "")
+            .env("DELIAS_PORT", port.to_string())
             .env("HOME", home)
-            .env("NOESIS_UPDATE_URL", "")
+            .env("DELIAS_UPDATE_URL", "")
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDE_CONFIG_DIR")
             .current_dir(home)
@@ -2306,7 +2312,7 @@ fn a_shim_greets_once_whatever_it_is_asked() {
             );
         }
     });
-    let home = std::env::temp_dir().join(format!("noesis-it-{}-{port}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("delias-it-{}-{port}", std::process::id()));
     std::fs::remove_dir_all(&home).ok();
     // The agent's process file, so a hello is sent at once rather than after
     // a wait for it, and a second one would land inside the wait below.
@@ -2389,8 +2395,8 @@ fn discard_refuses_an_id_that_is_not_one_id() {
 
 /// What the user had to say twice is put in front of every session start —
 /// after a compaction too — in their words and above the notes, newest
-/// first; a candidate is not, until `noesis rules --pin` lets it through,
-/// and `noesis rules forget` takes a pin away.
+/// first; a candidate is not, until `delias rules --pin` lets it through,
+/// and `delias rules forget` takes a pin away.
 #[test]
 fn rules_you_retold_open_every_session_and_the_cli_manages_them() {
     let d = Daemon::start();
@@ -2423,7 +2429,7 @@ fn rules_you_retold_open_every_session_and_the_cli_manages_them() {
     let rules = context
         .find("Rules you set, in your words:")
         .expect(&context);
-    let notes = context.find("## Noesis memory").expect(&context);
+    let notes = context.find("## Delias memory").expect(&context);
     assert!(rules < notes, "the rules come first: {context}");
     let (at_newer, at_older) = (
         context.find("never push to main").unwrap(),
@@ -2569,8 +2575,8 @@ fn provider_with(
 }
 
 const NUDGE: &str =
-    "Before you start this task, call the noesis recall tool once with its topic in a few words.";
-const BRIEF: &str = "## Noesis — what memory says about this task";
+    "Before you start this task, call the delias recall tool once with its topic in a few words.";
+const BRIEF: &str = "## Delias — what memory says about this task";
 
 fn task(session: &str, cwd: &str, text: &str) -> serde_json::Value {
     serde_json::json!({
@@ -2638,23 +2644,23 @@ fn a_session_is_asked_to_recall_once_and_again_after_a_compaction() {
     );
 }
 
-/// `noesis setup --brief false` turns the brief off: with a model connected
+/// `delias setup --brief false` turns the brief off: with a model connected
 /// the session is asked to recall, and the model is not called. `--brief`
 /// turns it back on.
 #[test]
 fn the_brief_can_be_turned_off_and_back_on() {
     let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::ZERO);
     let d = Daemon::start_with(&[
-        ("NOESIS_EXTRACT_BASE_URL", &url),
-        ("NOESIS_EXTRACT_API_KEY", "test"),
-        ("NOESIS_EXTRACT_MODEL", "test"),
+        ("DELIAS_EXTRACT_BASE_URL", &url),
+        ("DELIAS_EXTRACT_API_KEY", "test"),
+        ("DELIAS_EXTRACT_MODEL", "test"),
     ]);
     d.post(
         "/api/memories",
         serde_json::json!({"content": "invoice totals use banker's rounding", "project": "/work/demo"}),
     );
     let (said, ok) = d.cli(&["setup", "--brief", "false"]);
-    assert!(ok && said.contains("noesis setup --brief"), "{said}");
+    assert!(ok && said.contains("delias setup --brief"), "{said}");
     assert_eq!(d.get("/api/status")["brief"], "off");
     let (out, _) = d.hook(
         "prompt",
@@ -2664,7 +2670,7 @@ fn the_brief_can_be_turned_off_and_back_on() {
     assert!(seen.lock().unwrap().is_empty(), "the model was called");
 
     let (said, ok) = d.cli(&["setup", "--brief"]);
-    assert!(ok && said.contains("noesis setup --brief false"), "{said}");
+    assert!(ok && said.contains("delias setup --brief false"), "{said}");
     assert_eq!(d.get("/api/status")["brief"], "model");
     let (out, _) = d.hook(
         "prompt",
@@ -2692,10 +2698,10 @@ fn the_search_widens_only_for_a_brief_the_model_writes() {
     // startup and then every twenty seconds.
     let d = Daemon::start_seeded(
         &[
-            ("NOESIS_EXTRACT_BASE_URL", &url),
-            ("NOESIS_EXTRACT_API_KEY", "test"),
-            ("NOESIS_EXTRACT_MODEL", "test"),
-            ("NOESIS_EMBED_MODEL", "test-embed"),
+            ("DELIAS_EXTRACT_BASE_URL", &url),
+            ("DELIAS_EXTRACT_API_KEY", "test"),
+            ("DELIAS_EXTRACT_MODEL", "test"),
+            ("DELIAS_EMBED_MODEL", "test-embed"),
         ],
         |store| {
             let notes = std::iter::once(
@@ -2738,7 +2744,7 @@ fn the_search_widens_only_for_a_brief_the_model_writes() {
     d.cli(&["setup", "--brief"]);
     let briefed = say("s2");
     assert!(
-        briefed.contains("## Noesis recall") && briefed.contains("ledger"),
+        briefed.contains("## Delias recall") && briefed.contains("ledger"),
         "the wider search for the brief: {briefed:?}"
     );
 }
@@ -2752,9 +2758,9 @@ fn the_search_widens_only_for_a_brief_the_model_writes() {
 fn with_a_model_the_session_starts_with_the_memories_it_picked() {
     let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::ZERO);
     let d = Daemon::start_with(&[
-        ("NOESIS_EXTRACT_BASE_URL", &url),
-        ("NOESIS_EXTRACT_API_KEY", "test"),
-        ("NOESIS_EXTRACT_MODEL", "test"),
+        ("DELIAS_EXTRACT_BASE_URL", &url),
+        ("DELIAS_EXTRACT_API_KEY", "test"),
+        ("DELIAS_EXTRACT_MODEL", "test"),
     ]);
     for (content, agent) in [
         ("invoice totals use banker's rounding", "claude-code"),
@@ -2812,16 +2818,16 @@ fn with_a_model_the_session_starts_with_the_memories_it_picked() {
     );
 }
 
-const LATE: &str = "## Noesis — what memory says about this session's first task";
-const LATE_NUDGE: &str = "If you have not looked in memory for this session's first task yet, call the noesis recall tool once";
+const LATE: &str = "## Delias — what memory says about this session's first task";
+const LATE_NUDGE: &str = "If you have not looked in memory for this session's first task yet, call the delias recall tool once";
 
 /// A daemon with a model behind `url`, one memory the brief can pick, and a
 /// transcript for session `s1`, for the brief that arrives late.
 fn late_brief_daemon(url: &str, extra: &[(&str, &str)]) -> (Daemon, PathBuf) {
     let mut env = vec![
-        ("NOESIS_EXTRACT_BASE_URL", url),
-        ("NOESIS_EXTRACT_API_KEY", "test"),
-        ("NOESIS_EXTRACT_MODEL", "test"),
+        ("DELIAS_EXTRACT_BASE_URL", url),
+        ("DELIAS_EXTRACT_API_KEY", "test"),
+        ("DELIAS_EXTRACT_MODEL", "test"),
     ];
     env.extend_from_slice(extra);
     let d = Daemon::start_with(&env);
@@ -2860,7 +2866,7 @@ fn context_of(out: &str) -> String {
 #[test]
 fn a_slow_model_s_brief_arrives_at_the_next_step() {
     let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::from_secs(4));
-    let (d, path) = late_brief_daemon(&url, &[("NOESIS_BRIEF_MS", "1000")]);
+    let (d, path) = late_brief_daemon(&url, &[("DELIAS_BRIEF_MS", "1000")]);
     let started = Instant::now();
     let (out, _) = d.hook(
         "prompt",
@@ -2902,7 +2908,7 @@ fn a_slow_model_s_brief_arrives_at_the_next_step() {
 #[test]
 fn a_late_failure_asks_the_agent_to_recall_and_marks_nothing() {
     let (url, _) = provider(r#"{"answer": "none"}"#, Duration::from_secs(3));
-    let (d, path) = late_brief_daemon(&url, &[("NOESIS_BRIEF_MS", "1000")]);
+    let (d, path) = late_brief_daemon(&url, &[("DELIAS_BRIEF_MS", "1000")]);
     let (out, _) = d.hook(
         "prompt",
         task("s1", "/work/demo", "fix the invoice rounding bug"),
@@ -2926,7 +2932,7 @@ fn a_model_past_the_cap_is_skipped_for_a_day() {
     let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::from_secs(15));
     let (d, path) = late_brief_daemon(
         &url,
-        &[("NOESIS_BRIEF_MS", "500"), ("NOESIS_BRIEF_CAP_MS", "2000")],
+        &[("DELIAS_BRIEF_MS", "500"), ("DELIAS_BRIEF_CAP_MS", "2000")],
     );
     let (out, _) = d.hook(
         "prompt",
@@ -2971,7 +2977,7 @@ fn a_model_past_the_cap_is_skipped_for_a_day() {
 #[test]
 fn a_compaction_or_a_discard_drops_a_late_brief() {
     let (url, _) = provider(r#"{"notes": [0]}"#, Duration::from_secs(3));
-    let (d, path) = late_brief_daemon(&url, &[("NOESIS_BRIEF_MS", "1000")]);
+    let (d, path) = late_brief_daemon(&url, &[("DELIAS_BRIEF_MS", "1000")]);
     let gone = "dddddddd-1111-2222-3333-444444444444";
     let gone_path = d.write_transcript(gone, &["hi"]);
     for s in ["s1", gone] {
@@ -3000,10 +3006,10 @@ fn a_compaction_or_a_discard_drops_a_late_brief() {
 fn a_brief_call_in_flight_does_not_outlive_shutdown() {
     let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::from_secs(20));
     let mut d = Daemon::start_with(&[
-        ("NOESIS_EXTRACT_BASE_URL", &url),
-        ("NOESIS_EXTRACT_API_KEY", "test"),
-        ("NOESIS_EXTRACT_MODEL", "test"),
-        ("NOESIS_BRIEF_MS", "300"),
+        ("DELIAS_EXTRACT_BASE_URL", &url),
+        ("DELIAS_EXTRACT_API_KEY", "test"),
+        ("DELIAS_EXTRACT_MODEL", "test"),
+        ("DELIAS_BRIEF_MS", "300"),
     ]);
     d.post(
         "/api/memories",
@@ -3022,16 +3028,16 @@ fn a_brief_call_in_flight_does_not_outlive_shutdown() {
     }
 }
 
-/// `noesis pause` is for a whole sensitive session: its first message is not
+/// `delias pause` is for a whole sensitive session: its first message is not
 /// sent to the model for a brief, and neither is a discarded session's. The
 /// agent is asked to recall instead.
 #[test]
 fn a_paused_or_discarded_session_sends_nothing_for_a_brief() {
     let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::ZERO);
     let d = Daemon::start_with(&[
-        ("NOESIS_EXTRACT_BASE_URL", &url),
-        ("NOESIS_EXTRACT_API_KEY", "test"),
-        ("NOESIS_EXTRACT_MODEL", "test"),
+        ("DELIAS_EXTRACT_BASE_URL", &url),
+        ("DELIAS_EXTRACT_API_KEY", "test"),
+        ("DELIAS_EXTRACT_MODEL", "test"),
     ]);
     d.post(
         "/api/memories",
@@ -3070,16 +3076,16 @@ fn a_paused_or_discarded_session_sends_nothing_for_a_brief() {
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
-/// A pause wins over `NOESIS_BRIEF=model` too: the environment forces the
+/// A pause wins over `DELIAS_BRIEF=model` too: the environment forces the
 /// brief over the store's switch, never over a pause.
 #[test]
 fn a_pause_wins_over_a_forced_brief() {
     let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::ZERO);
     let d = Daemon::start_with(&[
-        ("NOESIS_EXTRACT_BASE_URL", &url),
-        ("NOESIS_EXTRACT_API_KEY", "test"),
-        ("NOESIS_EXTRACT_MODEL", "test"),
-        ("NOESIS_BRIEF", "model"),
+        ("DELIAS_EXTRACT_BASE_URL", &url),
+        ("DELIAS_EXTRACT_API_KEY", "test"),
+        ("DELIAS_EXTRACT_MODEL", "test"),
+        ("DELIAS_BRIEF", "model"),
     ]);
     d.post(
         "/api/memories",
@@ -3104,12 +3110,12 @@ fn a_pause_wins_over_a_forced_brief() {
 fn a_slow_embedder_does_not_keep_a_message_waiting() {
     let (url, _) = provider(r#"{"notes": []}"#, Duration::from_secs(8));
     let d = Daemon::start_with(&[
-        ("NOESIS_EXTRACT_BASE_URL", &url),
-        ("NOESIS_EXTRACT_API_KEY", "test"),
-        ("NOESIS_EXTRACT_MODEL", "test"),
-        ("NOESIS_EMBED_MODEL", "test-embed"),
+        ("DELIAS_EXTRACT_BASE_URL", &url),
+        ("DELIAS_EXTRACT_API_KEY", "test"),
+        ("DELIAS_EXTRACT_MODEL", "test"),
+        ("DELIAS_EMBED_MODEL", "test-embed"),
         // The search's own deadline, not the brief's.
-        ("NOESIS_BRIEF", "line"),
+        ("DELIAS_BRIEF", "line"),
     ]);
     d.post(
         "/api/memories",
@@ -3167,7 +3173,7 @@ fn install_and_doctor_keep_a_second_profile_as_it_was() {
     };
     std::fs::write(
         &mcp,
-        serde_json::json!({"mcpServers": {"delias": entry("/moved/noesis")}}).to_string(),
+        serde_json::json!({"mcpServers": {"delias": entry("/moved/delias")}}).to_string(),
     )
     .unwrap();
     // A `claude` that only notes it was called: `mcp remove` + `add` would
@@ -3198,20 +3204,20 @@ fn install_and_doctor_keep_a_second_profile_as_it_was() {
     // `claude mcp remove` + `add`, which would drop its env.
     std::fs::write(
         &mcp,
-        serde_json::json!({"mcpServers": {"delias": entry("/moved/noesis")}}).to_string(),
+        serde_json::json!({"mcpServers": {"delias": entry("/moved/delias")}}).to_string(),
     )
     .unwrap();
     let doctor = Command::new(env!("CARGO_BIN_EXE_delias"))
         .arg("doctor")
-        .env("NOESIS_HOME", &d.home)
-        .env("NOESIS_MODEL_URL", "")
-        .env("NOESIS_PORT", d.port.to_string())
+        .env("DELIAS_HOME", &d.home)
+        .env("DELIAS_MODEL_URL", "")
+        .env("DELIAS_PORT", d.port.to_string())
         .env("HOME", &d.home)
         .env_remove("CODEX_HOME")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("OPENAI_API_KEY")
-        .env("NOESIS_LOCAL_URL", "")
-        .env("NOESIS_UPDATE_URL", "")
+        .env("DELIAS_LOCAL_URL", "")
+        .env("DELIAS_UPDATE_URL", "")
         .envs(extra)
         .stdin(std::process::Stdio::null())
         .output()
@@ -3260,9 +3266,13 @@ fn install_and_doctor_keep_a_second_profile_as_it_was() {
 #[test]
 fn a_v14_store_answers_as_it_did_before_scopes() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v14");
-    let golden: Vec<serde_json::Value> =
-        serde_json::from_str(&std::fs::read_to_string(dir.join("golden.json")).unwrap()).unwrap();
-    let d = Daemon::start_on_copy(&dir.join("noesis.db"));
+    // The context's headings carried the product's name, which is all the
+    // rename changed in these answers.
+    let golden = std::fs::read_to_string(dir.join("golden.json"))
+        .unwrap()
+        .replace("## Noesis ", "## Delias ");
+    let golden: Vec<serde_json::Value> = serde_json::from_str(&golden).unwrap();
+    let d = Daemon::start_on_copy(&dir.join("delias.db"));
     let mut differ = Vec::new();
     for entry in &golden {
         let asked = entry["path"].as_str().unwrap();
@@ -3714,9 +3724,9 @@ fn an_agents_update_of_a_global_memory_in_other_words_hides_it_in_the_project() 
         .to_string();
     let mut shim = Command::new(env!("CARGO_BIN_EXE_delias"))
         .arg("mcp")
-        .env("NOESIS_HOME", &d.home)
-        .env("NOESIS_MODEL_URL", "")
-        .env("NOESIS_PORT", d.port.to_string())
+        .env("DELIAS_HOME", &d.home)
+        .env("DELIAS_MODEL_URL", "")
+        .env("DELIAS_PORT", d.port.to_string())
         .env("HOME", &d.home)
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .current_dir(&d.home)
@@ -3872,8 +3882,8 @@ fn a_team_install_writes_personal() {
     // The MCP server over stdio.
     let mut shim = Command::new(env!("CARGO_BIN_EXE_delias"))
         .arg("mcp")
-        .env("NOESIS_HOME", &d.home)
-        .env("NOESIS_PORT", d.port.to_string())
+        .env("DELIAS_HOME", &d.home)
+        .env("DELIAS_PORT", d.port.to_string())
         .env("HOME", &d.home)
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .current_dir(&d.home)

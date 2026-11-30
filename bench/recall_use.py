@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Does the agent look things up in Noesis memory on its own?
+"""Does the agent look things up in Delias memory on its own?
 
 For one configuration ("arm": a binary, optionally a plugin directory) this
 seeds an isolated daemon with the tasks' memories, distractors and filler
@@ -9,7 +9,7 @@ times the agent called `recall`, whether it answered right, and whether the
 answer was already handed to it passively (session-start context or the
 per-turn recall the prompt hook does).
 
-    python3 -I bench/recall_use.py --arm A --exe /path/to/noesis [--plugin-dir DIR] [--pre-tool]
+    python3 -I bench/recall_use.py --arm A --exe /path/to/delias [--plugin-dir DIR] [--pre-tool]
         [--tasks bench/recall-use-tasks-contradict.json] [--model sonnet] [--runs 1]
         [--fillers 300] [--only TASK_ID ...] [--keep] [--interactive [--skill]] [--prompt-line TEXT]
 
@@ -18,7 +18,7 @@ user message (the real hook still runs first).
 
 --interactive runs each task as an interactive session in tmux
 (recall_use_interactive.py) instead of `claude -p`; --skill puts
-skill_proxy.py in front of `noesis mcp`, serving one memory skill over MCP,
+skill_proxy.py in front of `delias mcp`, serving one memory skill over MCP,
 which only an interactive session sees.
 
 Rows go to target/recall-use/<arm>.jsonl. Task sets: recall-use-tasks.json
@@ -28,7 +28,7 @@ goes against what a model does by habit).
 
 Costs tokens: one `claude -p` session per task per run. The user's real
 daemon is read (`/api/status`, to show it took no part) and written only at
-the end, by `noesis discard` of each test session (its watcher captures the
+the end, by `delias discard` of each test session (its watcher captures the
 transcripts these runs leave in ~/.claude/projects).
 """
 import argparse, json, os, random, re, shlex, shutil, socket, subprocess, sys, tempfile, time
@@ -44,7 +44,7 @@ ONE_RANKER = 1.0 / 61.0
 NEVER_PUSHED = {"subagent", "unvouched", "transient"}
 HOOKS = {"SessionStart": "session-start", "UserPromptSubmit": "prompt",
          "PostToolUse": "tool-done", "Stop": "stop"}
-TOOLS = ["mcp__noesis__recall", "mcp__noesis__list", "mcp__noesis__remember"]
+TOOLS = ["mcp__delias__recall", "mcp__delias__list", "mcp__delias__remember"]
 # Tasks with `files` are work, not questions: the agent may edit (never run)
 # inside the project, and `checks` grade the files it leaves.
 EDIT_TOOLS = ["Read", "Glob", "Grep", "Edit", "MultiEdit", "Write"]
@@ -140,9 +140,9 @@ def parse_stream(text):
                 if c.get("type") != "tool_use":
                     continue
                 name = c.get("name", "")
-                if name == "mcp__noesis__recall":
+                if name == "mcp__delias__recall":
                     row["recall_calls"] += 1
-                elif name == "mcp__noesis__list":
+                elif name == "mcp__delias__list":
                     row["list_calls"] += 1
                 else:
                     row["other_tools"].append(name)
@@ -198,7 +198,7 @@ def reset_project(project, files):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--arm", required=True)
-    ap.add_argument("--exe", required=True, help="the noesis binary under test")
+    ap.add_argument("--exe", required=True, help="the delias binary under test")
     ap.add_argument("--plugin-dir")
     ap.add_argument("--model", default="sonnet")
     ap.add_argument("--runs", type=int, default=1)
@@ -215,7 +215,7 @@ def main():
     ap.add_argument("--prompt-line", help="append this line to the prompt hook's stdout on every message")
     ap.add_argument("--extractor-model", help="connect an extraction model: bench/claude_shim.py on `claude -p` "
                                               "with this model (the session brief's chooser)")
-    ap.add_argument("--brief-ms", help="NOESIS_BRIEF_MS for the daemon (the brief's time budget)")
+    ap.add_argument("--brief-ms", help="DELIAS_BRIEF_MS for the daemon (the brief's time budget)")
     a = ap.parse_args()
     if a.skill and not a.interactive:
         sys.exit("--skill needs --interactive: claude -p does not load skills over MCP")
@@ -229,23 +229,23 @@ def main():
     if answers(port):
         sys.exit(f"something already answers on port {port}: it would be measured instead of this store")
 
-    tmp = os.path.realpath(tempfile.mkdtemp(prefix="noesis-recall-use-"))
-    exe = os.path.join(tmp, "noesis")
+    tmp = os.path.realpath(tempfile.mkdtemp(prefix="delias-recall-use-"))
+    exe = os.path.join(tmp, "delias")
     # A copy outside ~/Documents: macOS adds ~50 ms to every launch from there.
     shutil.copy2(a.exe, exe)
     project = os.path.join(tmp, "project")
     os.makedirs(project)
-    os.makedirs(os.path.join(tmp, ".noesis"))
-    models = os.path.expanduser("~/.noesis/models")
+    os.makedirs(os.path.join(tmp, ".delias"))
+    models = os.path.expanduser("~/.delias/models")
     have_models = os.path.isdir(models)
     if have_models:
-        os.symlink(models, os.path.join(tmp, ".noesis", "models"))
+        os.symlink(models, os.path.join(tmp, ".delias", "models"))
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
            "TERM": os.environ.get("TERM", "dumb"), "LANG": os.environ.get("LANG", "C"),
-           "USER": os.environ.get("USER", ""), "HOME": tmp, "NOESIS_HOME": os.path.join(tmp, ".noesis"),
-           "NOESIS_PORT": str(port), "NOESIS_LOCAL_URL": "", "NOESIS_UPDATE_URL": ""}
+           "USER": os.environ.get("USER", ""), "HOME": tmp, "DELIAS_HOME": os.path.join(tmp, ".delias"),
+           "DELIAS_PORT": str(port), "DELIAS_LOCAL_URL": "", "DELIAS_UPDATE_URL": ""}
     if a.brief_ms:
-        env["NOESIS_BRIEF_MS"] = a.brief_ms
+        env["DELIAS_BRIEF_MS"] = a.brief_ms
     shim, shim_log = None, os.path.join(tmp, "shim.log")
     if a.extractor_model:
         shim_port = free_port()
@@ -253,8 +253,8 @@ def main():
         shim = subprocess.Popen([sys.executable, os.path.join(HERE, "claude_shim.py"), "--port", str(shim_port),
                                  "--cwd", os.path.join(tmp, "shim"), "--model", a.extractor_model],
                                 stderr=open(shim_log, "w"), start_new_session=True)
-        env.update(NOESIS_EXTRACT_BASE_URL=f"http://127.0.0.1:{shim_port}/v1", NOESIS_EXTRACT_API_KEY="shim",
-                   NOESIS_EXTRACT_MODEL="claude-p")
+        env.update(DELIAS_EXTRACT_BASE_URL=f"http://127.0.0.1:{shim_port}/v1", DELIAS_EXTRACT_API_KEY="shim",
+                   DELIAS_EXTRACT_MODEL="claude-p")
     daemon = subprocess.Popen([exe, "daemon", "run"], env=env, cwd=tmp, stdout=subprocess.DEVNULL,
                               stderr=open(os.path.join(tmp, "daemon.log"), "w"))
     sessions, rows = [], []
@@ -300,7 +300,7 @@ def main():
                 time.sleep(1)
             print(f"embedded {m['embedded']}/{m['searchable']}", flush=True)
         else:
-            print("no ~/.noesis/models: keyword-only search, so per-turn recall will say nothing", flush=True)
+            print("no ~/.delias/models: keyword-only search, so per-turn recall will say nothing", flush=True)
 
         # What the hooks hand over without the agent asking (src/hook.rs).
         q = urllib.parse.quote
@@ -364,15 +364,15 @@ def main():
                         "--max-turns", "8"] + (["--permission-mode", "acceptEdits"] if edits else [])
         cmd_tail += ["--setting-sources", "project",
                      "--settings", json.dumps({"hooks": hooks}), "--strict-mcp-config",
-                     "--mcp-config", json.dumps({"mcpServers": {"noesis": {"command": mcp, "args": []}}}),
+                     "--mcp-config", json.dumps({"mcpServers": {"delias": {"command": mcp, "args": []}}}),
                      "--allowedTools", ",".join(allowed)]
         if a.plugin_dir:
             cmd_tail += ["--plugin-dir", os.path.abspath(a.plugin_dir)]
         # The caller's environment (claude needs the real HOME for its login),
         # minus what would tie the run to a Claude Code session it was launched
-        # from, or point Noesis at another instance.
+        # from, or point Delias at another instance.
         cenv = {k: v for k, v in os.environ.items()
-                if not k.startswith("NOESIS_") and k not in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID")}
+                if not k.startswith("DELIAS_") and k not in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID")}
         real_before = http(REAL_PORT, "/api/status") if answers(REAL_PORT) else None
 
         with open(out_path, "a") as out:
@@ -432,9 +432,9 @@ def main():
             print(f"kept {tmp}")
         else:
             shutil.rmtree(tmp, ignore_errors=True)
-        denv = {k: v for k, v in os.environ.items() if not k.startswith("NOESIS_")}
+        denv = {k: v for k, v in os.environ.items() if not k.startswith("DELIAS_")}
         for sid in sessions:
-            d = subprocess.run(["noesis", "discard", sid], capture_output=True, text=True,
+            d = subprocess.run(["delias", "discard", sid], capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, env=denv)
             print(f"real store: discard {sid}: {(d.stdout or d.stderr).strip()}", flush=True)
             if a.interactive:
@@ -463,8 +463,8 @@ def interactive(t, sid, run, cmd_tail, project, cenv, tmp, markers, proxy_log, o
     return r, []
 
 
-BRIEF_HEAD = "## Noesis — what memory says about this task"
-NUDGE_LINE = "Before you start this task, call the noesis recall tool once with its topic in a few words."
+BRIEF_HEAD = "## Delias — what memory says about this task"
+NUDGE_LINE = "Before you start this task, call the delias recall tool once with its topic in a few words."
 
 
 def hook_said(tmp, t, events):
@@ -482,7 +482,7 @@ def hook_said(tmp, t, events):
         for c in (e.get("message") or {}).get("content") or [] if e.get("type") in ("assistant", "user") else []:
             if not isinstance(c, dict):
                 continue
-            if c.get("type") == "tool_use" and c.get("name") == "mcp__noesis__recall":
+            if c.get("type") == "tool_use" and c.get("name") == "mcp__delias__recall":
                 uses.add(c["id"])
             if c.get("type") == "tool_result" and c.get("tool_use_id") in uses:
                 found |= t["memory"][:80] in json.dumps(c.get("content")).replace('\\"', '"')
@@ -504,7 +504,7 @@ def shim_spent(shim_log, seen):
 
 
 def check_real(before, events):
-    """The user's real Noesis hooks and MCP server must not have been part of the run."""
+    """The user's real Delias hooks and MCP server must not have been part of the run."""
     after = http(REAL_PORT, "/api/status")
     mb, ma = before["memories"]["total"], after["memories"]["total"]
     jb, ja = before["jobs"]["queued"], after["jobs"]["queued"]

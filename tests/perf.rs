@@ -47,7 +47,7 @@ const WORDS: [&str; 16] = [
 /// One database per test: these run in parallel threads, and sharing a file
 /// means one of them deleting it while the other holds it open.
 fn seeded(name: &str) -> Store {
-    let dir = std::env::temp_dir().join(format!("noesis-perf-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("delias-perf-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{name}.db"));
     std::fs::remove_file(&path).ok();

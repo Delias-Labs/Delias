@@ -1,32 +1,32 @@
 #!/usr/bin/env bash
-# nv — drive a disposable Noesis instance the way an agent harness does.
+# nv — drive a disposable Delias instance the way an agent harness does.
 #   nv up | doctor | api METHOD PATH [JSON] | transcript SESSION MSG... |
 #   hook EVENT SESSION [PROMPT] | mcp TOOL JSON_ARGS | cli ARGS... | evidence NAME CMD... | down
-# RUN_ID selects the instance (default: verify). State: $TMPDIR/noesis-verify-$RUN_ID.
+# RUN_ID selects the instance (default: verify). State: $TMPDIR/delias-verify-$RUN_ID.
 # NV_DB=<file> at `up` starts on a copy of that store; NV_CWD=<dir> at `hook` is the
 # directory the agent reports working in (default: the instance's project/).
 # Evidence survives `down`: <repo>/target/verify-evidence/$RUN_ID.
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 RUN_ID=${RUN_ID:-verify}
-RUN=${TMPDIR:-/tmp}/noesis-verify-$RUN_ID
+RUN=${TMPDIR:-/tmp}/delias-verify-$RUN_ID
 EVIDENCE=$REPO/target/verify-evidence/$RUN_ID
 STATE=$RUN/instance.env
 
 die() { echo "nv: $*" >&2; exit 1; }
 load() { [ -f "$STATE" ] || die "no instance for RUN_ID=$RUN_ID — run: nv up"; . "$STATE"; }
-# Everything Noesis reads from the environment, pinned to this instance. An
-# allowlist, not a denylist: any key or NOESIS_* setting in the caller's shell
+# Everything Delias reads from the environment, pinned to this instance. An
+# allowlist, not a denylist: any key or DELIAS_* setting in the caller's shell
 # would otherwise make the "bare" instance call a paid provider.
 envrun() {
   load
   ${NV_EXEC:+exec} env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" TERM="${TERM:-dumb}" \
       LANG="${LANG:-C}" USER="${USER:-}" \
-      HOME="$HOME_DIR" NOESIS_HOME="$HOME_DIR/.noesis" NOESIS_PORT="$PORT" \
-      NOESIS_LOCAL_URL="" NOESIS_UPDATE_URL="" NOESIS_MODEL_URL="" "$@"
+      HOME="$HOME_DIR" DELIAS_HOME="$HOME_DIR/.delias" DELIAS_PORT="$PORT" \
+      DELIAS_LOCAL_URL="" DELIAS_UPDATE_URL="" DELIAS_MODEL_URL="" "$@"
 }
 # Is this pid one of ours — a process running this instance's binary?
-ours() { ps -o command= -p "$1" 2>/dev/null | grep -qF "$RUN/noesis"; }
+ours() { ps -o command= -p "$1" 2>/dev/null | grep -qF "$RUN/delias"; }
 
 case "${1:-}" in
 up)
@@ -36,12 +36,12 @@ up)
   mkdir -p "$RUN/home/.claude/projects" "$RUN/home/project" "$EVIDENCE"
   # A copy outside ~/Documents: macOS adds ~50 ms to every launch from there,
   # and a rebuild mid-run must not swap the binary under the instance.
-  cp "${CARGO_TARGET_DIR:-$REPO/target}/release/noesis" "$RUN/noesis"
-  if [ -n "${NV_DB:-}" ]; then mkdir -p "$RUN/home/.noesis"; cp "$NV_DB" "$RUN/home/.noesis/noesis.db"; fi
+  cp "${CARGO_TARGET_DIR:-$REPO/target}/release/delias" "$RUN/delias"
+  if [ -n "${NV_DB:-}" ]; then mkdir -p "$RUN/home/.delias"; cp "$NV_DB" "$RUN/home/.delias/delias.db"; fi
   PORT=$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
-  printf 'BIN=%q\nHOME_DIR=%q\nPORT=%s\n' "$RUN/noesis" "$RUN/home" "$PORT" > "$STATE"
+  printf 'BIN=%q\nHOME_DIR=%q\nPORT=%s\n' "$RUN/delias" "$RUN/home" "$PORT" > "$STATE"
   # exec, so the pid recorded is the daemon's own and `down` stops exactly it.
-  ( NV_EXEC=1 envrun "$RUN/noesis" daemon run ) > "$RUN/daemon.log" 2>&1 &
+  ( NV_EXEC=1 envrun "$RUN/delias" daemon run ) > "$RUN/daemon.log" 2>&1 &
   echo "PID=$!" >> "$STATE"
   for _ in $(seq 100); do
     curl -fsS "http://127.0.0.1:$PORT/api/status" >/dev/null 2>&1 && { echo "up: http://127.0.0.1:$PORT  home=$RUN/home  evidence=$EVIDENCE"; exit 0; }
@@ -132,7 +132,7 @@ down)
     for _ in $(seq 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
     kill -0 "$p" 2>/dev/null && kill -9 "$p"
   done
-  for p in $(pgrep -f noesis-verify- 2>/dev/null); do ours "$p" && kill -9 "$p" 2>/dev/null; done; true
+  for p in $(pgrep -f delias-verify- 2>/dev/null); do ours "$p" && kill -9 "$p" 2>/dev/null; done; true
   mkdir -p "$EVIDENCE"; cp "$RUN/daemon.log" "$EVIDENCE/daemon.log" 2>/dev/null || true
   rm -rf "$RUN"; echo "down: $RUN_ID removed; evidence kept in $EVIDENCE"
   ;;

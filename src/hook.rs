@@ -13,7 +13,7 @@ use crate::api_client::ApiClient;
 use crate::config::Config;
 use std::io::Read;
 
-/// Hook events Noesis registers for.
+/// Hook events Delias registers for.
 pub const EVENTS: &[(&str, &str)] = &[
     ("SessionStart", "session-start"),
     ("UserPromptSubmit", "prompt"),
@@ -35,8 +35,8 @@ pub const EVENTS: &[(&str, &str)] = &[
 /// stretch, 50 questions graded blind (bench/README.md, AW6): the same 47
 /// answers from 60 memories instead of 94, and 11 of them junk instead of 21.
 pub const SAVE_REQUEST: &str = "\
-Noesis: when you have finished what was asked, and before your final reply, look back over \
-the session since you were last asked and save, with the `remember` tool of the noesis MCP \
+Delias: when you have finished what was asked, and before your final reply, look back over \
+the session since you were last asked and save, with the `remember` tool of the delias MCP \
 server — not in a file, and not in any other memory — only what someone working on this \
 project would still need weeks from now: a decision and the reason for it, a preference or \
 constraint the user stated, a fact about the user, their stack or their project, a rule \
@@ -52,15 +52,15 @@ anything that can change later. Skip what is already saved.";
 /// 38 sessions, and answered as many right as when a model chose the notes
 /// for it (bench/README.md, "Once per session").
 pub const RECALL_NUDGE: &str =
-    "Before you start this task, call the noesis recall tool once with its topic in a few words.";
+    "Before you start this task, call the delias recall tool once with its topic in a few words.";
 
 /// The heading of a brief that came with the session's first message, and
 /// of one the model finished only after the agent had started on it.
-pub const BRIEF_HEADING: &str = "## Noesis — what memory says about this task";
+pub const BRIEF_HEADING: &str = "## Delias — what memory says about this task";
 pub const LATE_BRIEF_HEADING: &str =
-    "## Noesis — what memory says about this session's first task (not ready when it began)";
+    "## Delias — what memory says about this session's first task (not ready when it began)";
 /// The recall request when it can only arrive after the agent has started.
-pub const LATE_RECALL_NUDGE: &str = "If you have not looked in memory for this session's first task yet, call the noesis recall tool once with its topic in a few words.";
+pub const LATE_RECALL_NUDGE: &str = "If you have not looked in memory for this session's first task yet, call the delias recall tool once with its topic in a few words.";
 
 /// The memories an extraction model picked for this session's task, as
 /// stored. Empty when it picked none.
@@ -98,7 +98,7 @@ pub fn run(event: &str, config: &Config) {
     };
     if let Err(e) = result {
         // stderr only: stdout belongs to the harness.
-        eprintln!("noesis: {event} hook skipped: {e}");
+        eprintln!("delias: {event} hook skipped: {e}");
     }
 }
 
@@ -239,7 +239,7 @@ fn on_prompt(config: &Config) -> anyhow::Result<()> {
     // against and may still close a portion, or collect a late brief.
     let (due, late) = save_due(&client, &payload).unwrap_or_default();
     let (found, brief) = recall(&client, &payload, &late).unwrap_or_else(|e| {
-        eprintln!("noesis: recall skipped: {e}");
+        eprintln!("delias: recall skipped: {e}");
         Default::default()
     });
     let said: Vec<&str> = [
@@ -357,7 +357,7 @@ fn render_recall(hits: &[&crate::store::Hit]) -> String {
     if hits.is_empty() {
         return String::new();
     }
-    let mut out = String::from("## Noesis recall\n\nFrom earlier sessions, relevant to this:\n");
+    let mut out = String::from("## Delias recall\n\nFrom earlier sessions, relevant to this:\n");
     for h in hits {
         out.push_str(&format!("\n- {}", h.memory.content));
     }
@@ -383,7 +383,7 @@ pub fn render_rules(pins: &[crate::store::Memory]) -> String {
     if lines.is_empty() {
         return lines;
     }
-    format!("## Noesis rules\n\nRules you set, in your words:\n\n{lines}\n")
+    format!("## Delias rules\n\nRules you set, in your words:\n\n{lines}\n")
 }
 
 pub fn render_context(memories: &[crate::store::Memory]) -> String {
@@ -391,7 +391,7 @@ pub fn render_context(memories: &[crate::store::Memory]) -> String {
         return String::new();
     }
     let mut out = String::from(
-        "## Noesis memory\n\nWhat you already know about this user and project, \
+        "## Delias memory\n\nWhat you already know about this user and project, \
          carried over from earlier sessions:\n",
     );
     let (lasting, episodes): (Vec<_>, Vec<_>) = memories.iter().partition(|m| m.kind != "episodic");
@@ -486,7 +486,7 @@ fn tell_to_restart(config: &Config) -> anyhow::Result<()> {
         println!(
             "{}",
             serde_json::json!({
-                "systemMessage": "Noesis: your agent cannot save memories from this \
+                "systemMessage": "Delias: your agent cannot save memories from this \
                                   session. Restart your agent to fix that."
             })
         );
@@ -496,7 +496,7 @@ fn tell_to_restart(config: &Config) -> anyhow::Result<()> {
             "{}",
             serde_json::json!({
                 "systemMessage": format!(
-                    "Noesis {version} is out. To install it: noesis update"
+                    "Delias {version} is out. To install it: delias update"
                 )
             })
         );
@@ -578,7 +578,7 @@ mod tests {
         };
         let budget = crate::retell::BLOCK_CHARS;
         let out = render_rules(&[pin(budget - 103), pin(200), pin(97)]);
-        assert!(out.starts_with("## Noesis rules\n\nRules you set, in your words:\n\n- "));
+        assert!(out.starts_with("## Delias rules\n\nRules you set, in your words:\n\n- "));
         assert_eq!(
             out.matches("\n- ").count(),
             2,

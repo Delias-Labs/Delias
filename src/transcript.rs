@@ -957,7 +957,7 @@ mod tests {
     ///
     /// Claude Code marks its own such feedback `isMeta` and this parser drops
     /// it; Codex has no such field, so the question was whether a blocked
-    /// stop comes back as a user turn — which would put text Noesis wrote
+    /// stop comes back as a user turn — which would put text Delias wrote
     /// into what the steering check compares against, and let the product
     /// vouch for itself.
     ///

@@ -1,4 +1,4 @@
-//! Noesis — a local-first memory layer for AI agents.
+//! Delias — a local-first memory layer for AI agents.
 //!
 //! The crate is split into a library and a thin binary so the pieces can be
 //! exercised from `tests/` as an outside consumer would. Unit tests still live

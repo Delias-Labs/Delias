@@ -14,10 +14,10 @@ The request says "their stack or their project"; LoCoMo is two friends
 talking, so that phrase is widened the way prompt-general.txt widens the
 extraction prompt. Nothing else is changed.
 
-  NOESIS_URL=http://127.0.0.1:5758 BENCH_BASE_URL=... BENCH_API_KEY=... \\
+  DELIAS_URL=http://127.0.0.1:5758 BENCH_BASE_URL=... BENCH_API_KEY=... \\
     python3 bench/agent_writes.py --only conv-26
   # then answer from that store, into its own results file:
-  NOESIS_URL=... python3 bench/locomo.py --home <home> --only conv-26 \\
+  DELIAS_URL=... python3 bench/locomo.py --home <home> --only conv-26 \\
     --no-ingest --out agent-writes.json
 
 `--every end` asks once at the end of every session: a ceiling the product
@@ -103,7 +103,7 @@ def call(messages):
     key = os.environ["BENCH_API_KEY"].strip().strip('"')
     req = locomo.urllib.request.Request(f"{locomo.BASE}/chat/completions", body, {
         "content-type": "application/json", "authorization": f"Bearer {key}",
-        "user-agent": "noesis-bench/1.0"})
+        "user-agent": "delias-bench/1.0"})
     for attempt in range(6):
         try:
             with locomo.urllib.request.urlopen(req, timeout=180) as r:
@@ -189,7 +189,7 @@ def main():
                       + locomo.urllib.parse.quote(project))
     if held:
         raise SystemExit(f"{project} already holds memories in this store: "
-                         "point NOESIS_URL at a fresh daemon")
+                         "point DELIAS_URL at a fresh daemon")
     every = None if args.every == "end" else int(args.every)
     if every is not None and every <= 0:
         raise SystemExit("--every takes a positive number of characters, or 'end'")

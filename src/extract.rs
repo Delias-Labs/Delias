@@ -1336,7 +1336,7 @@ pub fn spawn(
             None => tracing::warn!(
                 "extraction paused: no compute connected. Capture continues and \
                  the queue drains as soon as a key or a local model appears — \
-                 run `noesis setup` to connect one."
+                 run `delias setup` to connect one."
             ),
         }
         // When to try the cheap route again, once it has not worked. See
@@ -1887,7 +1887,7 @@ mod live_probe {
     /// Prints what the model would actually be sent for a real transcript.
     /// Extraction quality is the product's biggest risk and it is decided by
     /// this text, so it is worth looking at with human eyes.
-    /// `NOESIS_PROBE=<transcript> cargo test -- --ignored --nocapture live_probe`
+    /// `DELIAS_PROBE=<transcript> cargo test -- --ignored --nocapture live_probe`
     #[test]
     #[ignore]
     fn what_the_model_would_see() {
@@ -1914,12 +1914,12 @@ mod tests {
     use crate::llm::mock::MockExtractor;
 
     fn store() -> Store {
-        Store::open(&crate::store::scratch("noesis-extract").join("t.db")).unwrap()
+        Store::open(&crate::store::scratch("delias-extract").join("t.db")).unwrap()
     }
 
     /// A transcript for one test, inside a directory the sweep will take.
     fn transcript(name: &str) -> std::path::PathBuf {
-        crate::store::scratch("noesis-job").join(name)
+        crate::store::scratch("delias-job").join(name)
     }
 
     fn candidate(content: &str, subject: Option<&str>) -> Extracted {
@@ -3844,7 +3844,7 @@ mod tests {
 
         let store = s.lock().unwrap();
         let memories = store.list(&ListFilter::default()).unwrap();
-        assert_eq!(memories.len(), 1, "`noesis list` shows it");
+        assert_eq!(memories.len(), 1, "`delias list` shows it");
         assert_eq!(memories[0].agent, crate::store::UNVOUCHED);
         assert!(crate::store::never_pushed(&memories[0].agent));
         let id = memories[0].id.clone();
@@ -4235,7 +4235,7 @@ mod tests {
     /// refuses to read outside them, as the ingest endpoint does, because a
     /// stored path is data and data would otherwise pick the file.
     fn followed(name: &str) -> std::path::PathBuf {
-        let root = crate::store::scratch("noesis-followed");
+        let root = crate::store::scratch("delias-followed");
         let projects = root.join("projects").join("w");
         std::fs::create_dir_all(&projects).unwrap();
         crate::watcher::follow_claude_dir(root);
@@ -4792,7 +4792,7 @@ mod tests {
     #[test]
     fn an_unreadable_transcript_is_not_gone() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = crate::store::scratch("noesis-job").join("locked");
+        let dir = crate::store::scratch("delias-job").join("locked");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.jsonl");
         std::fs::write(&path, "x").unwrap();
@@ -5150,8 +5150,8 @@ mod gray_zone {
     }
 
     /// The shipped gray-zone call, batched as in production, on the labelled
-    /// pairs. Needs a provider: `NOESIS_RELATE_BASE`, `NOESIS_RELATE_KEY`,
-    /// `NOESIS_RELATE_MODEL` (an OpenAI-compatible endpoint), then
+    /// pairs. Needs a provider: `DELIAS_RELATE_BASE`, `DELIAS_RELATE_KEY`,
+    /// `DELIAS_RELATE_MODEL` (an OpenAI-compatible endpoint), then
     /// `cargo test --lib -- --ignored --nocapture gray_zone_with_the_model`
     #[test]
     #[ignore]
@@ -5209,7 +5209,7 @@ mod gray_zone {
 
     /// Word overlap against the local embedder on hand-labelled pairs, to set
     /// the thresholds by measurement rather than by eye. Needs the model:
-    /// `NOESIS_CALIBRATE_HOME=<home with models/> NOESIS_WORKER_EXE=target/release/noesis
+    /// `DELIAS_CALIBRATE_HOME=<home with models/> DELIAS_WORKER_EXE=target/release/delias
     ///  cargo test --lib -- --ignored --nocapture gray_zone_calibration`
     #[test]
     #[ignore]

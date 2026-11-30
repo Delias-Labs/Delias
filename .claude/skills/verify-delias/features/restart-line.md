@@ -1,6 +1,6 @@
 # Restart line
 
-A session that was open before Noesis could reach it has no `remember` tool. When it stops, the user is told once — and only once — to restart the agent, and the agent is not asked to save meanwhile.
+A session that was open before Delias could reach it has no `remember` tool. When it stops, the user is told once — and only once — to restart the agent, and the agent is not asked to save meanwhile.
 
 ## Sub-features
 
@@ -9,7 +9,7 @@ A session that was open before Noesis could reach it has no `remember` tool. Whe
 
 ## How to get to it (user POV)
 
-- Install Noesis while a Claude Code session is open; the next time it finishes a turn, `Stop says: Noesis: your agent cannot save memories from this session. Restart your agent to fix that.`
+- Install Delias while a Claude Code session is open; the next time it finishes a turn, `Stop says: Delias: your agent cannot save memories from this session. Restart your agent to fix that.`
 
 ## Driving it with nv
 
@@ -17,7 +17,7 @@ Preconditions:
 
 - An instance that no agent has reached, on its own `RUN_ID`: `$NV api GET /api/status` shows `"mcp_seen":false`. Any earlier `nv mcp remember` spoils it.
 
-- **First stop.** Run `$NV transcript s3 "hello"` and `$NV evidence restart hook stop s3`. Stdout is `{"systemMessage":"Noesis: your agent cannot save memories from this session. Restart your agent to fix that."}`.
+- **First stop.** Run `$NV transcript s3 "hello"` and `$NV evidence restart hook stop s3`. Stdout is `{"systemMessage":"Delias: your agent cannot save memories from this session. Restart your agent to fix that."}`.
 - **Second stop.** Run `$NV evidence restart-again hook stop s3`. Stdout is empty.
 - **After a connect.** Run `$NV api POST /api/mcp-ready '{}'`, `$NV transcript s4 "hi"` and `$NV evidence restart-after hook stop s4`. Stdout is empty.
 

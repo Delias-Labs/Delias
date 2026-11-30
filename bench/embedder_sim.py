@@ -7,7 +7,7 @@ candidate embedder is judged before anyone writes a line to support it.
 
   python3 -m venv /tmp/e5 && /tmp/e5/bin/pip install onnxruntime tokenizers numpy
   # drop onnx/model_qint8_avx512_vnni.onnx + tokenizer.json from the HF repo into MODEL_DIR
-  /tmp/e5/bin/python bench/embedder_sim.py MODEL_DIR /path/to/noesis.db
+  /tmp/e5/bin/python bench/embedder_sim.py MODEL_DIR /path/to/delias.db
 
 Measured 3 Sep 2026 with intfloat/multilingual-e5-small (int8) against the
 shipped model2vec table: right note in top 30 83% -> 90% (conv-26), 72% -> 79%

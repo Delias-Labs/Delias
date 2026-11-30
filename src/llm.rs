@@ -414,7 +414,7 @@ impl Voucher for Whoever {
 /// never picked up from the environment by accident.
 ///
 /// Sending the conversation to a second service is a decision only the user
-/// can make: `noesis setup --steering-key` is how it is made, and until it
+/// can make: `delias setup --steering-key` is how it is made, and until it
 /// is, nothing here is reached.
 pub struct TypedVoucher {
     key: String,
@@ -845,7 +845,7 @@ pub trait Extractor: Send + Sync {
     ) -> Result<Option<bool>> {
         Ok(None)
     }
-    /// Shown in `noesis status` so a user can see whose key is being spent.
+    /// Shown in `delias status` so a user can see whose key is being spent.
     fn describe(&self) -> String;
 }
 
@@ -892,7 +892,7 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         env_keys: &["OPENAI_API_KEY"],
         base_url: OPENAI_URL,
         // The current fast, low-cost generation; gpt-5-mini had fallen far
-        // behind. Overridable with `noesis setup --model` either way.
+        // behind. Overridable with `delias setup --model` either way.
         default_model: "gpt-5.6-luna",
         signup: "https://platform.openai.com/api-keys",
         embed_model: "text-embedding-3-small",
@@ -1220,7 +1220,7 @@ fn non_empty_env(name: &&str) -> Option<String> {
         .filter(|v| !v.trim().is_empty())
 }
 
-/// `NOESIS_EXTRACT_BASE_URL` + friends, for CI and for pointing at anything we
+/// `DELIAS_EXTRACT_BASE_URL` + friends, for CI and for pointing at anything we
 /// have never heard of.
 fn env_override() -> Option<Compute> {
     let base_url = non_empty_env(&"DELIAS_EXTRACT_BASE_URL")?;
@@ -1914,7 +1914,7 @@ impl OpenAiCompatible {
     /// because the payload is a transcript: any fixed marker is a string a
     /// user could have typed, and a collision would corrupt the upload.
     fn upload(&self, jsonl: &str) -> Result<String> {
-        let boundary = format!("noesis{}", uuid::Uuid::now_v7().simple());
+        let boundary = format!("delias{}", uuid::Uuid::now_v7().simple());
         let body = format!(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"purpose\"\r\n\r\nbatch\r\n\
              --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; \
@@ -2726,7 +2726,7 @@ mod tests {
         // prompt is a decision, not something to do by accident.
         //
         // The constant rather than what this body carries: with
-        // NOESIS_EXTRACT_PROMPT set in the shell, the body holds someone
+        // DELIAS_EXTRACT_PROMPT set in the shell, the body holds someone
         // else's words and their length says nothing about ours.
         let prefix = SYSTEM_PROMPT.len() + serde_json::to_string(&body["tools"]).unwrap().len();
         assert!(prefix > 4096, "the prefix is only {prefix} bytes");

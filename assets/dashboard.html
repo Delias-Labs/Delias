@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Noesis</title>
+<title>Delias</title>
 <style>
   /* Light is the base; only the tokens change in dark. Every pair here is
      measured, not eyeballed — see DESIGN.md §1. */
@@ -231,7 +231,7 @@
 <div class="chrome">
   <div class="chrome-in">
     <header>
-      <h1>Noesis <span id="version"></span></h1>
+      <h1>Delias <span id="version"></span></h1>
       <div class="grow"></div>
       <span class="badge" id="extraction">…</span>
     </header>
@@ -517,7 +517,7 @@ function emptyMemories(searching) {
   if (state.status && !state.status.extraction?.ready) {
     const p = el("div");
     p.append(document.createTextNode("Capture is running, but nothing can be distilled until a model is connected. Run "));
-    p.append(el("code", null, "noesis setup"));
+    p.append(el("code", null, "delias setup"));
     p.append(document.createTextNode("."));
     e.append(p);
   } else if (state.status?.jobs?.batched) {
@@ -731,7 +731,7 @@ async function loadActivity() {
       const n = el("div", "note");
       n.append(el("b", null, "Capture is paused. "));
       n.append(document.createTextNode(
-        "Nothing said while paused is remembered, and it is skipped rather than deferred. Resume with: noesis resume"));
+        "Nothing said while paused is remembered, and it is skipped rather than deferred. Resume with: delias resume"));
       box.append(n);
     }
 
@@ -748,7 +748,7 @@ async function loadActivity() {
       const n = el("div", "note quiet");
       n.append(el("b", null, "Sessions from before the install were not read. "));
       n.append(document.createTextNode(
-        "Their cursors sit at the end of the file, so the figures below count bytes skipped, not distilled. To distil them: noesis history"));
+        "Their cursors sit at the end of the file, so the figures below count bytes skipped, not distilled. To distil them: delias history"));
       box.append(n);
     }
 
@@ -830,7 +830,7 @@ async function loadStatus() {
       b.textContent = `extracting via ${status.extraction.provider}`;
     } else {
       b.className = "badge attention";
-      b.textContent = "extraction paused — run noesis setup";
+      b.textContent = "extraction paused — run delias setup";
     }
 
     const sel = $("#project");

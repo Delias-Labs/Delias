@@ -9,7 +9,7 @@ and the link back to the stretch are the product's, not this script's. When
 the daemon says a portion is due, the real agent — `claude -p`, on the
 subscription the user works with — is shown the session so far, as it had it
 in context, and the daemon's request word for word from src/hook.rs, and
-saves through the real noesis MCP server. What the stretch says after the
+saves through the real delias MCP server. What the stretch says after the
 last request is lost, as it is live.
 
 Then questions whose answers were decided in that stretch — written from the
@@ -23,7 +23,7 @@ import argparse, json, os, re, shutil, subprocess, time
 import answer_real, locomo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-NOESIS = os.path.join(HERE, "..", "target", "release", "noesis")
+DELIAS = os.path.join(HERE, "..", "target", "release", "delias")
 # `claude -p --model`, not a provider's model id: BENCH_CLI_MODEL means that
 # one in bench/agent_writes.py, and mixing them sends a name neither accepts.
 CLI_MODEL = os.environ.get("BENCH_CLI_MODEL", "sonnet")
@@ -34,11 +34,11 @@ SCAFFOLDING = ("system-reminder", "local-command-stdout", "local-command-stderr"
                "task-notification", "function_results")
 
 
-PREAMBLE = ("You are the coding agent in this session with the user, on the Noesis project. "
+PREAMBLE = ("You are the coding agent in this session with the user, on the Delias project. "
             "Earlier in the session (tool calls left out):\n\n")
 # Both harnesses mark the portion the same way, or they ask different
 # questions and their numbers stop being comparable.
-BOUNDARY = "Since Noesis last asked you to save:"
+BOUNDARY = "Since Delias last asked you to save:"
 
 
 def save_request():
@@ -320,7 +320,7 @@ def replay(raw, tpath, proj, mcp, request):
                         # recall as well as remember: the request ends with
                         # "skip what is already saved", which the product's
                         # agent can check and this one must be able to too.
-                        "--allowedTools", "mcp__noesis__remember", "mcp__noesis__recall",
+                        "--allowedTools", "mcp__delias__remember", "mcp__delias__recall",
                         # And nothing else: the session being replayed is full
                         # of paths into this repository, whose AGENTS.md holds
                         # the answers. What it saves must come from the
@@ -362,14 +362,14 @@ def main():
         raise SystemExit("--to must be past --from")
 
     home = os.path.abspath(args.home)
-    if not args.answer_only and os.path.exists(os.path.join(home, ".noesis", "noesis.db")):
+    if not args.answer_only and os.path.exists(os.path.join(home, ".delias", "delias.db")):
         raise SystemExit(f"{home} already holds a store: use a fresh --home, "
                          "or --answer-only to answer from this one")
-    proj = os.path.join(home, "noesis-replay")
+    proj = os.path.join(home, "delias-replay")
     # Its own repository, or `project::resolve` walks up to whichever one
     # contains it and the memories land under a project nothing searches.
     os.makedirs(os.path.join(proj, ".git"), exist_ok=True)
-    tdir = os.path.join(home, ".claude", "projects", "-noesis-replay")
+    tdir = os.path.join(home, ".claude", "projects", "-delias-replay")
     os.makedirs(tdir, exist_ok=True)
     tpath = os.path.join(tdir, "session.jsonl")
     with open(args.transcript, "rb") as f:
@@ -377,39 +377,39 @@ def main():
         f.seek(max(args.start - 1, 0))
         raw = whole_lines(f.read(args.end - args.start + (1 if args.start else 0)), args.start)
 
-    env = dict(os.environ, HOME=home, NOESIS_HOME=os.path.join(home, ".noesis"),
-               NOESIS_PORT=args.port)
+    env = dict(os.environ, HOME=home, DELIAS_HOME=os.path.join(home, ".delias"),
+               DELIAS_PORT=args.port)
     # No extraction in this arm, whatever is in the environment or listening
     # locally: only what the agent saves may reach the store.
     for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
-              "OPENROUTER_API_KEY", "GROQ_API_KEY", "NOESIS_EXTRACT_BASE_URL",
-              "NOESIS_EXTRACT_API_KEY", "NOESIS_LOCAL_EMBED_MODEL", "NOESIS_EMBED_MODEL",
-              "NOESIS_EMBED_DIMS"):
+              "OPENROUTER_API_KEY", "GROQ_API_KEY", "DELIAS_EXTRACT_BASE_URL",
+              "DELIAS_EXTRACT_API_KEY", "DELIAS_LOCAL_EMBED_MODEL", "DELIAS_EMBED_MODEL",
+              "DELIAS_EMBED_DIMS"):
         env.pop(k, None)
-    env["NOESIS_LOCAL_URL"] = ""
+    env["DELIAS_LOCAL_URL"] = ""
     if not args.answer_only:
         # Already in place when only answering, and the variable need not be.
-        os.makedirs(os.path.join(home, ".noesis", "models"), exist_ok=True)
+        os.makedirs(os.path.join(home, ".delias", "models"), exist_ok=True)
         e5 = os.environ["BENCH_E5_DIR"]
         # Lower case: `model_dir` looks the name up that way, and a capital
         # would have the daemon download the model again.
-        dst = os.path.join(home, ".noesis", "models", os.path.basename(e5).lower())
+        dst = os.path.join(home, ".delias", "models", os.path.basename(e5).lower())
         if not os.path.exists(dst):
             shutil.copytree(e5, dst)
     mcp = os.path.join(home, "mcp.json")
-    json.dump({"mcpServers": {"noesis": {"command": os.path.abspath(NOESIS), "args": ["mcp"],
-               "env": {"NOESIS_HOME": env["NOESIS_HOME"], "NOESIS_PORT": args.port}}}},
+    json.dump({"mcpServers": {"delias": {"command": os.path.abspath(DELIAS), "args": ["mcp"],
+               "env": {"DELIAS_HOME": env["DELIAS_HOME"], "DELIAS_PORT": args.port}}}},
               open(mcp, "w"))
 
     refuse_project_memory(proj)
-    subprocess.run([NOESIS, "daemon", "start"], env=env, check=True)
+    subprocess.run([DELIAS, "daemon", "start"], env=env, check=True)
     # `daemon start` is content with whatever already listens on the port. A
     # daemon left from a run that was killed would answer for a store this one
     # never built — and would not have created ours.
-    if not os.path.exists(os.path.join(home, ".noesis", "noesis.db")):
+    if not os.path.exists(os.path.join(home, ".delias", "delias.db")):
         raise SystemExit(f"another daemon holds port {args.port}: stop it, or pass --port")
     try:
-        locomo.NOESIS = f"http://127.0.0.1:{args.port}"
+        locomo.DELIAS = f"http://127.0.0.1:{args.port}"
         if not args.answer_only:
             # Standing in for the agent's MCP server starting up. The daemon
             # will not ask an agent to save until one has said hello, because
@@ -433,7 +433,7 @@ def main():
                            os.path.join(home, "results.json"))
     finally:
         # Left running, the next run would answer out of this store.
-        subprocess.run([NOESIS, "daemon", "stop"], env=env)
+        subprocess.run([DELIAS, "daemon", "stop"], env=env)
 
 
 if __name__ == "__main__":

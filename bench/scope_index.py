@@ -1,7 +1,7 @@
 """What the scope and shadowing indexes are worth, timed on a copy of the store
-`bench/budgets.py --scopes --home DIR` leaves in DIR/.noesis/noesis.db.
+`bench/budgets.py --scopes --home DIR` leaves in DIR/.delias/delias.db.
 
-    python3 -I bench/scope_index.py DIR/.noesis/noesis.db
+    python3 -I bench/scope_index.py DIR/.delias/delias.db
 
 Times the rows half a recall may answer from (one project and the global
 shelf), asked the way `View::select` asks for them, with and without each
@@ -9,7 +9,7 @@ index. Python's own SQLite, not the one built into the binary. Costs no tokens.
 """
 import os, shutil, sqlite3, statistics, sys, tempfile, time
 
-work = os.path.join(tempfile.mkdtemp(prefix="noesis-scope-index-"), "noesis.db")
+work = os.path.join(tempfile.mkdtemp(prefix="delias-scope-index-"), "delias.db")
 shutil.copy(sys.argv[1], work)
 db = sqlite3.connect(work)
 links = "shadows" in [r[1] for r in db.execute("PRAGMA table_info(memories)")]

@@ -1,10 +1,10 @@
 # Session start context
 
-When a session starts in a project, the SessionStart hook prints what Noesis knows about it, and that text becomes the agent's opening context.
+When a session starts in a project, the SessionStart hook prints what Delias knows about it, and that text becomes the agent's opening context.
 
 ## Sub-features
 
-- `start-inject` prints the project's memories under `## Noesis memory`.
+- `start-inject` prints the project's memories under `## Delias memory`.
 - `start-empty` prints nothing for a project with no memories.
 
 ## How to get to it (user POV)
@@ -19,7 +19,7 @@ Preconditions:
 
 - **Empty project first.** Run `$NV transcript s1 "hello"` and `$NV evidence start-empty hook session-start s1`. Stdout is empty, exit 0.
 - **Save.** Run `$NV mcp remember '{"content":"The verify project deploys from the release branch."}'`.
-- **Start a session.** Run `$NV evidence start hook session-start s1`. Stdout begins `## Noesis memory` and lists the memory.
+- **Start a session.** Run `$NV evidence start hook session-start s1`. Stdout begins `## Delias memory` and lists the memory.
 
 ## Gotchas
 

@@ -196,7 +196,7 @@ impl Config {
             .unwrap_or_else(|| dirs::home_dir().expect("no home directory").join(".codex"))
     }
 
-    /// Ensure ~/.noesis exists with owner-only permissions.
+    /// Ensure ~/.delias exists with owner-only permissions.
     pub fn ensure_home(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.home)?;
         #[cfg(unix)]

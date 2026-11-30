@@ -19,7 +19,7 @@ const LOG_ROTATE_AT: u64 = 5 * 1024 * 1024;
 /// cannot easily swap its own stderr, and a daemon that runs for weeks
 /// restarts often enough for this to keep the file bounded in practice.
 pub fn open_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    // On a machine that has never run Noesis the directory does not exist yet:
+    // On a machine that has never run Delias the directory does not exist yet:
     // the first thing that starts the daemon is often `install`, before
     // anything else has created it. The daemon narrows its permissions.
     if let Some(dir) = path.parent() {
@@ -167,7 +167,7 @@ impl ApiClient {
     }
 
     /// Ensure the daemon is running: if the health check fails, spawn
-    /// `noesis daemon run` detached and wait briefly for it to come up.
+    /// `delias daemon run` detached and wait briefly for it to come up.
     pub fn ensure_daemon(&self) -> Result<()> {
         if self.healthy() {
             return Ok(());
@@ -205,14 +205,14 @@ mod tests {
 
     #[test]
     fn the_first_start_on_a_fresh_machine_has_somewhere_to_log() {
-        let path = crate::store::scratch("noesis-fresh").join("never-created/noesisd.log");
+        let path = crate::store::scratch("delias-fresh").join("never-created/deliasd.log");
         assert!(open_log(&path).is_ok());
     }
 
     #[test]
     fn a_large_log_is_rotated_once_and_a_small_one_is_kept() {
-        let dir = crate::store::scratch("noesis-log");
-        let path = dir.join("noesisd.log");
+        let dir = crate::store::scratch("delias-log");
+        let path = dir.join("deliasd.log");
 
         std::fs::write(&path, "small\n").unwrap();
         drop(open_log(&path).unwrap());

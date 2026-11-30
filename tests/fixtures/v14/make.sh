@@ -4,7 +4,7 @@
 #
 #   tests/fixtures/v14/make.sh /path/to/noesis-built-at-d75ce98
 #
-# Writes noesis.db and golden.json next to itself. Run it only with a binary
+# Writes delias.db and golden.json next to itself. Run it only with a binary
 # built from the commit the golden pins (d75ce98): rerun with a newer one and
 # the test that reads these files compares that binary with itself.
 #
@@ -135,5 +135,5 @@ json.dump(golden, open(out, "w"), indent=1, ensure_ascii=False, sort_keys=True)
 open(out, "a").write("\n")
 PY
 stop
-cp "$WORK/pristine.db" "$HERE/noesis.db"
-echo "wrote $HERE/noesis.db and $HERE/golden.json"
+cp "$WORK/pristine.db" "$HERE/delias.db"
+echo "wrote $HERE/delias.db and $HERE/golden.json"

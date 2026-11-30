@@ -1,6 +1,6 @@
 # Memory scopes
 
-Every memory can carry a scope label (`person:ana`, `team:core`). Every read goes through one visibility rule: the reader's shelves (a project and the global shelf), the scopes it names with `view=`, and shadowing — inside a project, a memory saved there that would have replaced a global one but for the shelf (same subject, type and claim, said later) is shown instead of it. `noesis setup --person <name>` labels a team member's store as theirs, and reconcile never reaches across scopes. No hook, shim or agent sends `view=` yet, so sessions see every label.
+Every memory can carry a scope label (`person:ana`, `team:core`). Every read goes through one visibility rule: the reader's shelves (a project and the global shelf), the scopes it names with `view=`, and shadowing — inside a project, a memory saved there that would have replaced a global one but for the shelf (same subject, type and claim, said later) is shown instead of it. `delias setup --person <name>` labels a team member's store as theirs, and reconcile never reaches across scopes. No hook, shim or agent sends `view=` yet, so sessions see every label.
 
 ## Sub-features
 
@@ -11,16 +11,16 @@ Every memory can carry a scope label (`person:ana`, `team:core`). Every read goe
 
 ## How to get to it (user POV)
 
-- `noesis setup --person <name>` in a terminal; the dashboard then shows the label beside each memory.
+- `delias setup --person <name>` in a terminal; the dashboard then shows the label beside each memory.
 - Shadowing needs nothing: it shows in session start, per-message recall and MCP `recall` inside the project, once an agent's save or extraction there replaces a global memory.
 - `view=` is an API parameter only (no hook or agent sends it before session scopes exist).
 
 ## Driving it with nv
 
-Preconditions: `NV=.claude/skills/verify-noesis/nv`, a `RUN_ID` of its own, `G=tests/fixtures/v14/golden.json`.
+Preconditions: `NV=.claude/skills/verify-delias/nv`, a `RUN_ID` of its own, `G=tests/fixtures/v14/golden.json`.
 
-- **v14 store.** `NV_DB=tests/fixtures/v14/noesis.db $NV up`, then `NV_CWD=/work/beta $NV evidence v14-beta hook session-start s1` and `NV_CWD=/work/alpha $NV evidence v14-alpha hook session-start s1`. Each output contains the golden markdown for its `/api/context?project=…` exactly.
-- **Shadowing.** `. $TMPDIR/noesis-verify-$RUN_ID/instance.env; P=$(cd $HOME_DIR/project && pwd -P)`. Save the global `$NV api POST /api/memories '{"content":"Releases happen on Mondays.","subject":"release day","said_at":100}'`, then `$NV mcp remember '{"content":"Releases happen on Fridays.","subject":"release day"}'`, which answers `ask` naming the Mondays memory; answer it with `$NV mcp remember '{"content":"Releases happen on Fridays.","subject":"release day","relation":"update","relates_to":"<Mondays id>"}'`. Then `$NV evidence shadow-start hook session-start s2` and `$NV evidence shadow-recall mcp recall '{"query":"releases"}'` show Fridays and not Mondays; `NV_CWD=/elsewhere $NV evidence shadow-elsewhere hook session-start s3` and `$NV evidence shadow-recall-elsewhere mcp recall '{"query":"releases","project":"/elsewhere"}'` show Mondays.
+- **v14 store.** `NV_DB=tests/fixtures/v14/delias.db $NV up`, then `NV_CWD=/work/beta $NV evidence v14-beta hook session-start s1` and `NV_CWD=/work/alpha $NV evidence v14-alpha hook session-start s1`. Each output contains the golden markdown for its `/api/context?project=…` exactly.
+- **Shadowing.** `. $TMPDIR/delias-verify-$RUN_ID/instance.env; P=$(cd $HOME_DIR/project && pwd -P)`. Save the global `$NV api POST /api/memories '{"content":"Releases happen on Mondays.","subject":"release day","said_at":100}'`, then `$NV mcp remember '{"content":"Releases happen on Fridays.","subject":"release day"}'`, which answers `ask` naming the Mondays memory; answer it with `$NV mcp remember '{"content":"Releases happen on Fridays.","subject":"release day","relation":"update","relates_to":"<Mondays id>"}'`. Then `$NV evidence shadow-start hook session-start s2` and `$NV evidence shadow-recall mcp recall '{"query":"releases"}'` show Fridays and not Mondays; `NV_CWD=/elsewhere $NV evidence shadow-elsewhere hook session-start s3` and `$NV evidence shadow-recall-elsewhere mcp recall '{"query":"releases","project":"/elsewhere"}'` show Mondays.
 - **Team install.** `$NV evidence person cli setup --person ana` prints `memory scope   person:ana`. `$NV evidence person-list api GET '/api/memories?status=all&limit=200'`: every memory has `"scope":"person:ana"`. `$NV evidence person-remember mcp remember '{"content":"The verify project reviews every migration by hand."}'`, then `$NV api GET /api/memories/<id>` shows `person:ana`.
 - **A team's scope.** Write `$HOME_DIR/team.json` holding `{"memories":[…]}` with one row in export shape (`id`, `type`, `content`, `subject`, `project`, `agent`, `source`, `confidence`, `status`, `version`, `created_at`, `updated_at`, `embedded`, `corroborations`, `said_at`) labelled `"scope":"team:core"`, subject `deploy window`, project `$P`. `$NV evidence team-import cli import $HOME_DIR/team.json`. `$NV evidence team-view api GET '/api/search?q=deploy&view=team:core'` returns only that row. `$NV evidence team-remember mcp remember '{"content":"The deploy window is Wednesday night.","subject":"deploy window"}'` creates a `person:ana` memory, and `$NV evidence team-after api GET /api/memories/<team id>` shows it still active with `corroborations` 0.
 

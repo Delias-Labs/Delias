@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """An OpenAI-compatible endpoint backed by `claude -p`.
 
-Point the daemon's extraction at this (`NOESIS_EXTRACT_BASE_URL`) and the real
+Point the daemon's extraction at this (`DELIAS_EXTRACT_BASE_URL`) and the real
 pipeline runs — batching, reconcile, supersede, the gray-zone question — with
 the user's own subscription model doing the reading, instead of a provider
 key. That is what makes the extraction arm comparable with the agent-writes

@@ -238,7 +238,7 @@ mod tests {
     /// The reference implementation and this one, over a corpus that has
     /// every awkward case this project sees: several scripts, emoji, runs of
     /// spaces, leading and trailing spaces, numbers, dates, long words. Needs
-    /// the model on disk: `NOESIS_HOME=... cargo test --release --lib spm -- --ignored`.
+    /// the model on disk: `DELIAS_HOME=... cargo test --release --lib spm -- --ignored`.
     #[test]
     #[ignore]
     fn matches_the_reference_tokenizer_exactly() {

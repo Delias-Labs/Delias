@@ -11,7 +11,7 @@ An agent saves a fact with the `remember` tool and finds it again with `recall`,
 ## How to get to it (user POV)
 
 - The agent calls `remember` / `recall` from Claude Code, Codex or the Claude app chat.
-- A person runs `noesis remember "…"` / `noesis search "…"`. The CLI `remember` stores directly, without the same-subject check the agent's `remember` gets, so `remember-update` is proven only over MCP.
+- A person runs `delias remember "…"` / `delias search "…"`. The CLI `remember` stores directly, without the same-subject check the agent's `remember` gets, so `remember-update` is proven only over MCP.
 
 ## Driving it with nv
 

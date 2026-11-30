@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""A stdio MCP proxy that serves one memory skill in front of the real `noesis mcp`.
+"""A stdio MCP proxy that serves one memory skill in front of the real `delias mcp`.
 
-    python3 -I bench/skill_proxy.py /path/to/noesis mcp [args...]
+    python3 -I bench/skill_proxy.py /path/to/delias mcp [args...]
 
 Claude Code serves skills over MCP only to a server that speaks revision
 2026-07-28 (it opens with `server/discover`). Rather than merge its own skill
-capability into noesis's discover answer, the proxy shakes hands with noesis
+capability into delias's discover answer, the proxy shakes hands with delias
 itself over the older revision (`initialize`, which is also what makes the
 daemon note that an agent has the tool), answers `server/discover`
-with noesis's own capabilities and instructions plus `resources` and the skills
+with delias's own capabilities and instructions plus `resources` and the skills
 extension, and then forwards every line both ways. It answers `skills/list`,
-`skills/get`, `resources/read` of its skill and, when noesis has no resources,
+`skills/get`, `resources/read` of its skill and, when delias has no resources,
 `resources/list` / `resources/templates/list` itself, and stamps what the new
 revision asks of a result (`resultType`, and `ttlMs`/`cacheScope` on lists).
 Tools, hooks and everything else are the product's.
 
 SKILL_PROXY_LOG names a file that gets one line per method seen. With
-SKILL_PROXY_OFF=1 the proxy only forwards and logs, exactly as plain `noesis mcp`:
+SKILL_PROXY_OFF=1 the proxy only forwards and logs, exactly as plain `delias mcp`:
 the control arm, which needs
 the log to know when the server is connected.
 """
@@ -24,13 +24,13 @@ import hashlib, json, os, subprocess, sys, threading
 
 SKILL = """---
 name: memory
-description: Before you decide anything about this project's conventions, tools, dependencies, configuration, release or process, look up what was already settled with the noesis recall tool.
+description: Before you decide anything about this project's conventions, tools, dependencies, configuration, release or process, look up what was already settled with the delias recall tool.
 ---
 
 # Look it up before you decide
 
-This project's decisions live in Noesis memory, not in the code or the docs.
-Call `recall` (noesis MCP server) before you:
+This project's decisions live in Delias memory, not in the code or the docs.
+Call `recall` (delias MCP server) before you:
 
 - pick a library, crate, tool or service, or add a dependency;
 - follow a convention: code style, logging, error handling, naming, commit messages;
@@ -123,7 +123,7 @@ def main():
                                           "capabilities": {k: v for k, v in caps.items() if k != "extensions"}}})
             if not init_done.wait(15) or "error" in init_result:
                 send(sys.stdout, {"jsonrpc": "2.0", "id": mid,
-                                  "error": {"code": -32603, "message": f"noesis initialize: {init_result}"}})
+                                  "error": {"code": -32603, "message": f"delias initialize: {init_result}"}})
                 continue
             send(child.stdin, {"jsonrpc": "2.0", "method": "notifications/initialized"})
             has_resources = "resources" in (init_result.get("capabilities") or {})
@@ -134,7 +134,7 @@ def main():
                       "_meta": {"io.modelcontextprotocol/serverInfo": init_result.get("serverInfo")}}
             if init_result.get("instructions"):
                 result["instructions"] = init_result["instructions"]
-            note(f"OUT discover (noesis spoke {init_result.get('protocolVersion')})")
+            note(f"OUT discover (delias spoke {init_result.get('protocolVersion')})")
             reply(mid, result)
         elif meth == "skills/list":
             reply(mid, {"skills": [SKILL_ENTRY]})

@@ -1,19 +1,19 @@
 ---
-name: verify-noesis
-description: Drive a disposable Noesis instance (daemon, hooks, MCP stdio server, CLI, dashboard API) the way Claude Code or Codex would, and capture proof that a change works. Use after changing anything a user or agent touches in Noesis — hooks, MCP tools, recall, the save request, the restart line, install/doctor — before calling it done.
+name: verify-delias
+description: Drive a disposable Delias instance (daemon, hooks, MCP stdio server, CLI, dashboard API) the way Claude Code or Codex would, and capture proof that a change works. Use after changing anything a user or agent touches in Delias — hooks, MCP tools, recall, the save request, the restart line, install/doctor — before calling it done.
 ---
 
-# Verify Noesis
+# Verify Delias
 
-Noesis has no screen of its own that matters: its users are agent harnesses. A harness
-starts `noesis hook <event>` with JSON on stdin and reads stdout, and talks MCP over
-stdio to `noesis mcp`. Proving a change means doing exactly that against a real daemon
+Delias has no screen of its own that matters: its users are agent harnesses. A harness
+starts `delias hook <event>` with JSON on stdin and reads stdout, and talks MCP over
+stdio to `delias mcp`. Proving a change means doing exactly that against a real daemon
 on a throwaway store, never the user's.
 
 Everything goes through `nv`, next to this file:
 
 ```sh
-NV=.claude/skills/verify-noesis/nv      # from the repo root
+NV=.claude/skills/verify-delias/nv      # from the repo root
 ```
 
 ## Launch
@@ -24,12 +24,12 @@ $NV up          # builds release, copies the binary, starts a daemon on a free p
 
 Ready means `up` printed `up: http://127.0.0.1:<port> …`: the daemon answered
 `/api/status`, so the store is open and migrated. Each instance lives under
-`$TMPDIR/noesis-verify-$RUN_ID` (default `RUN_ID=verify`) with its own `HOME`,
-`NOESIS_HOME`, port and a `home/project` directory that plays the user's checkout.
+`$TMPDIR/delias-verify-$RUN_ID` (default `RUN_ID=verify`) with its own `HOME`,
+`DELIAS_HOME`, port and a `home/project` directory that plays the user's checkout.
 Set a different `RUN_ID` to run two side by side.
 
 The instance is deliberately bare: no extraction key, no local embedding model,
-no update check, no decision-model key: Noesis runs with an empty environment apart
+no update check, no decision-model key: Delias runs with an empty environment apart
 from `PATH`, `TMPDIR`, `TERM`, `LANG`, `USER` and the pinned home and port. So recall is keyword
 only and nothing is extracted from transcripts; memories come from MCP `remember`
 or the HTTP API. Say so in a proof that depends on extraction or embeddings.
@@ -42,7 +42,7 @@ $NV doctor
 
 Checks the daemon pid is ours and alive, owns the port, and reports the same
 version as the copied binary; prints `/api/status`. Run it first whenever
-anything looks off. Never point `nv` at port 5757 or `~/.noesis`: that is the
+anything looks off. Never point `nv` at port 5757 or `~/.delias`: that is the
 user's live memory.
 
 ## Drive
