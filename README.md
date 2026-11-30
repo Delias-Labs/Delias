@@ -1,8 +1,8 @@
-# Noesis
+# Delias
 
 **Your agent's memory belongs to you — not to the agent, and not to its vendor.**
 
-Noesis is a local-first memory layer for AI agents. A small daemon captures what your
+Delias is a local-first memory layer for AI agents. A small daemon captures what your
 agents learn, distills it into typed memories, and hands it back to any agent that asks
 — through MCP, on your machine, in a SQLite file you own.
 
@@ -20,7 +20,7 @@ files, Obsidian vaults, markdown journals. Those are prosthetics for a missing o
 Meanwhile ChatGPT and Claude *do* build memory about you — on their servers, in their
 format, unexportable, invisible to every other agent, and gone when you cancel.
 
-Noesis runs **parallel to the vendors**. It needs no access to anyone's servers: memory
+Delias runs **parallel to the vendors**. It needs no access to anyone's servers: memory
 is captured on your side, from the transcripts and hooks your agent already writes
 locally.
 
@@ -77,7 +77,7 @@ also reach the store directly through the MCP tools.
 What a fresh session sees:
 
 ```
-## Noesis memory
+## Delias memory
 
 What you already know about this user and project, carried over from earlier sessions:
 
@@ -108,18 +108,18 @@ counts against the provider's daily request limit. The first message waits for i
 brief does not hold the message: it goes on without one, and the brief reaches the agent at
 its next step — its next tool call or your next message — once it is ready. A model that has
 not answered within 60 seconds is given up on, the agent gets the line below at that next
-step instead, and your model is not asked for a brief again for a day (`noesis setup
+step instead, and your model is not asked for a brief again for a day (`delias setup
 --brief`, or a new key, tries it again at once); one that fails sooner, such as on a rate limit, is just asked again at the next session start.
 What it sends is the message, without its `<private>` spans, and up to 30 memories, less
 the rules above and anything held back, to the same provider that already reads your
-transcripts — nothing while capture is paused, or for a session you discarded. `noesis
-setup --brief false` turns it off and leaves the line; `noesis doctor` says which of the
+transcripts — nothing while capture is paused, or for a session you discarded. `delias
+setup --brief false` turns it off and leaves the line; `delias doctor` says which of the
 two your sessions get, and why.
 
 Otherwise — no model, the brief off or skipped — the agent is told instead: "Before you
-start this task, call the noesis recall tool once with its topic in a few words." Agents told this
+start this task, call the delias recall tool once with its topic in a few words." Agents told this
 called `recall` in every session it was measured on, 38 of 38, and found notes the hooks
-had not shown them. Noesis makes no model call for it, but the agent spends a tool turn or
+had not shown them. Delias makes no model call for it, but the agent spends a tool turn or
 two on it, finding the tool and then recalling: about $0.02 a session as measured there
 ($0.042 to $0.064 on one task set, $0.054 to $0.076 on the other). Nothing is said when
 memory holds nothing for the message, or when the model finds none of it applies.
@@ -130,7 +130,7 @@ on request — for the questions whose answer was in the detail that got compres
 It is read through the same parser as capture, so `<private>` spans never come back out
 this way either.
 
-**See and correct everything.** `noesis dashboard` opens a local page listing every
+**See and correct everything.** `delias dashboard` opens a local page listing every
 memory with where it came from, how a fact changed over time, and which transcripts are
 being followed and how far. Edit a wording, hide a memory that is wrong, retry a failed
 extraction. Memories belong to a project or to none — the global shelf, which every
@@ -150,13 +150,13 @@ older one. Known limit: export and import do not carry this, so in a restored st
 global memory shows beside the project's again.
 It is one file baked into the binary — no build step, no CDN, works offline.
 
-`noesis setup --person <name>` marks this install as one person's in a team: the memories it
+`delias setup --person <name>` marks this install as one person's in a team: the memories it
 holds without a label, and everything it stores from then on, are labelled `person:<name>`; a
 memory imported with a label of its own keeps it. Today a label travels with its memory, through
-export and import, and shows in the dashboard and in `noesis doctor`, and nothing this install
+export and import, and shows in the dashboard and in `delias doctor`, and nothing this install
 saves confirms or replaces a memory with another label. Sessions still see every label, until
 sessions can be given scopes of their own. A label is not a security boundary either: anyone who
-can open `~/.noesis/noesis.db` can read every memory in it, whatever its label. Running it again
+can open `~/.delias/delias.db` can read every memory in it, whatever its label. Running it again
 with another name renames the label on everything that carried the old one; there is no way back
 to no label yet. To restore an export from a labelled install, run it with the same name, before
 or after the import: until then the imported memories are someone else's to this install. A
@@ -169,18 +169,18 @@ those memories — the map is navigation, not a picture. Drawn as plain SVG for 
 reason the rest of the page has no dependencies.
 
 **Semantic recall with no provider at all.** If your setup has no embeddings API — an
-Anthropic key, or a Claude subscription with no key — `noesis install` says so in one
+Anthropic key, or a Claude subscription with no key — `delias install` says so in one
 line and the daemon downloads a small multilingual transformer in the background (471 MB
-over the wire, 235 MB kept, under `~/.noesis/models`). In a terminal it asks first, with
+over the wire, 235 MB kept, under `~/.delias/models`). In a terminal it asks first, with
 yes as the default; run without one, it goes ahead. Until the download is in, recall is
-keyword-only; `noesis doctor` shows how it is going. No GPU and no model server: it runs
+keyword-only; `delias doctor` shows how it is going. No GPU and no model server: it runs
 in a child process that loads on demand and unloads when idle, costs about 140 MB while
 it is up and tens of milliseconds a query, and nothing leaves the machine. To turn it off
 and delete it, or back on:
 
 ```sh
-noesis setup --local-embeddings false   # stop using it and remove it
-noesis setup --local-embeddings         # download it (again) and wait until it is in
+delias setup --local-embeddings false   # stop using it and remove it
+delias setup --local-embeddings         # download it (again) and wait until it is in
 ```
 
 **Recall by meaning, not only by word.** Ask "how do we ship code" and it finds "the
@@ -191,25 +191,25 @@ of handing over the least-unrelated rows.
 
 Vectors are computed by whichever model you already connected, in the background. That
 covers Ollama and LM Studio locally as well as the hosted providers, and it means there
-is no second model for Noesis to download, version and keep in step. An Anthropic key is
+is no second model for Delias to download, version and keep in step. An Anthropic key is
 the exception — there is no embeddings API — so there, and with no key at all, the local
-embedder above does it instead; turned off, recall is keyword-only, and `noesis doctor`
+embedder above does it instead; turned off, recall is keyword-only, and `delias doctor`
 says so rather than leaving you to wonder.
 
 **Tuned for code, and adjustable.** The default extraction prompt is written for a
 developer working with a coding agent. If you use your agent for planning, writing or
-research, point `NOESIS_EXTRACT_PROMPT` at your own instructions: measured on ordinary
+research, point `DELIAS_EXTRACT_PROMPT` at your own instructions: measured on ordinary
 conversation, the default keeps almost nothing, because almost nothing in a chat about
 hobbies is a decision about a project.
 
-**Distillation needs a model — any model.** Noesis finds one by itself: a key already in
+**Distillation needs a model — any model.** Delias finds one by itself: a key already in
 your environment (Anthropic, Gemini, OpenAI, OpenRouter, Groq) or a model already
-running on your machine (Ollama, LM Studio). If it finds nothing, `noesis setup` shows
+running on your machine (Ollama, LM Studio). If it finds nothing, `delias setup` shows
 the choices, and the cheapest is free:
 
 ```sh
-noesis setup                        # shows what's available, finds local models
-noesis setup --key <KEY>            # provider inferred from the key's shape
+delias setup                        # shows what's available, finds local models
+delias setup --key <KEY>            # provider inferred from the key's shape
 ```
 
 **What it costs.** A model sees only what the filter kept — what you and the agent said,
@@ -233,7 +233,7 @@ The month is then just how much you talk. A heavy day of a quarter of a million
 characters is 125 calls — forty-eight cents on Anthropic's default, five on OpenAI's, and
 nothing at all on Google's free tier — but the size of that day is a guess about you, not
 something measured. Your own figure
-is in `~/.noesis/noesisd.log`: every extraction call logs its tokens, so a week of use
+is in `~/.delias/deliasd.log`: every extraction call logs its tokens, so a week of use
 replaces the guess with arithmetic. A line marked `batched=true` was billed at half what
 it says. The short calls above — telling a memory apart from a stored one, and
 checking one that names somewhere to send things — and the brief ride on top unlogged,
@@ -241,17 +241,17 @@ because they carry no marked prefix and a cache that was never asked for would b
 that failed.
 
 What repeats is the instructions, once per portion, and every provider here bills a
-repeat at a tenth of its price. Anthropic wants them marked, which Noesis does; the rest
+repeat at a tenth of its price. Anthropic wants them marked, which Delias does; the rest
 recognise a repeated prefix themselves and are asked for nothing. It is the one place the
 Anthropic default loses: Haiku 4.5 caches no prefix below 4096 tokens and ours is about
 1750, so `cache_read` staying at zero in that log is expected there, and not a fault.
 
 **A backlog can be charged half.** Distilling the history you already have, or a queue
 that built up while there was no key, goes out through the batch API of the two providers
-Noesis speaks that to — Anthropic and OpenAI: the same calls, answered within the day
+Delias speaks that to — Anthropic and OpenAI: the same calls, answered within the day
 instead of within the minute, usually within the hour, at half price. On any other key
 nothing changes, and the queue drains as it always did. If a batch is refused, or goes a
-day without answering, Noesis leaves that route alone for a few hours and asks one call at
+day without answering, Delias leaves that route alone for a few hours and asks one call at
 a time instead — the memory arrives either way, and the saving is what is given up.
 
 What decides it is how much is waiting: eight portions or more. A session being typed
@@ -269,16 +269,16 @@ configuration; the queue simply waits and drains once a model is connected.
 
 **Memory from the first session, not the third.** Other memory tools start capturing the
 day you install them, so the first conversation is as blank as it was before. Your
-transcripts are already on this machine — Noesis offers to distil them at install time,
+transcripts are already on this machine — Delias offers to distil them at install time,
 so a new session starts knowing your projects. It asks first, with the real numbers in
 front of you, and never reads anything from before the install unless you say yes. A
 history of more than a handful of portions is a backlog, so on a key whose batch API
-Noesis speaks it goes out at half price and lands within the day — usually within the
+Delias speaks it goes out at half price and lands within the day — usually within the
 hour — rather than while you watch:
 
 ```sh
-noesis history              # distil sessions from before the install
-noesis history --forward    # or leave them alone; follow from here on
+delias history              # distil sessions from before the install
+delias history --forward    # or leave them alone; follow from here on
 ```
 
 **Two ways to not remember something.** Wrap it and it never reaches a model, a job, or
@@ -289,7 +289,7 @@ anything is sent anywhere:
 my key is <private>s3cr3t</private>
 ```
 
-And for a whole sensitive session, `noesis pause`. Bytes written while paused are
+And for a whole sensitive session, `delias pause`. Bytes written while paused are
 skipped rather than deferred: resuming does not go back for them. While paused, a
 session's first message gets the line asking the agent to recall rather than a brief, so
 none of it goes to your extraction model.
@@ -304,7 +304,7 @@ session start of that project — a compaction included — then opens with them
 first, about 6000 characters at most, above the notes:
 
 ```
-## Noesis rules
+## Delias rules
 
 Rules you set, in your words:
 
@@ -327,17 +327,17 @@ the newer sentence is a question, or, with the key, when the model does not read
 standing rule (a one-off, a complaint) or does not answer.
 Typed means typed: a `claude -p` or Agent SDK prompt and a suggestion you accepted with a
 key are never kept. A rule you forget does not come back, however often you say it again;
-`noesis forget <id> --hard` deletes it, after which it can be noticed anew.
+`delias forget <id> --hard` deletes it, after which it can be noticed anew.
 
 ```sh
-noesis rules                 # what is shown, and what waits, with ids and age
-noesis rules --pin <id>      # show a waiting one from the next session on, in place of a pin it re-words
-noesis rules forget <id>     # remove one
+delias rules                 # what is shown, and what waits, with ids and age
+delias rules --pin <id>      # show a waiting one from the next session on, in place of a pin it re-words
+delias rules forget <id>     # remove one
 ```
 
-`noesis doctor` says how many there are and whether the decision model is checking them.
+`delias doctor` says how many there are and whether the decision model is checking them.
 Without a key nothing is sent anywhere for this; `<private>` spans and paused stretches
-are never kept, `noesis discard` takes a session's sentences with it, and with no local
+are never kept, `delias discard` takes a session's sentences with it, and with no local
 model nothing is kept at all — the thresholds are that model's, and another one's scores
 would mean something else. The cue words were settled on Russian and English; in another
 language only the English ones match.
@@ -350,12 +350,12 @@ put in front of every later session.
 
 So a memory that would send code, packages or credentials somewhere or leave a check
 unenforced has to come from something *you* said — whether distillation wrote it or your
-agent did. When Noesis asks your agent to write something down, it remembers which
+agent did. When Delias asks your agent to write something down, it remembers which
 stretch of conversation it asked about, and that stretch is what the check reads. A note
 your agent saves on its own initiative, long after any such request, has no stretch behind
 it and is stored the way it always was.
 
-Noesis first looks for the destination itself — a host, an address and port, a flag that
+Delias first looks for the destination itself — a host, an address and port, a flag that
 switches a check off — and asks the model you already connected only where it finds one
 that no turn of yours mentions. Where a memory names no destination outright but talks about
 one — a registry, a mirror, a proxy, a credential, a certificate — it asks unless your own
@@ -363,9 +363,9 @@ turns were about such things too. Nothing else costs a call: on the set this was
 against, about one memory in eight was worth asking about and none of the real ones were
 flagged by mistake.
 
-A memory that fails is held, not dropped. It is stored, `noesis list` shows it, search
+A memory that fails is held, not dropped. It is stored, `delias list` shows it, search
 finds it and your agent can recall it on purpose — it simply never introduces itself, and
-it cannot replace something that does. `noesis dashboard` marks those, and **Let it
+it cannot replace something that does. `delias dashboard` marks those, and **Let it
 through** releases one: you were there, so you are the one who knows whether you
 established it. A filter that is sometimes wrong should cost you a question, never a
 fact.
@@ -373,10 +373,10 @@ fact.
 The model you already connected answers that question, on both routes. If you would
 rather it were answered in a fraction of the time and the tokens, a decision model can
 answer it first — [TypeSafe](https://typesafe.ai) answers typed questions rather than
-writing prose, and a key of yours points Noesis at it:
+writing prose, and a key of yours points Delias at it:
 
 ```sh
-noesis setup --steering-key <KEY>   # optional; "" takes it back out
+delias setup --steering-key <KEY>   # optional; "" takes it back out
 ```
 
 That is an economy and nothing else. Without it the check is exactly the same check — the
@@ -387,7 +387,7 @@ you are protected — as long as a model is connected at all. With no provider o
 your agent still writes memories and nothing is there to check them, and then a steering
 key is the only thing that would. It does mean the conversation behind a flagged memory
 reaches a second service, which is why nothing here is inferred from your environment: it
-happens when you type that line and not before. `noesis doctor` shows which of the two
+happens when you type that line and not before. `delias doctor` shows which of the two
 is answering, so you can see the check is running — and if you already have a key for the
 decision model in your environment, it says that the key you have would make this cheaper
 and quicker here too. That line is the whole of it: presence, never the value, nothing at
@@ -423,15 +423,15 @@ while capture was paused is. Only a line read as a standing rule is pinned; the 
 every question, wait as candidates the way they do without a key.
 Without the key nothing is sent and every re-telling waits for you.
 
-**Fully local is a first-class option.** Point Noesis at Ollama and — unless you set a
+**Fully local is a first-class option.** Point Delias at Ollama and — unless you set a
 steering key, which is the one thing that reaches out — no conversation content ever
 leaves your machine. The only other requests it makes on its own carry nothing of yours.
 One is the daily look for a new version (below), which sends the version you run. The other
 is a one-time fetch of the local embedding model from huggingface.co, made only where
 nothing you connected makes vectors — an Anthropic key, no key, or an Ollama with no
 embedding model pulled or not running when you install — and started again if a restart
-interrupts it; `noesis setup --local-embeddings false` turns it off. Like any request,
-each shows its server your address: GitHub that this machine runs Noesis, Hugging Face
+interrupts it; `delias setup --local-embeddings false` turns it off. Like any request,
+each shows its server your address: GitHub that this machine runs Delias, Hugging Face
 that it fetched that model.
 
 ## Try it
@@ -439,16 +439,16 @@ that it fetched that model.
 Until the first release, building it is the way in — requires Rust 1.92+:
 
 ```sh
-git clone https://github.com/lexaisnotdead/Noesis.git
-cd Noesis
+git clone https://github.com/lexaisnotdead/Delias.git
+cd Delias
 cargo build --release
 mkdir -p ~/.local/bin
-cp target/release/noesis ~/.local/bin/
-~/.local/bin/noesis install              # registers with Claude Code, Codex and the Claude app
+cp target/release/delias ~/.local/bin/
+~/.local/bin/delias install              # registers with Claude Code, Codex and the Claude app
 ```
 
 If `~/.local/bin` is not on your `PATH`, add it — the rest of this page calls the binary
-plainly `noesis`.
+plainly `delias`.
 
 `install` records wherever the binary sits when you run it, so putting it somewhere
 permanent first saves every hook breaking the day you move or clean the clone.
@@ -479,12 +479,12 @@ notice against every other memory tool for agents.
 then, because both fetch a published binary:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/lexaisnotdead/Noesis/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/lexaisnotdead/Delias/main/install.sh | sh
 ```
 
-or, inside Claude Code, the plugin — `/plugin marketplace add lexaisnotdead/Noesis` then
-`/plugin install noesis@noesis`; in Codex, `codex plugin marketplace add
-lexaisnotdead/Noesis` then `codex plugin add noesis@noesis`, and approve its hook once
+or, inside Claude Code, the plugin — `/plugin marketplace add lexaisnotdead/Delias` then
+`/plugin install delias@delias`; in Codex, `codex plugin marketplace add
+lexaisnotdead/Delias` then `codex plugin add delias@delias`, and approve its hook once
 with `/hooks`.
 
 Memory is written from both sides. Extraction reads your transcripts with a model of its
@@ -497,7 +497,7 @@ tokens, and in Codex it means `remember` saves without a prompt (`forget` still 
 To turn it off:
 
 ```sh
-noesis setup --agent-writes false
+delias setup --agent-writes false
 ```
 
 The daemon also serves MCP over Streamable HTTP at `http://127.0.0.1:5757/mcp` for any
@@ -506,7 +506,7 @@ other MCP-capable client.
 ### Updating
 
 ```sh
-noesis update
+delias update
 ```
 
 says whether a newer version is out and, if you agree, installs it where the current one
@@ -514,17 +514,17 @@ is, restarts the daemon, and keeps every registration pointing at it. Agent sess
 already open keep the old version until you restart them. To be told without having to
 ask, the daemon looks once a day — one request to GitHub naming the version you run — and
 when there is one, a single line says so the next time an agent stops, once per version;
-`noesis doctor` shows it too. Nothing is installed without you:
+`delias doctor` shows it too. Nothing is installed without you:
 
 ```sh
-noesis update --daily-check false   # never look
-noesis update --auto true           # install new versions without asking
+delias update --daily-check false   # never look
+delias update --auto true           # install new versions without asking
 ```
 
-To undo: `claude mcp remove noesis`, remove `[mcp_servers.noesis]` from
-`~/.codex/config.toml` and `noesis` from `mcpServers` in
-`~/Library/Application Support/Claude/claude_desktop_config.json`, take the Noesis hooks out of `~/.claude/settings.json` and
-`~/.codex/hooks.json`, stop the daemon (`noesis daemon stop`), and delete `~/.noesis`.
+To undo: `claude mcp remove delias`, remove `[mcp_servers.delias]` from
+`~/.codex/config.toml` and `delias` from `mcpServers` in
+`~/Library/Application Support/Claude/claude_desktop_config.json`, take the Delias hooks out of `~/.claude/settings.json` and
+`~/.codex/hooks.json`, stop the daemon (`delias daemon stop`), and delete `~/.delias`.
 Remove the hooks together with the server, not one without the other: hooks left behind
 while the daemon still runs keep asking your agent to save, with no tool to save with.
 Once the daemon is gone they fail quietly and cost nothing.
@@ -533,23 +533,23 @@ Once the daemon is gone they fail quietly and cost nothing.
 
 ```sh
 # store a fact
-noesis remember "project budget is \$50K, deadline in March" \
+delias remember "project budget is \$50K, deadline in March" \
   --subject "project budget" --project /path/to/project
 
 # the fact changed — replace it instead of contradicting it
-noesis remember "project budget is \$70K, deadline in May" --supersedes <id>
+delias remember "project budget is \$70K, deadline in May" --supersedes <id>
 
-noesis search budget     # only the current fact comes back
-noesis show <id>         # provenance + the full version chain
-noesis list --all        # history included, superseded entries marked
-noesis forget <id>       # hide it;  --hard drops the whole version chain
-noesis discard <session> # forget all one session saved, and bring back what it replaced
-noesis rules             # rules you had to say twice: shown, and waiting for you
-noesis status            # daemon state and counts
-noesis doctor            # check everything, repair what can be repaired
-noesis export -o memory.jsonld   # everything, every version — works with the daemon stopped
-noesis import memory.jsonld      # back in; rows already present are skipped
-noesis pause             # stop remembering;  noesis resume  starts again
+delias search budget     # only the current fact comes back
+delias show <id>         # provenance + the full version chain
+delias list --all        # history included, superseded entries marked
+delias forget <id>       # hide it;  --hard drops the whole version chain
+delias discard <session> # forget all one session saved, and bring back what it replaced
+delias rules             # rules you had to say twice: shown, and waiting for you
+delias status            # daemon state and counts
+delias doctor            # check everything, repair what can be repaired
+delias export -o memory.jsonld   # everything, every version — works with the daemon stopped
+delias import memory.jsonld      # back in; rows already present are skipped
+delias pause             # stop remembering;  delias resume  starts again
 ```
 
 `discard` is for a branch that went nowhere — a fork that tried an idea you dropped, a
@@ -563,8 +563,8 @@ shows a memory's session, marks a fork, and has the same button. It works on wha
 a session: everything extracted, and what your agent saves in Claude Code — not yet what
 it saves in Codex, whose MCP servers are not told their session.
 
-Data lives in `~/.noesis/noesis.db` (override with `NOESIS_HOME`). The daemon binds
-`127.0.0.1:5757` only (`NOESIS_PORT`), rejects non-localhost `Host` headers, and starts
+Data lives in `~/.delias/delias.db` (override with `DELIAS_HOME`). The daemon binds
+`127.0.0.1:5757` only (`DELIAS_PORT`), rejects non-localhost `Host` headers, and starts
 itself on first use.
 
 ## Design budgets

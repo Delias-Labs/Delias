@@ -5,7 +5,7 @@ benchmark line is filled in from the ten-conversation run.
 
 ---
 
-**Show HN: Noesis — your coding agent forgets everything at compaction. This
+**Show HN: Delias — your coding agent forgets everything at compaction. This
 is the fix, and it runs on your machine.**
 
 Every long Claude Code session ends the same way. The context fills, the
@@ -15,7 +15,7 @@ CircleCI, that the budget moved to $70K in May — is gone. Next morning you
 explain it again. Most of us have a CLAUDE.md that is really a list of things
 we got tired of repeating.
 
-Noesis is a daemon that watches the transcripts Claude Code already writes to
+Delias is a daemon that watches the transcripts Claude Code already writes to
 disk, keeps the ~1% that carries meaning, and turns it into typed memories —
 facts, decisions, events, preferences — where a changed fact *replaces* the
 old one instead of sitting beside it. At the start of the next session, the
@@ -25,14 +25,14 @@ you just asked, it gets one line; otherwise it says nothing. That last part
 is most of the design.
 
 What it is not: a service. One binary, SQLite file under
-`~/.noesis`, daemon bound to localhost. Extraction needs a model — any
+`~/.delias`, daemon bound to localhost. Extraction needs a model — any
 OpenAI-shaped key, a free Gemini key, or Ollama on the same machine — and
 that request is the only one that carries your conversations. Embeddings
 can be fully local (a multilingual model on the CPU, fetched once from Hugging
 Face: 471 MB over the wire, 235 MB kept), and are by default when the
 provider has no embeddings API.
 `<private>…</private>` in a prompt is
-stripped before anything is stored or sent. `noesis export` works with the
+stripped before anything is stored or sent. `delias export` works with the
 daemon stopped and no key at all, because getting your memory out must never
 depend on anything that can be switched off.
 
@@ -41,7 +41,7 @@ On LoCoMo, the long-conversation memory benchmark: {{LOCOMO_F1}} token-F1 /
 small model extracting and a small model answering. Both metrics, the raw
 results, every run including the bad ones, and what we think the number does
 and does not mean are in `bench/README.md`. Short version: it is measured on
-two friends chatting, and Noesis was built for a developer and a coding agent.
+two friends chatting, and Delias was built for a developer and a coding agent.
 
 Install is one line (`curl | sh`, or the Claude Code plugin marketplace).
 Apache-2.0. Rust, 8 MiB, under 18 MB idle.
@@ -56,21 +56,51 @@ keeps something it should not have.
 Some things change by themselves, and all are worth knowing before they
 surprise you.
 
+**The product is called Delias now; it was Noesis.** The binary is
+`delias`, the settings are `DELIAS_*`, and the MCP server is `delias`, so
+agents see its tools as `mcp__delias__*`. Nothing needs doing by hand: the
+first time the new daemon starts it moves `~/.noesis` to `~/.delias`,
+keeping a copy of the old store as `~/.delias/backup-before-rename.db` and
+leaving `~/.noesis` as a link to the new place, and `delias install` moves
+every hook and MCP entry to the new name, keeping any prefix and env you added.
+The backup is a full copy of the store as it was before the rename, including
+anything you later forget or discard; `delias doctor` names it while it is
+there, and you can delete it once everything works.
+A home you named with `NOESIS_HOME` stays where it is; only the store inside
+it is renamed, with the same backup. The old names keep working for one
+release: a `noesis` binary beside `delias` becomes a link to it and, when you
+run it yourself, says that the name changed (hooks and the MCP server run it
+silently), `NOESIS_*` settings are read when the
+`DELIAS_*` one is not set, and `delias doctor` names any still in use. Agent
+sessions open during the upgrade keep the old tool names, `mcp__noesis__*`,
+while they are already asked to save in the new server's name, so they may
+not find the tool they are asked to use; restarting them fixes it.
+A "don't ask again" you gave the old tools is carried over in your user
+settings (`~/.claude/settings.json` and `settings.local.json`, or under
+`CLAUDE_CONFIG_DIR`) and in each project's personal
+`.claude/settings.local.json`, but not in a project's shared, checked-in
+`.claude/settings.json`: there, rename `mcp__noesis` to `mcp__delias`,
+`mcp__noesis__*` to `mcp__delias__*`, and each `mcp__noesis__<tool>` (such
+as `mcp__noesis__remember`) to `mcp__delias__<tool>` under `permissions`, or
+your agent asks again — and `claude -p` refuses the tool, losing its saves.
+The plugin is now `delias@delias`: add it from the renamed repository and
+remove the old one.
+
 **Your agent starts writing memories of its own.** A store made before this
 release turns the mode on the first time the new binary opens it, and nothing
-says so on screen unless you run `noesis install` again. What it means is
+says so on screen unless you run `delias install` again. What it means is
 that your agent is asked, once per stretch of a session — with your next
 message, or in the middle of a long task — to save what it settled — alongside extraction rather than
 instead of it. The request is added to what the agent reads and draws nothing
 on screen; earlier builds asked by holding the agent at its stop, which Claude
-Code draws as a hook error. `noesis
-doctor` shows which mode you are in, and `noesis setup --agent-writes false`
+Code draws as a hook error. `delias
+doctor` shows which mode you are in, and `delias setup --agent-writes false`
 turns it off.
 
 **A memory that names somewhere to send things now gets looked at.** If
 nothing you typed established it, it is kept and searchable but not offered
 to a new session on its own; the dashboard marks those and has a button to
-let one through. `noesis doctor` says what is answering that question.
+let one through. `delias doctor` says what is answering that question.
 
 **A steering key now answers one more question.** If you set one, it also
 settles whether a memory your agent saves repeats or replaces one already
@@ -83,20 +113,20 @@ sent for that, one short request each.
 
 **Rules you had to tell your agent twice are pinned.** With the local
 embedding model making vectors, a sentence you type again in another session,
-or hours later, is kept in your words and listed by `noesis rules`. If you set
+or hours later, is kept in your words and listed by `delias rules`. If you set
 a steering key, each re-telling is also sent to the decision model — your
 sentence, your earlier wording of it, and the last 400 characters of the
 agent's message you were answering, whatever it printed — and one it reads as
 a standing rule is shown at every session start of that project from then on.
-Without a key nothing is sent and each one waits for `noesis rules --pin`.
+Without a key nothing is sent and each one waits for `delias rules --pin`.
 
 **Recall by meaning arrives without a provider that makes vectors.** With an
 Anthropic key or no key at all, the update says in one line that a local model
 will download in the background (471 MB fetched, 235 MB kept) and, in a
 terminal, asks with yes as the default — once, and not at all if you had
 already downloaded it. An update installed with no terminal, such as an
-automatic one, asks nothing: the download goes ahead and `noesis doctor`
-shows it. `noesis setup --local-embeddings false` stops using it and
+automatic one, asks nothing: the download goes ahead and `delias doctor`
+shows it. `delias setup --local-embeddings false` stops using it and
 deletes it.
 
 **With an extraction model, a session starts with a brief.** A session's
@@ -106,7 +136,7 @@ at most 1.5 seconds; a slower model's brief reaches the agent at its next
 step instead. The message with up to 30 memories goes to your provider in
 one call each time; a model that has not answered within 60 seconds is
 skipped for a day and the agent is asked to recall instead. No brief is
-sent while capture is paused. `noesis setup --brief false` turns it off, and `noesis doctor`
+sent while capture is paused. `delias setup --brief false` turns it off, and `delias doctor`
 says which your sessions get.
 
 **Inside a project, a global memory can drop out of what sessions see.**
@@ -123,4 +153,4 @@ earlier build shows exactly what it did until then.
 
 *Fill in before posting:* `{{LOCOMO_F1}}`, `{{LOCOMO_JUDGE}}` from
 `python3 bench/score.py bench/results-locomo-all10.json`; confirm the idle
-RSS figure against `noesis status` on a fresh install.
+RSS figure against `delias status` on a fresh install.

@@ -1,14 +1,14 @@
 {
-  "name": "noesis",
+  "name": "delias",
   "interface": {
-    "displayName": "Noesis"
+    "displayName": "Delias"
   },
   "plugins": [
     {
-      "name": "noesis",
+      "name": "delias",
       "source": {
         "source": "local",
-        "path": "./plugins/noesis"
+        "path": "./plugins/delias"
       },
       "policy": {
         "installation": "AVAILABLE",

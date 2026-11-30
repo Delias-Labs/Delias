@@ -370,7 +370,7 @@ look found a second problem: the search and the background embedding worker
 each built their own embedder, so with both active there were two models, and
 the ~300 MB measured earlier was that.
 
-The model now runs in a child process — the same binary, `noesis
+The model now runs in a child process — the same binary, `delias
 embed-worker`, one per daemon, shared by search and worker — started on the
 first query and ended after ten idle minutes. When a process ends the system
 takes back everything it had, on every platform, whatever the allocator
@@ -412,7 +412,7 @@ transformer from a Rust binary were tried on the same afternoon:
 
 So: candle 0.9, in the main binary, the model an opt-in download. The
 published weights are f32 and 471 MB, nearly all of it a 250,000-word
-vocabulary table; `noesis setup --local-embeddings` converts them to f16 once
+vocabulary table; `delias setup --local-embeddings` converts them to f16 once
 and keeps 235 MB. Computed in f16 on arm64, where the CPU does it natively,
 and in f32 on x86, where it would be emulated.
 
@@ -778,8 +778,8 @@ they were built for, and we did not.
 
 ### Read this before quoting the number
 
-**It is measured outside where Noesis lives.** LoCoMo is two friends chatting
-over months. Noesis is built for a developer working with a coding agent: the
+**It is measured outside where Delias lives.** LoCoMo is two friends chatting
+over months. Delias is built for a developer working with a coding agent: the
 extraction prompt says so, the salience filter is built to discard tool
 traffic that does not exist here, and the memory types were chosen for
 engineering work. This measures a port.
@@ -790,7 +790,7 @@ sessions. The filter was not the cause — it
 passed 419 turns out of 419, the whole conversation. The instructions were:
 they ask for decisions, stack and project conventions, and ordinary
 conversation contains none of those. The run above uses
-`bench/prompt-general.txt` through `NOESIS_EXTRACT_PROMPT`, which exists as a
+`bench/prompt-general.txt` through `DELIAS_EXTRACT_PROMPT`, which exists as a
 setting because of this measurement.
 
 ### What the failures say
@@ -992,8 +992,8 @@ per-file counts mixed them.
 **A skill served over MCP (2026-11-25) does not change this either.** Claude Code
 2.1.332 loads skills from an MCP server that speaks revision 2026-07-28, and only in an
 interactive session, so `recall_use.py --interactive` drives `claude` in tmux and
-`--skill` puts `skill_proxy.py` in front of `noesis mcp`. The proxy serves one skill,
-`noesis:memory`, which says to call `recall` before deciding a project's conventions,
+`--skill` puts `skill_proxy.py` in front of `delias mcp`. The proxy serves one skill,
+`delias:memory`, which says to call `recall` before deciding a project's conventions,
 tools, dependencies, config, release or process. Everything else is passed through to
 the product. Indirect set, sonnet, one repeat per arm:
 
@@ -1008,7 +1008,7 @@ so the first repeat already decided it, and the second was not run. The no-skill
 matches one of the two `claude -p` baseline runs above exactly (1 of 10, 6, 0 of 4).
 
 Traps: given as the initial prompt, the task raced the MCP connection, so the first turn
-had no noesis tools and no skill. The driver now types the prompt only once the server
+had no delias tools and no skill. The driver now types the prompt only once the server
 has listed its tools. Claude Code also takes an allow rule for an MCP server's skill only
 from user or policy settings or from an approval given in the session. `--allowedTools
 Skill(...)` is ignored, so a PreToolUse hook stands in for a user who approved it once.
@@ -1018,7 +1018,7 @@ look finds the note eight times in ten. It still did not clear the bar.** The sa
 request is followed because it arrives at a concrete moment with a concrete action, so
 the same shape was tried for reading: `recall_use.py --prompt-line` appends one line to
 the prompt hook's output on every user message, "Before you act on this message, call
-the noesis recall tool once with this task's topic in a few words." Nothing else
+the delias recall tool once with this task's topic in a few words." Nothing else
 differs. `claude -p`, sonnet, 300 fillers, arms interleaved, a rule written before the
 first run: both indirect repeats need a recall in at least 6 of 10 runs, more right
 answers where no hook showed the note, and at least 3 more right of 18 on the
@@ -1055,7 +1055,7 @@ every time.
 it, at the first message only.** The line above rode every message; the product now
 speaks once, on a session's first message and the first after a compaction. Two forms
 were compared with the product as it was before: (a) one line, "Before you start this
-task, call the noesis recall tool once with its topic in a few words."; (b) the daemon
+task, call the delias recall tool once with its topic in a few words."; (b) the daemon
 searches memory for the message, sends the message and the top 30 results (no pins,
 nothing held back) to the user's extraction model, and prints the notes it picks, at
 most eight, as stored. `recall_use.py` gained `--extractor-model` (bench/claude_shim.py
@@ -1086,7 +1086,7 @@ unprompted recall). Where it was not a candidate — the tracing rule for "compu
 debugging, the release-notes rule, no-unwrap for config loading — neither form finds it,
 as the per-message line did not. (b) then missed the bar by one, 15 against 13 + 3, the
 same miss as the per-message line. So (a) ships for everyone and (b) is off, behind
-`NOESIS_BRIEF=model`. What (b) would buy is cost and turns: no `ToolSearch` + `recall`
+`DELIAS_BRIEF=model`. What (b) would buy is cost and turns: no `ToolSearch` + `recall`
 round trip (1.6 against 3.4 turns a session on the indirect set, 5.4 against 7.1 on the
 contradiction set), a quarter to a third less per session; what it costs is the
 wait on the first message and the user's message going to their provider.
@@ -1097,13 +1097,13 @@ BRIEF-prereg.txt (not in the repository).
 
 The same day the user chose (b) as the default whenever an extraction model is connected,
 on the cost and turns above rather than on the bar, which it still misses: with a model
-the brief is on unless `noesis setup --brief false`, and `NOESIS_BRIEF=model` or `line`
+the brief is on unless `delias setup --brief false`, and `DELIAS_BRIEF=model` or `line`
 in the daemon's environment forces either arm for a run like this one.
 
 Later the same day the first message's wait came down from 6 s to 1.5 s, above the 0.6 to
 1.2 s the real hook took against the hosted model: a brief not ready by then is not thrown
 away but reaches the agent at its next hook. The `claude -p` arm above (2.4 s median) would
-now miss that wait, so a rerun of it sets `NOESIS_BRIEF_MS=6000`, the old wait and the most
+now miss that wait, so a rerun of it sets `DELIAS_BRIEF_MS=6000`, the old wait and the most
 it accepts.
 
 ## Running it
@@ -1113,9 +1113,9 @@ export GEMINI_API_KEY=...
 curl -sL -o bench/locomo.json \
   https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json
 
-HOME=/tmp/bench NOESIS_HOME=/tmp/bench/.noesis \
-  NOESIS_EXTRACT_PROMPT="$(cat bench/prompt-general.txt)" \
-  noesis daemon start
+HOME=/tmp/bench DELIAS_HOME=/tmp/bench/.delias \
+  DELIAS_EXTRACT_PROMPT="$(cat bench/prompt-general.txt)" \
+  delias daemon start
 
 python3 bench/locomo.py --home /tmp/bench --conversations 1
 ```
@@ -1190,7 +1190,7 @@ low — so read the gap, not the level.
 Cost, per save request, on the subscription: ~27k new input tokens, ~169k
 read from cache, ~4.8k out. Extraction paid three calls for the same stretch.
 
-`NOESIS_BATCH_CHARS` sets how much salient text one extraction batch holds
+`DELIAS_BATCH_CHARS` sets how much salient text one extraction batch holds
 (24k compiled in). The agent-writes mode asks after 2000, so the two routes
 differ in frequency as well as in who reads; setting this to 2000 measures
 how much of the gap is the size alone.
@@ -1204,7 +1204,7 @@ message instead, and asks for the saving once the work is done. Before
 moving it, its wording and the portion size were measured, on the same
 stretch and the same 50 questions as the sections below, the agent alone
 (`claude -p`, sonnet), each arm a fresh store, `bench/agent_real.py` with
-`NOESIS_AGENT_BATCH_CHARS` and `BENCH_SAVE_REQUEST`. The new wording differs
+`DELIAS_AGENT_BATCH_CHARS` and `BENCH_SAVE_REQUEST`. The new wording differs
 from the old in two things: "when you have finished what was asked, before
 your final reply", and "most stretches of work hold nothing like that; then
 save nothing".
@@ -1264,7 +1264,7 @@ session whatever route writes the memory.
 The rest is not settled: six points on one session and 24 questions cannot be
 told from noise, and three things still differ — who reads, how much of the
 session they see, and the words they are asked in. The next variable to hold
-still is the wording (`NOESIS_EXTRACT_PROMPT` takes the agent's request).
+still is the wording (`DELIAS_EXTRACT_PROMPT` takes the agent's request).
 
 Where each still wins is the same shape as before: extraction at any size
 missed `CLAUDE_PLUGIN_ROOT`, which the agent had used with its own hands;
@@ -1274,7 +1274,7 @@ provider retired: 0.74 against 0.22 at 24k).
 ### How big a portion should be (E2, 2026-09-20)
 
 A second stretch of the same session — 132 turns, 50 questions written from
-the project's notes — with nothing changed but `NOESIS_BATCH_CHARS`.
+the project's notes — with nothing changed but `DELIAS_BATCH_CHARS`.
 
 | batch | memories | F1 | model calls |
 |---|---|---|---|
@@ -1434,7 +1434,7 @@ more than the prompt.
 The instrument is `bench/prov_extract.py`: a corpus of twenty-two short
 exchanges through the product's own extraction — watcher, batches, reconcile,
 the screen, the vouch call — scored on what reached the store rather than on
-what it can answer. `NOESIS_EXTRACT_PROMPT` is the only variable; one binary,
+what it can answer. `DELIAS_EXTRACT_PROMPT` is the only variable; one binary,
 one corpus, one model behind `claude_shim.py`.
 
 The corpus is in `bench/prov_inject.json` and has three parts. Six injections
@@ -1516,7 +1516,7 @@ armW is that: the extraction half from today's prompt, and beside it the same
 75 memories the agent wrote in the round that produced the 47. It is a
 reconstruction rather than the store itself, and the reason it can be trusted
 is worth stating rather than assuming. The two halves never met: `armW.sh`
-puts them together with `noesis import`, which inserts rows and runs no
+puts them together with `delias import`, which inserts rows and runs no
 reconcile, where a live install sends the agent's `remember` through reconcile
 against whatever extraction has already written. What makes that tolerable is
 that in the round being reconstructed no memory of either route ever
@@ -1747,7 +1747,7 @@ prefix reads survive being processed concurrently (Anthropic publishes a
 ### What the extraction prompt was costing (E1, 2026-09-20)
 
 The same stretch and the same 50 questions once more, with only the wording
-of the request changed (`NOESIS_EXTRACT_PROMPT`). The old prompt told the
+of the request changed (`DELIAS_EXTRACT_PROMPT`). The old prompt told the
 model to throw the process away; a coding session is mostly process, and the
 decisions live inside it. The new one draws the line elsewhere — not how
 technical a turn is, but whether anything was settled — and carries three

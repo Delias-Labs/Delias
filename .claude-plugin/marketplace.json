@@ -1,10 +1,10 @@
 {
-  "name": "noesis",
-  "owner": { "name": "Noesis", "url": "https://github.com/lexaisnotdead/Noesis" },
+  "name": "delias",
+  "owner": { "name": "Delias", "url": "https://github.com/lexaisnotdead/Delias" },
   "plugins": [
     {
-      "name": "noesis",
-      "source": "./plugins/noesis",
+      "name": "delias",
+      "source": "./plugins/delias",
       "description": "Local-first memory for your agents. One binary, one SQLite file, no runtime."
     }
   ]

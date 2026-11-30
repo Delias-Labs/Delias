@@ -1,23 +1,23 @@
 {
-  "name": "noesis",
+  "name": "delias",
   "version": "0.1.0",
   "description": "Memory that survives compaction. Captures what your sessions establish, hands it back at the start of the next one.",
   "author": {
-    "name": "Noesis",
-    "url": "https://github.com/lexaisnotdead/Noesis"
+    "name": "Delias",
+    "url": "https://github.com/lexaisnotdead/Delias"
   },
-  "homepage": "https://github.com/lexaisnotdead/Noesis",
-  "repository": "https://github.com/lexaisnotdead/Noesis",
+  "homepage": "https://github.com/lexaisnotdead/Delias",
+  "repository": "https://github.com/lexaisnotdead/Delias",
   "license": "Apache-2.0",
   "keywords": ["memory", "context", "mcp", "local-first"],
   "hooks": "./hooks/hooks.json",
   "interface": {
-    "displayName": "Noesis",
+    "displayName": "Delias",
     "shortDescription": "Local-first memory shared by your agents",
     "longDescription": "One binary and one SQLite file on your machine. Captures what your sessions establish, in Codex and Claude Code alike, and hands it back at the start of the next one.",
-    "developerName": "Noesis",
+    "developerName": "Delias",
     "category": "Productivity",
     "capabilities": ["Lifecycle hooks"],
-    "websiteURL": "https://github.com/lexaisnotdead/Noesis"
+    "websiteURL": "https://github.com/lexaisnotdead/Delias"
   }
 }

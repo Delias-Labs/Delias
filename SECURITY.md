@@ -1,13 +1,13 @@
 # Security
 
-Noesis holds a distilled record of what you have told your coding agent. That
+Delias holds a distilled record of what you have told your coding agent. That
 is sensitive by construction, so this is what it does about it, and how to
 tell us when it gets something wrong.
 
 ## What the design assumes
 
 - **Everything stays on the machine.** The daemon binds `127.0.0.1` only, the
-  store is a SQLite file under `~/.noesis`, and nothing is sent anywhere
+  store is a SQLite file under `~/.delias`, and nothing is sent anywhere
   except the extraction request to the model provider you configured.
 - **The provider sees what the daemon sends it.** That is the transcript
   chunk being distilled, minus anything inside `<private>…</private>`, which
@@ -22,12 +22,12 @@ tell us when it gets something wrong.
   from reports — this is what holds when a model does not listen.
 - **Hooks never fail loudly.** A hook exits 0 whatever happens, so a broken
   memory layer cannot break your agent — but it also means a hook problem is
-  reported on stderr and in `noesis doctor`, not by stopping you.
-- **Export always works.** `noesis export` reads the database directly; it
+  reported on stderr and in `delias doctor`, not by stopping you.
+- **Export always works.** `delias export` reads the database directly; it
   does not need the daemon, a key, or an account.
 - **The log holds status, not memory.** A background daemon writes to
-  `~/.noesis/noesisd.log`: counts, timings, provider errors, what the doctor
-  would want to see. No memory content is ever logged, and `noesis doctor`
+  `~/.delias/deliasd.log`: counts, timings, provider errors, what the doctor
+  would want to see. No memory content is ever logged, and `delias doctor`
   shows the last warnings so the file rarely needs opening.
 
 ## Reporting a vulnerability

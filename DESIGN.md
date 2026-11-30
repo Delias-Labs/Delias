@@ -1,4 +1,4 @@
-# Noesis — design system
+# Delias — design system
 
 Two surfaces, deliberately different, sharing one colour and one idea.
 
@@ -9,7 +9,7 @@ honest. Nothing on it is trying to persuade you.
 **The website** is a statement. It has one job — make a developer believe that
 memory belongs to them — and it earns attention with craft rather than volume.
 
-The idea both share: *νόησις*, the act of understanding. Noesis is not a
+The idea both share: understanding. Delias is not a
 database, it is the record of what was understood. That is why the visual
 language is the language of recorded knowledge — engraved plates, catalogues,
 the encyclopedic impulse — rather than the usual dashboard-and-gradient of
@@ -141,7 +141,7 @@ belongs on it. Blue block with white type on paper; white block with blue type
 on the field. One rule, both themes, no third colour.
 
 **Rule:** Klein blue never means "success" or "danger". It means *this is
-Noesis* — the wordmark, the active tab, a primary action, a selected row — and,
+Delias* — the wordmark, the active tab, a primary action, a selected row — and,
 by the paragraph above, a state that needs a decision rather than a rescue.
 Overuse turns a signature into wallpaper.
 
@@ -210,7 +210,7 @@ font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;  /* path
 ```
 
 One allowed exception: the wordmark. A subset of the display face containing
-only the letters of "Noesis" is ~3–5 KB as base64 woff2 and can be inlined
+only the letters of "Delias" is ~3–5 KB as base64 woff2 and can be inlined
 without breaking the no-network rule. Brand presence for the price of one
 small icon.
 
@@ -288,12 +288,12 @@ meant to look like different objects.
 
 Copperplate and steel engraving — 17th–19th century anatomical, botanical,
 astronomical and mechanical plates — is the visual language of *systematically
-recorded knowledge*. Which is what Noesis does. The reference is not "antiquity
+recorded knowledge*. Which is what Delias does. The reference is not "antiquity
 because it looks expensive"; it is the iconography of a mind cataloguing what
 it has understood.
 
 Subjects that carry meaning rather than mood:
-- **Anatomical plates of the head and brain** — memory, the seat of noesis
+- **Anatomical plates of the head and brain** — memory, the seat of understanding
 - **Astronomical charts and orreries** — systems retaining their state
 - **Botanical taxonomies** — classification, typing, supersede
 - **Cabinets of curiosities, card catalogues, indexes** — retrieval
@@ -390,7 +390,7 @@ website arriving in the app by accident rather than by decoration.
 
 Two rules keep it from becoming ornament. It encodes only what is measured —
 subject, count, active or superseded — and **never colour by category**, since
-blue means *this is Noesis* and a palette of type colours would spend the
+blue means *this is Delias* and a palette of type colours would spend the
 signature on a legend. And every node is a way back to the list: the map is
 navigation, not a picture of the data.
 
