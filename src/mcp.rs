@@ -256,6 +256,23 @@ fn ask_text(neighbours: &serde_json::Value) -> String {
     out
 }
 
+/// The agent label a save carries, from the name the client gave: per request
+/// in a 2026-07-28 client's `_meta`, at `initialize` for an older one. Only
+/// names seen from the real clients map to a harness. Any other is left
+/// unnamed rather than copied, because a few labels hold a memory back or pin
+/// it (`store::NEVER_PUSHED`, `store::RETOLD`), and a client must not pick one
+/// by choosing its name.
+fn harness(client: Option<&str>) -> &'static str {
+    match client {
+        // Claude Code 2.1.332, in `_meta` on every request.
+        Some("claude-code") => "claude-code",
+        // Codex 0.172.0, at `initialize`. The label the watcher gives what
+        // it reads from Codex transcripts.
+        Some("codex-mcp-client") => "codex",
+        _ => "",
+    }
+}
+
 fn joined(e: tokio::task::JoinError) -> ErrorData {
     ErrorData::internal_error(e.to_string(), None)
 }
@@ -345,6 +362,7 @@ impl DeliasMcp {
     async fn remember(
         &self,
         Parameters(p): Parameters<RememberParams>,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let backend = self.backend.clone();
         let mut new = NewMemory::new(p.content);
@@ -357,9 +375,12 @@ impl DeliasMcp {
             given => self.project(given),
         };
         new.source = "mcp".into();
-        if self.chat {
-            new.agent = crate::store::DESKTOP_CHAT.into();
+        new.agent = if self.chat {
+            crate::store::DESKTOP_CHAT
+        } else {
+            harness(context.client_info().as_ref().map(|c| c.name.as_str()))
         }
+        .into();
         // Only where Claude Code started this shim: over HTTP, or under a
         // harness that names no session, a file for the parent's pid would
         // be someone else's.

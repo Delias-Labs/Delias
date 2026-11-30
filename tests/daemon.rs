@@ -2342,6 +2342,74 @@ fn a_shim_greets_once_whatever_it_is_asked() {
     assert_eq!(greetings.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
+/// What an agent saves through MCP says which agent saved it, by the name its
+/// client gave — at the handshake for an older client, in every request's
+/// `_meta` for a newer one. A name nobody mapped is left unnamed rather than
+/// copied: copied, a client calling itself "subagent" would hold its own
+/// saves back.
+#[test]
+fn a_save_through_mcp_is_labelled_by_the_client_that_made_it() {
+    let d = Daemon::start();
+    let call = |id: u64, content: &str, meta: serde_json::Value| {
+        serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
+            "name": "remember", "arguments": {"content": content}, "_meta": meta}})
+    };
+    let modern = |name: &str| {
+        let mut meta = modern_meta();
+        meta["io.modelcontextprotocol/clientInfo"]["name"] = name.into();
+        meta
+    };
+
+    // An older client, as Codex 0.172.0 introduces itself.
+    let mut codex = Shim::start(&d, &[]);
+    codex.ask(serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "codex-mcp-client", "title": "Codex", "version": "0.172.0"}}}));
+    {
+        use std::io::Write;
+        writeln!(
+            codex.to,
+            "{}",
+            serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        )
+        .unwrap();
+    }
+    let saved = codex.ask(call(
+        2,
+        "The ledger service is written in Go.",
+        serde_json::json!({}),
+    ));
+    assert!(saved["result"].is_object(), "{saved}");
+
+    // Newer clients, which name themselves on every request.
+    let mut shim = Shim::start(&d, &[]);
+    for (id, content, name) in [
+        (1, "Releases go out every Tuesday morning.", "claude-code"),
+        (2, "Old logs are deleted after seven days.", "subagent"),
+    ] {
+        let saved = shim.ask(call(id, content, modern(name)));
+        assert!(saved["result"].is_object(), "{saved}");
+    }
+
+    let memories = d.get("/api/memories");
+    let agent = |content: &str| {
+        memories
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["content"] == content)
+            .unwrap_or_else(|| panic!("{content} not stored: {memories}"))["agent"]
+            .clone()
+    };
+    assert_eq!(agent("The ledger service is written in Go."), "codex");
+    assert_eq!(
+        agent("Releases go out every Tuesday morning."),
+        "claude-code"
+    );
+    assert_eq!(agent("Old logs are deleted after seven days."), "");
+}
+
 /// A session id with a newline or a space in it is not one id: a list pasted
 /// into `discard` is refused out loud, rather than recorded as a single
 /// session that never existed while the ones meant stay.
