@@ -344,7 +344,7 @@ pub fn discard(config: &Config, session: &str) -> Result<()> {
 /// its config format); falls back to editing ~/.claude.json in place.
 pub fn install(config: &Config, after_update: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
-    let exe = exe.canonicalize().unwrap_or(exe);
+    let exe = crate::rename::settle_binary(exe.canonicalize().unwrap_or(exe));
     let exe = exe.to_string_lossy().to_string();
     let path = Config::claude_json_path();
     // No entry at all, as opposed to one pointing at an old path: the server
@@ -353,8 +353,9 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     // Codex is asked too: a greeting may have come from there, and its
     // sessions lean on the store-wide flag alone.
     let was_missing = !has_mcp_entry(&path)?
-        && !std::fs::read_to_string(Config::codex_home().join("config.toml"))
-            .is_ok_and(|t| t.contains("[mcp_servers.noesis]"));
+        && !std::fs::read_to_string(Config::codex_home().join("config.toml")).is_ok_and(|t| {
+            t.contains("[mcp_servers.delias]") || t.contains("[mcp_servers.noesis]")
+        });
 
     if registered_with(&path, &exe)? {
         println!("· MCP server already registered");
@@ -369,6 +370,10 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     match install_hooks(&hooks, &exe)? {
         0 => println!("· hooks already registered"),
         n => println!("· registered {n} hooks in {}", hooks.display()),
+    }
+    match rename_permission_rules() {
+        0 => {}
+        n => println!("· renamed {n} permission rule(s) for the old tools to mcp__delias"),
     }
     if let Some(desktop) = desktop_config_path() {
         match register_desktop(&desktop, &exe) {
@@ -732,6 +737,11 @@ pub fn doctor(config: &Config) -> Result<()> {
             fixed += 1;
             println!("· hooks          {n} needed repair — fixed");
         }
+    }
+    if let n @ 1.. = rename_permission_rules() {
+        problems += 1;
+        fixed += 1;
+        println!("· permissions    {n} rule(s) for the old tools renamed to mcp__delias");
     }
     // Reported, not only acted on: the mode spends the agent's own tokens,
     // and it is what decides whether Codex's remember asks before saving.
@@ -1223,6 +1233,41 @@ fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> {
     Ok(added)
 }
 
+/// Claude Code's user settings, both files, and the personal
+/// `.claude/settings.local.json` of every project `.claude.json` lists,
+/// where a "don't ask again" given in a project lands, with permission rules
+/// for the old tools renamed (`rename::adopt_permission_rules`). A file that
+/// is not JSON is left alone. Returns how many rules changed.
+///
+/// Known limit: a project's shared `.claude/settings.json` is checked in, so
+/// it is not touched; docs/launch.md names the rules to rename by hand.
+fn rename_permission_rules() -> usize {
+    let dir = Config::claude_dir();
+    let mut files = vec![dir.join("settings.json"), dir.join("settings.local.json")];
+    if let Ok(config) = read_json(&Config::claude_json_path())
+        && let Some(projects) = config["projects"].as_object()
+    {
+        files.extend(
+            projects
+                .keys()
+                .map(std::path::Path::new)
+                .filter(|p| p.is_dir())
+                .map(|p| p.join(".claude").join("settings.local.json")),
+        );
+    }
+    let mut changed = 0;
+    for path in files {
+        let Ok(mut root) = read_json(&path) else {
+            continue;
+        };
+        let n = crate::rename::adopt_permission_rules(&mut root);
+        if n > 0 && write_atomic(&path, &root).is_ok() {
+            changed += n;
+        }
+    }
+    changed
+}
+
 /// Whether a hook runs our `hook <subcommand>`: the word before it, quotes
 /// aside, is `exe` or a program named `noesis`. Only the name, not "noesis"
 /// anywhere: a user's `noesis-notify.sh hook stop` is theirs, and treating
@@ -1240,11 +1285,8 @@ fn is_ours(hook: &serde_json::Value, subcommand: &str, exe: &str) -> bool {
         .next()
         .unwrap_or("")
         .trim_matches(['"', '\'']);
-    program == exe
-        || matches!(
-            program.rsplit(['/', '\\']).next(),
-            Some("noesis" | "noesis.exe")
-        )
+    let name = program.rsplit(['/', '\\']).next().unwrap_or("");
+    program == exe || name == "delias" || name == "delias.exe" || crate::rename::is_old_bin(name)
 }
 
 /// A hook command of ours, `[NAME=value ...] <binary> hook <subcommand>[...]`,
@@ -1255,13 +1297,14 @@ fn is_ours(hook: &serde_json::Value, subcommand: &str, exe: &str) -> bool {
 /// word: a wrapper the user wrote around us is theirs to keep.
 fn repoint(command: &str, exe: &str, subcommand: &str) -> Option<String> {
     let rest = after_assignments(command);
-    let prefix = &command[..command.len() - rest.len()];
+    let prefix = crate::rename::new_assignments(&command[..command.len() - rest.len()]);
     let at = rest.find(&format!(" hook {subcommand}"))?;
     let binary = &rest[..at];
-    if binary == exe || binary.is_empty() || binary.contains(char::is_whitespace) {
+    if binary.is_empty() || binary.contains(char::is_whitespace) {
         return None;
     }
-    Some(format!("{prefix}{exe}{}", &rest[at..]))
+    let new = format!("{prefix}{exe}{}", &rest[at..]);
+    (new != command).then_some(new)
 }
 
 /// `command` past its leading `NAME=value` words, as a shell reads them: a
@@ -1305,6 +1348,9 @@ fn write_atomic(path: &std::path::Path, value: &serde_json::Value) -> Result<()>
 }
 
 fn write_text_atomic(path: &std::path::Path, text: &str) -> Result<()> {
+    // A settings file linked from a dotfiles repo is written where it lives:
+    // renaming over the link would leave the repo's copy behind.
+    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -1353,27 +1399,30 @@ fn register_desktop(path: &std::path::Path, exe: &str) -> Result<bool> {
         Some(v) if v.is_object() => {}
         Some(_) => anyhow::bail!("mcpServers in {} is not an object", path.display()),
     }
-    match root["mcpServers"].get_mut("noesis") {
+    let adopted = crate::rename::adopt_mcp_entry(&mut root);
+    match root["mcpServers"].get_mut("delias") {
         // Only the command and its arguments are ours: an `env` the user
         // added, or any other key, stays.
         Some(entry) if entry.is_object() => {
-            if entry["command"] == exe && entry["args"] == args {
+            if entry["command"] == exe && entry["args"] == args && !adopted {
                 return Ok(false);
             }
             entry["command"] = json!(exe);
             entry["args"] = args;
         }
-        _ => root["mcpServers"]["noesis"] = json!({ "command": exe, "args": args }),
+        _ => root["mcpServers"]["delias"] = json!({ "command": exe, "args": args }),
     }
     write_atomic(path, &root)?;
     Ok(true)
 }
 
 fn registered_with(path: &std::path::Path, exe: &str) -> Result<bool> {
-    Ok(read_json(path)?
-        .pointer("/mcpServers/noesis/command")
-        .and_then(|c| c.as_str())
-        .is_some_and(|c| c == exe))
+    let root = read_json(path)?;
+    Ok(!crate::rename::has_old_mcp_entry(&root)
+        && root
+            .pointer("/mcpServers/delias/command")
+            .and_then(|c| c.as_str())
+            .is_some_and(|c| c == exe))
 }
 
 fn register_via_cli(exe: &str) -> bool {
@@ -1385,8 +1434,9 @@ fn register_via_cli(exe: &str) -> bool {
     };
     // Drop any stale entry first so re-running install after moving the binary
     // replaces the path instead of failing on a duplicate name.
-    run(&["mcp", "remove", "--scope", "user", "noesis"]);
-    run(&["mcp", "add", "--scope", "user", "noesis", "--", exe, "mcp"])
+    run(&["mcp", "remove", "--scope", "user", crate::rename::OLD]);
+    run(&["mcp", "remove", "--scope", "user", "delias"]);
+    run(&["mcp", "add", "--scope", "user", "delias", "--", exe, "mcp"])
 }
 
 /// Whether the agent is being asked to save, as a running daemon says;
@@ -1448,16 +1498,17 @@ fn register_codex_mcp(
     exe: &str,
     agent_writes: Option<bool>,
 ) -> Result<bool> {
-    let mut text = match std::fs::read_to_string(path) {
+    let read = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.into()),
     };
+    let mut text = crate::rename::codex_tables(&read);
     // A JSON string is a valid TOML basic string. `writes`: recall and list
     // are marked read-only and run without a prompt — reading your own local
     // memory is the point — while remember and forget ask.
     let block = format!(
-        "[mcp_servers.noesis]\ncommand = {}\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n",
+        "[mcp_servers.delias]\ncommand = {}\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n",
         serde_json::to_string(exe)?
     );
     // In the agent-writes mode remember does not ask: the agent is told to
@@ -1466,13 +1517,13 @@ fn register_codex_mcp(
     // between an instruction planted in something the agent read and a note
     // fed into every later session. With the mode unknown (the daemon is
     // down), the table stays as it is.
-    let remember = ["mcp_servers", "noesis", "tools", "remember"];
+    let remember = ["mcp_servers", "delias", "tools", "remember"];
     let has = |text: &str| {
         text.lines()
             .any(|l| toml_header(l).is_some_and(|(a, k)| !a && k == remember))
     };
     let want = agent_writes.unwrap_or_else(|| has(&text));
-    let mut changed = false;
+    let mut changed = text != read;
     if !text.contains(&block) {
         // Missing or stale: our table is written anew where it stands, and
         // only the keys we write are replaced. An `env` the user put in it,
@@ -1533,7 +1584,7 @@ fn register_codex_mcp(
     }
     if want && !has(&text) {
         text = text.trim_end().to_string();
-        text.push_str("\n\n[mcp_servers.noesis.tools.remember]\napproval_mode = \"approve\"\n");
+        text.push_str("\n\n[mcp_servers.delias.tools.remember]\napproval_mode = \"approve\"\n");
         changed = true;
     } else if !want && has(&text) && ours_only(&text, &remember) {
         // That table alone, and only as we wrote it: one the user wrote
@@ -1616,7 +1667,7 @@ fn still_open(line: &str, open: (usize, Option<u8>)) -> (usize, Option<u8>) {
 /// `text` without the tables whose keys `drop` picks. Every header ends the
 /// table before it — `[[...]]` too, or an array of tables after one of those
 /// would be taken out with it.
-fn without_tables(text: &str, drop: impl Fn(&[String]) -> bool) -> String {
+pub(crate) fn without_tables(text: &str, drop: impl Fn(&[String]) -> bool) -> String {
     let mut kept = String::new();
     let mut dropping = false;
     for line in text.split_inclusive('\n') {
@@ -1634,7 +1685,7 @@ fn without_tables(text: &str, drop: impl Fn(&[String]) -> bool) -> String {
 /// array of tables: `[ mcp_servers."noesis" ] # note` is `mcp_servers`,
 /// `noesis`. Quotes are honoured, so `"noesis.dev"` is one key and a `#`
 /// inside quotes is not a comment. `None` for any line that is not a header.
-fn toml_header(line: &str) -> Option<(bool, Vec<String>)> {
+pub(crate) fn toml_header(line: &str) -> Option<(bool, Vec<String>)> {
     let t = line.trim_start();
     let array = t.starts_with("[[");
     let mut rest = t.strip_prefix(if array { "[[" } else { "[" })?.chars();
@@ -1665,7 +1716,8 @@ fn register_via_json(path: &std::path::Path, exe: &str) -> Result<()> {
     if !root.is_object() {
         anyhow::bail!("{} is not a JSON object", path.display());
     }
-    match root.pointer_mut("/mcpServers/noesis") {
+    crate::rename::adopt_mcp_entry(&mut root);
+    match root.pointer_mut("/mcpServers/delias") {
         // An entry already there is repointed, not rewritten: its `env` (a
         // second profile's HOME and port) and any other key are the user's.
         Some(entry) if entry.is_object() => {
@@ -1675,7 +1727,7 @@ fn register_via_json(path: &std::path::Path, exe: &str) -> Result<()> {
             }
         }
         _ => {
-            root["mcpServers"]["noesis"] = json!({
+            root["mcpServers"]["delias"] = json!({
                 "type": "stdio",
                 "command": exe,
                 "args": ["mcp"],
@@ -1689,7 +1741,8 @@ fn register_via_json(path: &std::path::Path, exe: &str) -> Result<()> {
 /// there is repointed in place: `claude mcp remove` + `add` would write it
 /// anew and drop its `env`.
 fn has_mcp_entry(path: &std::path::Path) -> Result<bool> {
-    Ok(read_json(path)?.pointer("/mcpServers/noesis").is_some())
+    let root = read_json(path)?;
+    Ok(root.pointer("/mcpServers/delias").is_some() || crate::rename::has_old_mcp_entry(&root))
 }
 
 /// Point the steering check at a decision model of the user's own.
@@ -2219,7 +2272,7 @@ mod tests {
     use super::*;
 
     fn tmp_config(body: &str) -> std::path::PathBuf {
-        let dir = crate::store::scratch("noesis-cli");
+        let dir = crate::store::scratch("delias-cli");
         let path = dir.join(".claude.json");
         if !body.is_empty() {
             std::fs::write(&path, body).unwrap();
@@ -2233,16 +2286,16 @@ mod tests {
         let path = tmp_config(
             r#"{"userID":"keep-me","mcpServers":{"figma":{"type":"http","url":"https://x"}}}"#,
         );
-        register_via_json(&path, "/usr/local/bin/noesis").unwrap();
+        register_via_json(&path, "/usr/local/bin/delias").unwrap();
 
         let root = read_json(&path).unwrap();
         assert_eq!(root["userID"], "keep-me");
         assert_eq!(root["mcpServers"]["figma"]["url"], "https://x");
         assert_eq!(
-            root["mcpServers"]["noesis"]["command"],
-            "/usr/local/bin/noesis"
+            root["mcpServers"]["delias"]["command"],
+            "/usr/local/bin/delias"
         );
-        assert_eq!(root["mcpServers"]["noesis"]["args"][0], "mcp");
+        assert_eq!(root["mcpServers"]["delias"]["args"][0], "mcp");
     }
 
     /// Only our entry changes: a user's own hook in the same group, and
@@ -2252,10 +2305,10 @@ mod tests {
         let path = tmp_config("").with_file_name("settings.json");
         std::fs::write(
             &path,
-            r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"my-logger"},{"type":"command","command":"/old/noesis hook prompt"}]}]}}"#,
+            r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"my-logger"},{"type":"command","command":"/old/delias hook prompt"}]}]}}"#,
         )
         .unwrap();
-        install_hooks(&path, "/new/noesis").unwrap();
+        install_hooks(&path, "/new/delias").unwrap();
         let root = read_json(&path).unwrap();
         let groups = root["hooks"]["UserPromptSubmit"].as_array().unwrap();
         let commands: Vec<&str> = groups
@@ -2264,10 +2317,10 @@ mod tests {
             .filter_map(|h| h["command"].as_str())
             .collect();
         assert!(commands.contains(&"my-logger"), "{commands:?}");
-        assert!(commands.contains(&"/new/noesis hook prompt"));
-        assert!(!commands.contains(&"/old/noesis hook prompt"));
+        assert!(commands.contains(&"/new/delias hook prompt"));
+        assert!(!commands.contains(&"/old/delias hook prompt"));
         assert_eq!(
-            install_hooks(&path, "/new/noesis").unwrap(),
+            install_hooks(&path, "/new/delias").unwrap(),
             0,
             "second run changes nothing"
         );
@@ -2300,14 +2353,14 @@ mod tests {
         let path = tmp_config("").with_file_name("config.toml");
         std::fs::write(
             &path,
-            "[ mcp_servers.\"noesis\" ] # added by noesis\ncommand = \"/old\"\nargs = [\"mcp\"]\n\n[[profiles]]\nname = \"work\"\n",
+            "[ mcp_servers.\"delias\" ] # added by delias\ncommand = \"/old\"\nargs = [\"mcp\"]\n\n[[profiles]]\nname = \"work\"\n",
         )
         .unwrap();
-        assert!(register_codex_mcp(&path, "/usr/local/bin/noesis", Some(false)).unwrap());
+        assert!(register_codex_mcp(&path, "/usr/local/bin/delias", Some(false)).unwrap());
         let after = std::fs::read_to_string(&path).unwrap();
         assert!(after.contains("[[profiles]]\nname = \"work\""), "{after}");
         assert!(!after.contains("/old"), "{after}");
-        assert_eq!(after.matches("[mcp_servers.noesis]").count(), 1, "{after}");
+        assert_eq!(after.matches("[mcp_servers.delias]").count(), 1, "{after}");
     }
 
     /// remember runs unasked in Codex only while the agent-writes mode is on,
@@ -2315,7 +2368,7 @@ mod tests {
     #[test]
     fn codex_asks_before_remember_unless_the_agent_writes() {
         let path = tmp_config("").with_file_name("config.toml");
-        let table = "[mcp_servers.noesis.tools.remember]";
+        let table = "[mcp_servers.delias.tools.remember]";
         assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
         assert!(!std::fs::read_to_string(&path).unwrap().contains(table));
         assert!(register_codex_mcp(&path, "/n", Some(true)).unwrap());
@@ -2339,7 +2392,7 @@ mod tests {
     fn a_remember_table_the_user_wrote_is_kept() {
         let path = tmp_config("").with_file_name("config.toml");
         let mine =
-            "[mcp_servers.noesis.tools.remember]\napproval_mode = \"approve\"\nnote = \"mine\"\n";
+            "[mcp_servers.delias.tools.remember]\napproval_mode = \"approve\"\nnote = \"mine\"\n";
         register_codex_mcp(&path, "/n", Some(false)).unwrap();
         let with_mine = format!("{}\n{mine}", std::fs::read_to_string(&path).unwrap());
         std::fs::write(&path, &with_mine).unwrap();
@@ -2354,8 +2407,8 @@ mod tests {
         let path = tmp_config("").with_file_name("config.toml");
         std::fs::write(
             &path,
-            "[mcp_servers.noesis]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\n\
-             [mcp_servers.noesis.env]\nNOESIS_PORT = \"5800\"\n\n# my servers\n[mcp_servers.figma]\nurl = \"x\"\n",
+            "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\n\
+             [mcp_servers.delias.env]\nDELIAS_PORT = \"5800\"\n\n# my servers\n[mcp_servers.figma]\nurl = \"x\"\n",
         )
         .unwrap();
         assert!(register_codex_mcp(&path, "/n", Some(true)).unwrap());
@@ -2365,7 +2418,7 @@ mod tests {
         );
         assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
         let after = std::fs::read_to_string(&path).unwrap();
-        assert!(after.contains("NOESIS_PORT = \"5800\""), "{after}");
+        assert!(after.contains("DELIAS_PORT = \"5800\""), "{after}");
         assert!(
             after.contains("# my servers\n[mcp_servers.figma]"),
             "{after}"
@@ -2377,12 +2430,12 @@ mod tests {
     fn toml_headers_are_read_with_their_quotes() {
         let keys = |l: &str| toml_header(l).map(|(a, k)| (a, k.join("|")));
         assert_eq!(
-            keys("[mcp_servers.'noesis']"),
-            Some((false, "mcp_servers|noesis".into()))
+            keys("[mcp_servers.'delias']"),
+            Some((false, "mcp_servers|delias".into()))
         );
         assert_eq!(
-            keys("[mcp_servers.\"noesis.dev\"]"),
-            Some((false, "mcp_servers|noesis.dev".into()))
+            keys("[mcp_servers.\"delias.dev\"]"),
+            Some((false, "mcp_servers|delias.dev".into()))
         );
         assert_eq!(
             keys("[mcp_servers.\"a#b\"] # c"),
@@ -2411,26 +2464,26 @@ mod tests {
     fn codex_registration_keeps_the_rest_of_its_config() {
         let path = tmp_config("").with_file_name("config.toml");
         let before = "model = \"gpt-5\"\n\n# my servers\n[mcp_servers.figma]\nurl = \"https://x\"\n\n\
-                      [mcp_servers.noesis]\ncommand = \"/old/noesis\"\nargs = [\"mcp\"]\n\n\
-                      [mcp_servers.noesis.env]\nX = \"1\"\n\n[features]\nhooks = true\n";
+                      [mcp_servers.delias]\ncommand = \"/old/delias\"\nargs = [\"mcp\"]\n\n\
+                      [mcp_servers.delias.env]\nX = \"1\"\n\n[features]\nhooks = true\n";
         std::fs::write(&path, before).unwrap();
 
-        assert!(register_codex_mcp(&path, "/usr/local/bin/noesis", Some(false)).unwrap());
+        assert!(register_codex_mcp(&path, "/usr/local/bin/delias", Some(false)).unwrap());
         let after = std::fs::read_to_string(&path).unwrap();
         assert!(after.starts_with(
             "model = \"gpt-5\"\n\n# my servers\n[mcp_servers.figma]\nurl = \"https://x\"\n"
         ));
         assert!(after.contains("[features]\nhooks = true\n"));
-        assert!(!after.contains("/old/noesis"), "{after}");
-        assert_eq!(after.matches("[mcp_servers.noesis]").count(), 1);
+        assert!(!after.contains("/old/delias"), "{after}");
+        assert_eq!(after.matches("[mcp_servers.delias]").count(), 1);
         // Rewritten where it stood, with the env the user gave it.
         assert!(after.contains(
-            "[mcp_servers.noesis]\ncommand = \"/usr/local/bin/noesis\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\n\
-             [mcp_servers.noesis.env]\nX = \"1\"\n\n[features]"
+            "[mcp_servers.delias]\ncommand = \"/usr/local/bin/delias\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\n\
+             [mcp_servers.delias.env]\nX = \"1\"\n\n[features]"
         ), "{after}");
 
         assert!(
-            !register_codex_mcp(&path, "/usr/local/bin/noesis", Some(false)).unwrap(),
+            !register_codex_mcp(&path, "/usr/local/bin/delias", Some(false)).unwrap(),
             "second run changes nothing"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
@@ -2439,12 +2492,12 @@ mod tests {
     #[test]
     fn register_is_idempotent_and_repoints_a_moved_binary() {
         let path = tmp_config("{}");
-        register_via_json(&path, "/old/noesis").unwrap();
-        assert!(registered_with(&path, "/old/noesis").unwrap());
-        assert!(!registered_with(&path, "/new/noesis").unwrap());
+        register_via_json(&path, "/old/delias").unwrap();
+        assert!(registered_with(&path, "/old/delias").unwrap());
+        assert!(!registered_with(&path, "/new/delias").unwrap());
 
-        register_via_json(&path, "/new/noesis").unwrap();
-        assert!(registered_with(&path, "/new/noesis").unwrap());
+        register_via_json(&path, "/new/delias").unwrap();
+        assert!(registered_with(&path, "/new/delias").unwrap());
         // Still exactly one entry, not a duplicate.
         assert_eq!(
             read_json(&path).unwrap()["mcpServers"]
@@ -2455,19 +2508,36 @@ mod tests {
         );
     }
 
+    /// Known limit: remove one release after the rename.
+    #[test]
+    fn an_old_entry_beside_ours_is_still_to_be_registered() {
+        let old = crate::rename::OLD;
+        let path = tmp_config(&format!(
+            r#"{{"mcpServers":{{"delias":{{"command":"/bin/delias"}},"{old}":{{"command":"/x"}}}}}}"#
+        ));
+        assert!(!registered_with(&path, "/bin/delias").unwrap());
+        register_via_json(&path, "/bin/delias").unwrap();
+        assert!(registered_with(&path, "/bin/delias").unwrap());
+        assert!(!has_old_mcp(&path));
+    }
+
+    fn has_old_mcp(path: &std::path::Path) -> bool {
+        crate::rename::has_old_mcp_entry(&read_json(path).unwrap())
+    }
+
     #[test]
     fn register_creates_a_missing_config() {
         let path = tmp_config("");
-        assert!(!registered_with(&path, "/bin/noesis").unwrap());
-        register_via_json(&path, "/bin/noesis").unwrap();
-        assert!(registered_with(&path, "/bin/noesis").unwrap());
+        assert!(!registered_with(&path, "/bin/delias").unwrap());
+        register_via_json(&path, "/bin/delias").unwrap();
+        assert!(registered_with(&path, "/bin/delias").unwrap());
     }
 
     #[test]
     fn register_leaves_no_temp_file_behind() {
         let path = tmp_config("{}");
-        register_via_json(&path, "/bin/noesis").unwrap();
-        assert!(!path.with_extension("noesis-tmp").exists());
+        register_via_json(&path, "/bin/delias").unwrap();
+        assert!(!path.with_extension("delias-tmp").exists());
     }
 
     #[cfg(unix)]
@@ -2475,7 +2545,7 @@ mod tests {
     fn written_config_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
         let path = tmp_config("{}");
-        register_via_json(&path, "/bin/noesis").unwrap();
+        register_via_json(&path, "/bin/delias").unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "config holds credentials");
     }
@@ -2490,17 +2560,17 @@ mod tests {
     #[test]
     fn the_desktop_chat_entry_leaves_the_rest_of_its_file_alone() {
         let path = tmp_config(r#"{"preferences":{"x":1},"mcpServers":{"other":{"command":"o"}}}"#);
-        assert!(register_desktop(&path, "/bin/noesis").unwrap());
+        assert!(register_desktop(&path, "/bin/delias").unwrap());
         let root = read_json(&path).unwrap();
         assert_eq!(root["preferences"]["x"], 1);
         assert_eq!(root["mcpServers"]["other"]["command"], "o");
-        assert_eq!(root["mcpServers"]["noesis"]["args"][1], "--no-project");
+        assert_eq!(root["mcpServers"]["delias"]["args"][1], "--no-project");
         assert!(
-            !register_desktop(&path, "/bin/noesis").unwrap(),
+            !register_desktop(&path, "/bin/delias").unwrap(),
             "rewrote an entry in step"
         );
         assert!(
-            register_desktop(&path, "/elsewhere/noesis").unwrap(),
+            register_desktop(&path, "/elsewhere/delias").unwrap(),
             "kept a stale path"
         );
         assert!(register_desktop(&tmp_config(r#"{"mcpServers":[1]}"#), "/n").is_err());
@@ -2509,7 +2579,7 @@ mod tests {
     #[test]
     fn refuse_to_write_over_a_non_object_config() {
         let path = tmp_config("[1,2,3]");
-        assert!(register_via_json(&path, "/bin/noesis").is_err());
+        assert!(register_via_json(&path, "/bin/delias").is_err());
     }
 
     #[test]
@@ -2520,7 +2590,7 @@ mod tests {
                 "PreCompact":[{"hooks":[{"type":"command","command":"someone-elses-tool"}]}]}}"#,
         );
         assert_eq!(
-            install_hooks(&path, "/bin/noesis").unwrap(),
+            install_hooks(&path, "/bin/delias").unwrap(),
             crate::hook::EVENTS.len()
         );
 
@@ -2536,23 +2606,23 @@ mod tests {
         assert_eq!(pre[0]["hooks"][0]["command"], "someone-elses-tool");
         assert_eq!(
             pre[1]["hooks"][0]["command"],
-            "/bin/noesis hook pre-compact"
+            "/bin/delias hook pre-compact"
         );
         assert_eq!(
             root["hooks"]["SessionEnd"][0]["hooks"][0]["command"],
-            "/bin/noesis hook session-end"
+            "/bin/delias hook session-end"
         );
         // SessionStart is what injects context; without it the killer scenario
         // silently does nothing.
         assert_eq!(
             root["hooks"]["SessionStart"][0]["hooks"][0]["command"],
-            "/bin/noesis hook session-start"
+            "/bin/delias hook session-start"
         );
         // And the per-turn one, which is the half of the product a hosted
         // memory cannot afford.
         assert_eq!(
             root["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
-            "/bin/noesis hook prompt"
+            "/bin/delias hook prompt"
         );
     }
 
@@ -2560,10 +2630,10 @@ mod tests {
     fn installing_hooks_twice_changes_nothing() {
         let path = tmp_config("{}");
         assert_eq!(
-            install_hooks(&path, "/bin/noesis").unwrap(),
+            install_hooks(&path, "/bin/delias").unwrap(),
             crate::hook::EVENTS.len()
         );
-        assert_eq!(install_hooks(&path, "/bin/noesis").unwrap(), 0);
+        assert_eq!(install_hooks(&path, "/bin/delias").unwrap(), 0);
         assert_eq!(
             read_json(&path).unwrap()["hooks"]["PreCompact"]
                 .as_array()
@@ -2576,9 +2646,9 @@ mod tests {
     #[test]
     fn a_moved_binary_is_repointed_not_duplicated() {
         let path = tmp_config("{}");
-        install_hooks(&path, "/old/noesis").unwrap();
+        install_hooks(&path, "/old/delias").unwrap();
         assert_eq!(
-            install_hooks(&path, "/new/noesis").unwrap(),
+            install_hooks(&path, "/new/delias").unwrap(),
             crate::hook::EVENTS.len()
         );
 
@@ -2589,22 +2659,22 @@ mod tests {
         assert_eq!(pre.len(), 1, "the stale entry is replaced");
         assert_eq!(
             pre[0]["hooks"][0]["command"],
-            "/new/noesis hook pre-compact"
+            "/new/delias hook pre-compact"
         );
     }
 
-    /// A second profile's hooks carry `HOME=... NOESIS_PORT=...` in front
+    /// A second profile's hooks carry `HOME=... DELIAS_PORT=...` in front
     /// of the binary; that prefix is what sends them to its own daemon.
     /// Install and doctor leave it alone when nothing moved, and when the
     /// binary moved they repoint the binary and nothing else.
     #[test]
     fn a_hook_prefix_survives_install_and_a_moved_binary() {
         let path = tmp_config("").with_file_name("settings.json");
-        let prefix = "HOME=/Users/me/.work-home NOESIS_PORT=5758 ";
+        let prefix = "HOME=/Users/me/.work-home DELIAS_PORT=5758 ";
         std::fs::write(
             &path,
             format!(
-                r#"{{"hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":"{prefix}/old/noesis hook stop"}}]}}]}}}}"#
+                r#"{{"hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":"{prefix}/old/delias hook stop"}}]}}]}}}}"#
             ),
         )
         .unwrap();
@@ -2618,32 +2688,32 @@ mod tests {
                 .to_string()
         };
         assert_eq!(
-            install_hooks(&path, "/old/noesis").unwrap(),
+            install_hooks(&path, "/old/delias").unwrap(),
             crate::hook::EVENTS.len() - 1,
             "only the missing events are added"
         );
-        assert_eq!(stop(&path), format!("{prefix}/old/noesis hook stop"));
-        install_hooks(&path, "/new/noesis").unwrap();
-        assert_eq!(stop(&path), format!("{prefix}/new/noesis hook stop"));
-        assert_eq!(install_hooks(&path, "/new/noesis").unwrap(), 0);
+        assert_eq!(stop(&path), format!("{prefix}/old/delias hook stop"));
+        install_hooks(&path, "/new/delias").unwrap();
+        assert_eq!(stop(&path), format!("{prefix}/new/delias hook stop"));
+        assert_eq!(install_hooks(&path, "/new/delias").unwrap(), 0);
     }
 
     #[test]
     fn repointing_a_hook_changes_only_the_binary() {
-        let r = |c: &str| repoint(c, "/new/noesis", "stop");
-        assert_eq!(r("/new/noesis hook stop"), None, "already there");
+        let r = |c: &str| repoint(c, "/new/delias", "stop");
+        assert_eq!(r("/new/delias hook stop"), None, "already there");
         assert_eq!(
-            r("/old/noesis hook stop").as_deref(),
-            Some("/new/noesis hook stop")
+            r("/old/delias hook stop").as_deref(),
+            Some("/new/delias hook stop")
         );
         assert_eq!(
-            r("HOME='/Users/John Smith/w' A_1=\"x y\" /old/noesis hook stop 2>/dev/null")
+            r("HOME='/Users/John Smith/w' A_1=\"x y\" /old/delias hook stop 2>/dev/null")
                 .as_deref(),
-            Some("HOME='/Users/John Smith/w' A_1=\"x y\" /new/noesis hook stop 2>/dev/null")
+            Some("HOME='/Users/John Smith/w' A_1=\"x y\" /new/delias hook stop 2>/dev/null")
         );
         // A wrapper the user wrote around us is theirs.
-        assert_eq!(r("bash -lc 'noesis hook stop'"), None);
-        assert_eq!(r("env NOESIS_PORT=1 noesis hook stop"), None);
+        assert_eq!(r("bash -lc 'delias hook stop'"), None);
+        assert_eq!(r("env DELIAS_PORT=1 delias hook stop"), None);
     }
 
     /// The MCP entry's `env` (a second profile's HOME and port) and any key
@@ -2651,27 +2721,27 @@ mod tests {
     #[test]
     fn repointing_the_mcp_entry_keeps_its_env() {
         let path = tmp_config(
-            r#"{"mcpServers":{"noesis":{"type":"stdio","command":"/old/noesis","args":["mcp"],"env":{"HOME":"/w","NOESIS_PORT":"5758"},"timeout":9}}}"#,
+            r#"{"mcpServers":{"delias":{"type":"stdio","command":"/old/delias","args":["mcp"],"env":{"HOME":"/w","DELIAS_PORT":"5758"},"timeout":9}}}"#,
         );
-        register_via_json(&path, "/new/noesis").unwrap();
+        register_via_json(&path, "/new/delias").unwrap();
         assert_eq!(
-            read_json(&path).unwrap()["mcpServers"]["noesis"],
-            json!({"type":"stdio","command":"/new/noesis","args":["mcp"],
-                   "env":{"HOME":"/w","NOESIS_PORT":"5758"},"timeout":9})
+            read_json(&path).unwrap()["mcpServers"]["delias"],
+            json!({"type":"stdio","command":"/new/delias","args":["mcp"],
+                   "env":{"HOME":"/w","DELIAS_PORT":"5758"},"timeout":9})
         );
     }
 
     #[test]
     fn the_desktop_chat_entry_keeps_its_env() {
         let path = tmp_config(
-            r#"{"mcpServers":{"noesis":{"command":"/old/noesis","args":["mcp"],"env":{"NOESIS_PORT":"5758"}}}}"#,
+            r#"{"mcpServers":{"delias":{"command":"/old/delias","args":["mcp"],"env":{"DELIAS_PORT":"5758"}}}}"#,
         );
-        assert!(register_desktop(&path, "/bin/noesis").unwrap());
+        assert!(register_desktop(&path, "/bin/delias").unwrap());
         assert_eq!(
-            read_json(&path).unwrap()["mcpServers"]["noesis"],
-            json!({"command":"/bin/noesis","args":["mcp","--no-project"],"env":{"NOESIS_PORT":"5758"}})
+            read_json(&path).unwrap()["mcpServers"]["delias"],
+            json!({"command":"/bin/delias","args":["mcp","--no-project"],"env":{"DELIAS_PORT":"5758"}})
         );
-        assert!(!register_desktop(&path, "/bin/noesis").unwrap());
+        assert!(!register_desktop(&path, "/bin/delias").unwrap());
     }
 
     /// An `env` written inline in Codex's table survives a moved binary too.
@@ -2680,14 +2750,14 @@ mod tests {
         let path = tmp_config("").with_file_name("config.toml");
         std::fs::write(
             &path,
-            "[mcp_servers.noesis]\ncommand = \"/old\"\nargs = [\"mcp\"]\nenv = { NOESIS_PORT = \"5758\" }\n",
+            "[mcp_servers.delias]\ncommand = \"/old\"\nargs = [\"mcp\"]\nenv = { DELIAS_PORT = \"5758\" }\n",
         )
         .unwrap();
         assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "[mcp_servers.noesis]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\
-             env = { NOESIS_PORT = \"5758\" }\n"
+            "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\
+             env = { DELIAS_PORT = \"5758\" }\n"
         );
         assert!(!register_codex_mcp(&path, "/n", Some(false)).unwrap());
     }
@@ -2699,15 +2769,15 @@ mod tests {
         let path = tmp_config("").with_file_name("config.toml");
         std::fs::write(
             &path,
-            "[mcp_servers.noesis]\ncommand = \"/old\"\nargs = [\n  \"mcp\", # ours\n  \"x]\",\n]\nenv = { NOESIS_PORT = \"5758\" }\n\n[other]\na = [\n 1,\n]\n",
+            "[mcp_servers.delias]\ncommand = \"/old\"\nargs = [\n  \"mcp\", # ours\n  \"x]\",\n]\nenv = { DELIAS_PORT = \"5758\" }\n\n[other]\na = [\n 1,\n]\n",
         )
         .unwrap();
         assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             after,
-            "[mcp_servers.noesis]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\
-             env = { NOESIS_PORT = \"5758\" }\n\n[other]\na = [\n 1,\n]\n"
+            "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\
+             env = { DELIAS_PORT = \"5758\" }\n\n[other]\na = [\n 1,\n]\n"
         );
     }
 
@@ -2718,14 +2788,14 @@ mod tests {
         let path = tmp_config("").with_file_name("config.toml");
         std::fs::write(
             &path,
-            "[mcp_servers.noesis]\n\"command\" = \"/old\"\n'args' = [\"mcp\"]\n\"env\" = { A = \"1\" }\n",
+            "[mcp_servers.delias]\n\"command\" = \"/old\"\n'args' = [\"mcp\"]\n\"env\" = { A = \"1\" }\n",
         )
         .unwrap();
         assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             after,
-            "[mcp_servers.noesis]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\
+            "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\
              \"env\" = { A = \"1\" }\n"
         );
     }
@@ -2739,14 +2809,14 @@ mod tests {
         let path = tmp_config("").with_file_name("config.toml");
         std::fs::write(
             &path,
-            "[mcp_servers.noesis]\nargs = [\"\"\"\nmcp ] \" #\n\"\"\"\"]\nenv = { A = \"1\" }\n\
+            "[mcp_servers.delias]\nargs = [\"\"\"\nmcp ] \" #\n\"\"\"\"]\nenv = { A = \"1\" }\n\
              command = \'\'\'\n/old]\n[x]\n\'\'\'\nnote = \'\'\'\ncommand = 1\n[y]\n\'\'\'\nb = 2\n",
         )
         .unwrap();
         assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "[mcp_servers.noesis]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\
+            "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\
              env = { A = \"1\" }\nnote = \'\'\'\ncommand = 1\n[y]\n\'\'\'\nb = 2\n"
         );
     }
@@ -2757,41 +2827,41 @@ mod tests {
     #[test]
     fn a_duplicate_hook_of_ours_is_dropped_and_no_one_elses() {
         let path = tmp_config("").with_file_name("settings.json");
-        let first = "NOESIS_PORT=5758 /old/noesis hook stop 2>/dev/null";
+        let first = "DELIAS_PORT=5758 /old/delias hook stop 2>/dev/null";
         std::fs::write(
             &path,
             json!({"hooks": {"Stop": [
                 {"hooks": [{"type": "command", "command": "my-linter"},
                            {"type": "command", "command": first}]},
-                {"hooks": [{"type": "command", "command": "/old/noesis hook stop"}]},
-                {"hooks": [{"type": "command", "command": "/new/noesis hook stop"}]},
-                {"hooks": [{"type": "command", "command": "/old/noesis hook stop"},
+                {"hooks": [{"type": "command", "command": "/old/delias hook stop"}]},
+                {"hooks": [{"type": "command", "command": "/new/delias hook stop"}]},
+                {"hooks": [{"type": "command", "command": "/old/delias hook stop"},
                            {"type": "command", "command": "say hi"}]},
-                {"matcher": "x", "hooks": [{"type": "command", "command": "/new/noesis hook stop"},
+                {"matcher": "x", "hooks": [{"type": "command", "command": "/new/delias hook stop"},
                                            {"type": "command", "command": "say done"}]},
                 {"hooks": []}
             ]}})
             .to_string(),
         )
         .unwrap();
-        install_hooks(&path, "/new/noesis").unwrap();
+        install_hooks(&path, "/new/delias").unwrap();
         assert_eq!(
             read_json(&path).unwrap()["hooks"]["Stop"],
             json!([
                 {"hooks": [{"type": "command", "command": "my-linter"},
-                           {"type": "command", "command": "NOESIS_PORT=5758 /new/noesis hook stop 2>/dev/null"}]},
-                {"hooks": [{"type": "command", "command": "/new/noesis hook stop"}]},
+                           {"type": "command", "command": "DELIAS_PORT=5758 /new/delias hook stop 2>/dev/null"}]},
+                {"hooks": [{"type": "command", "command": "/new/delias hook stop"}]},
                 {"hooks": [{"type": "command", "command": "say hi"}]},
-                {"matcher": "x", "hooks": [{"type": "command", "command": "/new/noesis hook stop"},
+                {"matcher": "x", "hooks": [{"type": "command", "command": "/new/delias hook stop"},
                                            {"type": "command", "command": "say done"}]},
                 {"hooks": []}
             ])
         );
-        assert_eq!(install_hooks(&path, "/new/noesis").unwrap(), 0);
+        assert_eq!(install_hooks(&path, "/new/delias").unwrap(), 0);
     }
 
     /// Hooks that only look like a duplicate all stay: a second profile's
-    /// prefix, a user's script whose name holds "noesis", a matcher group
+    /// prefix, a user's script whose name holds "delias", a matcher group
     /// beside an unconditional one, and a wrapper is not doubled.
     #[test]
     fn hooks_that_only_look_alike_all_stay() {
@@ -2799,35 +2869,35 @@ mod tests {
         let cases = [
             (
                 "Stop",
-                json!([{"hooks": [cmd("/old/noesis hook stop"),
-                                  cmd("HOME=/p2 NOESIS_PORT=5758 /old/noesis hook stop")]}]),
-                json!([{"hooks": [cmd("/new/noesis hook stop"),
-                                  cmd("HOME=/p2 NOESIS_PORT=5758 /new/noesis hook stop")]}]),
+                json!([{"hooks": [cmd("/old/delias hook stop"),
+                                  cmd("HOME=/p2 DELIAS_PORT=5758 /old/delias hook stop")]}]),
+                json!([{"hooks": [cmd("/new/delias hook stop"),
+                                  cmd("HOME=/p2 DELIAS_PORT=5758 /new/delias hook stop")]}]),
             ),
             (
                 "Stop",
-                json!([{"hooks": [cmd("/old/noesis hook stop"),
-                                  cmd("~/bin/noesis-notify.sh hook stop --say done")]}]),
-                json!([{"hooks": [cmd("/new/noesis hook stop"),
-                                  cmd("~/bin/noesis-notify.sh hook stop --say done")]}]),
+                json!([{"hooks": [cmd("/old/delias hook stop"),
+                                  cmd("~/bin/delias-notify.sh hook stop --say done")]}]),
+                json!([{"hooks": [cmd("/new/delias hook stop"),
+                                  cmd("~/bin/delias-notify.sh hook stop --say done")]}]),
             ),
             (
                 "SessionStart",
-                json!([{"matcher": "compact", "hooks": [cmd("/old/noesis hook session-start")]},
-                       {"hooks": [cmd("/old/noesis hook session-start")]}]),
-                json!([{"matcher": "compact", "hooks": [cmd("/new/noesis hook session-start")]},
-                       {"hooks": [cmd("/new/noesis hook session-start")]}]),
+                json!([{"matcher": "compact", "hooks": [cmd("/old/delias hook session-start")]},
+                       {"hooks": [cmd("/old/delias hook session-start")]}]),
+                json!([{"matcher": "compact", "hooks": [cmd("/new/delias hook session-start")]},
+                       {"hooks": [cmd("/new/delias hook session-start")]}]),
             ),
             (
                 "Stop",
-                json!([{"hooks": [cmd("bash -lc 'noesis hook stop'")]}]),
-                json!([{"hooks": [cmd("bash -lc 'noesis hook stop'")]}]),
+                json!([{"hooks": [cmd("bash -lc 'delias hook stop'")]}]),
+                json!([{"hooks": [cmd("bash -lc 'delias hook stop'")]}]),
             ),
         ];
         for (event, before, after) in cases {
             let path = tmp_config("").with_file_name("settings.json");
             std::fs::write(&path, json!({"hooks": {event: before}}).to_string()).unwrap();
-            install_hooks(&path, "/new/noesis").unwrap();
+            install_hooks(&path, "/new/delias").unwrap();
             assert_eq!(read_json(&path).unwrap()["hooks"][event], after, "{before}");
         }
     }
@@ -2836,19 +2906,19 @@ mod tests {
     #[test]
     fn a_first_install_writes_exactly_this() {
         let path = tmp_config("");
-        register_via_json(&path, "/bin/noesis").unwrap();
+        register_via_json(&path, "/bin/delias").unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "{\n  \"mcpServers\": {\n    \"noesis\": {\n      \"type\": \"stdio\",\n      \
-             \"command\": \"/bin/noesis\",\n      \"args\": [\n        \"mcp\"\n      ]\n    }\n  }\n}"
+            "{\n  \"mcpServers\": {\n    \"delias\": {\n      \"type\": \"stdio\",\n      \
+             \"command\": \"/bin/delias\",\n      \"args\": [\n        \"mcp\"\n      ]\n    }\n  }\n}"
         );
         let settings = path.with_file_name("settings.json");
-        install_hooks(&settings, "/bin/noesis").unwrap();
+        install_hooks(&settings, "/bin/delias").unwrap();
         let mut want = serde_json::Map::new();
         for (event, sub) in crate::hook::EVENTS {
             want.insert(
                 event.to_string(),
-                json!([{ "hooks": [{ "type": "command", "command": format!("/bin/noesis hook {sub}") }] }]),
+                json!([{ "hooks": [{ "type": "command", "command": format!("/bin/delias hook {sub}") }] }]),
             );
         }
         assert_eq!(

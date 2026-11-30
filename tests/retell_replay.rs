@@ -11,9 +11,9 @@
 //!   cargo test --release --test retell_replay -- --ignored --nocapture
 //! ```
 
-use noesis::llm::{AnyEmbedder, Voucher};
-use noesis::retell::{Said, Seen};
-use noesis::store::{RETOLD, RETOLD_CANDIDATE, Store};
+use delias::llm::{AnyEmbedder, Voucher};
+use delias::retell::{Said, Seen};
+use delias::store::{RETOLD, RETOLD_CANDIDATE, Store};
 use std::collections::HashSet;
 use std::io::BufRead;
 use std::sync::Mutex;
@@ -96,11 +96,11 @@ fn replay_transcripts() {
                 break;
             }
             if let Ok(s) = std::str::from_utf8(&line)
-                && let Some(e) = noesis::transcript::parse_line(s.trim_end())
+                && let Some(e) = delias::transcript::parse_line(s.trim_end())
                 && uuids.insert(e.uuid.clone())
             {
-                let s = noesis::retell::said_in(&e, &path.to_string_lossy(), at);
-                typed += usize::from(e.role == noesis::transcript::Role::User && !s.is_empty());
+                let s = delias::retell::said_in(&e, &path.to_string_lossy(), at);
+                typed += usize::from(e.role == delias::transcript::Role::User && !s.is_empty());
                 for x in s {
                     said.push((x.said_at, said.len(), x));
                 }
@@ -111,11 +111,11 @@ fn replay_transcripts() {
     said.sort_by_key(|(t, k, _)| (*t, *k));
     let read_s = t0.elapsed().as_secs_f64();
 
-    let home = noesis::config::Config::load().home;
+    let home = delias::config::Config::load().home;
     // SAFETY: set before any thread of this test starts a worker.
-    unsafe { std::env::set_var("NOESIS_WORKER_EXE", env!("CARGO_BIN_EXE_noesis")) };
+    unsafe { std::env::set_var("NOESIS_WORKER_EXE", env!("CARGO_BIN_EXE_delias")) };
     let embedder = AnyEmbedder::Local(Box::new(
-        noesis::local_embed::LocalEmbedder::load(&home).expect("the local model"),
+        delias::local_embed::LocalEmbedder::load(&home).expect("the local model"),
     ));
     let decider = std::env::var("RM1_KEY_FILE").ok().map(|f| {
         let key = std::fs::read_to_string(f)
@@ -125,7 +125,7 @@ fn replay_transcripts() {
             .expect("TYPESAFE_API_KEY in the key file");
         let key = key.trim().trim_matches(['"', '\'']).to_string();
         Counted {
-            inner: Box::new(noesis::llm::TypedVoucher::new(
+            inner: Box::new(delias::llm::TypedVoucher::new(
                 key,
                 "jev-latest".into(),
                 std::time::Duration::from_secs(60),
@@ -183,7 +183,7 @@ fn replay_transcripts() {
         }
         let batch: Vec<Said> = said[k..end].iter().map(|x| x.2.clone()).collect();
         seen.extend(
-            noesis::retell::observe(
+            delias::retell::observe(
                 &store,
                 &embed,
                 decider.as_ref().map(|d| d as &dyn Voucher),
@@ -246,7 +246,7 @@ fn replay_transcripts() {
             "calls": d.calls.load(Ordering::SeqCst),
             "errors": d.errors.load(Ordering::SeqCst),
             "unreadable": d.unreadable.load(Ordering::SeqCst),
-            "input_tokens": noesis::llm::RULE_TOKENS.load(Ordering::SeqCst),
+            "input_tokens": delias::llm::RULE_TOKENS.load(Ordering::SeqCst),
         })),
         "seconds": {"read": read_s, "total": t0.elapsed().as_secs_f64()},
     });

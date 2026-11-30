@@ -59,7 +59,7 @@ jobs:
       - name: Size budget
         run: |
           cargo build --release
-          bytes=$(wc -c < target/release/noesis)
+          bytes=$(wc -c < target/release/delias)
           printf 'binary: %s bytes (%.1f MB)\n' "$bytes" "$(echo "$bytes/1048576" | bc -l)"
           test "$bytes" -lt 20971520 || { echo "over the 20 MB budget"; exit 1; }
 
@@ -68,11 +68,11 @@ jobs:
       # not a laptop.
       - name: Idle memory
         run: |
-          export NOESIS_HOME=$(mktemp -d) NOESIS_PORT=5799
-          ./target/release/noesis daemon start
+          export DELIAS_HOME=$(mktemp -d) DELIAS_PORT=5799
+          ./target/release/delias daemon start
           sleep 5
-          pid=$(cat "$NOESIS_HOME/noesisd.pid")
+          pid=$(cat "$DELIAS_HOME/deliasd.pid")
           rss=$(ps -o rss= -p "$pid" | tr -d ' ')
           printf 'idle RSS: %s KB\n' "$rss"
-          ./target/release/noesis daemon stop
+          ./target/release/delias daemon stop
           test "$rss" -lt 61440 || { echo "over 60 MB idle"; exit 1; }

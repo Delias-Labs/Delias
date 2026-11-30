@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_noesis");
+const BIN: &str = env!("CARGO_BIN_EXE_delias");
 
 fn free_port() -> u16 {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -103,7 +103,7 @@ fn old_store(dir: &Path) -> Vec<String> {
     std::fs::create_dir_all(dir).unwrap();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v14/noesis.db");
     std::fs::copy(fixture, dir.join("noesis.db")).unwrap();
-    let mut store = noesis::store::Store::open(&dir.join("noesis.db")).unwrap();
+    let mut store = delias::store::Store::open(&dir.join("noesis.db")).unwrap();
     let row = serde_json::json!({
         "id": "00000000-0000-7000-8000-000000000999", "type": "semantic",
         "content": "Only in the log.", "subject": null, "project": null, "agent": "claude",
@@ -317,5 +317,357 @@ fn a_daemon_that_cannot_take_the_port_moves_nothing() {
     );
     assert!(old.join("noesis.db").exists(), "renamed the store");
     assert!(!home.join(".delias").exists());
+    std::fs::remove_dir_all(&home).ok();
+}
+
+const EVENTS: [(&str, &str); 6] = [
+    ("SessionStart", "session-start"),
+    ("UserPromptSubmit", "prompt"),
+    ("PostToolUse", "tool-done"),
+    ("PreCompact", "pre-compact"),
+    ("Stop", "stop"),
+    ("SessionEnd", "session-end"),
+];
+
+fn hooks_naming(binary: &str, prefix: &str) -> serde_json::Value {
+    let mut hooks = serde_json::Map::new();
+    for (event, sub) in EVENTS {
+        hooks.insert(
+            event.into(),
+            serde_json::json!([{"hooks": [{"type": "command", "command": format!("{prefix}{binary} hook {sub}")}]}]),
+        );
+    }
+    serde_json::json!({ "hooks": hooks })
+}
+
+fn read_json(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn desktop(home: &Path) -> PathBuf {
+    home.join("Library/Application Support/Claude/claude_desktop_config.json")
+}
+
+/// Everything an install from before the rename registered, the way a
+/// second profile has it: hooks with a `HOME=… NOESIS_PORT=…` prefix, MCP
+/// entries carrying the same as env, Codex's approval for remember with a
+/// key of the user's own in it.
+fn old_registrations(home: &Path, old_binary: &str) {
+    let prefix = "HOME=/w NOESIS_PORT=5758 ";
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    let hooks = hooks_naming(old_binary, prefix).to_string();
+    std::fs::write(home.join(".claude/settings.json"), &hooks).unwrap();
+    std::fs::write(home.join(".codex/hooks.json"), &hooks).unwrap();
+    std::fs::write(
+        home.join(".claude.json"),
+        serde_json::json!({"mcpServers": {"noesis": {"type": "stdio", "command": old_binary,
+            "args": ["mcp"], "env": {"HOME": "/w", "NOESIS_PORT": "5758"}, "timeout": 9}}})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join(".codex/config.toml"),
+        format!(
+            "[mcp_servers.noesis]\ncommand = {old_binary:?}\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\n\
+             [mcp_servers.noesis.env]\nNOESIS_PORT = \"5758\"\n\n\
+             [mcp_servers.noesis.tools.remember]\napproval_mode = \"approve\"\nnote = \"mine\"\n\n\
+             [mcp_servers.other]\ncommand = \"x\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(desktop(home).parent().unwrap()).unwrap();
+    std::fs::write(
+        desktop(home),
+        serde_json::json!({"mcpServers": {"noesis": {"command": old_binary,
+            "args": ["mcp", "--no-project"], "env": {"NOESIS_PORT": "5758"}}}})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// What `old_registrations` must have become: only `delias` entries, at
+/// `exe`, with the prefix and env kept and their old names renamed.
+fn assert_moved(home: &Path, exe: &str) {
+    let want = hooks_naming(exe, "HOME=/w DELIAS_PORT=5758 ");
+    assert_eq!(read_json(&home.join(".claude/settings.json")), want);
+    assert_eq!(read_json(&home.join(".codex/hooks.json")), want);
+    assert_eq!(
+        read_json(&home.join(".claude.json"))["mcpServers"],
+        serde_json::json!({"delias": {"type": "stdio", "command": exe, "args": ["mcp"],
+            "env": {"HOME": "/w", "DELIAS_PORT": "5758"}, "timeout": 9}})
+    );
+    let toml = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
+    assert!(
+        !toml.contains("noesis") && !toml.contains("NOESIS"),
+        "{toml}"
+    );
+    assert_eq!(toml.matches("[mcp_servers.delias]").count(), 1, "{toml}");
+    assert!(
+        toml.contains(&format!("[mcp_servers.delias]\ncommand = {exe:?}\n")),
+        "{toml}"
+    );
+    assert!(
+        toml.contains("[mcp_servers.delias.env]\nDELIAS_PORT = \"5758\"\n"),
+        "{toml}"
+    );
+    assert!(
+        toml.contains(
+            "[mcp_servers.delias.tools.remember]\napproval_mode = \"approve\"\nnote = \"mine\"\n"
+        ),
+        "{toml}"
+    );
+    assert!(
+        toml.contains("[mcp_servers.other]\ncommand = \"x\"\n"),
+        "{toml}"
+    );
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            read_json(&desktop(home))["mcpServers"],
+            serde_json::json!({"delias": {"command": exe, "args": ["mcp", "--no-project"],
+                "env": {"DELIAS_PORT": "5758"}}})
+        );
+    }
+}
+
+fn install(exe: &Path, home: &Path) -> std::process::Output {
+    let port = free_port();
+    let out = command(exe, home, &[("DELIAS_PORT", &port.to_string())])
+        .arg("install")
+        .output()
+        .unwrap();
+    post(port, "/api/shutdown");
+    assert!(
+        out.status.success(),
+        "install failed: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+/// `delias install` over an install of the old name leaves only `delias`
+/// hooks and MCP entries, in Claude Code, Codex and the Desktop chat, each
+/// keeping the user's prefix, env and keys with the old names renamed; and
+/// the old binary beside it becomes a link to the new one.
+#[test]
+fn install_moves_every_old_registration_to_the_new_name() {
+    let home = scratch("install");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(BIN, bin.join("delias")).unwrap();
+    std::fs::write(bin.join("noesis"), "#!/bin/sh\necho old\n").unwrap();
+    old_registrations(&home, &bin.join("noesis").to_string_lossy());
+
+    let out = install(&bin.join("delias"), &home);
+    let exe = std::fs::canonicalize(bin.join("delias")).unwrap();
+    assert_moved(&home, &exe.to_string_lossy());
+    assert_eq!(
+        std::fs::read_link(bin.join("noesis")).unwrap(),
+        Path::new("delias")
+    );
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("is now `delias`"));
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// A new binary still called `noesis` is renamed `delias` by its install,
+/// says once that the name changed, and leaves the old name as a link; run
+/// as a hook under the old name it says nothing at all.
+#[test]
+fn a_binary_installed_under_the_old_name_takes_the_new_one() {
+    let home = scratch("old-name");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(BIN, bin.join("noesis")).unwrap();
+    old_registrations(&home, &bin.join("noesis").to_string_lossy());
+
+    let out = install(&bin.join("noesis"), &home);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("`noesis` is now `delias`"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        std::fs::symlink_metadata(bin.join("delias"))
+            .unwrap()
+            .is_file()
+    );
+    assert_eq!(
+        std::fs::read_link(bin.join("noesis")).unwrap(),
+        Path::new("delias")
+    );
+    let exe = std::fs::canonicalize(bin.join("delias")).unwrap();
+    assert_moved(&home, &exe.to_string_lossy());
+
+    let hook = command(
+        &bin.join("noesis"),
+        &home,
+        &[("DELIAS_PORT", &free_port().to_string())],
+    )
+    .args(["hook", "session-end"])
+    .output()
+    .unwrap();
+    assert!(hook.status.success());
+    let said = String::from_utf8_lossy(&hook.stderr);
+    assert!(!said.contains("is now `delias`"), "{said}");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// The installer as a binary from before the rename runs it to update
+/// itself, settings under the old names: it places `delias` and turns the
+/// old binary beside it into a link, so the old binary's last step, running
+/// `install` at its own path, runs the new version.
+#[test]
+fn the_installer_run_by_an_old_binary_places_delias_and_links_the_old_name() {
+    let home = scratch("installer");
+    let (bin, assets, pack) = (home.join("bin"), home.join("assets"), home.join("pack"));
+    for d in [&bin, &assets, &pack] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::copy(BIN, pack.join("delias")).unwrap();
+    for target in [
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
+    ] {
+        let tar = assets.join(format!("delias-{target}.tar.gz"));
+        let ok = Command::new("tar")
+            .arg("-czf")
+            .arg(&tar)
+            .arg("-C")
+            .arg(&pack)
+            .arg("delias")
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    }
+    std::fs::write(bin.join("noesis"), "#!/bin/sh\necho 'noesis 0.0.1'\n").unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh");
+    let (bin_s, base) = (
+        bin.to_string_lossy().into_owned(),
+        format!("file://{}", assets.display()),
+    );
+    let out = command(
+        Path::new("/bin/sh"),
+        &home,
+        &[
+            ("NOESIS_BIN_DIR", &bin_s),
+            ("NOESIS_BASE_URL", &base),
+            ("NOESIS_VERSION", "v0.1.0"),
+            ("NOESIS_SKIP_INSTALL", "1"),
+        ],
+    )
+    .arg(&script)
+    .output()
+    .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_link(bin.join("noesis")).unwrap(),
+        Path::new("delias")
+    );
+    let version = Command::new(bin.join("noesis"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&version.stdout).trim(),
+        concat!("delias ", env!("CARGO_PKG_VERSION"))
+    );
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// A "don't ask again" given to a tool of the old server, in either of
+/// Claude Code's user settings files or in a project's personal
+/// `settings.local.json`, carries over to the new server's tool: renamed
+/// where it stands, dropped where the new rule is already there, everything
+/// else in the file kept, a settings file that is a link written through to
+/// its target; and doctor does the same later. A project's checked-in
+/// `settings.json` is not touched.
+#[test]
+fn permission_rules_for_the_old_tools_follow_the_rename() {
+    let home = scratch("permissions");
+    let claude = home.join(".claude");
+    std::fs::create_dir_all(&claude).unwrap();
+    let dotfiles = home.join("dotfiles");
+    std::fs::create_dir_all(&dotfiles).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dotfiles.join("settings.json"), claude.join("settings.json"))
+        .unwrap();
+    let project = home.join("proj");
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    let project_local = project.join(".claude/settings.local.json");
+    let old_local = serde_json::json!({"permissions": {"allow": ["mcp__noesis__remember"]}});
+    std::fs::write(&project_local, old_local.to_string()).unwrap();
+    let shared = old_local.to_string();
+    std::fs::write(project.join(".claude/settings.json"), &shared).unwrap();
+    std::fs::write(
+        home.join(".claude.json"),
+        serde_json::json!({"projects": {
+            project.to_str().unwrap(): {},
+            home.join("gone").to_str().unwrap(): {}}})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        claude.join("settings.json"),
+        serde_json::json!({"model": "x", "permissions": {
+            "allow": ["Bash(ls)", "mcp__noesis__remember", "mcp__delias__recall"],
+            "deny": ["mcp__noesis"],
+            "ask": ["mcp__noesis__*", "mcp__noesis_other__x"],
+            "defaultMode": "plan"}})
+        .to_string(),
+    )
+    .unwrap();
+    let local = claude.join("settings.local.json");
+    let both = serde_json::json!({"permissions": {"allow": ["mcp__noesis__remember", "mcp__delias__remember"]}});
+    std::fs::write(&local, both.to_string()).unwrap();
+
+    std::fs::create_dir_all(home.join("bin")).unwrap();
+    std::fs::copy(BIN, home.join("bin/delias")).unwrap();
+    install(&home.join("bin/delias"), &home);
+    let settings = read_json(&claude.join("settings.json"));
+    assert_eq!(settings["model"], "x");
+    assert_eq!(
+        settings["permissions"],
+        serde_json::json!({
+            "allow": ["Bash(ls)", "mcp__delias__remember", "mcp__delias__recall"],
+            "deny": ["mcp__delias"],
+            "ask": ["mcp__delias__*", "mcp__noesis_other__x"],
+            "defaultMode": "plan"})
+    );
+    assert_eq!(
+        read_json(&local),
+        serde_json::json!({"permissions": {"allow": ["mcp__delias__remember"]}})
+    );
+    #[cfg(unix)]
+    {
+        assert!(
+            std::fs::symlink_metadata(claude.join("settings.json"))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link was replaced by a file"
+        );
+        assert_eq!(read_json(&dotfiles.join("settings.json")), settings);
+    }
+    let renamed = serde_json::json!({"permissions": {"allow": ["mcp__delias__remember"]}});
+    assert_eq!(read_json(&project_local), renamed);
+    assert_eq!(
+        std::fs::read_to_string(project.join(".claude/settings.json")).unwrap(),
+        shared
+    );
+    assert!(!home.join("gone").exists());
+
+    std::fs::write(&local, both.to_string()).unwrap();
+    std::fs::write(&project_local, old_local.to_string()).unwrap();
+    let said = doctor(&home, free_port());
+    assert!(said.contains("· permissions    2 rule(s)"), "{said}");
+    assert_eq!(read_json(&local), renamed);
+    assert_eq!(read_json(&project_local), renamed);
     std::fs::remove_dir_all(&home).ok();
 }

@@ -1,16 +1,25 @@
 #!/bin/sh
-# Noesis installer.
+# Delias installer.
 #
-#   curl -fsSL https://raw.githubusercontent.com/lexaisnotdead/Noesis/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/lexaisnotdead/Delias/main/install.sh | sh
 #
-# Fetches one binary and runs `noesis install`. There is no runtime to
+# Fetches one binary and runs `delias install`. There is no runtime to
 # set up, nothing to compile and no package manager involved — which is the
 # entire point, so this script stays small enough to read before piping it to a
 # shell.
 set -eu
 
-REPO="${NOESIS_REPO:-lexaisnotdead/Noesis}"
-VERSION="${NOESIS_VERSION:-latest}"
+# Each setting is also read under the product's old name, NOESIS_*: that is
+# what a binary from before the rename sets when it updates itself.
+# Known limit: remove one release after the rename.
+DELIAS_REPO="${DELIAS_REPO:-${NOESIS_REPO:-}}"
+DELIAS_VERSION="${DELIAS_VERSION:-${NOESIS_VERSION:-}}"
+DELIAS_BIN_DIR="${DELIAS_BIN_DIR:-${NOESIS_BIN_DIR:-}}"
+DELIAS_BASE_URL="${DELIAS_BASE_URL:-${NOESIS_BASE_URL:-}}"
+DELIAS_SKIP_INSTALL="${DELIAS_SKIP_INSTALL:-${NOESIS_SKIP_INSTALL:-}}"
+
+REPO="${DELIAS_REPO:-lexaisnotdead/Delias}"
+VERSION="${DELIAS_VERSION:-latest}"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -55,23 +64,23 @@ fi
 # directory.
 
 bin_dir() {
-  if [ -n "${NOESIS_BIN_DIR:-}" ]; then echo "$NOESIS_BIN_DIR"; return; fi
+  if [ -n "$DELIAS_BIN_DIR" ]; then echo "$DELIAS_BIN_DIR"; return; fi
   if [ -d "$HOME/.local/bin" ] || mkdir -p "$HOME/.local/bin" 2>/dev/null; then
     echo "$HOME/.local/bin"; return
   fi
-  die "cannot write to \$HOME/.local/bin — set NOESIS_BIN_DIR to somewhere writable"
+  die "cannot write to \$HOME/.local/bin — set DELIAS_BIN_DIR to somewhere writable"
 }
 
 # --- do it ------------------------------------------------------------------
 
 TARGET=$(target)
 BIN=$(bin_dir)
-ASSET="noesis-$TARGET.tar.gz"
+ASSET="delias-$TARGET.tar.gz"
 
-# NOESIS_BASE_URL points the download somewhere else — an internal mirror, or
+# DELIAS_BASE_URL points the download somewhere else — an internal mirror, or
 # a local directory while testing this script.
-if [ -n "${NOESIS_BASE_URL:-}" ]; then
-  BASE="$NOESIS_BASE_URL"
+if [ -n "$DELIAS_BASE_URL" ]; then
+  BASE="$DELIAS_BASE_URL"
 elif [ "$VERSION" = latest ]; then
   BASE="https://github.com/$REPO/releases/latest/download"
 else
@@ -82,7 +91,7 @@ TMP=$(mktemp -d)
 # Runs on every exit path, including the failure ones.
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
-say "· downloading noesis ($TARGET)"
+say "· downloading delias ($TARGET)"
 fetch "$BASE/$ASSET" "$TMP/$ASSET" || die "could not download $BASE/$ASSET"
 
 # Checksums are published beside every asset. A missing one is worth saying out
@@ -102,15 +111,21 @@ else
 fi
 
 tar -xzf "$TMP/$ASSET" -C "$TMP" || die "could not unpack $ASSET"
-[ -f "$TMP/noesis" ] || die "archive did not contain a noesis binary"
+[ -f "$TMP/delias" ] || die "archive did not contain a delias binary"
 
-chmod +x "$TMP/noesis"
+chmod +x "$TMP/delias"
 # Replacing a running binary fails on some systems; moving the old one aside
 # does not.
-[ -f "$BIN/noesis" ] && mv "$BIN/noesis" "$BIN/noesis.old" 2>/dev/null || true
-mv "$TMP/noesis" "$BIN/noesis"
-rm -f "$BIN/noesis.old" 2>/dev/null || true
-say "· installed $("$BIN/noesis" --version 2>/dev/null || echo noesis) to $BIN"
+[ -f "$BIN/delias" ] && mv "$BIN/delias" "$BIN/delias.old" 2>/dev/null || true
+mv "$TMP/delias" "$BIN/delias"
+rm -f "$BIN/delias.old" 2>/dev/null || true
+# A binary of the old name here becomes a link to the new one, so hooks and
+# MCP entries that still name it run this version until install repoints
+# them. Known limit: remove one release after the rename.
+if [ -e "$BIN/noesis" ] || [ -L "$BIN/noesis" ]; then
+  ln -sf delias "$BIN/noesis.new" && mv -f "$BIN/noesis.new" "$BIN/noesis"
+fi
+say "· installed $("$BIN/delias" --version 2>/dev/null || echo delias) to $BIN"
 
 case ":$PATH:" in
   *":$BIN:"*) ;;
@@ -127,8 +142,8 @@ esac
 #
 # Skipped when something else is going to do it — the plugin bootstrap runs
 # this script only to place the binary, then calls install itself.
-[ -n "${NOESIS_SKIP_INSTALL:-}" ] && exit 0
+[ -n "$DELIAS_SKIP_INSTALL" ] && exit 0
 # Piped into sh, this script's stdin is the pipe, so install could ask
 # nothing. Its questions go to the terminal when there is one.
-if (exec </dev/tty) 2>/dev/null; then exec "$BIN/noesis" install </dev/tty; fi
-exec "$BIN/noesis" install
+if (exec </dev/tty) 2>/dev/null; then exec "$BIN/delias" install </dev/tty; fi
+exec "$BIN/delias" install

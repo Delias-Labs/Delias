@@ -27,9 +27,9 @@ impl Daemon {
     }
 
     /// `start_with`, on a store `seed` fills before the daemon opens it.
-    fn start_seeded(extra: &[(&str, &str)], seed: impl FnOnce(&mut noesis::store::Store)) -> Self {
+    fn start_seeded(extra: &[(&str, &str)], seed: impl FnOnce(&mut delias::store::Store)) -> Self {
         Self::start_in(extra, |home| {
-            seed(&mut noesis::store::Store::open(&home.join("delias.db")).unwrap())
+            seed(&mut delias::store::Store::open(&home.join("delias.db")).unwrap())
         })
     }
 
@@ -48,7 +48,7 @@ impl Daemon {
         std::fs::create_dir_all(&home).unwrap();
         prepare(&home);
 
-        let child = Command::new(env!("CARGO_BIN_EXE_noesis"))
+        let child = Command::new(env!("CARGO_BIN_EXE_delias"))
             .args(["daemon", "run"])
             .env("NOESIS_HOME", &home)
             // Never download the local embedding model: 471 MB, and online.
@@ -328,7 +328,7 @@ impl Daemon {
     /// stdin, and whatever it prints becomes the agent's context.
     fn hook(&self, event: &str, input: serde_json::Value) -> (String, bool) {
         use std::io::Write;
-        let mut child = Command::new(env!("CARGO_BIN_EXE_noesis"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_delias"))
             .args(["hook", event])
             .env("NOESIS_HOME", &self.home)
             .env("NOESIS_MODEL_URL", "")
@@ -437,7 +437,7 @@ fn hooks_stay_silent_and_succeed_when_the_daemon_is_gone() {
 impl Daemon {
     /// Run a CLI subcommand against this daemon's home, with no ambient keys.
     fn cli(&self, args: &[&str]) -> (String, bool) {
-        let out = Command::new(env!("CARGO_BIN_EXE_noesis"))
+        let out = Command::new(env!("CARGO_BIN_EXE_delias"))
             .args(args)
             .env("NOESIS_HOME", &self.home)
             .env("NOESIS_MODEL_URL", "")
@@ -921,7 +921,7 @@ fn memory_survives_a_daemon_restart() {
     std::fs::remove_dir_all(&home).ok();
 
     let spawn = || {
-        Command::new(env!("CARGO_BIN_EXE_noesis"))
+        Command::new(env!("CARGO_BIN_EXE_delias"))
             .args(["daemon", "run"])
             .env("NOESIS_HOME", &home)
             .env("NOESIS_MODEL_URL", "")
@@ -1205,7 +1205,7 @@ fn installing_the_server_again_forgets_the_old_greeting() {
     assert_eq!(d.get("/api/status")["mcp_seen"], true);
 
     let install = || {
-        let out = Command::new(env!("CARGO_BIN_EXE_noesis"))
+        let out = Command::new(env!("CARGO_BIN_EXE_delias"))
             .arg("install")
             .env("NOESIS_HOME", &d.home)
             .env("NOESIS_MODEL_URL", "")
@@ -1246,7 +1246,7 @@ fn installing_the_server_again_forgets_the_old_greeting() {
 fn setup_says_what_turning_the_mode_on_changes() {
     let d = Daemon::start();
     let setup = |on: &str| {
-        let out = Command::new(env!("CARGO_BIN_EXE_noesis"))
+        let out = Command::new(env!("CARGO_BIN_EXE_delias"))
             .args(["setup", "--agent-writes", on])
             .env("NOESIS_UPDATE_URL", "")
             .env("NOESIS_HOME", &d.home)
@@ -1297,10 +1297,10 @@ fn serve(body: &'static str) -> String {
 /// pointed at stand-ins.
 fn update(d: &Daemon, release: &str, installer: &str, args: &[&str]) -> (String, bool) {
     // A copy, so what an installer places replaces it and not the build.
-    let exe = d.home.join("bin/noesis");
+    let exe = d.home.join("bin/delias");
     if !exe.exists() {
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        std::fs::copy(env!("CARGO_BIN_EXE_noesis"), &exe).unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_delias"), &exe).unwrap();
     }
     let out = Command::new(&exe)
         .arg("update")
@@ -1344,12 +1344,12 @@ fn update_installs_a_newer_version_only_when_asked() {
     let fine = serve(concat!(
         // Beside it and renamed over, as the real installer does: the file
         // in place is the binary running this update.
-        "cat > \"$NOESIS_BIN_DIR/noesis.new\" <<'X'\n",
+        "cat > \"$DELIAS_BIN_DIR/delias.new\" <<'X'\n",
         "#!/bin/sh\n",
-        "case \"$1\" in --version) echo 'noesis 999.0.0';; install) echo 'updated to 999.0.0';; esac\n",
+        "case \"$1\" in --version) echo 'delias 999.0.0';; install) echo 'updated to 999.0.0';; esac\n",
         "X\n",
-        "chmod +x \"$NOESIS_BIN_DIR/noesis.new\"\n",
-        "mv \"$NOESIS_BIN_DIR/noesis.new\" \"$NOESIS_BIN_DIR/noesis\"\n",
+        "chmod +x \"$DELIAS_BIN_DIR/delias.new\"\n",
+        "mv \"$DELIAS_BIN_DIR/delias.new\" \"$DELIAS_BIN_DIR/delias\"\n",
     ));
 
     let (out, ok) = update(&d, &same, &fine, &[]);
@@ -1404,9 +1404,9 @@ fn a_new_version_is_mentioned_once_at_stop() {
     assert!(ok && out.is_empty(), "{out}");
 
     // What the daily look would have found.
-    let store = noesis::store::Store::open(&d.home.join("delias.db")).unwrap();
+    let store = delias::store::Store::open(&d.home.join("delias.db")).unwrap();
     store
-        .meta_set(noesis::update::LATEST_KEY, "v999.0.0")
+        .meta_set(delias::update::LATEST_KEY, "v999.0.0")
         .unwrap();
     let (out, ok) = stop();
     assert!(ok && out.contains("999.0.0 is out"), "{out}");
@@ -1414,7 +1414,7 @@ fn a_new_version_is_mentioned_once_at_stop() {
     assert!(ok && out.is_empty(), "said twice: {out}");
 
     store
-        .meta_set(noesis::update::LATEST_KEY, "v999.1.0")
+        .meta_set(delias::update::LATEST_KEY, "v999.1.0")
         .unwrap();
     d.post("/api/updates", serde_json::json!({ "check": false }));
     let (out, _) = stop();
@@ -1611,7 +1611,7 @@ fn search_can_be_narrowed_to_one_shelf() {
 fn the_mcp_server_signs_what_it_saves_with_its_session() {
     use std::io::{BufRead, Write};
     let d = Daemon::start();
-    let mut shim = Command::new(env!("CARGO_BIN_EXE_noesis"))
+    let mut shim = Command::new(env!("CARGO_BIN_EXE_delias"))
         .arg("mcp")
         .env("NOESIS_HOME", &d.home)
         .env("NOESIS_MODEL_URL", "")
@@ -1696,7 +1696,7 @@ fn a_chat_server_with_no_project_saves_globally_and_recalls_everywhere() {
         r#"{"pid": 1, "sessionId": "x", "startedAt": 1}"#,
     )
     .unwrap();
-    let mut shim = Command::new(env!("CARGO_BIN_EXE_noesis"))
+    let mut shim = Command::new(env!("CARGO_BIN_EXE_delias"))
         .args(["mcp", "--no-project"])
         .env("NOESIS_HOME", &d.home)
         .env("NOESIS_MODEL_URL", "")
@@ -1853,7 +1853,7 @@ impl Daemon {
     /// terminal runs it: stdin closed, no `claude`, no ambient keys, nothing
     /// downloaded. `extra` adds to the environment.
     fn install(&self, extra: &[(&str, &str)]) -> String {
-        let out = Command::new(env!("CARGO_BIN_EXE_noesis"))
+        let out = Command::new(env!("CARGO_BIN_EXE_delias"))
             .arg("install")
             .env("NOESIS_HOME", &self.home)
             .env("NOESIS_MODEL_URL", "")
@@ -1947,9 +1947,9 @@ fn install_with_an_embedding_provider_leaves_local_embeddings_alone() {
     d.post("/api/shutdown", serde_json::json!({}));
     assert_eq!(status, "not_needed");
     assert!(!out.contains("--local-embeddings"), "{out}");
-    let store = noesis::store::Store::open(&d.home.join("delias.db")).unwrap();
+    let store = delias::store::Store::open(&d.home.join("delias.db")).unwrap();
     assert_eq!(
-        store.meta_get(noesis::local_embed::META_KEY).unwrap(),
+        store.meta_get(delias::local_embed::META_KEY).unwrap(),
         None,
         "decided for the user"
     );
@@ -1960,7 +1960,7 @@ fn install_with_an_embedding_provider_leaves_local_embeddings_alone() {
 #[test]
 fn setup_local_embeddings_reports_the_download_and_turns_it_off() {
     let d = Daemon::start();
-    let out = Command::new(env!("CARGO_BIN_EXE_noesis"))
+    let out = Command::new(env!("CARGO_BIN_EXE_delias"))
         .args(["setup", "--local-embeddings"])
         .env("NOESIS_HOME", &d.home)
         .env("NOESIS_MODEL_URL", "")
@@ -2069,12 +2069,12 @@ fn a_daemon_that_loses_the_port_starts_no_download() {
     let d = Daemon::start();
     let home = d.home.join("second");
     std::fs::create_dir_all(&home).unwrap();
-    noesis::store::Store::open(&home.join("delias.db"))
+    delias::store::Store::open(&home.join("delias.db"))
         .unwrap()
-        .meta_set(noesis::local_embed::META_KEY, "on")
+        .meta_set(delias::local_embed::META_KEY, "on")
         .unwrap();
     let models = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_noesis"))
+    let out = Command::new(env!("CARGO_BIN_EXE_delias"))
         .args(["daemon", "run"])
         .env("NOESIS_HOME", &home)
         .env(
@@ -2109,7 +2109,7 @@ fn the_daemon_outlives_the_terminal_that_started_it() {
     let port = free_port();
     let home = std::env::temp_dir().join(format!("noesis-hup-{}-{port}", std::process::id()));
     std::fs::remove_dir_all(&home).ok();
-    let cli = Command::new(env!("CARGO_BIN_EXE_noesis"))
+    let cli = Command::new(env!("CARGO_BIN_EXE_delias"))
         .arg("list")
         .env("NOESIS_HOME", &home)
         .env("NOESIS_MODEL_URL", "")
@@ -2171,7 +2171,7 @@ impl Shim {
 
     /// Against whatever answers on `port`, with `home` as its home.
     fn start_at(home: &std::path::Path, port: u16, args: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_noesis"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_delias"))
             .arg("mcp")
             .args(args)
             .env("NOESIS_HOME", home)
@@ -2704,7 +2704,7 @@ fn the_search_widens_only_for_a_brief_the_model_writes() {
             )
             .chain((0..15).map(|n| format!("invoice rounding bug {n} fixed")));
             for content in notes {
-                let mut m = noesis::store::NewMemory::new(content);
+                let mut m = delias::store::NewMemory::new(content);
                 m.project = Some("/work/demo".into());
                 store.insert(m).unwrap();
             }
@@ -3134,13 +3134,13 @@ fn a_slow_embedder_does_not_keep_a_message_waiting() {
 #[test]
 fn install_and_doctor_keep_a_second_profile_as_it_was() {
     let d = Daemon::start();
-    let exe = std::fs::canonicalize(env!("CARGO_BIN_EXE_noesis")).unwrap();
+    let exe = std::fs::canonicalize(env!("CARGO_BIN_EXE_delias")).unwrap();
     let exe = exe.to_string_lossy();
     let config_dir = d.home.join("work-claude");
     let bin = d.home.join("bin");
     std::fs::create_dir_all(&config_dir).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
-    let prefix = format!("HOME=/Users/me/.work-home NOESIS_PORT={} ", d.port);
+    let prefix = format!("HOME=/Users/me/.work-home DELIAS_PORT={} ", d.port);
     let mut hooks = serde_json::Map::new();
     for (event, sub) in [
         ("SessionStart", "session-start"),
@@ -3163,11 +3163,11 @@ fn install_and_doctor_keep_a_second_profile_as_it_was() {
     let mcp = config_dir.join(".claude.json");
     let entry = |command: &str| {
         serde_json::json!({"type": "stdio", "command": command, "args": ["mcp"],
-            "env": {"HOME": "/Users/me/.work-home", "NOESIS_PORT": d.port.to_string()}})
+            "env": {"HOME": "/Users/me/.work-home", "DELIAS_PORT": d.port.to_string()}})
     };
     std::fs::write(
         &mcp,
-        serde_json::json!({"mcpServers": {"noesis": entry("/moved/noesis")}}).to_string(),
+        serde_json::json!({"mcpServers": {"delias": entry("/moved/noesis")}}).to_string(),
     )
     .unwrap();
     // A `claude` that only notes it was called: `mcp remove` + `add` would
@@ -3198,10 +3198,10 @@ fn install_and_doctor_keep_a_second_profile_as_it_was() {
     // `claude mcp remove` + `add`, which would drop its env.
     std::fs::write(
         &mcp,
-        serde_json::json!({"mcpServers": {"noesis": entry("/moved/noesis")}}).to_string(),
+        serde_json::json!({"mcpServers": {"delias": entry("/moved/noesis")}}).to_string(),
     )
     .unwrap();
-    let doctor = Command::new(env!("CARGO_BIN_EXE_noesis"))
+    let doctor = Command::new(env!("CARGO_BIN_EXE_delias"))
         .arg("doctor")
         .env("NOESIS_HOME", &d.home)
         .env("NOESIS_MODEL_URL", "")
@@ -3222,7 +3222,7 @@ fn install_and_doctor_keep_a_second_profile_as_it_was() {
     d.post("/api/shutdown", serde_json::json!({}));
 
     assert_eq!(after_install.0, settings_text, "install changed the hooks");
-    assert_eq!(after_install.1["mcpServers"]["noesis"], entry(&exe));
+    assert_eq!(after_install.1["mcpServers"]["delias"], entry(&exe));
     assert_eq!(after_doctor, settings_text, "doctor changed the hooks");
     assert!(
         doctor_out.contains("hooks          registered"),
@@ -3233,7 +3233,7 @@ fn install_and_doctor_keep_a_second_profile_as_it_was() {
         "{doctor_out}"
     );
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&mcp_after).unwrap()["mcpServers"]["noesis"],
+        serde_json::from_str::<serde_json::Value>(&mcp_after).unwrap()["mcpServers"]["delias"],
         entry(&exe)
     );
     assert!(
@@ -3712,7 +3712,7 @@ fn an_agents_update_of_a_global_memory_in_other_words_hides_it_in_the_project() 
         .as_str()
         .unwrap()
         .to_string();
-    let mut shim = Command::new(env!("CARGO_BIN_EXE_noesis"))
+    let mut shim = Command::new(env!("CARGO_BIN_EXE_delias"))
         .arg("mcp")
         .env("NOESIS_HOME", &d.home)
         .env("NOESIS_MODEL_URL", "")
@@ -3870,7 +3870,7 @@ fn a_team_install_writes_personal() {
     let (out, ok) = d.cli(&["remember", "the linter is clippy"]);
     assert!(ok, "{out}");
     // The MCP server over stdio.
-    let mut shim = Command::new(env!("CARGO_BIN_EXE_noesis"))
+    let mut shim = Command::new(env!("CARGO_BIN_EXE_delias"))
         .arg("mcp")
         .env("NOESIS_HOME", &d.home)
         .env("NOESIS_PORT", d.port.to_string())

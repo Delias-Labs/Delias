@@ -1,10 +1,10 @@
 use clap::{Parser, Subcommand};
-use noesis::config::Config;
-use noesis::{api_client, cli, daemon, hook, mcp};
+use delias::config::Config;
+use delias::{api_client, cli, daemon, hook, mcp};
 
 #[derive(Parser)]
 #[command(
-    name = "noesis",
+    name = "delias",
     version,
     about = "Noesis — local memory layer for AI agents"
 )]
@@ -233,7 +233,7 @@ enum DaemonAction {
 fn main() -> anyhow::Result<()> {
     // `NOESIS_LOG=debug` for the timings and decisions the daemon otherwise
     // keeps to itself; anything unparseable means INFO.
-    let level = noesis::config::var("DELIAS_LOG")
+    let level = delias::config::var("DELIAS_LOG")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(tracing::Level::INFO);
@@ -249,6 +249,19 @@ fn main() -> anyhow::Result<()> {
         .init();
     let cli = Cli::parse();
     let config = Config::load();
+    // Said to a person only: what an agent starts reads stdout and stderr.
+    let for_a_person = !matches!(
+        cli.command,
+        Command::Hook { .. }
+            | Command::Mcp { .. }
+            | Command::EmbedWorker { .. }
+            | Command::Daemon {
+                action: DaemonAction::Run
+            }
+    );
+    if for_a_person && delias::rename::invoked_as_old() {
+        eprintln!("{}", delias::rename::DEPRECATED);
+    }
 
     match cli.command {
         Command::Daemon { action } => match action {
@@ -268,7 +281,7 @@ fn main() -> anyhow::Result<()> {
                 if client.post("/api/shutdown", &serde_json::json!({})).is_ok() {
                     println!("daemon stopped");
                 } else if let Ok(pid) = std::fs::read_to_string(config.pid_path())
-                    && is_noesis(pid.trim())
+                    && is_ours(pid.trim())
                 {
                     // pidfile fallback for a wedged daemon — only if that pid
                     // is still ours: a pidfile left by a crash can name a
@@ -290,7 +303,7 @@ fn main() -> anyhow::Result<()> {
             daily_check,
             auto,
         } => match (daily_check, auto) {
-            (None, None) => noesis::update::run(check, yes),
+            (None, None) => delias::update::run(check, yes),
             (daily_check, auto) => cli::update_settings(&config, daily_check, auto),
         },
         Command::Setup {
@@ -322,8 +335,8 @@ fn main() -> anyhow::Result<()> {
         Command::Pause => cli::capture(&config, true),
         Command::Resume => cli::capture(&config, false),
         Command::Mcp { no_project } => mcp::serve_stdio(&config, no_project),
-        Command::EmbedWorker { dir, halve: true } => noesis::local_embed::halve(&dir),
-        Command::EmbedWorker { dir, .. } => noesis::local_embed::serve_worker(&dir),
+        Command::EmbedWorker { dir, halve: true } => delias::local_embed::halve(&dir),
+        Command::EmbedWorker { dir, .. } => delias::local_embed::serve_worker(&dir),
         // Always succeeds: a failing hook would break the user's agent.
         Command::Hook { event } => {
             hook::run(&event, &config);
@@ -367,10 +380,13 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-/// Is `pid` a running noesis process?
-fn is_noesis(pid: &str) -> bool {
+/// Is `pid` a running process of ours, under either name?
+fn is_ours(pid: &str) -> bool {
     std::process::Command::new("ps")
         .args(["-p", pid, "-o", "comm="])
         .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("noesis"))
+        .is_ok_and(|o| {
+            let comm = String::from_utf8_lossy(&o.stdout);
+            comm.contains("delias") || comm.contains(delias::rename::OLD)
+        })
 }

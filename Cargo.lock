@@ -618,6 +618,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "delias"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "candle-core",
+ "candle-nn",
+ "candle-transformers",
+ "clap",
+ "dirs",
+ "half",
+ "memmap2",
+ "notify",
+ "rmcp",
+ "rusqlite",
+ "safetensors",
+ "schemars",
+ "serde",
+ "serde_json",
+ "spm_precompiled",
+ "tokenizers",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+ "uuid",
+]
+
+[[package]]
 name = "deranged"
 version = "0.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1615,36 +1645,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "noesis"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "candle-core",
- "candle-nn",
- "candle-transformers",
- "clap",
- "dirs",
- "half",
- "memmap2",
- "notify",
- "rmcp",
- "rusqlite",
- "safetensors",
- "schemars",
- "serde",
- "serde_json",
- "spm_precompiled",
- "tokenizers",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "ureq",
- "uuid",
 ]
 
 [[package]]

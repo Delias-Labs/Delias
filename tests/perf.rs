@@ -17,8 +17,8 @@
 //!
 //! Run in release: timings in a debug build measure the debug build.
 
-use noesis::llm::EMBED_DIMS;
-use noesis::store::{ListFilter, NewMemory, Scopes, Store, View};
+use delias::llm::EMBED_DIMS;
+use delias::store::{ListFilter, NewMemory, Scopes, Store, View};
 use std::time::Instant;
 
 /// Enough rows that an unindexed sort is visibly different from an index walk,

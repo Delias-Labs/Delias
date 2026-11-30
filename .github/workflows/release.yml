@@ -53,19 +53,19 @@ jobs:
 
       - name: Package
         run: |
-          tar -czf noesis-${{ matrix.target }}.tar.gz \
-            -C target/${{ matrix.target }}/release noesis
+          tar -czf delias-${{ matrix.target }}.tar.gz \
+            -C target/${{ matrix.target }}/release delias
           if command -v sha256sum >/dev/null; then
-            sha256sum noesis-${{ matrix.target }}.tar.gz > noesis-${{ matrix.target }}.tar.gz.sha256
+            sha256sum delias-${{ matrix.target }}.tar.gz > delias-${{ matrix.target }}.tar.gz.sha256
           else
-            shasum -a 256 noesis-${{ matrix.target }}.tar.gz > noesis-${{ matrix.target }}.tar.gz.sha256
+            shasum -a 256 delias-${{ matrix.target }}.tar.gz > delias-${{ matrix.target }}.tar.gz.sha256
           fi
 
       # The budget in the README is a promise; a release that quietly doubles
       # the binary is the moment to notice, not the next time someone measures.
       - name: Check the size budget
         run: |
-          bytes=$(wc -c < target/${{ matrix.target }}/release/noesis)
+          bytes=$(wc -c < target/${{ matrix.target }}/release/delias)
           echo "binary is $((bytes / 1048576)) MB ($bytes bytes)"
           test "$bytes" -lt 20971520 || {
             echo "over the 20 MB budget"; exit 1;
@@ -73,10 +73,10 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: noesis-${{ matrix.target }}
+          name: delias-${{ matrix.target }}
           path: |
-            noesis-${{ matrix.target }}.tar.gz
-            noesis-${{ matrix.target }}.tar.gz.sha256
+            delias-${{ matrix.target }}.tar.gz
+            delias-${{ matrix.target }}.tar.gz.sha256
 
   release:
     needs: build

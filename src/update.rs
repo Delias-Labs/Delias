@@ -267,10 +267,13 @@ pub fn run(check: bool, yes: bool) -> Result<()> {
     // runs. The installer reads nothing from stdin itself.
     let mut child = std::process::Command::new("sh")
         .arg("-s")
-        .env("NOESIS_VERSION", &tag)
-        .env("NOESIS_BIN_DIR", &dir)
-        .env("NOESIS_SKIP_INSTALL", "1")
-        // Settings of the user's own that would point it at another release.
+        .env("DELIAS_VERSION", &tag)
+        .env("DELIAS_BIN_DIR", &dir)
+        .env("DELIAS_SKIP_INSTALL", "1")
+        // Settings of the user's own that would point it at another release,
+        // under either name the installer reads.
+        .env_remove("DELIAS_BASE_URL")
+        .env_remove("DELIAS_REPO")
         .env_remove("NOESIS_BASE_URL")
         .env_remove("NOESIS_REPO")
         .stdin(std::process::Stdio::piped())
