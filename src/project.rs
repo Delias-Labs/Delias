@@ -82,6 +82,21 @@ pub fn resolve_str(dir: &str) -> String {
     resolve(Path::new(dir)).to_string_lossy().into_owned()
 }
 
+/// A project someone names — an agent's tool call, a request to the API, a
+/// shim's directory from when it started — as `resolve` would store it, so a
+/// link to a repository is that repository. Only for a directory that exists:
+/// one that is gone keeps its name rather than being matched to whatever
+/// repository encloses where it was, and a relative path is not resolved
+/// against wherever this process happens to run.
+pub fn named(project: &str) -> String {
+    let path = Path::new(project);
+    if path.is_absolute() && path.is_dir() {
+        resolve_str(project)
+    } else {
+        project.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +153,30 @@ mod tests {
         .unwrap();
 
         assert_eq!(resolve(&sub), sub);
+    }
+
+    #[test]
+    /// A repository moved, leaving a link at its old path, and a session
+    /// still in that path: what it names is the repository, not the link.
+    /// What no longer exists, or is not a path, stays as it was named.
+    fn a_named_project_is_the_directory_a_link_points_to() {
+        let base = tmp();
+        let repo = base.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::os::unix::fs::symlink(&repo, base.join("old-name")).unwrap();
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+
+        assert_eq!(named(&s(&base.join("old-name"))), s(&repo));
+        assert_eq!(
+            named(&s(&base.join("old-name/src"))),
+            s(&repo),
+            "or below it"
+        );
+        let gone = s(&repo.join("deleted"));
+        assert_eq!(named(&gone), gone, "not the repository around it");
+        assert_eq!(named("src"), "src", "a relative path is not this process's");
+        assert_eq!(named(""), "");
     }
 
     #[test]

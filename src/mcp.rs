@@ -219,8 +219,12 @@ impl DeliasMcp {
         }
     }
 
+    /// Named again at every call, not once: a repository moved while the
+    /// shim runs leaves a link where it started, and an agent may name one.
     fn project(&self, given: Option<String>) -> Option<String> {
-        given.or_else(|| self.default_project.clone())
+        given
+            .or_else(|| self.default_project.clone())
+            .map(|p| crate::project::named(&p))
     }
 }
 
@@ -868,6 +872,23 @@ mod tests {
                 .remember(moved(), Some(("maybe".into(), "x".into())))
                 .is_err()
         );
+    }
+
+    /// A shim started in a repository that was then moved, a link left at
+    /// the old path, and an agent naming that link: both save to the
+    /// repository, not to a project nothing else will ever read.
+    #[test]
+    fn a_project_named_through_a_link_is_the_repository() {
+        let base = std::fs::canonicalize(crate::store::scratch("delias-mcp-link")).unwrap();
+        let repo = base.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let link = base.join("old-name");
+        std::os::unix::fs::symlink(&repo, &link).unwrap();
+        let (repo, link) = (repo.display().to_string(), link.display().to_string());
+
+        let mcp = DeliasMcp::new(Backend::Direct(store(), Arc::new(None)), Some(link.clone()));
+        assert_eq!(mcp.project(None), Some(repo.clone()), "the shim's own");
+        assert_eq!(mcp.project(Some(link)), Some(repo), "the agent's");
     }
 
     #[test]

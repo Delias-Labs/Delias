@@ -1050,6 +1050,7 @@ async fn create(
     let mut new = body.new;
     new.validate()
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    new.project = new.project.map(|p| crate::project::named(&p));
     // Said to the agent rather than dropped quietly, so it does not think it
     // saved something, or try again.
     if new

@@ -2410,6 +2410,27 @@ fn a_save_through_mcp_is_labelled_by_the_client_that_made_it() {
     assert_eq!(agent("Old logs are deleted after seven days."), "");
 }
 
+/// A memory saved to a project by a path that is a link — a repository moved
+/// and left one behind — is saved to the repository it points to, where its
+/// sessions will look for it.
+#[test]
+fn a_memory_saved_through_a_link_lands_in_the_repository() {
+    let d = Daemon::start();
+    let base = std::fs::canonicalize(&d.home).unwrap();
+    std::fs::create_dir_all(base.join("repo/.git")).unwrap();
+    std::os::unix::fs::symlink(base.join("repo"), base.join("old-name")).unwrap();
+    let saved = d.post(
+        "/api/memories",
+        serde_json::json!({"content": "the cache is warmed at boot", "source": "manual",
+            "project": base.join("old-name").display().to_string()}),
+    );
+    assert_eq!(
+        saved["project"],
+        base.join("repo").display().to_string(),
+        "{saved}"
+    );
+}
+
 /// A session id with a newline or a space in it is not one id: a list pasted
 /// into `discard` is refused out loud, rather than recorded as a single
 /// session that never existed while the ones meant stay.
