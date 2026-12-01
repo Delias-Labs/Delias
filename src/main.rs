@@ -204,8 +204,9 @@ enum Command {
         /// personal | work | off
         #[arg(value_parser = ["personal", "work", "off"])]
         mode: String,
-        /// The session id, or at least its first 8 characters
-        session: String,
+        /// The session id, or at least its first 8 characters. Without it:
+        /// the agent's session this runs in, else the newest in this folder
+        session: Option<String>,
     },
     /// Rules you had to tell your agent twice: those pinned, shown at every
     /// session start, and candidates waiting for you
@@ -387,7 +388,7 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Forget { id, hard } => cli::forget(&config, id, hard),
         Command::Discard { session } => cli::discard(&config, &session),
-        Command::Session { mode, session } => cli::session(&config, &mode, &session),
+        Command::Session { mode, session } => cli::session(&config, &mode, session),
     }
 }
 

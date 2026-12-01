@@ -3143,14 +3143,19 @@ fn a_model_past_the_cap_is_skipped_for_a_day() {
 
 /// A compaction drops a brief still being written: it was for the task the
 /// compaction summed up, and the next message is briefed afresh. So does
-/// discarding the session, whose memories are being thrown away.
+/// discarding the session, whose memories are being thrown away, and
+/// switching its mode, since the brief was picked from what the old one saw.
 #[test]
 fn a_compaction_or_a_discard_drops_a_late_brief() {
     let (url, _) = provider(r#"{"notes": [0]}"#, Duration::from_secs(3));
     let (d, path) = late_brief_daemon(&url, &[("DELIAS_BRIEF_MS", "1000")]);
     let gone = "dddddddd-1111-2222-3333-444444444444";
     let gone_path = d.write_transcript(gone, &["hi"]);
-    for s in ["s1", gone] {
+    let switched = "eeeeeeee-1111-2222-3333-444444444444";
+    let switched_path = d.write_transcript(switched, &["hi"]);
+    let over_http = "ffffffff-1111-2222-3333-444444444444";
+    let over_http_path = d.write_transcript(over_http, &["hi"]);
+    for s in ["s1", gone, switched, over_http] {
         d.hook(
             "prompt",
             task(s, "/work/demo", "fix the invoice rounding bug"),
@@ -3162,11 +3167,35 @@ fn a_compaction_or_a_discard_drops_a_late_brief() {
     );
     let (_, ok) = d.cli(&["discard", gone]);
     assert!(ok);
+    let (_, ok) = d.cli(&["session", "work", switched]);
+    assert!(ok);
+    // The same switch by the session_mode tool of the daemon's own /mcp.
+    let mut answer = ureq::post(d.url("/mcp"))
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", "tools/call")
+        .header("mcp-name", "session_mode")
+        .header("x-delias-session", over_http)
+        .send_json(
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "session_mode", "arguments": {"mode": "work"},
+            "_meta": modern_meta()}}),
+        )
+        .unwrap();
+    let answer = answer.body_mut().read_to_string().unwrap();
+    assert!(answer.contains("Delias: work session"), "{answer}");
     std::thread::sleep(Duration::from_secs(5));
     let (out, _) = d.hook("tool-done", tool_done("s1", &path));
     assert!(context_of(&out).is_empty(), "after a compaction: {out}");
     let (out, _) = d.hook("tool-done", tool_done(gone, &gone_path));
     assert!(context_of(&out).is_empty(), "after a discard: {out}");
+    let (out, _) = d.hook("tool-done", tool_done(switched, &switched_path));
+    assert!(context_of(&out).is_empty(), "after a switch: {out}");
+    let (out, _) = d.hook("tool-done", tool_done(over_http, &over_http_path));
+    assert!(
+        context_of(&out).is_empty(),
+        "after a switch over /mcp: {out}"
+    );
 }
 
 /// A brief call still running when the daemon is told to stop does not keep
@@ -3969,6 +3998,414 @@ fn a_no_record_session_keeps_nothing_and_still_reads() {
         (201, Some("work:me")),
         "{body}"
     );
+}
+
+/// A mode is chosen from inside the session three ways. The whole message
+/// `/delias:work` is settled by the prompt hook, which stops the turn with
+/// the line saying so and spends neither the brief nor a portion; a message
+/// that only mentions it goes through. The agent can call `session_mode`,
+/// for the session its shim signs with, or, where the shim names none, as
+/// in Codex, the newest session in its folder. And `delias session` with no
+/// id takes the newest session in the folder it runs in.
+#[test]
+fn the_mode_is_chosen_from_inside_the_session() {
+    let d = Daemon::start();
+    d.post("/api/mcp-ready", serde_json::json!({}));
+    let id = |n: u32| format!("0f0f0f0f-0000-4000-8000-{n:012}");
+    let (typed, mentioned, told, codex, folder, shell) = (id(1), id(2), id(3), id(4), id(5), id(6));
+    let long = "the deploy pipeline builds on every push to main ".repeat(40);
+    let messages: Vec<&str> = std::iter::repeat_n(long.as_str(), 20).collect();
+    let path = d.write_transcript(&typed, &messages);
+    let say = |session: &str, text: &str| {
+        let mut p = task(session, "/work/a", text);
+        p["transcript_path"] = serde_json::json!(path);
+        d.hook("prompt", p)
+    };
+
+    let (out, ok) = say(&typed, "  /delias:work ");
+    assert!(ok);
+    let stopped: serde_json::Value = serde_json::from_str(out.trim())
+        .unwrap_or_else(|e| panic!("not the hook's JSON ({e}): {out}"));
+    assert_eq!(
+        stopped,
+        serde_json::json!({"continue": false, "stopReason": "Delias: work session"})
+    );
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "The deploy pipeline builds on every push to main.",
+            "source": "mcp", "session_id": typed, "project": "/work/a"}),
+    );
+    let (out, _) = say(&typed, "how does the deploy pipeline work here");
+    assert!(out.contains(NUDGE), "the brief was spent: {out}");
+    assert!(out.contains("`remember`"), "the portion was spent: {out}");
+
+    let (out, _) = say(&mentioned, "delias work is broken again");
+    assert!(!out.contains("\"continue\""), "{out}");
+
+    let ask = |shim: &mut Shim, mode: &str| {
+        let answer = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": 1,
+            "method": "tools/call", "params": {"name": "session_mode",
+            "arguments": {"mode": mode}, "_meta": modern_meta()}}));
+        answer["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    // Started by Claude Code: its session in the environment, and the file
+    // Claude Code keeps for the process naming it.
+    let sessions = d.home.join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join(format!("{}.json", std::process::id())),
+        serde_json::json!({"pid": 1, "sessionId": told, "startedAt": 1}).to_string(),
+    )
+    .unwrap();
+    let mut shim = Shim::start_as(
+        &d.home,
+        d.port,
+        &[],
+        &[("CLAUDE_CODE_SESSION_ID", told.as_str())],
+    );
+    assert_eq!(
+        ask(&mut shim, "off"),
+        "Delias: no-record session (reads memory, keeps nothing)"
+    );
+    drop(shim);
+
+    // The terminal, in a folder where Codex worked.
+    let here = std::fs::canonicalize(&d.home).unwrap();
+    let rollouts = d.home.join(".codex/sessions/2026/12/01");
+    std::fs::create_dir_all(&rollouts).unwrap();
+    std::fs::write(
+        rollouts.join(format!("rollout-2026-12-01T10-00-00-{codex}.jsonl")),
+        serde_json::json!({"type": "session_meta", "payload": {"id": codex,
+            "cwd": here.display().to_string()}})
+        .to_string()
+            + "\n",
+    )
+    .unwrap();
+    // A thread a Codex agent spawned, written later, is not the session.
+    std::fs::write(
+        rollouts.join("rollout-2026-12-01T10-05-00-sub.jsonl"),
+        serde_json::json!({"type": "session_meta", "payload": {"id": "sub",
+            "cwd": here.display().to_string(), "source": {"subagent": {}}}})
+        .to_string()
+            + "\n",
+    )
+    .unwrap();
+    // A shim naming no session, under a process whose hooks named several
+    // (this test's), is not given one of them.
+    let mut shim = Shim::start(&d, &[]);
+    let said = ask(&mut shim, "work");
+    assert!(
+        said.starts_with("Delias cannot tell which session this is"),
+        "{said}"
+    );
+    drop(shim);
+
+    // The terminal, in a folder whose newest session is a Claude Code one.
+    let repo = here.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let slug: String = repo
+        .display()
+        .to_string()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let transcripts = d.home.join(".claude/projects").join(slug);
+    std::fs::create_dir_all(&transcripts).unwrap();
+    std::fs::write(transcripts.join(format!("{folder}.jsonl")), "{}\n").unwrap();
+    let session_in = |dir: &std::path::Path, mode: &str, agent: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_delias"));
+        cmd.args(["session", mode])
+            .current_dir(dir)
+            .env("DELIAS_HOME", &d.home)
+            .env("DELIAS_MODEL_URL", "")
+            .env("DELIAS_PORT", d.port.to_string())
+            .env("HOME", &d.home)
+            .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("DELIAS_MODE");
+        if let Some(a) = agent {
+            cmd.env("CLAUDE_CODE_SESSION_ID", a);
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let session_off = |agent: Option<&str>| session_in(&repo, "off", agent);
+    let printed = session_off(None);
+    assert!(
+        printed.contains(&folder) && printed.contains("claude-code"),
+        "{printed}"
+    );
+    // A folder whose newest session is a Codex one.
+    let printed = session_in(&here, "work", None);
+    assert!(
+        printed.contains(&codex) && printed.contains("codex"),
+        "{printed}"
+    );
+    // A message in a Codex subagent's thread is its agent's, not the user's:
+    // it chooses no mode, whichever session the payload names.
+    let mut p = task(&mentioned, "/work/a", "/delias:work");
+    p["transcript_path"] =
+        serde_json::json!(rollouts.join("rollout-2026-12-01T10-05-00-sub.jsonl"));
+    let (out, _) = d.hook("prompt", p);
+    assert!(!out.contains("\"continue\""), "{out}");
+
+    // A CLAUDE_CODE_SESSION_ID inherited by a harness that is not Claude
+    // Code (no sessions file for the agent above) names no session.
+    let file = sessions.join(format!("{}.json", std::process::id()));
+    std::fs::remove_file(&file).unwrap();
+    let printed = session_off(Some(&shell));
+    assert!(
+        printed.contains(&folder) && !printed.contains(&shell),
+        "{printed}"
+    );
+    // From a Claude Code agent's shell: the session its file names now,
+    // which `/clear` moves while the variable stays, wherever it is.
+    std::fs::write(
+        &file,
+        serde_json::json!({"pid": 1, "sessionId": shell, "startedAt": 1}).to_string(),
+    )
+    .unwrap();
+    let printed = session_off(Some("before-clear"));
+    assert!(
+        printed.contains(&shell) && !printed.contains(&folder),
+        "{printed}"
+    );
+
+    let db = rusqlite::Connection::open(d.home.join("delias.db")).unwrap();
+    let mode = |session: &str| -> Option<String> {
+        db.query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [format!("session_mode:{session}")],
+            |r| r.get(0),
+        )
+        .ok()
+    };
+    assert_eq!(mode(&typed).as_deref(), Some("work"));
+    assert_eq!(mode(&mentioned), None);
+    assert_eq!(mode(&told).as_deref(), Some("personal off"));
+    assert_eq!(mode(&codex).as_deref(), Some("work"));
+    assert_eq!(mode(&folder).as_deref(), Some("personal off"));
+    assert_eq!(mode(&shell).as_deref(), Some("personal off"));
+    assert_eq!(mode("sub"), None);
+}
+
+/// Codex names no session to its MCP servers. Its hooks name theirs, and run
+/// under the same process as the shim, so the agent's own recall, list and
+/// remember follow the mode the hooks' session is in, saves carry that
+/// session, and the `session_mode` tool switches it. Once the process's hooks
+/// have named a second session, the shim is given neither.
+#[test]
+fn in_codex_the_agent_s_own_tools_follow_the_session_its_hooks_named() {
+    let d = Daemon::start();
+    let id = |n: u32| format!("0e0e0e0e-0000-4000-8000-{n:012}");
+    let (thread, other, earlier) = (id(1), id(2), id(3));
+    const MINE: &str = "Deploys of the user's bike shop site happen on Sundays.";
+    const WORK: &str = "Deploys of the billing service happen on Tuesdays.";
+    for (content, session) in [(MINE, earlier.as_str()), (WORK, earlier.as_str())] {
+        d.post(
+            "/api/memories",
+            serde_json::json!({"content": content, "session_id": session, "project": "/work/a"}),
+        );
+    }
+    // The work one moves to work with a session of its own.
+    let db = rusqlite::Connection::open(d.home.join("delias.db")).unwrap();
+    db.execute(
+        "UPDATE memories SET scope = 'work:me' WHERE content = ?1",
+        [WORK],
+    )
+    .unwrap();
+    let start = |session: &str| {
+        d.hook(
+            "session-start",
+            serde_json::json!({"session_id": session, "cwd": "/work/a",
+                "hook_event_name": "SessionStart", "source": "startup"}),
+        )
+    };
+    start(&thread);
+    let (out, _) = d.hook("prompt", task(&thread, "/work/a", "delias work"));
+    assert!(out.contains("Delias: work session"), "{out}");
+
+    let mut shim = Shim::start(&d, &[]);
+    let mut n = 0;
+    let mut call = |shim: &mut Shim, tool: &str, args: serde_json::Value| {
+        n += 1;
+        let answer = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": n,
+            "method": "tools/call", "params": {"name": tool, "arguments": args,
+            "_meta": modern_meta()}}));
+        answer["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    for (tool, args) in [
+        (
+            "recall",
+            serde_json::json!({"query": "deploys", "project": "/work/a"}),
+        ),
+        ("list", serde_json::json!({"project": "/work/a"})),
+    ] {
+        let text = call(&mut shim, tool, args);
+        assert!(text.contains(WORK), "{tool}: {text}");
+        assert!(!text.contains("bike shop"), "{tool}: {text}");
+    }
+    let said = call(
+        &mut shim,
+        "remember",
+        serde_json::json!({"content": "The office coffee machine is fixed on Fridays by facilities.",
+            "project": "/work/a"}),
+    );
+    assert!(said.starts_with("Remembered."), "{said}");
+    let (session, scope): (Option<String>, Option<String>) = db
+        .query_row(
+            "SELECT session_id, scope FROM memories WHERE content LIKE '%coffee machine%'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(session.as_deref(), Some(thread.as_str()));
+    assert_eq!(scope.as_deref(), Some("work:me"));
+    assert_eq!(
+        call(
+            &mut shim,
+            "session_mode",
+            serde_json::json!({"mode": "personal"})
+        ),
+        "Delias: personal session"
+    );
+    let text = call(
+        &mut shim,
+        "recall",
+        serde_json::json!({"query": "deploys", "project": "/work/a"}),
+    );
+    assert!(text.contains("bike shop"), "{text}");
+
+    // A second session in the same process, named by its first message:
+    // nothing is guessed.
+    d.hook(
+        "prompt",
+        task(&other, "/work/a", "how do deploys work here"),
+    );
+    let said = call(
+        &mut shim,
+        "session_mode",
+        serde_json::json!({"mode": "work"}),
+    );
+    assert!(
+        said.starts_with("Delias cannot tell which session this is")
+            && said.contains("DELIAS_MODE"),
+        "{said}"
+    );
+    let mode = |s: &str| -> Option<String> {
+        db.query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [format!("session_mode:{s}")],
+            |r| r.get(0),
+        )
+        .ok()
+    };
+    assert_eq!(mode(&thread).as_deref(), Some("personal"));
+    assert_eq!(mode(&other), None);
+
+    // Neither can be told from the other, so the shim reads as the strictest
+    // of them and saves as neither: work only once one of them is, and a
+    // save personal, tied to no session, and said to be.
+    let deploys = serde_json::json!({"query": "deploys", "project": "/work/a"});
+    let text = call(&mut shim, "recall", deploys.clone());
+    assert!(text.contains("bike shop"), "both personal: {text}");
+    d.post(
+        &format!("/api/sessions/{other}/mode"),
+        serde_json::json!({"mode": "work"}),
+    );
+    let text = call(&mut shim, "recall", deploys);
+    assert!(text.contains(WORK) && !text.contains("bike shop"), "{text}");
+    let said = call(
+        &mut shim,
+        "remember",
+        serde_json::json!({"content": "The printer on the third floor jams on Mondays.",
+            "project": "/work/a"}),
+    );
+    assert!(
+        said.starts_with("Remembered.") && said.contains("tied to no session"),
+        "{said}"
+    );
+    let (session, scope): (Option<String>, Option<String>) = db
+        .query_row(
+            "SELECT session_id, scope FROM memories WHERE content LIKE '%printer%'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((session, scope), (None, None), "personal and unsigned");
+    // And once one of them keeps nothing, a save is refused.
+    d.post(
+        &format!("/api/sessions/{other}/mode"),
+        serde_json::json!({"mode": "off"}),
+    );
+    let said = call(
+        &mut shim,
+        "remember",
+        serde_json::json!({"content": "The lift is serviced on Wednesdays.", "project": "/work/a"}),
+    );
+    assert!(said.starts_with("not saved"), "{said}");
+    let lifts: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM memories WHERE content LIKE '%lift%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(lifts, 0);
+}
+
+/// `install` writes the three commands Claude Code shows as `/delias:work`,
+/// `/delias:personal` and `/delias:off`, and nothing else among the user's
+/// commands; `doctor` writes back one that was deleted. Both keep the names
+/// the user hands Codex's server in `env_vars`, beside `DELIAS_MODE`.
+#[test]
+fn install_writes_the_mode_commands_and_doctor_repairs_them() {
+    let d = Daemon::start();
+    let commands = d.home.join(".claude/commands");
+    std::fs::create_dir_all(commands.join("delias")).unwrap();
+    std::fs::write(commands.join("mine.md"), "my own").unwrap();
+    std::fs::write(commands.join("delias/notes.md"), "also mine").unwrap();
+    // Codex's table, with names of the user's own handed to the server.
+    let codex = d.home.join(".codex/config.toml");
+    std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    std::fs::write(
+        &codex,
+        "[mcp_servers.delias]\ncommand = \"/old/delias\"\nenv_vars = [\"DELIAS_HOME\", \"HTTPS_PROXY\"]\n",
+    )
+    .unwrap();
+    let theirs = r#"env_vars = ["DELIAS_HOME","HTTPS_PROXY","DELIAS_MODE"]"#;
+    d.install(&[]);
+    let toml = std::fs::read_to_string(&codex).unwrap();
+    assert!(toml.contains(theirs), "{toml}");
+    for mode in ["work", "personal", "off"] {
+        let body = std::fs::read_to_string(commands.join(format!("delias/{mode}.md"))).unwrap();
+        assert!(body.starts_with("---\ndescription: "), "{body}");
+        assert!(
+            body.contains(&format!("`session_mode` tool with mode {mode}")),
+            "{body}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(commands.join("mine.md")).unwrap(),
+        "my own"
+    );
+    assert_eq!(
+        std::fs::read_to_string(commands.join("delias/notes.md")).unwrap(),
+        "also mine"
+    );
+    std::fs::remove_file(commands.join("delias/off.md")).unwrap();
+    let (out, _) = d.cli(&["doctor"]);
+    assert!(out.contains("commands       1 of"), "{out}");
+    assert!(commands.join("delias/off.md").exists());
+    assert_eq!(std::fs::read_to_string(&codex).unwrap(), toml);
 }
 
 /// Where two answers first differ, as a path of keys and indexes with the

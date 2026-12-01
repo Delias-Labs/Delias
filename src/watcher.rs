@@ -1104,6 +1104,48 @@ fn session_of(path: &Path) -> Option<String> {
     Some(path.file_stem()?.to_str()?.to_string())
 }
 
+/// The session that last wrote a transcript while working in `cwd`, which
+/// harness ran it, and when it last wrote: what `delias session` acts on when
+/// it is given no id. A Claude Code session's transcript sits in the
+/// directory named after its working directory, every character but a
+/// letter or digit a dash; a Codex rollout names its own in its first line.
+/// Codex's own subagent threads are left out.
+pub fn newest_session(cwd: &str) -> Option<(String, &'static str, std::time::SystemTime)> {
+    let dirs = [
+        cwd.to_string(),
+        canonical(Path::new(cwd)).display().to_string(),
+    ];
+    let slugs: Vec<String> = dirs
+        .iter()
+        .map(|d| {
+            d.chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect()
+        })
+        .collect();
+    let codex = canonical(&codex_sessions_dir());
+    transcripts(&sources())
+        .into_iter()
+        .filter_map(|path| {
+            let written = std::fs::metadata(&path).ok()?.modified().ok()?;
+            if canonical(&path).starts_with(&codex) {
+                let s = codex_session(&path)?;
+                let here = s.cwd.is_some_and(|c| {
+                    dirs.contains(&c)
+                        || dirs.contains(&canonical(Path::new(&c)).display().to_string())
+                });
+                (here && !s.subagent).then_some((s.id, "codex", written))
+            } else {
+                let dir = path.parent()?.file_name()?.to_str()?;
+                slugs
+                    .iter()
+                    .any(|s| s == dir)
+                    .then(|| Some((session_of(&path)?, "claude-code", written)))?
+            }
+        })
+        .max_by_key(|(_, _, written)| *written)
+}
+
 /// Streamed, so a transcript of any size is searched in bounded memory; each
 /// chunk keeps the previous one's tail, so a match across the seam is found.
 fn holds(path: &Path, needle: &[u8]) -> std::io::Result<bool> {

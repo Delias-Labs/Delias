@@ -355,16 +355,38 @@ pub fn discard(config: &Config, session: &str) -> Result<()> {
     Ok(())
 }
 
-/// Put one session in a mode: `personal`, `work` or `off`.
-pub fn session(config: &Config, mode: &str, session: &str) -> Result<()> {
-    let out = client(config)?.post(
-        &format!("/api/sessions/{}/mode", encode(session)),
+/// Put one session in a mode: `personal`, `work` or `off`. Without an id,
+/// the agent's session this runs in, else the newest in this folder, said.
+pub fn session(config: &Config, mode: &str, session: Option<String>) -> Result<()> {
+    let client = client(config)?;
+    let session = match session {
+        Some(id) => id,
+        None => match agent_session() {
+            Some(id) => {
+                println!("· this agent's session, {id}");
+                id
+            }
+            None => {
+                let cwd = std::env::current_dir()?.display().to_string();
+                let found = client.get(&format!("/api/sessions/latest?cwd={}", encode(&cwd)))?;
+                let id = found["session"].as_str().unwrap_or_default().to_string();
+                println!(
+                    "· the newest session in this folder: {id} ({}, last message {} min ago)",
+                    found["agent"].as_str().unwrap_or_default(),
+                    found["idle_secs"].as_u64().unwrap_or(0) / 60
+                );
+                id
+            }
+        },
+    };
+    let out = client.post(
+        &format!("/api/sessions/{}/mode", encode(&session)),
         &json!({ "mode": mode }),
     )?;
     println!(
         "· {} ({})",
         out["line"].as_str().unwrap_or_default(),
-        out["session"].as_str().unwrap_or(session)
+        out["session"].as_str().unwrap_or(&session)
     );
     if out["relabelled"].as_u64().unwrap_or(0) > 0 {
         println!("  {} memories it saved moved with it", out["relabelled"]);
@@ -409,6 +431,12 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     match install_hooks(&hooks, &exe)? {
         0 => println!("· hooks already registered"),
         n => println!("· registered {n} hooks in {}", hooks.display()),
+    }
+    match install_commands(&Config::claude_dir())? {
+        0 => println!("· /delias:work, /delias:personal, /delias:off already there"),
+        n => println!(
+            "· wrote {n} commands: /delias:work, /delias:personal, /delias:off (new sessions)"
+        ),
     }
     match rename_permission_rules() {
         0 => {}
@@ -775,6 +803,14 @@ pub fn doctor(config: &Config) -> Result<()> {
             problems += 1;
             fixed += 1;
             println!("· hooks          {n} needed repair — fixed");
+        }
+    }
+    match install_commands(&Config::claude_dir())? {
+        0 => println!("· commands       /delias:work, /delias:personal, /delias:off"),
+        n => {
+            problems += 1;
+            fixed += 1;
+            println!("· commands       {n} of /delias:work, :personal, :off needed repair — fixed");
         }
     }
     if let n @ 1.. = rename_permission_rules() {
@@ -1188,6 +1224,41 @@ fn confirm_yes(question: &str) -> Result<bool> {
     Ok(!matches!(line.trim(), "n" | "N" | "no"))
 }
 
+/// The three commands that choose a session's mode in Claude Code, as
+/// `commands/delias/<mode>.md`. The prompt hook settles the message before a
+/// model sees it; the body is for when the hook could not (no daemon), and
+/// asks the agent to use the tool instead.
+const COMMANDS: [(&str, &str); 3] = [
+    ("work", "Make this a work session in Delias"),
+    ("personal", "Make this a personal session in Delias"),
+    (
+        "off",
+        "Make this a no-record session in Delias (reads memory, keeps nothing)",
+    ),
+];
+
+/// Write the mode commands under `claude_dir`, each only where it is missing
+/// or not ours as written; nothing else in `commands/` is touched. Claude
+/// Code reads them when a session starts. Returns how many were written.
+fn install_commands(claude_dir: &std::path::Path) -> Result<usize> {
+    let dir = claude_dir.join("commands").join("delias");
+    let mut written = 0;
+    for (mode, description) in COMMANDS {
+        let path = dir.join(format!("{mode}.md"));
+        let body = format!(
+            "---\ndescription: {description}\n---\nCall the delias `session_mode` tool with mode \
+             {mode} and say the line it returns.\n"
+        );
+        if std::fs::read_to_string(&path).is_ok_and(|b| b == body) {
+            continue;
+        }
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
+        written += 1;
+    }
+    Ok(written)
+}
+
 /// Add our hook commands to `~/.claude/settings.json`, leaving every other hook
 /// exactly as it was. Returns how many events were added, repointed or rid of
 /// a duplicate.
@@ -1545,10 +1616,16 @@ fn register_codex_mcp(
     let mut text = crate::rename::codex_tables(&read);
     // A JSON string is a valid TOML basic string. `writes`: recall and list
     // are marked read-only and run without a prompt — reading your own local
-    // memory is the point — while remember and forget ask.
+    // memory is the point — while remember and forget ask. `env_vars`:
+    // Codex starts MCP servers with almost none of its own environment
+    // (checked with 0.172.0), and where the shim cannot tell its session a
+    // `DELIAS_MODE` given to Codex is the mode it follows; names the user
+    // listed there themselves are kept.
     let block = format!(
-        "[mcp_servers.delias]\ncommand = {}\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n",
-        serde_json::to_string(exe)?
+        "[mcp_servers.delias]\ncommand = {}\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\
+         env_vars = {}\n",
+        serde_json::to_string(exe)?,
+        serde_json::to_string(&codex_env_vars(&text))?
     );
     // In the agent-writes mode remember does not ask: the agent is told to
     // save unprompted, and a question before each note is a string of
@@ -1603,7 +1680,7 @@ fn register_codex_mcp(
                 dropping = inside
                     && matches!(
                         unquoted(key.trim()),
-                        "command" | "args" | "default_tools_approval_mode"
+                        "command" | "args" | "default_tools_approval_mode" | "env_vars"
                     );
                 if dropping {
                     continue;
@@ -1635,6 +1712,50 @@ fn register_codex_mcp(
         write_text_atomic(path, &text)?;
     }
     Ok(changed)
+}
+
+/// The names in `env_vars` of Codex's `[mcp_servers.delias]`, as the user
+/// left them, with `DELIAS_MODE` added where it is missing.
+fn codex_env_vars(text: &str) -> Vec<String> {
+    let (mut inside, mut value, mut open) = (false, None::<String>, (0, None));
+    for line in text.split_inclusive('\n') {
+        if let Some(v) = value.as_mut() {
+            if open == (0, None) {
+                break;
+            }
+            v.push_str(line);
+            open = still_open(line, open);
+            continue;
+        }
+        if let Some((array, keys)) = toml_header(line) {
+            inside = !array && keys == ["mcp_servers", "delias"];
+        } else if let Some((key, v)) = line.split_once('=')
+            && inside
+            && !line.trim_start().starts_with('#')
+            && unquoted(key.trim()) == "env_vars"
+        {
+            open = still_open(v, (0, None));
+            value = Some(v.to_string());
+        }
+    }
+    // The strings in the array; a name has no quote or `#` in it.
+    let mut names: Vec<String> = Vec::new();
+    let mut rest = value.unwrap_or_default();
+    while let Some(start) = rest.find(['"', '\'', '#']) {
+        let q = rest[start..].chars().next().unwrap_or('#');
+        let after = &rest[start + 1..];
+        let Some(end) = after.find(q).filter(|_| q != '#') else {
+            // A comment runs to the end of its line.
+            rest = after.split_once('\n').map_or("", |x| x.1).to_string();
+            continue;
+        };
+        names.push(after[..end].to_string());
+        rest = after[end + 1..].to_string();
+    }
+    if !names.iter().any(|n| n == "DELIAS_MODE") {
+        names.push("DELIAS_MODE".into());
+    }
+    names
 }
 
 /// Does the table `keys` hold only what Delias writes into it?
@@ -2424,6 +2545,39 @@ mod tests {
         );
     }
 
+    /// The names the user listed in `env_vars` stay, `DELIAS_MODE` joins
+    /// them once, and a second pass (what `doctor` runs) changes nothing.
+    #[test]
+    fn the_user_s_env_vars_are_kept_beside_delias_mode() {
+        let path = tmp_config("").with_file_name("config.toml");
+        for (theirs, want) in [
+            (
+                "env_vars = [\"DELIAS_HOME\", 'HTTPS_PROXY']\n",
+                r#"["DELIAS_HOME","HTTPS_PROXY","DELIAS_MODE"]"#,
+            ),
+            (
+                "env_vars = [\n  \"DELIAS_HOME\", # a \"second\" profile\n  \"DELIAS_MODE\",\n]\n",
+                r#"["DELIAS_HOME","DELIAS_MODE"]"#,
+            ),
+            ("", r#"["DELIAS_MODE"]"#),
+        ] {
+            std::fs::write(
+                &path,
+                format!("[mcp_servers.delias]\ncommand = \"/old\"\n{theirs}\n[mcp_servers.figma]\nenv_vars = [\"X\"]\n"),
+            )
+            .unwrap();
+            assert!(register_codex_mcp(&path, "/n", None).unwrap());
+            let after = std::fs::read_to_string(&path).unwrap();
+            assert!(after.contains(&format!("env_vars = {want}\n")), "{after}");
+            assert_eq!(after.matches("env_vars").count(), 2, "{after}");
+            assert!(
+                after.ends_with("[mcp_servers.figma]\nenv_vars = [\"X\"]\n"),
+                "{after}"
+            );
+            assert!(!register_codex_mcp(&path, "/n", None).unwrap(), "{after}");
+        }
+    }
+
     /// A remember table the user wrote, with more in it than ours, stays
     /// when the mode is off.
     #[test]
@@ -2445,7 +2599,7 @@ mod tests {
         let path = tmp_config("").with_file_name("config.toml");
         std::fs::write(
             &path,
-            "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\n\
+            "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\nenv_vars = [\"DELIAS_MODE\"]\n\n\
              [mcp_servers.delias.env]\nDELIAS_PORT = \"5800\"\n\n# my servers\n[mcp_servers.figma]\nurl = \"x\"\n",
         )
         .unwrap();
@@ -2516,7 +2670,7 @@ mod tests {
         assert_eq!(after.matches("[mcp_servers.delias]").count(), 1);
         // Rewritten where it stood, with the env the user gave it.
         assert!(after.contains(
-            "[mcp_servers.delias]\ncommand = \"/usr/local/bin/delias\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\n\
+            "[mcp_servers.delias]\ncommand = \"/usr/local/bin/delias\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\nenv_vars = [\"DELIAS_MODE\"]\n\n\
              [mcp_servers.delias.env]\nX = \"1\"\n\n[features]"
         ), "{after}");
 
@@ -2794,7 +2948,7 @@ mod tests {
         assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\
+            "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\nenv_vars = [\"DELIAS_MODE\"]\n\
              env = { DELIAS_PORT = \"5758\" }\n"
         );
         assert!(!register_codex_mcp(&path, "/n", Some(false)).unwrap());
@@ -2814,7 +2968,7 @@ mod tests {
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             after,
-            "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\
+            "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\nenv_vars = [\"DELIAS_MODE\"]\n\
              env = { DELIAS_PORT = \"5758\" }\n\n[other]\na = [\n 1,\n]\n"
         );
     }
@@ -2833,7 +2987,7 @@ mod tests {
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             after,
-            "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\
+            "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\nenv_vars = [\"DELIAS_MODE\"]\n\
              \"env\" = { A = \"1\" }\n"
         );
     }
@@ -2854,7 +3008,7 @@ mod tests {
         assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n\
+            "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\nenv_vars = [\"DELIAS_MODE\"]\n\
              env = { A = \"1\" }\nnote = \'\'\'\ncommand = 1\n[y]\n\'\'\'\nb = 2\n"
         );
     }

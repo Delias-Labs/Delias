@@ -144,7 +144,11 @@ async fn serve(
     let app: Router = Router::new()
         .nest_service(
             "/mcp",
-            crate::mcp::http_service(state.store.clone(), state.saver.clone()),
+            crate::mcp::http_service(
+                state.store.clone(),
+                state.saver.clone(),
+                state.late_briefs.clone(),
+            ),
         )
         .route("/api/health", get(health))
         .route("/api/status", get(status))
@@ -178,6 +182,8 @@ async fn serve(
         .route("/api/memories/{id}/shelf", post(shelf))
         .route("/api/sessions/{id}", get(session).delete(discard_session))
         .route("/api/sessions/{id}/mode", post(session_mode))
+        .route("/api/sessions/latest", get(latest_session))
+        .route("/api/sessions/own", get(own_session))
         .layer(axum::middleware::from_fn(check_host))
         .with_state(state.clone());
 
@@ -1337,6 +1343,40 @@ async fn discard_session(
     Ok(Json(serde_json::json!({
         "session": session, "forgotten": forgotten, "restored": restored,
     })))
+}
+
+#[derive(Deserialize)]
+struct LatestQuery {
+    cwd: String,
+}
+
+/// The session that last wrote a transcript while working in `cwd`: what a
+/// mode is chosen for when no id is given. See `watcher::newest_session`.
+async fn latest_session(Query(q): Query<LatestQuery>) -> ApiResult<Json<serde_json::Value>> {
+    let cwd = q.cwd.clone();
+    let found = tokio::task::spawn_blocking(move || crate::watcher::newest_session(&cwd))
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let (session, agent, written) = found.ok_or_else(|| {
+        err(
+            StatusCode::NOT_FOUND,
+            format!("no Claude Code or Codex session has worked in {}", q.cwd),
+        )
+    })?;
+    let idle = written.elapsed().map_or(0, |d| d.as_secs());
+    Ok(Json(serde_json::json!({
+        "session": session, "agent": agent, "idle_secs": idle,
+    })))
+}
+
+/// The session the caller acts for, as its headers name it: for Codex's
+/// shim, the one its agent process's hooks named (see `Who::from_headers`).
+async fn own_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<serde_json::Value>> {
+    let who = Who::from_headers(&headers, None, &state.store.lock().unwrap()).map_err(db)?;
+    Ok(Json(serde_json::json!({ "session": who.session })))
 }
 
 #[derive(Deserialize)]

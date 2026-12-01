@@ -258,6 +258,13 @@ fn on_prompt(config: &Config) -> anyhow::Result<()> {
     if !client.healthy() {
         anyhow::bail!("daemon not running");
     }
+    // A message that is only a mode choice is settled here and goes no
+    // further: no model reads it, and it spends neither the brief nor a
+    // portion. Should this fail, the message reaches the agent, and Claude
+    // Code's command file asks it to call the `session_mode` tool instead.
+    if let Some(choice) = payload["prompt"].as_str().and_then(crate::mode::chosen_in) {
+        return choose(&client, &payload, choice);
+    }
     // Independent of each other: a one-word "go on" has nothing to recall
     // against and may still close a portion, or collect a late brief.
     let (due, late) = save_due(&client, &payload).unwrap_or_default();
@@ -277,6 +284,28 @@ fn on_prompt(config: &Config) -> anyhow::Result<()> {
     if !said.is_empty() {
         println!("{}", said.join("\n\n"));
     }
+    Ok(())
+}
+
+/// Put this session in the mode the user chose, and stop the turn with the
+/// line that says which: `continue: false` ends it before the model is
+/// called, and both Claude Code and Codex show the reason.
+fn choose(
+    client: &ApiClient,
+    payload: &serde_json::Value,
+    choice: crate::mode::Choice,
+) -> anyhow::Result<()> {
+    // Not from a subagent's thread: its messages are the agent's, not the user's.
+    let session = own_session(payload)
+        .ok_or_else(|| anyhow::anyhow!("no session of its own to choose for"))?;
+    let body = client.post(
+        &format!("/api/sessions/{}/mode", encode(session)),
+        &serde_json::json!({ "mode": choice.as_str() }),
+    )?;
+    println!(
+        "{}",
+        serde_json::json!({ "continue": false, "stopReason": body["line"] })
+    );
     Ok(())
 }
 

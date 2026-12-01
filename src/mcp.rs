@@ -7,7 +7,7 @@
 
 use crate::api_client::ApiClient;
 use crate::config::Config;
-use crate::mode::Who;
+use crate::mode::{Choice, Who};
 use crate::store::{ListFilter, Memory, NewMemory, Scopes, Shelf, Store, View};
 use anyhow::Result;
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
@@ -21,6 +21,15 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::{Arc, Mutex, Once};
+
+/// What a shim that names no session says when the daemon cannot tell its
+/// session either: its agent process's hooks named none, or more than one
+/// (a Codex desktop app runs many threads in one process).
+const UNKNOWN_SESSION: &str = "Delias cannot tell which session this is, so it changed nothing. \
+     Send `delias work`, `delias personal` or `delias off` as the whole message instead. Until \
+     then, recall and list here are as strict as the strictest session this agent process has \
+     run (DELIAS_MODE where it has run none Delias saw), and what is saved is personal and tied \
+     to no session.";
 
 /// How many memories `recall` returns when the caller does not say.
 ///
@@ -116,6 +125,36 @@ impl Backend {
         }
     }
 
+    /// Put `session` in the mode the user chose and return the line that
+    /// says which. A shim that names no session (Codex's) is in the one its
+    /// agent process's hooks named, as the daemon knows it; where they named
+    /// more than one, nothing is guessed.
+    pub fn set_mode(&self, session: Option<String>, choice: Choice) -> Result<String> {
+        match self {
+            Self::Direct(store, _) => {
+                let session = session.ok_or_else(|| {
+                    anyhow::anyhow!("no session named: send it in the X-Delias-Session header")
+                })?;
+                let (mode, _, _) = store.lock().unwrap().set_session_mode(&session, choice)?;
+                Ok(mode.line().to_string())
+            }
+            Self::Remote(api) => {
+                let session = match session {
+                    Some(s) => s,
+                    None => api.get("/api/sessions/own")?["session"]
+                        .as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| anyhow::anyhow!(UNKNOWN_SESSION))?,
+                };
+                let out = api.post(
+                    &format!("/api/sessions/{}/mode", encode(&session)),
+                    &json!({ "mode": choice.as_str() }),
+                )?;
+                Ok(out["line"].as_str().unwrap_or_default().to_string())
+            }
+        }
+    }
+
     pub fn forget(&self, id: &str) -> Result<serde_json::Value> {
         match self {
             Self::Direct(store, _) => {
@@ -205,6 +244,12 @@ pub struct RememberParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SessionModeParams {
+    /// "work", "personal" or "off".
+    pub mode: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ForgetParams {
     /// The memory id, as returned by recall or list.
     pub id: String,
@@ -238,6 +283,8 @@ pub struct DeliasMcp {
     chat: bool,
     /// Shared by clones, so a shim says hello once however it is reached.
     greeted: Arc<Once>,
+    /// Inside the daemon, its parked briefs: a mode switch drops one.
+    late: Option<crate::daemon::LateBriefs>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -249,6 +296,7 @@ impl DeliasMcp {
             session: None,
             chat: false,
             greeted: Arc::new(Once::new()),
+            late: None,
             tool_router: Self::tool_router(),
         }
     }
@@ -491,6 +539,47 @@ impl DeliasMcp {
     }
 
     #[tool(
+        description = "Put this session in the mode the user asks for: \"work\" (it is shown \
+                       only work memories and the user's rules, and what is saved is work), \
+                       \"personal\" (it sees every memory; the default), or \"off\" (nothing \
+                       from it is kept; memory is still read). Call it only when the user says \
+                       which, as in \"this is a work session\", and tell them the line it returns.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn session_mode(
+        &self,
+        Parameters(p): Parameters<SessionModeParams>,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let Some(choice) = Choice::parse(&p.mode) else {
+            return Ok(failed("mode is personal, work or off"));
+        };
+        if self.chat {
+            return Ok(text(
+                "This chat has no session Delias follows; what it saves is personal.",
+            ));
+        }
+        let backend = self.backend.clone();
+        let who = who_of(&context, self.signed(), &backend)?;
+        let session = who.session.clone();
+        let done = tokio::task::spawn_blocking(move || backend.set_mode(who.session, choice))
+            .await
+            .map_err(joined)?;
+        // As the HTTP route does: a parked brief was picked for the old mode.
+        if let (Ok(_), Some(late), Some(session)) = (&done, &self.late, &session) {
+            late.lock().unwrap().remove(session);
+        }
+        Ok(match done {
+            Ok(line) => text(line),
+            Err(e) => failed(e),
+        })
+    }
+
+    #[tool(
         description = "Delete a memory that is wrong or obsolete, by its id.",
         annotations(
             read_only_hint = false,
@@ -714,13 +803,13 @@ pub fn serve_stdio(config: &Config, no_project: bool) -> Result<()> {
 pub fn http_service(
     store: Arc<Mutex<Store>>,
     vouch: Arc<Option<Box<dyn crate::llm::Voucher>>>,
+    late: crate::daemon::LateBriefs,
 ) -> StreamableHttpService<DeliasMcp, LocalSessionManager> {
     StreamableHttpService::new(
         move || {
-            Ok(DeliasMcp::new(
-                Backend::Direct(store.clone(), vouch.clone()),
-                None,
-            ))
+            let mut handler = DeliasMcp::new(Backend::Direct(store.clone(), vouch.clone()), None);
+            handler.late = Some(late.clone());
+            Ok(handler)
         },
         Arc::new(LocalSessionManager::default()),
         Default::default(),

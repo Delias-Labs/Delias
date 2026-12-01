@@ -189,6 +189,18 @@ more than about three seconds after starting the MCP server. Until Codex's hooks
 (they need approving once, with `/hooks`), its agent's tools follow only `DELIAS_MODE`, and are
 personal without it.
 
+**Choosing a session's mode.** In Claude Code type `/delias:work`, `/delias:personal` or
+`/delias:off`; in Codex send `delias work`, `delias personal` or `delias off` as the whole
+message. Delias sets the mode before the message reaches the model, so it costs nothing.
+`delias install` writes those three Claude Code commands, which sessions started after it
+offer. You can also just tell your agent ("this is a work session"), run `delias session work`
+in a terminal (it picks the newest session in that folder and says which), or start the agent
+with `DELIAS_MODE=work`. Switching a work session to personal takes what it saved out of work
+sessions and brings back what it had replaced there. Like `discard`, a switch reaches what
+carries a session: everything extracted, and what your agent saves, except in a Codex process
+that has run more than one session, where the agent's saves carry none and telling the agent
+gets the answer to send `delias work` instead.
+
 A **Map** tab draws what it knows as a radial tree over subjects, so "what does it think
 it knows about deploys" is a glance rather than a search. Clicking a branch takes you to
 those memories — the map is navigation, not a picture. Drawn as plain SVG for the same
@@ -320,8 +332,8 @@ skipped rather than deferred: resuming does not go back for them. While paused, 
 session's first message gets the line asking the agent to recall rather than a brief, so
 none of it goes to your extraction model.
 
-For one session rather than everything, make it a no-record session (`delias session off
-<id>`, or start the agent with `DELIAS_MODE=off`): nothing from it is kept, its agent is never
+For one session rather than everything, make it a no-record session (`/delias:off`, see
+"Choosing a session's mode"): nothing from it is kept, its agent is never
 asked to save, and its first message gets the line asking the agent to recall rather than a
 brief, while it still reads memory. Where a Codex process has run more than one session and one
 of them is a no-record session or was discarded, what its agent saves is refused, since Delias
@@ -577,6 +589,7 @@ delias show <id>         # provenance + the full version chain
 delias list --all        # history included, superseded entries marked
 delias forget <id>       # hide it;  --hard drops the whole version chain
 delias discard <session> # forget all one session saved, and bring back what it replaced
+delias session work|personal|off [<id>]   # one session's mode; newest in this folder if no id
 delias rules             # rules you had to say twice: shown, and waiting for you
 delias status            # daemon state and counts
 delias doctor            # check everything, repair what can be repaired
