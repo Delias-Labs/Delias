@@ -57,14 +57,12 @@ impl Backend {
                     .transpose()?;
                 let mut new = new;
                 {
-                    let store = store.lock().unwrap();
-                    if store.who_discarded(who) {
-                        anyhow::bail!(match who.session {
-                            Some(_) => "not saved: the user discarded this session",
-                            None => crate::mode::AMONG_DISCARDED,
-                        });
+                    let locked = store.lock().unwrap();
+                    if !locked.keeps(who)? {
+                        drop(locked);
+                        anyhow::bail!(crate::daemon::not_kept(store, who));
                     }
-                    new.scope = store.label_of(who)?;
+                    new.scope = locked.label_of(who)?;
                 }
                 let decider = extractor.as_ref().as_ref().map(|e| e.as_ref());
                 crate::extract::prepare_saved(store, &mut new, decider);
@@ -1086,6 +1084,32 @@ mod tests {
             2
         );
         assert_eq!(count(backend.list(all, &who("p")).unwrap()), 2);
+    }
+
+    /// Nor does it keep anything from a no-record session.
+    #[test]
+    fn the_direct_door_refuses_a_no_record_session() {
+        let store = store();
+        store
+            .lock()
+            .unwrap()
+            .set_session_mode("off", crate::mode::Choice::Off)
+            .unwrap();
+        let backend = Backend::Direct(store, Arc::new(None));
+        let who = Who {
+            session: Some("off".into()),
+            hint: None,
+            among: Vec::new(),
+        };
+        let err = backend
+            .remember(NewMemory::new("the cluster is heron"), None, &who)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no-record session"), "{err}");
+        assert_eq!(
+            backend.list(ListFilter::default(), &who).unwrap()["memories"],
+            json!([])
+        );
     }
 
     #[test]

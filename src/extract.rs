@@ -849,8 +849,9 @@ fn run_job(
     llm: &dyn Extractor,
     vouch: Option<&(dyn crate::llm::Voucher + '_)>,
 ) -> Result<usize> {
-    // Discarded while it waited: not worth a call to find out what it said.
-    if discarded(store, job) {
+    // Discarded, or made no-record, while it waited: not worth a call to
+    // find out what it said.
+    if !kept(store, job) {
         return Ok(0);
     }
     let parts = conversation_parts(&job.payload)?;
@@ -909,12 +910,20 @@ fn drop_gone(store: &Arc<Mutex<Store>>) -> usize {
     }
 }
 
-/// Is this job from a session the user discarded?
-fn discarded(store: &Arc<Mutex<Store>>, job: &crate::store::Job) -> bool {
-    job.payload
-        .get("session_id")
-        .and_then(|s| s.as_str())
-        .is_some_and(|s| store.lock().unwrap().session_discarded(s))
+/// Is what this job's session said kept? Not from a session the user
+/// discarded, nor from a no-record one. Read as kept when the store cannot
+/// answer, as a discard was before modes.
+fn kept(store: &Arc<Mutex<Store>>, job: &crate::store::Job) -> bool {
+    let who = crate::mode::Who {
+        session: job
+            .payload
+            .get("session_id")
+            .and_then(|s| s.as_str())
+            .map(str::to_string),
+        hint: None,
+        among: Vec::new(),
+    };
+    store.lock().unwrap().keeps(&who).unwrap_or(true)
 }
 
 /// Everything after the model has spoken: weigh each candidate against what
@@ -932,9 +941,9 @@ fn store_found(
     vouch: Option<&(dyn crate::llm::Voucher + '_)>,
     seen: Option<&Parts>,
 ) -> Result<usize> {
-    // A batch answered after the session was discarded: the answer is paid
-    // for, and still not kept.
-    if discarded(store, job) {
+    // A batch answered after the session was discarded or made no-record:
+    // the answer is paid for, and still not kept.
+    if !kept(store, job) {
         return Ok(0);
     }
     let project = job.payload.get("project").and_then(|p| p.as_str());
@@ -1606,7 +1615,7 @@ pub fn submit_batch(store: &Arc<Mutex<Store>>, llm: &dyn Extractor) -> Result<us
         let claimed = store.lock().unwrap().claim_job("extract")?;
         let Some(job) = claimed else { break };
         // Not sent at all: a batch answer is paid for whether it is kept.
-        if discarded(store, &job) {
+        if !kept(store, &job) {
             store.lock().unwrap().finish_job(job.id, None)?;
             continue;
         }
@@ -3176,6 +3185,41 @@ mod tests {
         );
     }
 
+    /// The cheap route keeps nothing from a no-record session either: not
+    /// sent when the session is no-record before the batch goes out, and not
+    /// stored when it was made no-record while the batch was out.
+    #[test]
+    fn a_no_record_session_is_neither_batched_nor_kept() {
+        let s = Arc::new(Mutex::new(store()));
+        for session in ["before", "while"] {
+            let path = transcript(&format!("{session}-batch.jsonl"));
+            let line = serde_json::json!({"type": "user", "uuid": "u", "sessionId": session,
+                "message": {"role": "user", "content": "we deploy on Fridays"}});
+            std::fs::write(&path, format!("{line}\n")).unwrap();
+            let end = std::fs::metadata(&path).unwrap().len();
+            s.lock()
+                .unwrap()
+                .enqueue(
+                    "extract",
+                    &serde_json::json!({"path": path, "start": 0, "end": end, "session_id": session}),
+                )
+                .unwrap();
+        }
+        let off = |session: &str| {
+            s.lock()
+                .unwrap()
+                .set_session_mode(session, crate::mode::Choice::Off)
+                .unwrap();
+        };
+        off("before");
+        let llm = BatchMock::new("found");
+        assert_eq!(submit_batch(&s, &llm).unwrap(), 1, "only the recording one");
+        off("while");
+        llm.ready();
+        assert_eq!(take_batches(&s, &llm, None).unwrap(), 0);
+        assert_eq!(stored_memories(&s), 0);
+    }
+
     /// A key taken away while a batch was out does not strand it.
     ///
     /// Collecting needs the provider, so with none connected the answers
@@ -3833,6 +3877,39 @@ mod tests {
                 .list(&ListFilter::default())
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    /// A no-record session's queued stretch is closed unread, as a
+    /// discarded one's is.
+    #[test]
+    fn a_no_record_session_is_not_extracted() {
+        let s = Arc::new(Mutex::new(store()));
+        let path = transcript("off.jsonl");
+        std::fs::write(
+            &path,
+            r#"{"type":"user","uuid":"u","sessionId":"off","message":{"role":"user","content":"we deploy on fridays"}}"#.to_string() + "\n",
+        )
+        .unwrap();
+        let end = std::fs::metadata(&path).unwrap().len();
+        s.lock()
+            .unwrap()
+            .enqueue(
+                "extract",
+                &serde_json::json!({"path": path, "start": 0, "end": end, "project": "/w", "session_id": "off"}),
+            )
+            .unwrap();
+        s.lock()
+            .unwrap()
+            .set_session_mode("off", crate::mode::Choice::Off)
+            .unwrap();
+        let mock = MockExtractor::returning(vec![candidate("We deploy on Fridays.", None)]);
+        assert_eq!(drain_once(&s, &mock, None).unwrap(), 0);
+        assert!(mock.seen.lock().unwrap().is_empty(), "sent to the model");
+        assert_eq!(
+            s.lock().unwrap().due_jobs("extract").unwrap(),
+            0,
+            "left queued"
         );
     }
 

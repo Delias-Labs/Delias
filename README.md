@@ -320,6 +320,13 @@ skipped rather than deferred: resuming does not go back for them. While paused, 
 session's first message gets the line asking the agent to recall rather than a brief, so
 none of it goes to your extraction model.
 
+For one session rather than everything, make it a no-record session (`delias session off
+<id>`, or start the agent with `DELIAS_MODE=off`): nothing from it is kept, its agent is never
+asked to save, and its first message gets the line asking the agent to recall rather than a
+brief, while it still reads memory. Where a Codex process has run more than one session and one
+of them is a no-record session or was discarded, what its agent saves is refused, since Delias
+cannot tell whether it comes from that one.
+
 **What you have to tell your agent twice stays in front of it.** While the local
 embedding model is what makes vectors, each sentence you type that could be a rule — four
 words or more, with a word like "always", "never", "only", "use" or "instead" in it, and

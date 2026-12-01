@@ -545,17 +545,28 @@ fn yes() -> bool {
 /// Repeats between them are what reconcile is for.
 async fn stop(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<StopBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let late = body.brief.then(|| body.session_id.clone()).flatten();
-    let Json(mut reply) = save_or_restart(&state, body).await?;
+    let who = Who::from_headers(
+        &headers,
+        body.session_id.clone(),
+        &state.store.lock().unwrap(),
+    )
+    .map_err(db)?;
+    let Json(mut reply) = save_or_restart(&state, body, &who).await?;
     if let Some(session) = late {
         reply["brief"] = serde_json::json!(take_late_brief(&state, &session));
     }
     Ok(Json(reply))
 }
 
-async fn save_or_restart(state: &AppState, body: StopBody) -> ApiResult<Json<serde_json::Value>> {
+async fn save_or_restart(
+    state: &AppState,
+    body: StopBody,
+    who: &Who,
+) -> ApiResult<Json<serde_json::Value>> {
     let path = std::path::PathBuf::from(&body.path);
     let resolved = path.canonicalize().unwrap_or(path);
     if !crate::watcher::is_followed(&resolved) {
@@ -604,6 +615,10 @@ async fn save_or_restart(state: &AppState, body: StopBody) -> ApiResult<Json<ser
             .then(|| crate::update::worth_telling(&state.store.lock().unwrap()))
             .flatten();
         return Ok(Json(serde_json::json!({ "save": false, "update": update })));
+    }
+    // Nothing from a no-record session is kept, so nothing is asked of it.
+    if !state.store.lock().unwrap().keeps(who).map_err(db)? {
+        return Ok(Json(serde_json::json!({ "save": false })));
     }
     let store = state.store.clone();
     let path = resolved.clone();
@@ -1063,6 +1078,21 @@ async fn list(
     Ok(Json(store.list(&filter).map_err(db)?))
 }
 
+/// Why nothing from `who`'s session is kept, as the agent that tried to
+/// save is told.
+pub fn not_kept(store: &Mutex<Store>, who: &Who) -> &'static str {
+    match who.session.as_deref() {
+        Some(s) if store.lock().unwrap().session_discarded(s) => {
+            "not saved: the user discarded this session, and nothing from it is kept"
+        }
+        None if !who.among.is_empty() => crate::mode::AMONG_UNKEPT,
+        _ => {
+            "not saved: the user made this a no-record session, and nothing from it is kept; \
+             do not call remember again in it"
+        }
+    }
+}
+
 /// Who is writing, and the label what it writes takes (`Store::label_of`).
 fn writer(
     state: &AppState,
@@ -1103,16 +1133,8 @@ async fn create(
     new.scope = label;
     // Said to the agent rather than dropped quietly, so it does not think it
     // saved something, or try again.
-    if state.store.lock().unwrap().who_discarded(&who) {
-        return Err(err(
-            StatusCode::CONFLICT,
-            match who.session {
-                Some(_) => {
-                    "not saved: the user discarded this session, and nothing from it is kept"
-                }
-                None => crate::mode::AMONG_DISCARDED,
-            },
-        ));
+    if !state.store.lock().unwrap().keeps(&who).map_err(db)? {
+        return Err(err(StatusCode::CONFLICT, not_kept(&state.store, &who)));
     }
     let mut answer = match (body.relation.as_deref(), body.relates_to.as_deref()) {
         (Some(r), Some(id)) => {
@@ -1393,7 +1415,11 @@ async fn supersede(
 ) -> ApiResult<(StatusCode, Json<Memory>)> {
     new.validate()
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    new.scope = writer(&state, &headers, new.session_id.clone())?.1;
+    let (who, label) = writer(&state, &headers, new.session_id.clone())?;
+    new.scope = label;
+    if !state.store.lock().unwrap().keeps(&who).map_err(db)? {
+        return Err(err(StatusCode::CONFLICT, not_kept(&state.store, &who)));
+    }
     let mut store = state.store.lock().unwrap();
     let scope = store.scope_of(&new).map_err(db)?;
     if store
@@ -1758,14 +1784,17 @@ async fn search(
         ..sq
     };
     // Due once per session window; written by the model or said as the line.
+    let who = Who::from_headers(&headers, sq.session.clone(), &state.store.lock().unwrap())
+        .map_err(db)?;
     let (brief_due, by_model) = match sq.session.as_deref() {
         Some(s) => {
             let store = state.store.lock().unwrap();
             let due = claim_brief(&store, s);
-            // A discarded session's message is not sent anywhere either.
+            // A discarded or no-record session's message is not sent
+            // anywhere either.
             let by_model = due
                 && matches!(brief_mode(&state, &store), "model" | "forced-model")
-                && !store.session_discarded(s);
+                && store.keeps(&who).map_err(db)?;
             (due, by_model)
         }
         None => (false, false),
@@ -1773,11 +1802,7 @@ async fn search(
     let limit = sq.limit;
     // The brief is chosen from these hits, so it too is only what the
     // session's mode sees.
-    let seen = {
-        let store = state.store.lock().unwrap();
-        let who = Who::from_headers(&headers, sq.session.clone(), &store).map_err(db)?;
-        seen_by(&store, &who, sq.view.as_deref())?
-    };
+    let seen = seen_by(&state.store.lock().unwrap(), &who, sq.view.as_deref())?;
     let filter = ListFilter {
         view: View {
             project: sq.project,

@@ -1080,6 +1080,16 @@ impl Store {
             .any(|s| self.session_discarded(s))
     }
 
+    /// Is anything from `who`'s session kept? Not once it was discarded,
+    /// nor while it is a no-record session; for a caller that may be in any
+    /// of several sessions, only if every one of them keeps.
+    pub fn keeps(&self, who: &Who) -> rusqlite::Result<bool> {
+        if self.who_discarded(who) {
+            return Ok(false);
+        }
+        Ok(self.mode_of(who)?.record)
+    }
+
     /// The mode a session is in: the one chosen for it, else the one its
     /// environment asks for, else its parent's when it is a fork, else
     /// personal and recording, which is every session nobody chose for. A
@@ -3709,8 +3719,13 @@ mod tests {
         };
         assert_eq!(s.label_of(&one).unwrap().as_deref(), Some("work:me"));
         assert!(!s.who_discarded(&both));
+        assert!(s.keeps(&both).unwrap());
+        s.set_session_mode("w", Choice::Off).unwrap();
+        assert!(!s.keeps(&both).unwrap(), "one of them keeps nothing");
+        s.set_session_mode("w", Choice::Work).unwrap();
         s.meta_set(&format!("{DISCARDED}p"), "1").unwrap();
         assert!(s.who_discarded(&both));
+        assert!(!s.keeps(&both).unwrap(), "one of them was discarded");
     }
 
     #[test]

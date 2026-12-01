@@ -3856,6 +3856,121 @@ fn a_work_session_never_sees_personal_memories() {
     }
 }
 
+/// A no-record session keeps nothing and is asked for nothing, and still
+/// reads memory: a save is refused with a reason the agent can act on, the
+/// request to save never comes, its first message gets the line asking the
+/// agent to recall rather than a brief from the model, and a search finds
+/// what memory holds. Made a work session afterwards, it records again.
+/// `DELIAS_MODE=off`, from a client that names no session, refuses too.
+#[test]
+fn a_no_record_session_keeps_nothing_and_still_reads() {
+    let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::ZERO);
+    let d = Daemon::start_with(&[
+        ("DELIAS_EXTRACT_BASE_URL", &url),
+        ("DELIAS_EXTRACT_API_KEY", "test"),
+        ("DELIAS_EXTRACT_MODEL", "test"),
+    ]);
+    d.post("/api/mcp-ready", serde_json::json!({}));
+    let id = |n: u32| format!("0e0e0e0e-0000-4000-8000-{n:012}");
+    let (off, on) = (id(1), id(2));
+    let picked = d.post(
+        &format!("/api/sessions/{off}/mode"),
+        serde_json::json!({"mode": "off"}),
+    );
+    assert_eq!(
+        (picked["mode"].as_str(), picked["record"].as_bool()),
+        (Some("personal off"), Some(false))
+    );
+    let kept = d.post(
+        "/api/memories",
+        serde_json::json!({"content": "Deploys of the billing service happen on Tuesdays.",
+            "project": "/work/a"}),
+    );
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let save = |session: Option<&str>, mode: Option<&str>| {
+        let mut req = agent.post(d.url("/api/memories"));
+        if let Some(m) = mode {
+            req = req.header("X-Delias-Mode", m);
+        }
+        let mut resp = req
+            .send_json(
+                serde_json::json!({"content": "The staging cluster is called heron.",
+                "source": "mcp", "session_id": session, "project": "/work/a"}),
+            )
+            .unwrap();
+        let status = resp.status().as_u16();
+        (
+            status,
+            resp.body_mut().read_json::<serde_json::Value>().unwrap(),
+        )
+    };
+    let (status, body) = save(Some(&off), None);
+    assert_eq!(status, 409, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("no-record session"),
+        "{body}"
+    );
+    assert_eq!(
+        save(None, Some("off")).0,
+        409,
+        "DELIAS_MODE=off with no session"
+    );
+    // Nor a correction of what is there.
+    let resp = agent
+        .post(d.url(&format!(
+            "/api/memories/{}/supersede",
+            kept["id"].as_str().unwrap()
+        )))
+        .send_json(
+            serde_json::json!({"content": "Deploys of the billing service happen on Wednesdays.",
+            "session_id": off, "project": "/work/a"}),
+        )
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 409, "a correction from it was kept");
+
+    // A portion's worth in each session: only the recording one is asked.
+    let long = "the deploy pipeline builds on every push to main ".repeat(40);
+    let messages: Vec<&str> = std::iter::repeat_n(long.as_str(), 20).collect();
+    let asked = |session: &str| {
+        let path = d.write_transcript(session, &messages);
+        d.post(
+            "/api/stop",
+            serde_json::json!({"path": path, "cwd": "/work/a", "session_id": session}),
+        )["save"]
+            .clone()
+    };
+    assert_eq!(asked(&on), true, "the recording session is asked");
+    assert_eq!(asked(&off), false, "the no-record session is asked");
+
+    let (out, ok) = d.hook("prompt", task(&off, "/work/a", "how do deploys work here"));
+    assert!(ok && out.contains(NUDGE), "{out}");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "its message went to the model"
+    );
+    let found = d.get(&format!(
+        "/api/search?q=deploys&project=%2Fwork%2Fa&session={off}"
+    ));
+    assert_eq!(found["memories"].as_array().unwrap().len(), 1, "{found}");
+
+    d.post(
+        &format!("/api/sessions/{off}/mode"),
+        serde_json::json!({"mode": "work"}),
+    );
+    let (status, body) = save(Some(&off), None);
+    assert_eq!(
+        (status, body["scope"].as_str()),
+        (201, Some("work:me")),
+        "{body}"
+    );
+}
+
 /// Where two answers first differ, as a path of keys and indexes with the
 /// value on each side; `None` when they are equal. Key order is not a
 /// difference, as it is not to `==`.

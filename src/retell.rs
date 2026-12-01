@@ -493,9 +493,12 @@ pub fn observe(
         let st = store.lock().unwrap();
         let mut fresh = Vec::new();
         for s in said {
-            if st.session_discarded(&s.session)
-                || st.has_sentence(&s.session, s.said_at, &s.text)?
-            {
+            let who = crate::mode::Who {
+                session: Some(s.session.clone()),
+                hint: None,
+                among: Vec::new(),
+            };
+            if !st.keeps(&who)? || st.has_sentence(&s.session, s.said_at, &s.text)? {
                 seen.push(Seen::Again);
             } else {
                 fresh.push(s);
@@ -1341,6 +1344,24 @@ mod tests {
             b.say("always answer in Russian", "s1", 20, None),
             Seen::Again
         );
+    }
+
+    #[test]
+    fn a_no_record_session_is_neither_kept_nor_compared() {
+        let b = Bench::new(&[
+            ("always answer in Russian", at(0.0)),
+            ("answer in Russian always", at(5.0)),
+        ]);
+        b.store
+            .lock()
+            .unwrap()
+            .set_session_mode("s1", crate::mode::Choice::Off)
+            .unwrap();
+        assert_eq!(
+            b.say("always answer in Russian", "s1", 0, None),
+            Seen::Again
+        );
+        assert_eq!(b.say("answer in Russian always", "s2", 10, None), Seen::New);
     }
 
     // ---- the user's latest word wins

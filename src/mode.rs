@@ -48,9 +48,11 @@ pub struct Who {
     pub among: Vec<String>,
 }
 
-/// Why a save from a caller in more than one possible session was refused.
-pub const AMONG_DISCARDED: &str = "not saved: this agent process has run more than one session, \
-     the user discarded one of them, and Delias cannot tell which one this call comes from";
+/// Why a save from a caller in more than one possible session was refused
+/// when one of them keeps nothing.
+pub const AMONG_UNKEPT: &str = "not saved: this agent process has run more than one session, \
+     one of them was discarded or keeps no record, and Delias cannot tell which one this call \
+     comes from";
 
 /// What a save from a caller in more than one possible session is told.
 pub const UNSIGNED: &str = "Saved and tied to no session: this agent process has run more \
