@@ -331,6 +331,16 @@ impl Daemon {
     /// Run a hook exactly as Claude Code would: a separate process, JSON on
     /// stdin, and whatever it prints becomes the agent's context.
     fn hook(&self, event: &str, input: serde_json::Value) -> (String, bool) {
+        self.hook_with(event, input, &[])
+    }
+
+    /// `hook`, with these variables in the agent's environment.
+    fn hook_with(
+        &self,
+        event: &str,
+        input: serde_json::Value,
+        envs: &[(&str, &str)],
+    ) -> (String, bool) {
         use std::io::Write;
         let mut child = Command::new(env!("CARGO_BIN_EXE_delias"))
             .args(["hook", event])
@@ -342,6 +352,7 @@ impl Daemon {
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("DELIAS_MODE")
+            .envs(envs.iter().copied())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -1625,6 +1636,18 @@ fn search_can_be_narrowed_to_one_shelf() {
 fn the_mcp_server_signs_what_it_saves_with_its_session() {
     use std::io::{BufRead, Write};
     let d = Daemon::start();
+    // The file Claude Code keeps for the process that starts the shim: only
+    // with it is the session in the environment the shim's own.
+    let sessions = d.home.join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let in_session = |session: &str| {
+        std::fs::write(
+            sessions.join(format!("{}.json", std::process::id())),
+            serde_json::json!({"pid": 1, "sessionId": session, "startedAt": 1}).to_string(),
+        )
+        .unwrap()
+    };
+    in_session("cccccccc-3333");
     let mut shim = Command::new(env!("CARGO_BIN_EXE_delias"))
         .arg("mcp")
         .env("DELIAS_HOME", &d.home)
@@ -1663,13 +1686,7 @@ fn the_mcp_server_signs_what_it_saves_with_its_session() {
 
     // The process that started the shim moves to another session without
     // restarting it: what is saved next is signed with where it is now.
-    let sessions = d.home.join(".claude/sessions");
-    std::fs::create_dir_all(&sessions).unwrap();
-    std::fs::write(
-        sessions.join(format!("{}.json", std::process::id())),
-        r#"{"sessionId":"dddddddd-4444"}"#,
-    )
-    .unwrap();
+    in_session("dddddddd-4444");
     say(
         serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
         "name": "remember", "arguments": {"content": "Releases are cut on Mondays."}}}),
@@ -1687,6 +1704,49 @@ fn the_mcp_server_signs_what_it_saves_with_its_session() {
         1,
         "after {moved}"
     );
+}
+
+/// A Codex started from a Claude Code shell inherits that shell's
+/// CLAUDE_CODE_SESSION_ID, and its shim is not that session: with no file
+/// Claude Code keeps for its parent, it goes by the session its process's
+/// hooks named. And the hooks and the shim name that process alike, though
+/// a hook inherits the agent's locale and time zone and the shim was given
+/// others.
+#[test]
+fn a_shim_claude_code_did_not_start_goes_by_its_process_in_any_locale() {
+    let d = Daemon::start();
+    let thread = "0f0f0f0f-0000-4000-8000-000000000001";
+    let (_, ok) = d.hook_with(
+        "session-start",
+        serde_json::json!({"session_id": thread, "cwd": "/work/a",
+            "hook_event_name": "SessionStart", "source": "startup"}),
+        &[("LC_ALL", "ru_RU.UTF-8"), ("TZ", "Asia/Tokyo")],
+    );
+    assert!(ok);
+    let mut shim = Shim::start_as(
+        &d.home,
+        d.port,
+        &[],
+        &[
+            ("CLAUDE_CODE_SESSION_ID", "claude-shell-session"),
+            ("TZ", "UTC"),
+            ("LC_ALL", "C"),
+        ],
+    );
+    let answer = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": 1,
+        "method": "tools/call", "params": {"name": "remember",
+        "arguments": {"content": "The billing service deploys on Tuesdays."},
+        "_meta": modern_meta()}}));
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+    let db = rusqlite::Connection::open(d.home.join("delias.db")).unwrap();
+    let session: Option<String> = db
+        .query_row(
+            "SELECT session_id FROM memories WHERE content LIKE '%billing service%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(session.as_deref(), Some(thread));
 }
 
 /// The server Claude Desktop's chat starts serves no project: what it saves
@@ -2191,6 +2251,11 @@ impl Shim {
 
     /// Against whatever answers on `port`, with `home` as its home.
     fn start_at(home: &std::path::Path, port: u16, args: &[&str]) -> Self {
+        Self::start_as(home, port, args, &[])
+    }
+
+    /// `start_at`, with these variables in its environment.
+    fn start_as(home: &std::path::Path, port: u16, args: &[&str], envs: &[(&str, &str)]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_delias"))
             .arg("mcp")
             .args(args)
@@ -2202,6 +2267,7 @@ impl Shim {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("DELIAS_MODE")
             .env_remove("CLAUDE_CONFIG_DIR")
+            .envs(envs.iter().copied())
             .current_dir(home)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -3499,6 +3565,150 @@ fn a_store_where_no_mode_was_chosen_answers_as_before_and_records_no_mode() {
         .unwrap();
     assert_eq!(rows, 20, "the fixture's 19 rows and the one remembered");
     assert_eq!(labelled, 0, "a row was labelled without a mode");
+}
+
+/// A session made a work session writes work, through every door: the shim
+/// signing with its session, the HTTP API, and the mode `DELIAS_MODE` asked
+/// for at its start, which outlives that environment. A choice made for the
+/// session beats the environment, and the next session in the same project,
+/// chosen for by nobody, writes as before.
+#[test]
+fn a_work_session_writes_work() {
+    let d = Daemon::start();
+    let id = |n: u32| format!("0b0b0b0b-0000-4000-8000-{n:012}");
+    let (work, personal, hinted, chosen) = (id(1), id(2), id(3), id(4));
+    let picked = d.post(
+        &format!("/api/sessions/{work}/mode"),
+        serde_json::json!({"mode": "work"}),
+    );
+    assert_eq!(picked["mode"], "work", "{picked}");
+    // As Claude Code starts a shim: the session in its environment, and the
+    // file it keeps for the process naming it.
+    let sessions = d.home.join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let saved_by = |session: &str, content: &str| {
+        std::fs::write(
+            sessions.join(format!("{}.json", std::process::id())),
+            serde_json::json!({"pid": 1, "sessionId": session, "startedAt": 1}).to_string(),
+        )
+        .unwrap();
+        let mut shim = Shim::start_as(&d.home, d.port, &[], &[("CLAUDE_CODE_SESSION_ID", session)]);
+        let answer = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": 1,
+            "method": "tools/call", "params": {"name": "remember",
+            "arguments": {"content": content}, "_meta": modern_meta()}}));
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+    };
+    saved_by(&work, "The staging cluster is called heron.");
+    saved_by(&personal, "The user's bike is a green gravel bike.");
+
+    // DELIAS_MODE at the session's start, then a save with no header at all.
+    let start = |session: &str| {
+        serde_json::json!({"session_id": session, "cwd": "/work/a",
+            "hook_event_name": "SessionStart", "source": "startup"})
+    };
+    assert!(
+        d.hook_with("session-start", start(&hinted), &[("DELIAS_MODE", "work")])
+            .1
+    );
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "Releases are tagged by the bot.", "source": "mcp",
+            "session_id": hinted, "project": "/work/a"}),
+    );
+    // Chosen personal, then started with DELIAS_MODE=work and saved with
+    // the header asking for work: the choice stands.
+    d.post(
+        &format!("/api/sessions/{chosen}/mode"),
+        serde_json::json!({"mode": "personal"}),
+    );
+    assert!(
+        d.hook_with("session-start", start(&chosen), &[("DELIAS_MODE", "work")])
+            .1
+    );
+    d.agent
+        .post(d.url("/api/memories"))
+        .header("X-Delias-Mode", "work")
+        .send_json(
+            serde_json::json!({"content": "The user's cat is called Miso.",
+            "source": "mcp", "session_id": chosen, "project": "/work/a"}),
+        )
+        .unwrap();
+
+    // A person correcting a work memory by hand from that session's shell.
+    let heron: Vec<serde_json::Value> = serde_json::from_value(d.get("/api/memories")).unwrap();
+    let heron = heron
+        .iter()
+        .find(|m| m["content"] == "The staging cluster is called heron.")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let corrected = d
+        .agent
+        .post(d.url(&format!("/api/memories/{heron}/supersede")))
+        .header("X-Delias-Session", &work)
+        .send_json(serde_json::json!({"content": "The staging cluster is called egret."}))
+        .unwrap();
+    assert_eq!(corrected.status(), 201);
+
+    let labels: std::collections::BTreeMap<String, Option<String>> =
+        serde_json::from_value::<Vec<serde_json::Value>>(d.get("/api/memories?status=all"))
+            .unwrap()
+            .into_iter()
+            .map(|m| {
+                (
+                    m["content"].as_str().unwrap().to_string(),
+                    m["scope"].as_str().map(str::to_string),
+                )
+            })
+            .collect();
+    let work_label = Some("work:me".to_string());
+    assert_eq!(labels["The staging cluster is called heron."], work_label);
+    assert_eq!(labels["The staging cluster is called egret."], work_label);
+    assert_eq!(labels["The user's bike is a green gravel bike."], None);
+    assert_eq!(labels["Releases are tagged by the bot."], work_label);
+    assert_eq!(labels["The user's cat is called Miso."], None);
+}
+
+/// One subject, said in a personal session and in a work session: two
+/// memories, neither replacing the other, since each mode's sessions would
+/// otherwise lose a fact to a replacement they cannot see.
+#[test]
+fn a_personal_and_a_work_memory_on_one_subject_never_replace_each_other() {
+    let d = Daemon::start();
+    let work = "0c0c0c0c-0000-4000-8000-000000000001";
+    d.post(
+        &format!("/api/sessions/{work}/mode"),
+        serde_json::json!({"mode": "work"}),
+    );
+    let save = |content: &str, session: &str| {
+        d.post(
+            "/api/memories",
+            serde_json::json!({"content": content, "subject": "deploy day", "source": "mcp",
+                "session_id": session, "project": "/work/a"}),
+        )
+    };
+    let first = save(
+        "Deploys happen on Tuesdays.",
+        "0c0c0c0c-0000-4000-8000-000000000002",
+    );
+    let second = save("Deploys happen on Thursdays.", work);
+    assert_eq!(second["outcome"], "created", "{second}");
+    let active: Vec<String> = serde_json::from_value::<Vec<serde_json::Value>>(
+        d.get("/api/memories?project=%2Fwork%2Fa"),
+    )
+    .unwrap()
+    .into_iter()
+    .map(|m| m["id"].as_str().unwrap().to_string())
+    .collect();
+    assert!(
+        active.contains(&first["id"].as_str().unwrap().to_string()),
+        "{active:?}"
+    );
+    assert!(
+        active.contains(&second["id"].as_str().unwrap().to_string()),
+        "{active:?}"
+    );
 }
 
 /// Where two answers first differ, as a path of keys and indexes with the

@@ -7,9 +7,24 @@ use std::io::IsTerminal;
 use std::time::{Duration, Instant};
 
 fn client(config: &Config) -> Result<ApiClient> {
-    let c = ApiClient::new(config);
+    // Run from an agent's shell, a command acts for that agent's session.
+    let c = ApiClient::new(config).for_session(agent_session());
     c.ensure_daemon()?;
     Ok(c)
+}
+
+/// The Claude Code session whose shell runs this command. Not merely
+/// CLAUDE_CODE_SESSION_ID: anything started from that shell inherits it, a
+/// Codex among them, whose agent's commands are not that session's. Only
+/// when the agent process above this one is a Claude Code process with its
+/// sessions file, and then the session that file names now, which `/clear`
+/// moves where the variable stays.
+fn agent_session() -> Option<String> {
+    std::env::var("CLAUDE_CODE_SESSION_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty())?;
+    let agent = crate::watcher::agent_process()?;
+    crate::watcher::claude_session_by_pid(agent.split_once(':')?.0.parse().ok()?)
 }
 
 /// Percent-encode a query-string value (avoids a urlencoding dependency).

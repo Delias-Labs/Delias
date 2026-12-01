@@ -2,8 +2,11 @@
 //!
 //! The mode belongs to the session, never to a folder: the user chooses it
 //! for the session they are in, and the next one starts personal again.
-//! Here only the types and their spelling; the store decides a session's
-//! mode (`Store::mode_of`) and switches it (`Store::set_session_mode`).
+//! Here the types, their spelling, and which session a request comes from;
+//! the store decides a session's mode (`Store::mode_of`) and switches it
+//! (`Store::set_session_mode`).
+
+use crate::store::Store;
 
 /// Which memories a session is shown and how what it saves is labelled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +41,22 @@ pub enum Choice {
 pub struct Who {
     pub session: Option<String>,
     pub hint: Option<Choice>,
+    /// With no `session`: the sessions the caller may be in, when its agent
+    /// process named more than one and which cannot be told. It reads as the
+    /// strictest of them, and writes work only if all of them are work
+    /// (`Store::mode_of`, `Store::label_of`).
+    pub among: Vec<String>,
 }
+
+/// Why a save from a caller in more than one possible session was refused.
+pub const AMONG_DISCARDED: &str = "not saved: this agent process has run more than one session, \
+     the user discarded one of them, and Delias cannot tell which one this call comes from";
+
+/// What a save from a caller in more than one possible session is told.
+pub const UNSIGNED: &str = "Saved and tied to no session: this agent process has run more \
+     than one session and Delias cannot tell which one this call comes from, so it is marked work \
+     only if every one of them is a work session, and switching or discarding a session will not \
+     reach it.";
 
 /// Meta, per session: its mode, once one was chosen. `session_mode:<id>`.
 pub const SESSION_MODE: &str = "session_mode:";
@@ -47,6 +65,65 @@ pub const MODES_USED: &str = "modes_used";
 /// The headers that carry `Who` to the daemon.
 pub const SESSION_HEADER: &str = "x-delias-session";
 pub const MODE_HEADER: &str = "x-delias-mode";
+/// The agent process a caller runs under (`watcher::agent_process`), sent by
+/// the hooks and by a shim that names no session: Codex's.
+pub const PROCESS_HEADER: &str = "x-delias-process";
+
+/// Sent by the hooks beside the process, and by nothing else: the session a
+/// hook names is noted as one its process runs. A shim that can sign sends
+/// its session and process too, and is not noted.
+pub const HOOK_HEADER: &str = "x-delias-hook";
+
+/// Meta, per agent process (`<pid>:<started at>`): the sessions its hooks
+/// named, space-separated in the order first named. In the store, not in
+/// memory, so a daemon restarted under a running agent (as `install` does)
+/// still knows them.
+pub const NAMED_BY: &str = "named_by:";
+/// How many sessions are kept per process: enough for a desktop app's day,
+/// little enough for one row.
+const NAMED_KEPT: usize = 64;
+
+/// Note that `process`'s hooks named `session`. Once a process has named
+/// two, its shim cannot tell which of them a call comes from: not even in
+/// Codex's terminal app, where the thread last named is not always the one
+/// calling, since its agent can start background threads that run, and fire
+/// hooks, beside it (seen live, Codex 0.172). A process noted for the first
+/// time is when rows of processes that have exited are dropped, so the rows
+/// follow what is running, as `watcher::note_mcp_connected` does for its
+/// marks.
+fn note(store: &Store, process: &str, session: &str) -> rusqlite::Result<()> {
+    // Kept space-separated: an id with a space in it would read back as two.
+    if session.contains(char::is_whitespace) {
+        return Ok(());
+    }
+    let key = format!("{NAMED_BY}{process}");
+    let had = store.meta_get(&key)?;
+    let mut named: Vec<&str> = had
+        .as_deref()
+        .map_or(Vec::new(), |v| v.split(' ').collect());
+    if named.contains(&session) {
+        return Ok(());
+    }
+    named.push(session);
+    let from = named.len().saturating_sub(NAMED_KEPT);
+    store.meta_set(&key, &named[from..].join(" "))?;
+    if had.is_none() {
+        for k in store.meta_keys(NAMED_BY)? {
+            if k != key && !crate::watcher::is_running(&k[NAMED_BY.len()..]) {
+                store.meta_delete(&k)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The sessions `process`'s hooks named, oldest first.
+fn named_by(store: &Store, process: &str) -> rusqlite::Result<Vec<String>> {
+    Ok(store
+        .meta_get(&format!("{NAMED_BY}{process}"))?
+        .map(|v| v.split(' ').map(str::to_string).collect())
+        .unwrap_or_default())
+}
 
 impl SessionMode {
     /// A session nobody chose a mode for: what every session was before.
@@ -132,6 +209,46 @@ impl Choice {
     }
 }
 
+impl Who {
+    /// From a request's headers; `session` named in the request itself wins
+    /// over the header. A hook names its session and its agent process, and
+    /// that is noted; a caller naming only the process (Codex's shim) acts
+    /// for the session that process's hooks named, if only one, and is among
+    /// them all if more.
+    pub fn from_headers(
+        headers: &axum::http::HeaderMap,
+        session: Option<String>,
+        store: &Store,
+    ) -> rusqlite::Result<Who> {
+        let header = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        };
+        let session = session.or_else(|| header(SESSION_HEADER).map(str::to_string));
+        let (session, among) = match (session, header(PROCESS_HEADER)) {
+            (Some(s), Some(p)) => {
+                if header(HOOK_HEADER).is_some() {
+                    note(store, p, &s)?;
+                }
+                (Some(s), Vec::new())
+            }
+            (None, Some(p)) => match named_by(store, p)? {
+                mut one if one.len() == 1 => (one.pop(), Vec::new()),
+                many => (None, many),
+            },
+            (s, None) => (s, Vec::new()),
+        };
+        Ok(Who {
+            session,
+            hint: header(MODE_HEADER).and_then(Choice::parse),
+            among,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,10 +275,131 @@ mod tests {
     }
 
     #[test]
+    fn who_is_read_from_the_headers_and_the_request_names_its_own_session() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(SESSION_HEADER, "s-header".parse().unwrap());
+        h.insert(MODE_HEADER, "Work".parse().unwrap());
+        let who = Who::from_headers(&h, None, &store).unwrap();
+        assert_eq!(who.session.as_deref(), Some("s-header"));
+        assert_eq!(who.hint, Some(Choice::Work));
+        assert_eq!(
+            Who::from_headers(&h, Some("s-body".into()), &store)
+                .unwrap()
+                .session
+                .as_deref(),
+            Some("s-body")
+        );
+        h.insert(MODE_HEADER, "weekend".parse().unwrap());
+        assert_eq!(Who::from_headers(&h, None, &store).unwrap().hint, None);
+    }
+
+    #[test]
     fn a_choice_is_one_of_three_words() {
         assert_eq!(Choice::parse(" Work "), Some(Choice::Work));
         assert_eq!(Choice::parse("OFF"), Some(Choice::Off));
         assert_eq!(Choice::parse("private"), None);
         assert_eq!(Choice::parse(""), None);
+    }
+
+    /// Asked as the hooks and the shim ask: the hooks name their session and
+    /// their process; the shim names only its process. Returns the shim's (session, among).
+    fn ask(store: &Store, pairs: &[(&'static str, &str)]) -> (Option<String>, Vec<String>) {
+        let mut h = axum::http::HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(*k, v.parse().unwrap());
+        }
+        let who = Who::from_headers(&h, None, store).unwrap();
+        (who.session, who.among)
+    }
+
+    #[test]
+    fn a_shim_acts_for_the_one_session_its_process_s_hooks_named() {
+        let dir = crate::store::scratch("delias-named-by");
+        let store = Store::open(&dir.join("t.db")).unwrap();
+        let p = crate::watcher::agent_process().unwrap();
+        let p = p.as_str();
+        let hook = |s: &Store, session: &str| {
+            ask(
+                s,
+                &[
+                    (PROCESS_HEADER, p),
+                    (SESSION_HEADER, session),
+                    (HOOK_HEADER, "1"),
+                ],
+            )
+        };
+        let shim = |s: &Store| ask(s, &[(PROCESS_HEADER, p)]);
+        assert_eq!(shim(&store), (None, vec![]), "nothing named yet");
+        // A shim that can sign sends its session too, and is not noted.
+        ask(&store, &[(PROCESS_HEADER, p), (SESSION_HEADER, "signed")]);
+        assert_eq!(shim(&store), (None, vec![]), "a shim names nothing");
+        assert_eq!(hook(&store, "s1").0.as_deref(), Some("s1"));
+        assert_eq!(shim(&store), (Some("s1".into()), vec![]));
+        hook(&store, "s1");
+        assert_eq!(shim(&store), (Some("s1".into()), vec![]));
+        // Opened again, as a restarted daemon would.
+        let store = Store::open(&dir.join("t.db")).unwrap();
+        assert_eq!(
+            shim(&store),
+            (Some("s1".into()), vec![]),
+            "kept across a restart"
+        );
+        hook(&store, "s2");
+        let both = vec!["s1".to_string(), "s2".to_string()];
+        assert_eq!(shim(&store), (None, both.clone()), "two sessions: no guess");
+        hook(&store, "s1");
+        assert_eq!(shim(&store), (None, both), "and it stays so");
+        assert_eq!(
+            ask(
+                &store,
+                &[(PROCESS_HEADER, "4243:other"), (SESSION_HEADER, "s9")]
+            )
+            .0
+            .as_deref(),
+            Some("s9"),
+            "a session named outright wins"
+        );
+    }
+
+    /// The rows follow the processes that are running: a process noted for
+    /// the first time drops the rows of those that have exited, and only
+    /// those.
+    #[test]
+    fn a_process_that_exited_is_forgotten_and_one_still_running_is_not() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let running = crate::watcher::agent_process().unwrap();
+        let gone = "999999:Thu Jan 1 00:00:00 1970";
+        for (p, s) in [
+            (running.as_str(), "a"),
+            (gone, "b"),
+            ("1:not this start", "c"),
+        ] {
+            ask(
+                &store,
+                &[(PROCESS_HEADER, p), (SESSION_HEADER, s), (HOOK_HEADER, "1")],
+            );
+        }
+        let rows = store.meta_keys(NAMED_BY).unwrap();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows.contains(&format!("{NAMED_BY}{running}")), "{rows:?}");
+        assert!(!rows.contains(&format!("{NAMED_BY}{gone}")), "{rows:?}");
+    }
+
+    #[test]
+    fn a_process_keeps_its_latest_sessions() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        for n in 0..NAMED_KEPT + 3 {
+            note(&store, "7:x", &format!("s{n}")).unwrap();
+        }
+        let named = named_by(&store, "7:x").unwrap();
+        assert_eq!(named.len(), NAMED_KEPT);
+        assert_eq!(named[0], "s3");
+        note(&store, "7:x", "two words").unwrap();
+        assert_eq!(
+            named_by(&store, "7:x").unwrap(),
+            named,
+            "not read back as two"
+        );
     }
 }

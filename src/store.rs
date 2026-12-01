@@ -1072,13 +1072,35 @@ impl Store {
             .is_some()
     }
 
+    /// Was `who`'s session discarded, or any of those it may be in?
+    pub fn who_discarded(&self, who: &Who) -> bool {
+        who.session
+            .iter()
+            .chain(&who.among)
+            .any(|s| self.session_discarded(s))
+    }
+
     /// The mode a session is in: the one chosen for it, else the one its
     /// environment asks for, else its parent's when it is a fork, else
-    /// personal and recording, which is every session nobody chose for.
+    /// personal and recording, which is every session nobody chose for. A
+    /// caller that may be in any of several sessions is in the strictest of
+    /// their modes: work if any is, and recording only if all are.
     pub fn mode_of(&self, who: &Who) -> rusqlite::Result<SessionMode> {
         let hinted = who.hint.map(|c| SessionMode::DEFAULT.after(c));
         let Some(session) = who.session.as_deref() else {
-            return Ok(hinted.unwrap_or(SessionMode::DEFAULT));
+            let mut strictest = hinted.unwrap_or(SessionMode::DEFAULT);
+            for s in &who.among {
+                let m = self.mode_of(&Who {
+                    session: Some(s.clone()),
+                    hint: who.hint,
+                    among: Vec::new(),
+                })?;
+                if m.mode == Mode::Work {
+                    strictest.mode = Mode::Work;
+                }
+                strictest.record &= m.record;
+            }
+            return Ok(strictest);
         };
         let chosen = |s: &str| -> rusqlite::Result<Option<SessionMode>> {
             Ok(self
@@ -1114,6 +1136,26 @@ impl Store {
         }
     }
 
+    /// What `who` writes is labelled: its session's mode decides. A caller
+    /// that may be in any of several sessions saves work only when every one
+    /// of them is a work session, and personal otherwise: a personal
+    /// session's note never becomes work.
+    pub fn label_of(&self, who: &Who) -> rusqlite::Result<Option<String>> {
+        if who.session.is_none() && !who.among.is_empty() {
+            for s in &who.among {
+                let one = Who {
+                    session: Some(s.clone()),
+                    hint: who.hint,
+                    among: Vec::new(),
+                };
+                if self.mode_of(&one)?.mode != Mode::Work {
+                    return Ok(None);
+                }
+            }
+        }
+        self.label_for(self.mode_of(who)?.mode)
+    }
+
     /// Put `session` in the mode the user chose, and move what it saved to
     /// that mode's label: every status, so a chain of versions stays in one
     /// scope, except the pinned rules, which are the user's own in every mode.
@@ -1134,6 +1176,7 @@ impl Store {
         let before = self.mode_of(&Who {
             session: Some(session.to_string()),
             hint: None,
+            among: Vec::new(),
         })?;
         let after = before.after(choice);
         let labels = [before.mode, after.mode].map(|m| match m {
@@ -1845,6 +1888,14 @@ impl Store {
                 .replace('_', "\\_")
         );
         q.query_map([like], |r| r.get(0))?.collect()
+    }
+
+    /// Every meta key that starts with `prefix`.
+    pub fn meta_keys(&self, prefix: &str) -> rusqlite::Result<Vec<String>> {
+        let mut q = self
+            .conn
+            .prepare("SELECT key FROM meta WHERE substr(key, 1, length(?1)) = ?1")?;
+        q.query_map([prefix], |r| r.get(0))?.collect()
     }
 
     pub fn meta_set(&self, key: &str, value: &str) -> rusqlite::Result<()> {
@@ -3485,6 +3536,7 @@ mod tests {
             s.mode_of(&Who {
                 session: Some(session.into()),
                 hint: None,
+                among: Vec::new(),
             })
             .unwrap()
         };
@@ -3580,6 +3632,7 @@ mod tests {
         let hinted = Who {
             session: Some("fork".into()),
             hint: Some(Choice::Personal),
+            among: Vec::new(),
         };
         assert_eq!(
             s.mode_of(&hinted).unwrap(),
@@ -3589,6 +3642,7 @@ mod tests {
         let chosen = Who {
             session: Some("w1".into()),
             hint: Some(Choice::Personal),
+            among: Vec::new(),
         };
         assert_eq!(
             s.mode_of(&chosen).unwrap(),
@@ -3596,6 +3650,41 @@ mod tests {
             "a choice beats the env"
         );
         assert!(s.meta_get(MODES_USED).unwrap().is_some());
+    }
+
+    /// A caller that may be in any of several sessions reads as the
+    /// strictest of them and writes work only if all of them are: a personal
+    /// session's note never becomes work.
+    #[test]
+    fn a_caller_in_one_of_several_sessions_reads_strictest_and_writes_work_only_if_all_are() {
+        let mut s = store();
+        s.set_session_mode("w", Choice::Work).unwrap();
+        let among = |sessions: &[&str]| Who {
+            among: sessions.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        let both = among(&["p", "w"]);
+        assert_eq!(s.mode_of(&both).unwrap().mode, Mode::Work);
+        assert_eq!(s.label_of(&both).unwrap(), None);
+        assert_eq!(s.label_of(&among(&["w", "p"])).unwrap(), None);
+        s.set_session_mode("w2", Choice::Work).unwrap();
+        assert_eq!(
+            s.label_of(&among(&["w", "w2"])).unwrap().as_deref(),
+            Some("work:me"),
+            "every one of them is work"
+        );
+        assert_eq!(
+            s.mode_of(&among(&["p", "q"])).unwrap(),
+            SessionMode::DEFAULT
+        );
+        let one = Who {
+            session: Some("w".into()),
+            ..Default::default()
+        };
+        assert_eq!(s.label_of(&one).unwrap().as_deref(), Some("work:me"));
+        assert!(!s.who_discarded(&both));
+        s.meta_set(&format!("{DISCARDED}p"), "1").unwrap();
+        assert!(s.who_discarded(&both));
     }
 
     #[test]

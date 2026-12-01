@@ -7,6 +7,7 @@
 
 use crate::api_client::ApiClient;
 use crate::config::Config;
+use crate::mode::Who;
 use crate::store::{ListFilter, Memory, NewMemory, Scopes, Shelf, Store, View};
 use anyhow::Result;
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
@@ -40,10 +41,13 @@ pub enum Backend {
 impl Backend {
     /// `answer` is the agent's (relation, relates_to) after a remember that
     /// asked; `None` on a first call.
+    /// `who` decides the label in the daemon's own transport; through the
+    /// shim the daemon decides it from what the request carries.
     pub fn remember(
         &self,
         new: NewMemory,
         answer: Option<(String, String)>,
+        who: &Who,
     ) -> Result<serde_json::Value> {
         new.validate().map_err(anyhow::Error::msg)?;
         match self {
@@ -52,10 +56,25 @@ impl Backend {
                     .map(|(r, id)| crate::extract::verdict(&r, &id))
                     .transpose()?;
                 let mut new = new;
+                {
+                    let store = store.lock().unwrap();
+                    if store.who_discarded(who) {
+                        anyhow::bail!(match who.session {
+                            Some(_) => "not saved: the user discarded this session",
+                            None => crate::mode::AMONG_DISCARDED,
+                        });
+                    }
+                    new.scope = store.label_of(who)?;
+                }
                 let decider = extractor.as_ref().as_ref().map(|e| e.as_ref());
                 crate::extract::prepare_saved(store, &mut new, decider);
                 let answer = answer.or_else(|| crate::extract::answer_for(store, &new, decider));
-                crate::extract::remember(&mut store.lock().unwrap(), new, answer)?.summary()
+                let mut summary =
+                    crate::extract::remember(&mut store.lock().unwrap(), new, answer)?.summary()?;
+                if !who.among.is_empty() && summary["status"] != "ask" {
+                    summary["note"] = crate::mode::UNSIGNED.into();
+                }
+                Ok(summary)
             }
             Self::Remote(api) => {
                 let mut body = serde_json::to_value(&new)?;
@@ -70,9 +89,8 @@ impl Backend {
                     api.post_within("/api/memories", &body, std::time::Duration::from_secs(30))?;
                 Ok(match m["outcome"].as_str() {
                     Some("ask") => json!({ "status": "ask", "neighbours": m["neighbours"] }),
-                    _ => {
-                        json!({ "id": m["id"], "status": m["outcome"], "replaced": m["replaced"] })
-                    }
+                    _ => json!({ "id": m["id"], "status": m["outcome"], "replaced": m["replaced"],
+                        "note": m["note"] }),
                 })
             }
         }
@@ -277,6 +295,29 @@ fn harness(client: Option<&str>) -> &'static str {
     }
 }
 
+/// Who is asking, over HTTP from the request's headers (the shim's own
+/// requests carry theirs to the daemon instead); `session` when the caller
+/// signed with one.
+fn who_of(
+    context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+    session: Option<String>,
+    backend: &Backend,
+) -> Result<Who, ErrorData> {
+    match (
+        context.extensions.get::<axum::http::request::Parts>(),
+        backend,
+    ) {
+        (Some(parts), Backend::Direct(store, _)) => {
+            Who::from_headers(&parts.headers, session, &store.lock().unwrap())
+                .map_err(|e| ErrorData::internal_error(e.to_string(), None))
+        }
+        _ => Ok(Who {
+            session,
+            ..Default::default()
+        }),
+    }
+}
+
 fn joined(e: tokio::task::JoinError) -> ErrorData {
     ErrorData::internal_error(e.to_string(), None)
 }
@@ -387,10 +428,12 @@ impl DeliasMcp {
         .into();
         // Only where Claude Code started this shim: over HTTP, or under a
         // harness that names no session, a file for the parent's pid would
-        // be someone else's.
+        // be someone else's, and the session in the environment may have
+        // been inherited from a Claude Code shell the harness was started in.
         new.session_id = self
             .session
             .as_ref()
+            .filter(|_| claude_parent().is_some())
             .map(|named| current_session().unwrap_or_else(|| named.clone()));
         // Curated by the agent, so it outranks passively extracted memories.
         new.confidence = 0.95;
@@ -399,7 +442,8 @@ impl DeliasMcp {
             (None, None) => None,
             _ => return Ok(failed("relation and relates_to go together")),
         };
-        let done = tokio::task::spawn_blocking(move || backend.remember(new, answer))
+        let who = who_of(&context, new.session_id.clone(), &backend)?;
+        let done = tokio::task::spawn_blocking(move || backend.remember(new, answer, &who))
             .await
             .map_err(joined)?;
         Ok(match done {
@@ -407,15 +451,20 @@ impl DeliasMcp {
             Ok(v) => {
                 let id = v["id"].as_str().unwrap_or("?");
                 // Said so the agent does not try again, or think it failed.
-                text(match (v["status"].as_str(), v["replaced"].as_str()) {
-                    (Some("duplicate"), _) => {
-                        format!("Already known; recorded as said again. id={id}")
-                    }
-                    (Some("superseded"), Some(old)) => {
-                        format!("Remembered, replacing the older memory {old}. id={id}")
-                    }
-                    _ => format!("Remembered. id={id}"),
-                })
+                text(
+                    match (v["status"].as_str(), v["replaced"].as_str()) {
+                        (Some("duplicate"), _) => {
+                            format!("Already known; recorded as said again. id={id}")
+                        }
+                        (Some("superseded"), Some(old)) => {
+                            format!("Remembered, replacing the older memory {old}. id={id}")
+                        }
+                        _ => format!("Remembered. id={id}"),
+                    } + &v["note"]
+                        .as_str()
+                        .map(|n| format!("\n{n}"))
+                        .unwrap_or_default(),
+                )
             }
             Err(e) => failed(e),
         })
@@ -495,22 +544,11 @@ impl DeliasMcp {
             Backend::Remote(api) => {
                 let api = api.clone();
                 std::thread::spawn(move || {
-                    // Which agent this shim serves: Claude Code launches it
-                    // directly, so its parent is the agent's process. Its file
-                    // can be written after the shim starts (seen by 70 ms), so
-                    // it is waited for a little, and the session in the
-                    // environment is the fallback.
-                    let parent = std::os::unix::process::parent_id();
-                    let process = (0..15)
-                        .find_map(|attempt| {
-                            if attempt > 0 {
-                                std::thread::sleep(std::time::Duration::from_millis(200));
-                            }
-                            crate::watcher::claude_process_by_pid(parent)
-                        })
-                        .or_else(|| {
-                            own_session().and_then(|s| crate::watcher::claude_process_of(&s))
-                        });
+                    // Which agent this shim serves, and the session in the
+                    // environment as the fallback.
+                    let process = claude_parent().map(str::to_string).or_else(|| {
+                        own_session().and_then(|s| crate::watcher::claude_process_of(&s))
+                    });
                     api.post("/api/mcp-ready", &serde_json::json!({ "process": process }))
                         .ok();
                 });
@@ -573,13 +611,35 @@ impl rmcp::Service<rmcp::RoleServer> for Greeting {
 /// The session this shim was started for. Claude Code puts it in the
 /// environment of every MCP server it launches — not documented, but seen on
 /// every shim running on the machine it was found on, a fork's included, each
-/// with its own. Read once: a shim lives and dies with its session. Known
-/// limit: it is inherited too, so a shim started by hand from an agent's shell
-/// signs with that agent's session.
+/// with its own. Read once: a shim lives and dies with its session. It is
+/// inherited too, by anything started from an agent's shell, so it counts
+/// only where Claude Code started the shim (`claude_parent`).
 fn own_session() -> Option<String> {
     std::env::var("CLAUDE_CODE_SESSION_ID")
         .ok()
         .filter(|s| !s.trim().is_empty())
+}
+
+/// The Claude Code process that started this shim, as `<pid>:<started at>`,
+/// from the file Claude Code keeps for it (`sessions/<pid>.json`): Claude
+/// Code launches its MCP servers directly, so the shim's parent is the agent.
+/// The file can be written after the shim starts (seen by 70 ms), so it is
+/// waited for a little, once. `None` under any other harness — Codex
+/// started from a Claude Code shell among them, which inherits that shell's
+/// CLAUDE_CODE_SESSION_ID without being that session.
+fn claude_parent() -> Option<&'static str> {
+    static PARENT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    PARENT
+        .get_or_init(|| {
+            let parent = std::os::unix::process::parent_id();
+            (0..15).find_map(|attempt| {
+                if attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                crate::watcher::claude_process_by_pid(parent)
+            })
+        })
+        .as_deref()
 }
 
 /// The session the process that started this shim is in now, from the file
@@ -589,15 +649,7 @@ fn own_session() -> Option<String> {
 /// names the new one (checked live, Claude Code 2.1.283). Not documented;
 /// where it is missing, the environment is used.
 fn current_session() -> Option<String> {
-    let pid = std::os::unix::process::parent_id();
-    let path = crate::config::Config::claude_dir()
-        .join("sessions")
-        .join(format!("{pid}.json"));
-    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    v["sessionId"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string)
+    crate::watcher::claude_session_by_pid(std::os::unix::process::parent_id())
 }
 
 /// stdio transport, spawned per agent by Claude Code (`delias mcp`).
@@ -612,8 +664,18 @@ pub fn serve_stdio(config: &Config, no_project: bool) -> Result<()> {
         .then(|| std::env::current_dir().ok())
         .flatten()
         .map(|p| crate::project::resolve(&p).to_string_lossy().into_owned());
+    let session = own_session();
+    // Codex names no session to its MCP servers, but its hooks name theirs
+    // and run under the same process, so naming that process lets the daemon
+    // tell which session this shim's calls come from. Named always: the
+    // session in the environment counts only under Claude Code
+    // (`claude_parent`), and the daemon prefers a session it is sent.
+    let api = match no_project {
+        false => api.with_process(),
+        true => api,
+    };
     let mut handler = DeliasMcp::new(Backend::Remote(Arc::new(api)), project);
-    handler.session = own_session();
+    handler.session = session;
     handler.chat = no_project;
 
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -701,7 +763,7 @@ mod tests {
     fn render_takes_either_shape_the_backends_produce() {
         let backend = Backend::Direct(store(), Arc::new(None));
         backend
-            .remember(NewMemory::new("user prefers pnpm"), None)
+            .remember(NewMemory::new("user prefers pnpm"), None, &Who::default())
             .unwrap();
 
         let wrapped = backend.list(ListFilter::default()).unwrap();
@@ -716,7 +778,7 @@ mod tests {
         let mut new = NewMemory::new("deploys run on GitHub Actions");
         new.subject = Some("CI provider".into());
         new.project = Some("/tmp/p".into());
-        backend.remember(new, None).unwrap();
+        backend.remember(new, None, &Who::default()).unwrap();
 
         let out = render(&backend.list(ListFilter::default()).unwrap(), "EMPTY");
         assert!(out.contains("deploys run on GitHub Actions"));
@@ -747,7 +809,11 @@ mod tests {
     fn render_accepts_scored_hits_too() {
         let backend = Backend::Direct(store(), Arc::new(None));
         backend
-            .remember(NewMemory::new("the budget is fifty thousand"), None)
+            .remember(
+                NewMemory::new("the budget is fifty thousand"),
+                None,
+                &Who::default(),
+            )
             .unwrap();
         let hits = backend.recall("budget", ListFilter::default()).unwrap();
         assert!(
@@ -768,9 +834,12 @@ mod tests {
     fn remember_does_not_store_a_repeat() {
         let backend = Backend::Direct(store(), Arc::new(None));
         let said = || about("the user prefers pnpm over npm", "package manager");
-        assert_eq!(backend.remember(said(), None).unwrap()["status"], "created");
         assert_eq!(
-            backend.remember(said(), None).unwrap()["status"],
+            backend.remember(said(), None, &Who::default()).unwrap()["status"],
+            "created"
+        );
+        assert_eq!(
+            backend.remember(said(), None, &Who::default()).unwrap()["status"],
             "duplicate"
         );
         let all = backend.list(ListFilter::default()).unwrap();
@@ -782,7 +851,7 @@ mod tests {
     #[test]
     fn the_agent_settles_what_the_rules_cannot() {
         let ask = |backend: &Backend, m: NewMemory| {
-            let v = backend.remember(m, None).unwrap();
+            let v = backend.remember(m, None, &Who::default()).unwrap();
             assert_eq!(v["status"], "ask", "{v}");
             v["neighbours"][0]["id"].as_str().unwrap().to_string()
         };
@@ -796,13 +865,17 @@ mod tests {
         // A changed value: the agent says update, the old fact is replaced.
         let backend = Backend::Direct(store(), Arc::new(None));
         backend
-            .remember(about("CI runs on CircleCI", "ci"), None)
+            .remember(about("CI runs on CircleCI", "ci"), None, &Who::default())
             .unwrap();
         let moved = || about("CI now runs on GitHub Actions", "ci");
         let id = ask(&backend, moved());
         assert_eq!(count(&backend), 1, "nothing is stored before the answer");
         let v = backend
-            .remember(moved(), Some(("update".into(), id.clone())))
+            .remember(
+                moved(),
+                Some(("update".into(), id.clone())),
+                &Who::default(),
+            )
             .unwrap();
         assert_eq!(
             (v["status"].as_str(), v["replaced"].as_str()),
@@ -812,12 +885,16 @@ mod tests {
         // A different person under the same subject: both stay.
         let backend = Backend::Direct(store(), Arc::new(None));
         backend
-            .remember(about("Caroline lives in Boston", "Caroline"), None)
+            .remember(
+                about("Caroline lives in Boston", "Caroline"),
+                None,
+                &Who::default(),
+            )
             .unwrap();
         let sister = || about("Caroline's sister lives in Boston", "Caroline");
         let id = ask(&backend, sister());
         let v = backend
-            .remember(sister(), Some(("other".into(), id)))
+            .remember(sister(), Some(("other".into(), id)), &Who::default())
             .unwrap();
         assert_eq!(v["status"], "created");
         assert_eq!(count(&backend), 2);
@@ -825,12 +902,16 @@ mod tests {
         // A paraphrase: one memory, said again.
         let backend = Backend::Direct(store(), Arc::new(None));
         backend
-            .remember(about("Logs are kept for 30 days", "log retention"), None)
+            .remember(
+                about("Logs are kept for 30 days", "log retention"),
+                None,
+                &Who::default(),
+            )
             .unwrap();
         let again = || about("Log retention is 30 days", "log retention");
         let id = ask(&backend, again());
         let v = backend
-            .remember(again(), Some(("same".into(), id.clone())))
+            .remember(again(), Some(("same".into(), id.clone())), &Who::default())
             .unwrap();
         assert_eq!(
             (v["status"].as_str(), v["id"].as_str()),
@@ -841,10 +922,14 @@ mod tests {
         // Nothing close: saved at once, no question.
         let backend = Backend::Direct(store(), Arc::new(None));
         backend
-            .remember(about("CI runs on CircleCI", "ci"), None)
+            .remember(about("CI runs on CircleCI", "ci"), None, &Who::default())
             .unwrap();
         let v = backend
-            .remember(NewMemory::new("the office dog is called Biscuit"), None)
+            .remember(
+                NewMemory::new("the office dog is called Biscuit"),
+                None,
+                &Who::default(),
+            )
             .unwrap();
         assert_eq!(v["status"], "created");
 
@@ -852,16 +937,20 @@ mod tests {
         // replaced.
         let backend = Backend::Direct(store(), Arc::new(None));
         let unrelated = backend
-            .remember(about("the office dog is called Biscuit", "dog"), None)
+            .remember(
+                about("the office dog is called Biscuit", "dog"),
+                None,
+                &Who::default(),
+            )
             .unwrap()["id"]
             .as_str()
             .unwrap()
             .to_string();
         backend
-            .remember(about("CI runs on CircleCI", "ci"), None)
+            .remember(about("CI runs on CircleCI", "ci"), None, &Who::default())
             .unwrap();
         let v = backend
-            .remember(moved(), Some(("update".into(), unrelated)))
+            .remember(moved(), Some(("update".into(), unrelated)), &Who::default())
             .unwrap();
         assert_eq!(v["status"], "ask", "{v}");
         assert_eq!(count(&backend), 2);
@@ -869,7 +958,7 @@ mod tests {
         // A made-up relation is refused, not guessed at.
         assert!(
             backend
-                .remember(moved(), Some(("maybe".into(), "x".into())))
+                .remember(moved(), Some(("maybe".into(), "x".into())), &Who::default())
                 .is_err()
         );
     }
@@ -891,13 +980,48 @@ mod tests {
         assert_eq!(mcp.project(Some(link)), Some(repo), "the agent's");
     }
 
+    /// The daemon's own transport writes in the mode of the session the
+    /// request names.
+    #[test]
+    fn the_direct_door_writes_in_the_session_s_mode() {
+        let store = store();
+        store
+            .lock()
+            .unwrap()
+            .set_session_mode("w", crate::mode::Choice::Work)
+            .unwrap();
+        let backend = Backend::Direct(store.clone(), Arc::new(None));
+        let who = |s: &str| Who {
+            session: Some(s.into()),
+            hint: None,
+            among: Vec::new(),
+        };
+        let id = |v: serde_json::Value| v["id"].as_str().unwrap().to_string();
+        let w = id(backend
+            .remember(NewMemory::new("the cluster is heron"), None, &who("w"))
+            .unwrap());
+        let p = id(backend
+            .remember(NewMemory::new("the bike is green"), None, &who("p"))
+            .unwrap());
+        let s = store.lock().unwrap();
+        assert_eq!(
+            s.get(&w).unwrap().unwrap().scope.as_deref(),
+            Some("work:me")
+        );
+        assert_eq!(s.get(&p).unwrap().unwrap().scope, None);
+    }
+
     #[test]
     fn remember_rejects_junk_before_it_reaches_the_store() {
         let backend = Backend::Direct(store(), Arc::new(None));
         let mut bad = NewMemory::new("x");
         bad.kind = "vibes".into();
-        assert!(backend.remember(bad, None).is_err());
-        assert!(backend.remember(NewMemory::new("   "), None).is_err());
+        assert!(backend.remember(bad, None, &Who::default()).is_err());
+        assert!(
+            backend
+                .remember(NewMemory::new("   "), None, &Who::default())
+                .is_err()
+        );
     }
 
     #[test]

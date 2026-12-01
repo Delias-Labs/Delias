@@ -374,10 +374,23 @@ fn claude_process_in(claude_dir: &Path, session: &str) -> Option<String> {
 /// The same key for the process with this pid, read by an MCP server about
 /// the agent that launched it.
 pub fn claude_process_by_pid(pid: u32) -> Option<String> {
+    process_key(&claude_file(pid)?)
+}
+
+/// The session the Claude Code process with this pid is in now, by the file
+/// it keeps: `/clear` rewrites it, where the environment keeps the old one.
+pub fn claude_session_by_pid(pid: u32) -> Option<String> {
+    claude_file(pid)?["sessionId"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+}
+
+fn claude_file(pid: u32) -> Option<serde_json::Value> {
     let path = crate::config::Config::claude_dir()
         .join("sessions")
         .join(format!("{pid}.json"));
-    process_key(&serde_json::from_slice(&std::fs::read(path).ok()?).ok()?)
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
 /// Has the process behind this key exited? Only when its file is gone, or
@@ -395,6 +408,74 @@ fn has_exited(claude_dir: &Path, key: &str) -> bool {
             .and_then(|v| process_key(&v))
             .is_some_and(|now| now != key),
     }
+}
+
+/// The agent this process runs under, as `<pid>:<started at>`: the nearest
+/// ancestor that is not a shell or a wrapper. Codex starts its hooks
+/// (through a shell or not) and its MCP servers from its own process, so a
+/// hook and the shim beside it name the same one (checked live, Codex 0.172).
+/// `None` where `ps` cannot say.
+pub fn agent_process() -> Option<String> {
+    let mut pid = std::os::unix::process::parent_id();
+    for _ in 0..8 {
+        let (ppid, started, shell) = ps_line(&ps(pid, &[])?)?;
+        if !shell {
+            return Some(format!("{pid}:{started}"));
+        }
+        pid = ppid;
+    }
+    None
+}
+
+/// Is the process behind an `agent_process` key still running, and still
+/// the same process rather than a later one given its pid? A `ps` that could
+/// not be run at all (out of processes or descriptors) says nothing, and is
+/// read as running: dropping a live process's row would cost its shim the
+/// session it acts for.
+pub fn is_running(key: &str) -> bool {
+    running_by(key, &[])
+}
+
+fn running_by(key: &str, env: &[(&str, &str)]) -> bool {
+    let Some((Ok(pid), started)) = key.split_once(':').map(|(p, s)| (p.parse(), s)) else {
+        return false;
+    };
+    ps(pid, env).is_none_or(|out| ps_line(&out).is_some_and(|(_, now, _)| now == started))
+}
+
+/// `ps -o ppid=,lstart=,comm=` for one pid, its locale and time zone fixed:
+/// `lstart` is written in LC_TIME and TZ, and a hook inherits the agent's
+/// whole environment where an MCP server is given little of it, so left to
+/// them the two would write one start time differently. `env` is the
+/// environment it is run from, for the test.
+fn ps(pid: u32, env: &[(&str, &str)]) -> Option<String> {
+    let out = std::process::Command::new("ps")
+        .envs(env.iter().copied())
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC0")
+        .args(["-o", "ppid=,lstart=,comm=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// One `ps -o ppid=,lstart=,comm=` line: the parent, the start time (five
+/// words in the C locale), and whether the command is a shell or a wrapper
+/// that runs another program, which an agent never is.
+fn ps_line(line: &str) -> Option<(u32, String, bool)> {
+    const STEPPED_OVER: [&str; 16] = [
+        "sh", "bash", "zsh", "dash", "fish", "ksh", "mksh", "tcsh", "csh", "nu", "pwsh", "env",
+        "nice", "nohup", "timeout", "xargs",
+    ];
+    let mut words = line.split_whitespace();
+    let ppid = words.next()?.parse().ok()?;
+    let started: Vec<&str> = words.by_ref().take(5).collect();
+    let command = words.collect::<Vec<_>>().join(" ");
+    let name = command.rsplit('/').next()?.trim_start_matches('-');
+    (started.len() == 5 && !name.is_empty()).then(|| {
+        let shell = STEPPED_OVER.contains(&name);
+        (ppid, started.join(" "), shell)
+    })
 }
 
 fn process_key(v: &serde_json::Value) -> Option<String> {
@@ -856,6 +937,13 @@ struct CodexSession {
     /// A thread a Codex agent spawned: like Claude Code's sidechains, process
     /// rather than conversation.
     subagent: bool,
+}
+
+/// Is this transcript a Codex subagent's own thread? A hook running there
+/// does not name its session to the daemon (`mode::HOOK_HEADER`): it is not
+/// a session the user is in.
+pub fn is_codex_subagent(transcript: &Path) -> bool {
+    codex_session(transcript).is_some_and(|c| c.subagent)
 }
 
 /// The header of a Codex rollout, or `None` for any other transcript.
@@ -1931,6 +2019,77 @@ mod tests {
     /// `store::scratch`.
     static N: AtomicU32 = AtomicU32::new(0);
     use std::io::Write;
+
+    #[test]
+    fn a_shell_is_stepped_over_to_the_agent_above_it() {
+        let codex = "81136 Tue Dec  1 15:58:26 2026     /usr/local/bin/codex";
+        assert_eq!(
+            ps_line(codex),
+            Some((81136, "Tue Dec 1 15:58:26 2026".into(), false))
+        );
+        for shell in [
+            "/bin/sh",
+            "-zsh",
+            "bash",
+            "-tcsh",
+            "/usr/bin/env",
+            "nice",
+            "pwsh",
+        ] {
+            let line = format!("81138 Tue Dec  1 15:58:27 2026 {shell}");
+            assert_eq!(ps_line(&line).map(|l| l.2), Some(true), "{shell}");
+        }
+        assert_eq!(ps_line(""), None);
+        assert_eq!(ps_line("81136 Tue Dec  1"), None);
+        assert!(agent_process().is_some_and(|p| p.contains(':')));
+    }
+
+    /// A hook inherits the agent's whole environment and an MCP server little
+    /// of it, so the start time they read must not depend on locale or zone.
+    #[test]
+    fn a_process_s_start_reads_the_same_in_any_locale_and_time_zone() {
+        let me = std::process::id();
+        let read = |env: &[(&str, &str)]| ps(me, env).and_then(|l| ps_line(&l)).map(|l| l.1);
+        let plain = read(&[]).unwrap();
+        for env in [
+            &[("LC_TIME", "ru_RU.UTF-8"), ("TZ", "Asia/Tokyo")][..],
+            &[("LC_ALL", "ru_RU.UTF-8"), ("TZ", "America/New_York")],
+            &[("LANG", "de_DE.UTF-8"), ("TZ", "UTC")],
+        ] {
+            assert_eq!(read(env).as_deref(), Some(plain.as_str()), "{env:?}");
+        }
+        assert!(is_running(&format!("{me}:{plain}")));
+        assert!(!is_running(&format!("{me}:Thu Jan 1 00:00:00 1970")));
+        assert!(!is_running("not a key"));
+        assert!(
+            running_by("1:Thu Jan 1 00:00:00 1970", &[("PATH", "/nonexistent")]),
+            "a ps that cannot run says nothing"
+        );
+    }
+
+    #[test]
+    fn only_a_codex_subagent_s_thread_is_one() {
+        let dir = crate::store::scratch("delias-thread-of");
+        let rollout = |name: &str, payload: serde_json::Value| {
+            let path = dir.join(name);
+            std::fs::write(
+                &path,
+                serde_json::json!({"type": "session_meta", "payload": payload}).to_string() + "\n",
+            )
+            .unwrap();
+            is_codex_subagent(&path)
+        };
+        let id = "01a2326d-9f86-7ca3-89c5-45eb6caaa5ea";
+        assert!(!rollout(
+            "tui",
+            serde_json::json!({"id": id, "originator": "codex-tui", "source": "cli"})
+        ));
+        assert!(rollout(
+            "sub",
+            serde_json::json!({"id": id, "source": {"subagent": {"thread_spawn": {}}}})
+        ));
+        assert!(!is_codex_subagent(&dir.join("missing")));
+    }
 
     struct Fixture {
         store: Arc<Mutex<Store>>,

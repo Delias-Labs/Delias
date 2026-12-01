@@ -1,5 +1,5 @@
 use crate::config::Config;
-use crate::mode::Choice;
+use crate::mode::{Choice, Who};
 use crate::store::{ListFilter, Memory, NewMemory, Scopes, Shelf, Store, View};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -941,6 +941,7 @@ struct ContextQuery {
 /// uninstalled within a week.
 async fn context(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<ContextQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let budget = q.budget.unwrap_or(4800).clamp(200, 40_000);
@@ -948,7 +949,19 @@ async fn context(
         scopes: scopes(q.view.as_deref())?,
         ..View::in_project(&q.project)
     };
-    let store = state.store.lock().unwrap();
+    let mut store = state.store.lock().unwrap();
+    let who = Who::from_headers(&headers, q.session.clone(), &store).map_err(db)?;
+    // The mode the session's environment asks for (`DELIAS_MODE`) becomes
+    // its record here, once, so extraction, which never sees that
+    // environment, writes in it too. A choice made since wins over it.
+    if let (Some(session), Some(hint)) = (who.session.as_deref(), who.hint)
+        && store
+            .meta_get(&format!("{}{session}", crate::mode::SESSION_MODE))
+            .map_err(db)?
+            .is_none()
+    {
+        store.set_session_mode(session, hint).map_err(db)?;
+    }
     // What the brief said before the compaction is gone from the agent's
     // context with everything else, so the next message gets one again.
     if let (Some(session), Some("compact")) = (q.session.as_deref(), q.source.as_deref()) {
@@ -1033,6 +1046,18 @@ async fn list(
     Ok(Json(store.list(&filter).map_err(db)?))
 }
 
+/// Who is writing, and the label what it writes takes (`Store::label_of`).
+fn writer(
+    state: &AppState,
+    headers: &HeaderMap,
+    session: Option<String>,
+) -> ApiResult<(Who, Option<String>)> {
+    let store = state.store.lock().unwrap();
+    let who = Who::from_headers(headers, session, &store).map_err(db)?;
+    let label = store.label_of(&who).map_err(db)?;
+    Ok((who, label))
+}
+
 /// A memory to store, and — when a previous call was answered with a
 /// question — the agent's answer to it.
 #[derive(Deserialize)]
@@ -1047,22 +1072,29 @@ struct CreateBody {
 
 async fn create(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<CreateBody>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     let mut new = body.new;
     new.validate()
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     new.project = new.project.map(|p| crate::project::named(&p));
+    let (who, label) = writer(&state, &headers, new.session_id.clone())?;
+    // Signed with the session the daemon knows the caller is in, where the
+    // caller could not sign (Codex's shim), so a discard or a switch reaches it.
+    new.session_id = who.session.clone();
+    new.scope = label;
     // Said to the agent rather than dropped quietly, so it does not think it
     // saved something, or try again.
-    if new
-        .session_id
-        .as_deref()
-        .is_some_and(|s| state.store.lock().unwrap().session_discarded(s))
-    {
+    if state.store.lock().unwrap().who_discarded(&who) {
         return Err(err(
             StatusCode::CONFLICT,
-            "not saved: the user discarded this session, and nothing from it is kept",
+            match who.session {
+                Some(_) => {
+                    "not saved: the user discarded this session, and nothing from it is kept"
+                }
+                None => crate::mode::AMONG_DISCARDED,
+            },
         ));
     }
     let mut answer = match (body.relation.as_deref(), body.relates_to.as_deref()) {
@@ -1129,6 +1161,9 @@ async fn create(
         serde_json::to_value(m).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     body["outcome"] = summary["status"].clone();
     body["replaced"] = summary["replaced"].clone();
+    if !who.among.is_empty() {
+        body["note"] = crate::mode::UNSIGNED.into();
+    }
     Ok((StatusCode::CREATED, Json(body)))
 }
 
@@ -1336,10 +1371,12 @@ async fn release(
 async fn supersede(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(new): Json<NewMemory>,
+    headers: HeaderMap,
+    Json(mut new): Json<NewMemory>,
 ) -> ApiResult<(StatusCode, Json<Memory>)> {
     new.validate()
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    new.scope = writer(&state, &headers, new.session_id.clone())?.1;
     let mut store = state.store.lock().unwrap();
     let scope = store.scope_of(&new).map_err(db)?;
     if store

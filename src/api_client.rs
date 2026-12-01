@@ -2,10 +2,22 @@
 use crate::config::Config;
 use anyhow::{Context, Result};
 
+#[derive(Clone)]
 pub struct ApiClient {
     base: String,
     log: std::path::PathBuf,
     agent: ureq::Agent,
+    /// The session this caller acts for, when it knows one: sent as
+    /// `X-Delias-Session`, so the daemon answers in that session's mode.
+    session: Option<String>,
+    /// `DELIAS_MODE`, sent as `X-Delias-Mode` on every request.
+    mode: Option<crate::mode::Choice>,
+    /// The agent process this caller runs under, sent as `X-Delias-Process`
+    /// by the hooks and by the shim.
+    process: Option<String>,
+    /// Sent by the hooks only, as `X-Delias-Hook`: what makes the daemon
+    /// note the session they name as the process's (see `mode::Who`).
+    hook: bool,
 }
 
 /// A background daemon's log is truncated by rotation at this size: the
@@ -49,7 +61,54 @@ impl ApiClient {
             base: config.base_url(),
             log: config.log_path(),
             agent,
+            session: None,
+            mode: crate::mode::Choice::from_env(),
+            process: None,
+            hook: false,
         }
+    }
+
+    /// The same client, naming the agent process it runs under.
+    pub fn with_process(self) -> Self {
+        Self {
+            process: crate::watcher::agent_process(),
+            ..self
+        }
+    }
+
+    /// The same client, as a hook: naming its agent process, so the session
+    /// it acts for is noted as one that process runs, unless it runs in a
+    /// Codex subagent's thread, which is not a session the user is in.
+    pub fn as_hook(self, subagent: bool) -> Self {
+        match subagent {
+            true => self,
+            false => Self {
+                hook: true,
+                ..self.with_process()
+            },
+        }
+    }
+
+    /// The same client, acting for `session`.
+    pub fn for_session(self, session: Option<String>) -> Self {
+        Self { session, ..self }
+    }
+
+    /// Who is asking, on a request.
+    fn who<B>(&self, mut req: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+        if let Some(s) = &self.session {
+            req = req.header(crate::mode::SESSION_HEADER, s);
+        }
+        if let Some(m) = self.mode {
+            req = req.header(crate::mode::MODE_HEADER, m.as_str());
+        }
+        if let Some(p) = &self.process {
+            req = req.header(crate::mode::PROCESS_HEADER, p);
+        }
+        if self.hook {
+            req = req.header(crate::mode::HOOK_HEADER, "1");
+        }
+        req
     }
 
     fn url(&self, path: &str) -> String {
@@ -73,8 +132,7 @@ impl ApiClient {
 
     pub fn get(&self, path: &str) -> Result<serde_json::Value> {
         let resp = self
-            .agent
-            .get(self.url(path))
+            .who(self.agent.get(self.url(path)))
             .call()
             .with_context(|| format!("GET {path}"))?;
         Self::finish(resp, path)
@@ -88,8 +146,7 @@ impl ApiClient {
         timeout: std::time::Duration,
     ) -> Result<serde_json::Value> {
         let resp = self
-            .agent
-            .get(self.url(path))
+            .who(self.agent.get(self.url(path)))
             .config()
             .timeout_global(Some(timeout))
             .build()
@@ -118,8 +175,7 @@ impl ApiClient {
         timeout: std::time::Duration,
     ) -> Result<serde_json::Value> {
         let resp = self
-            .agent
-            .post(self.url(path))
+            .who(self.agent.post(self.url(path)))
             .config()
             .timeout_global(Some(timeout))
             .build()
@@ -130,8 +186,7 @@ impl ApiClient {
 
     pub fn put(&self, path: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
         let resp = self
-            .agent
-            .put(self.url(path))
+            .who(self.agent.put(self.url(path)))
             .send_json(body)
             .with_context(|| format!("PUT {path}"))?;
         Self::finish(resp, path)
@@ -139,8 +194,7 @@ impl ApiClient {
 
     pub fn delete(&self, path: &str) -> Result<serde_json::Value> {
         let resp = self
-            .agent
-            .delete(self.url(path))
+            .who(self.agent.delete(self.url(path)))
             .call()
             .with_context(|| format!("DELETE {path}"))?;
         Self::finish(resp, path)
@@ -202,6 +256,22 @@ impl ApiClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hook names its process, and so its session as the process's, only
+    /// from a thread the user is in.
+    #[test]
+    fn a_codex_subagent_s_hook_names_no_process() {
+        let config = crate::config::Config {
+            home: crate::store::scratch("delias-thread"),
+            port: 1,
+        };
+        let named = |subagent: bool| {
+            let c = ApiClient::new(&config).as_hook(subagent);
+            (c.process.is_some(), c.hook)
+        };
+        assert_eq!(named(true), (false, false));
+        assert_eq!(named(false), (true, true));
+    }
 
     #[test]
     fn the_first_start_on_a_fresh_machine_has_somewhere_to_log() {

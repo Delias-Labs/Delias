@@ -102,6 +102,15 @@ pub fn run(event: &str, config: &Config) {
     }
 }
 
+/// Is this hook running in a Codex subagent's own thread, by the transcript
+/// its agent names?
+fn in_subagent(payload: &serde_json::Value) -> bool {
+    payload
+        .get("transcript_path")
+        .and_then(|p| p.as_str())
+        .is_some_and(|p| crate::watcher::is_codex_subagent(std::path::Path::new(p)))
+}
+
 /// Put what we know about this project in front of the agent before it is
 /// asked anything.
 ///
@@ -123,7 +132,9 @@ fn inject(config: &Config) -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("no cwd in hook input"))?;
     let project = crate::project::resolve_str(&project);
 
-    let client = ApiClient::new(config);
+    // Naming the agent process tells the daemon which session a shim that
+    // cannot name one (Codex's) is in; see `mode::Who::from_headers`.
+    let client = ApiClient::new(config).as_hook(in_subagent(&payload));
     if !client.healthy() {
         anyhow::bail!("daemon not running");
     }
@@ -231,7 +242,7 @@ fn on_prompt(config: &Config) -> anyhow::Result<()> {
     let mut raw = String::new();
     std::io::stdin().read_to_string(&mut raw)?;
     let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
-    let client = ApiClient::new(config);
+    let client = ApiClient::new(config).as_hook(in_subagent(&payload));
     if !client.healthy() {
         anyhow::bail!("daemon not running");
     }

@@ -963,7 +963,21 @@ fn store_found(
         )
         .collect();
     let candidates: Vec<&Extracted> = found.iter().map(|(c, _)| *c).collect();
-    let verdicts = judge_gray_zone(store, &candidates, project, llm)?;
+    // Once per job, at the time it is read: a session switched since it was
+    // captured writes in the mode it is in now.
+    let (label, scope) = {
+        let store = store.lock().unwrap();
+        let mode = store.mode_of(&crate::mode::Who {
+            session: session.map(str::to_string),
+            hint: None,
+            among: Vec::new(),
+        })?;
+        let mut probe = NewMemory::new(String::new());
+        probe.scope = store.label_for(mode.mode)?;
+        let scope = store.scope_of(&probe)?;
+        (probe.scope, scope)
+    };
+    let verdicts = judge_gray_zone(store, &candidates, project, scope, llm)?;
     // Before the lock, like the gray-zone question and for the same reason:
     // these are calls over the network, and the store is what every other
     // part of the daemon is waiting on.
@@ -992,6 +1006,7 @@ fn store_found(
         new.subject = candidate.subject.clone();
         new.project = project.map(str::to_string);
         new.session_id = session.map(str::to_string);
+        new.scope = label.clone();
         new.source = "extraction".into();
         if let Some(harness) = harness {
             new.agent = harness.into();
@@ -1269,14 +1284,14 @@ fn judge_gray_zone(
     store: &Arc<Mutex<Store>>,
     candidates: &[&Extracted],
     project: Option<&str>,
+    scope: Option<String>,
     llm: &dyn Extractor,
 ) -> Result<Vec<Vec<Verdict>>> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     let mut asked: Vec<(usize, String)> = Vec::new();
     {
         let store = store.lock().unwrap();
-        // What extraction writes takes the default scope.
-        let scope = store.default_scope()?;
+        // Neighbours only in the scope the candidates will be written in.
         for (i, c) in candidates.iter().enumerate() {
             if c.confidence < MIN_CONFIDENCE {
                 continue;
@@ -3818,6 +3833,78 @@ mod tests {
                 .list(&ListFilter::default())
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    /// What extraction reads from a work session is written work, and on the
+    /// same subject a personal session's fact and a work session's stand
+    /// side by side: neither replaces, confirms or is asked about the other.
+    #[test]
+    fn a_work_session_s_extraction_is_labelled_work() {
+        let s = Arc::new(Mutex::new(store()));
+        s.lock()
+            .unwrap()
+            .set_session_mode("w", crate::mode::Choice::Work)
+            .unwrap();
+        let job = |session: &str| {
+            let path = transcript(&format!("{session}-mode.jsonl"));
+            let line = serde_json::json!({"type": "user", "uuid": "u", "sessionId": session,
+                "message": {"role": "user", "content": "we deploy on some weekday"}});
+            std::fs::write(&path, format!("{line}\n")).unwrap();
+            let end = std::fs::metadata(&path).unwrap().len();
+            s.lock()
+                .unwrap()
+                .enqueue(
+                    "extract",
+                    &serde_json::json!({"path": path, "start": 0, "end": end,
+                        "project": "/w", "session_id": session}),
+                )
+                .unwrap();
+        };
+        job("p");
+        let mock = MockExtractor::returning(vec![candidate(
+            "Deploys happen on Thursdays.",
+            Some("deploy day"),
+        )]);
+        assert_eq!(drain_once(&s, &mock, None).unwrap(), 1);
+        // A model asked would call the two the same fact changed; it is
+        // never asked, as the personal fact is no neighbour of a work one.
+        struct NoQuestions;
+        impl Extractor for NoQuestions {
+            fn extract(&self, _c: &str) -> Result<Vec<Extracted>> {
+                Ok(vec![candidate(
+                    "Deploys happen on Tuesdays.",
+                    Some("deploy day"),
+                )])
+            }
+            fn relate(&self, pairs: &[(String, String)]) -> Result<Vec<Relation>> {
+                panic!("asked across modes: {pairs:?}")
+            }
+            fn describe(&self) -> String {
+                "no questions".into()
+            }
+        }
+        job("w");
+        assert_eq!(drain_once(&s, &NoQuestions, None).unwrap(), 1);
+        let mut rows: Vec<(String, Option<String>, String)> = s
+            .lock()
+            .unwrap()
+            .list(&ListFilter::default())
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.content, m.scope, m.status))
+            .collect();
+        rows.sort();
+        assert_eq!(
+            rows,
+            vec![
+                ("Deploys happen on Thursdays.".into(), None, "active".into()),
+                (
+                    "Deploys happen on Tuesdays.".into(),
+                    Some("work:me".into()),
+                    "active".into()
+                ),
+            ]
         );
     }
 
