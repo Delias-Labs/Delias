@@ -59,6 +59,8 @@ impl Daemon {
             .env("HOME", &home)
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("DELIAS_MODE")
             // Deterministic regardless of whose machine runs the suite: tests
             // must never spend a real key, and the keyless path is the one
             // most users are on anyway.
@@ -338,6 +340,8 @@ impl Daemon {
             .env("HOME", &self.home)
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("DELIAS_MODE")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -447,6 +451,8 @@ impl Daemon {
             .env("HOME", &self.home)
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("DELIAS_MODE")
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("OPENAI_API_KEY")
             .env_remove("GEMINI_API_KEY")
@@ -931,6 +937,8 @@ fn memory_survives_a_daemon_restart() {
             .env("HOME", &home)
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("DELIAS_MODE")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -1217,6 +1225,8 @@ fn installing_the_server_again_forgets_the_old_greeting() {
             .env("PATH", "/usr/bin:/bin")
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("DELIAS_MODE")
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("OPENAI_API_KEY")
             .env("DELIAS_LOCAL_URL", "")
@@ -1257,6 +1267,8 @@ fn setup_says_what_turning_the_mode_on_changes() {
             .env("HOME", &d.home)
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("DELIAS_MODE")
             .output()
             .unwrap();
         assert!(
@@ -1864,6 +1876,8 @@ impl Daemon {
             .env("PATH", "/usr/bin:/bin")
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("DELIAS_MODE")
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("OPENAI_API_KEY")
             .env_remove("GEMINI_API_KEY")
@@ -2186,6 +2200,7 @@ impl Shim {
             .env("HOME", home)
             .env("DELIAS_UPDATE_URL", "")
             .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("DELIAS_MODE")
             .env_remove("CLAUDE_CONFIG_DIR")
             .current_dir(home)
             .stdin(std::process::Stdio::piped())
@@ -3375,6 +3390,115 @@ fn a_v14_store_answers_as_it_did_before_scopes() {
     }
     assert!(golden.len() >= 17, "the golden lost requests");
     assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
+
+/// Nothing about session modes shows until someone chooses one. On the v14
+/// store, a whole session through every hook and every MCP tool answers as
+/// before and leaves no mode behind: no session's mode, no label on what it
+/// saved, and the session's opening context byte for byte the golden's.
+#[test]
+fn a_store_where_no_mode_was_chosen_answers_as_before_and_records_no_mode() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v14");
+    let golden: Vec<serde_json::Value> = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("golden.json"))
+            .unwrap()
+            .replace("## Noesis ", "## Delias "),
+    )
+    .unwrap();
+    let opening = golden
+        .iter()
+        .find(|e| e["path"] == "/api/context?project=%2Fwork%2Falpha")
+        .unwrap()["response"]["markdown"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let d = Daemon::start_on_copy(&dir.join("delias.db"));
+    let session = "0a0a0a0a-0000-4000-8000-000000000001";
+    let path = d.write_transcript(session, &["We deploy alpha with the blue pipeline now."]);
+    let at = |event: &str, extra: serde_json::Value| {
+        let mut v = serde_json::json!({
+            "session_id": session, "transcript_path": path, "cwd": "/work/alpha",
+            "hook_event_name": event,
+        });
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        v
+    };
+    let (out, ok) = d.hook(
+        "session-start",
+        at("SessionStart", serde_json::json!({"source": "startup"})),
+    );
+    assert!(ok);
+    assert_eq!(out, format!("{opening}\n"), "the opening context changed");
+    for (event, name, extra) in [
+        (
+            "prompt",
+            "UserPromptSubmit",
+            serde_json::json!({"prompt": "how does alpha deploy these days"}),
+        ),
+        (
+            "tool-done",
+            "PostToolUse",
+            serde_json::json!({"tool_name": "Bash"}),
+        ),
+        (
+            "stop",
+            "Stop",
+            serde_json::json!({"stop_hook_active": false}),
+        ),
+        (
+            "pre-compact",
+            "PreCompact",
+            serde_json::json!({"trigger": "auto"}),
+        ),
+    ] {
+        assert!(d.hook(event, at(name, extra)).1, "{event}");
+    }
+    let mut shim = Shim::start(&d, &[]);
+    shim.ask(
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "claude-code", "version": "0"}}}),
+    );
+    for (id, tool, args) in [
+        (
+            2,
+            "remember",
+            serde_json::json!({"content": "The staging host is called kestrel."}),
+        ),
+        (
+            3,
+            "recall",
+            serde_json::json!({"query": "deploy", "project": "/work/alpha"}),
+        ),
+        (4, "list", serde_json::json!({"project": "/work/alpha"})),
+    ] {
+        let answer = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": id,
+            "method": "tools/call", "params": {"name": tool, "arguments": args}}));
+        assert_eq!(answer["result"]["isError"], false, "{tool}: {answer}");
+    }
+    drop(shim);
+
+    let db = rusqlite::Connection::open(d.home.join("delias.db")).unwrap();
+    let keys: Vec<String> = db
+        .prepare(
+            "SELECT key FROM meta WHERE key LIKE 'session_mode:%' OR key LIKE 'mode_said:%' \
+             OR key = 'modes_used'",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(keys.is_empty(), "recorded a mode nobody chose: {keys:?}");
+    let (rows, labelled): (i64, i64) = db
+        .query_row("SELECT count(*), count(scope) FROM memories", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(rows, 20, "the fixture's 19 rows and the one remembered");
+    assert_eq!(labelled, 0, "a row was labelled without a mode");
 }
 
 /// Where two answers first differ, as a path of keys and indexes with the

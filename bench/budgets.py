@@ -13,6 +13,10 @@ the global shelf, every row labelled with one of five scopes (on a binary that
 has the column), a tenth of the project rows shadowing a global one (on a
 binary that has links), and recall timed once more with a view naming three
 of the scopes.
+--mode work also labels a fifth of the rows `work:me` and asks every recall,
+hook and MCP call as a work session would (`X-Delias-Mode: work`, and
+DELIAS_MODE=work for the processes), so a work session's narrower view is
+what is timed.
 An older binary ignores the labels and the view, which is what makes it the
 baseline: the same store and the same queries, without the work scopes add.
 
@@ -66,9 +70,14 @@ def fixture(n, path, scopes=False):
               open(path, "w"))
 
 
+MODE = None
+
+
 def get(url, port):
     t = time.perf_counter()
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}{url}", timeout=30) as r:
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{url}",
+                                 headers={"X-Delias-Mode": MODE} if MODE else {})
+    with urllib.request.urlopen(req, timeout=30) as r:
         body = r.read()
     return time.perf_counter() - t, json.loads(body)
 
@@ -92,9 +101,13 @@ def main():
                     help="with --home: give the kept rows the current fixture's text")
     ap.add_argument("--scopes", action="store_true",
                     help="a tenth global, five scope labels, and recall timed with a view too")
+    ap.add_argument("--mode", choices=["work"],
+                    help="with --scopes: a fifth of the rows work:me, and every call as a work session")
     ap.add_argument("--home", help="keep the store here and reuse it on the next run, "
                     "so its vectors are computed once rather than every time")
     a = ap.parse_args()
+    if a.mode and not a.scopes:
+        sys.exit("--mode needs --scopes")
     try:
         get("/api/health", a.port)
         sys.exit(f"something already answers on port {a.port}: it would be measured instead of this store")
@@ -105,7 +118,7 @@ def main():
     env = dict(os.environ, HOME=home, DELIAS_HOME=os.path.join(home, ".delias"), DELIAS_PORT=a.port,
                DELIAS_LOG="debug", DELIAS_UPDATE_URL="")
     for k in list(env):
-        if k.endswith("_API_KEY") or k.startswith("DELIAS_EXTRACT"):
+        if k.endswith("_API_KEY") or k.startswith("DELIAS_EXTRACT") or k in ("DELIAS_MODE", "CLAUDE_CODE_SESSION_ID"):
             env.pop(k)
     os.makedirs(env["DELIAS_HOME"], exist_ok=True)
     if not reuse and os.path.isdir(a.embed_model_dir):
@@ -164,6 +177,9 @@ def main():
         if "scope" in [r[1] for r in db.execute("PRAGMA table_info(memories)")]:
             n = db.execute("UPDATE memories SET scope = 'team:t' || (rowid % 5)").rowcount
             print(f"scopes            {n} rows labelled with five scopes", flush=True)
+            if a.mode == "work":
+                n = db.execute("UPDATE memories SET scope = 'work:me' WHERE rowid % 5 = 0").rowcount
+                print(f"work              {n} of them relabelled work:me", flush=True)
             if "shadows" in [r[1] for r in db.execute("PRAGMA table_info(memories)")]:
                 # Far more links than a real store holds: the check is timed
                 # with work to do, each to a global row of the same scope.
@@ -176,6 +192,12 @@ def main():
         else:
             print("scopes            no scope column: this binary predates them", flush=True)
         db.commit(); db.close()
+
+    # From here on every call is a work session's, where the binary knows modes.
+    global MODE
+    MODE = a.mode
+    if a.mode:
+        env["DELIAS_MODE"] = a.mode
 
     # Run in the foreground, the daemon logs to stderr; kept for the stages.
     daemon_log = os.path.join(home, "daemon.log")
