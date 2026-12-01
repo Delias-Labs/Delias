@@ -117,7 +117,7 @@ fn median_ms(runs: usize, mut f: impl FnMut()) -> f64 {
 
 #[test]
 fn the_hot_queries_never_sort_the_whole_table() {
-    let store = seeded("plans");
+    let mut store = seeded("plans");
 
     let listings = [
         ("everything, newest first", ListFilter::default()),
@@ -204,6 +204,32 @@ fn the_hot_queries_never_sort_the_whole_table() {
             .count()
             == 2,
         "a reader naming its scopes reads rows to check their labels:\n{scoped}"
+    );
+
+    // A work session's view is one label, read the same way.
+    store
+        .set_session_mode("w", delias::mode::Choice::Work)
+        .unwrap();
+    let work = ListFilter {
+        view: View {
+            scopes: store
+                .view_of(&delias::mode::Who {
+                    session: Some("w".into()),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ..View::in_project("/home/dev/project-3")
+        },
+        ..Default::default()
+    };
+    let at_work = store.explain_allowed(&work).unwrap();
+    assert!(
+        at_work
+            .lines()
+            .filter(|l| l.contains("COVERING INDEX idx_mem_scope") && l.contains("scope=?"))
+            .count()
+            == 2,
+        "a work session reads rows to check their labels:\n{at_work}"
     );
 
     // Every read with the global shelf hides the global memories the

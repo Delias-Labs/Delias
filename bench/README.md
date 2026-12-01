@@ -921,6 +921,27 @@ recall with a view and 43.5 without, on a machine busy with other work. Two quie
 that build minutes later read 36.4 and 31.6 with a view, 36.5 and 36.9 without. That build
 is gone.
 
+## Session modes (2026-12-01)
+
+`bench/budgets.py --scopes --mode work` on the 50,000-memory store above, with a fifth of
+its rows relabelled `work:me` and every recall, hook and MCP call made as a work session
+(`X-Delias-Mode: work`). The base, 627d6bc, has no modes and ignores the header, so it
+times the same queries over every label. One embedded store, runs alternated base, series
+on this machine while it was in use (load average 4 to 6):
+
+| build | recall p95 | with a three-scope view | MCP recall p95 |
+|---|---|---|---|
+| 627d6bc, the base | 37.2, 42.3, 38.0, 36.9, 37.7, 37.4, 47.6 ms | 59.5, 68.6, 55.8, 59.7, 57.0, 76.7 ms | 38.9, 42.3, 37.2, 42.9, 40.8, 39.4, 51.7 ms |
+| work view, first version | 63.4, 59.7, 53.3, 54.0, 74.5 ms | 68.4, 60.6, 56.9, 85.5 ms | 62.7, 58.8, 53.8, 53.3, 100.4 ms |
+| work view, as committed | 38.7, 46.6 ms | 40.3, 42.1 ms | 45.5, 42.3 ms |
+
+The first version was over the 50 ms budget, and so was the base's own three-scope view:
+a narrow view lets through a small share of a common word's matches, and the keyword side
+ranked them in a window that started at 480 and grew eightfold until enough passed, each
+ranking as costly as the last. The window now starts at what the view's share of the store
+needs, so a work session's recall is one ranking. Answers do not change: the window decides
+how far the ranking reads, not what comes first (the v14 golden still matches).
+
 ## Does the agent read memory on its own? (2026-11-20)
 
 Across this machine's recent sessions Claude Code called `remember` 116 times and

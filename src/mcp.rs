@@ -96,17 +96,25 @@ impl Backend {
         }
     }
 
-    pub fn recall(&self, query: &str, filter: ListFilter) -> Result<serde_json::Value> {
+    /// What `who`'s session sees: decided here in the daemon's own
+    /// transport, by the daemon from the session header through the shim.
+    pub fn recall(&self, query: &str, filter: ListFilter, who: &Who) -> Result<serde_json::Value> {
         match self {
             Self::Direct(store, _) => {
-                let hits = store.lock().unwrap().search(query, &filter)?;
-                Ok(json!({ "memories": hits }))
+                let store = store.lock().unwrap();
+                let filter = seen(&store, filter, who)?;
+                Ok(json!({ "memories": store.search(query, &filter)? }))
             }
-            Self::Remote(api) => api.get(&format!(
-                "/api/search?q={}{}",
-                encode(query),
-                filter_query(&filter)
-            )),
+            Self::Remote(api) => {
+                api.as_ref()
+                    .clone()
+                    .for_session(who.session.clone())
+                    .get(&format!(
+                        "/api/search?q={}{}",
+                        encode(query),
+                        filter_query(&filter)
+                    ))
+            }
         }
     }
 
@@ -125,13 +133,15 @@ impl Backend {
         }
     }
 
-    pub fn list(&self, filter: ListFilter) -> Result<serde_json::Value> {
+    pub fn list(&self, filter: ListFilter, who: &Who) -> Result<serde_json::Value> {
         match self {
             Self::Direct(store, _) => {
-                let memories = store.lock().unwrap().list(&filter)?;
-                Ok(json!({ "memories": memories }))
+                let store = store.lock().unwrap();
+                let filter = seen(&store, filter, who)?;
+                Ok(json!({ "memories": store.list(&filter)? }))
             }
             Self::Remote(api) => {
+                let api = api.as_ref().clone().for_session(who.session.clone());
                 let q = filter_query(&filter);
                 let q = q
                     .strip_prefix('&')
@@ -143,6 +153,14 @@ impl Backend {
             }
         }
     }
+}
+
+/// `filter`, narrowed to what `who`'s session sees unless it names scopes.
+fn seen(store: &Store, mut filter: ListFilter, who: &Who) -> Result<ListFilter> {
+    if filter.view.scopes == Scopes::All {
+        filter.view.scopes = store.view_of(who)?;
+    }
+    Ok(filter)
 }
 
 // ---- MCP tools -----------------------------------------------------------
@@ -235,6 +253,16 @@ impl DeliasMcp {
             greeted: Arc::new(Once::new()),
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// The session a call is signed with. Only where Claude Code started
+    /// this shim: over HTTP, or under a harness that names no session, a
+    /// file for the parent's pid would be someone else's.
+    fn signed(&self) -> Option<String> {
+        self.session
+            .as_ref()
+            .filter(|_| claude_parent().is_some())
+            .map(|named| current_session().unwrap_or_else(|| named.clone()))
     }
 
     /// Named again at every call, not once: a repository moved while the
@@ -366,8 +394,10 @@ impl DeliasMcp {
     async fn recall(
         &self,
         Parameters(p): Parameters<RecallParams>,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let backend = self.backend.clone();
+        let who = who_of(&context, self.signed(), &backend)?;
         let filter = ListFilter {
             view: View {
                 project: self.project(p.project),
@@ -384,7 +414,7 @@ impl DeliasMcp {
             ..Default::default()
         };
         let query = p.query;
-        let done = tokio::task::spawn_blocking(move || backend.recall(&query, filter))
+        let done = tokio::task::spawn_blocking(move || backend.recall(&query, filter, &who))
             .await
             .map_err(joined)?;
         Ok(match done {
@@ -426,15 +456,7 @@ impl DeliasMcp {
             harness(context.client_info().as_ref().map(|c| c.name.as_str()))
         }
         .into();
-        // Only where Claude Code started this shim: over HTTP, or under a
-        // harness that names no session, a file for the parent's pid would
-        // be someone else's, and the session in the environment may have
-        // been inherited from a Claude Code shell the harness was started in.
-        new.session_id = self
-            .session
-            .as_ref()
-            .filter(|_| claude_parent().is_some())
-            .map(|named| current_session().unwrap_or_else(|| named.clone()));
+        new.session_id = self.signed();
         // Curated by the agent, so it outranks passively extracted memories.
         new.confidence = 0.95;
         let answer = match (p.relation, p.relates_to) {
@@ -500,8 +522,10 @@ impl DeliasMcp {
     async fn list(
         &self,
         Parameters(p): Parameters<ListParams>,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let backend = self.backend.clone();
+        let who = who_of(&context, self.signed(), &backend)?;
         let filter = ListFilter {
             view: View {
                 project: self.project(p.project),
@@ -512,7 +536,7 @@ impl DeliasMcp {
             limit: Some(p.limit.unwrap_or(20)),
             ..Default::default()
         };
-        let done = tokio::task::spawn_blocking(move || backend.list(filter))
+        let done = tokio::task::spawn_blocking(move || backend.list(filter, &who))
             .await
             .map_err(joined)?;
         Ok(match done {
@@ -766,7 +790,9 @@ mod tests {
             .remember(NewMemory::new("user prefers pnpm"), None, &Who::default())
             .unwrap();
 
-        let wrapped = backend.list(ListFilter::default()).unwrap();
+        let wrapped = backend
+            .list(ListFilter::default(), &Who::default())
+            .unwrap();
         let bare = wrapped["memories"].clone();
         assert!(render(&wrapped, "EMPTY").contains("pnpm"));
         assert_eq!(render(&bare, "EMPTY"), render(&wrapped, "EMPTY"));
@@ -780,7 +806,12 @@ mod tests {
         new.project = Some("/tmp/p".into());
         backend.remember(new, None, &Who::default()).unwrap();
 
-        let out = render(&backend.list(ListFilter::default()).unwrap(), "EMPTY");
+        let out = render(
+            &backend
+                .list(ListFilter::default(), &Who::default())
+                .unwrap(),
+            "EMPTY",
+        );
         assert!(out.contains("deploys run on GitHub Actions"));
         assert!(out.contains("subject=CI provider"));
         assert!(out.contains("project=/tmp/p"));
@@ -815,7 +846,9 @@ mod tests {
                 &Who::default(),
             )
             .unwrap();
-        let hits = backend.recall("budget", ListFilter::default()).unwrap();
+        let hits = backend
+            .recall("budget", ListFilter::default(), &Who::default())
+            .unwrap();
         assert!(
             hits["memories"][0]["score"].is_number(),
             "recall carries a score"
@@ -842,7 +875,9 @@ mod tests {
             backend.remember(said(), None, &Who::default()).unwrap()["status"],
             "duplicate"
         );
-        let all = backend.list(ListFilter::default()).unwrap();
+        let all = backend
+            .list(ListFilter::default(), &Who::default())
+            .unwrap();
         assert_eq!(all["memories"].as_array().unwrap().len(), 1, "{all}");
     }
 
@@ -856,7 +891,9 @@ mod tests {
             v["neighbours"][0]["id"].as_str().unwrap().to_string()
         };
         let count = |backend: &Backend| {
-            backend.list(ListFilter::default()).unwrap()["memories"]
+            backend
+                .list(ListFilter::default(), &Who::default())
+                .unwrap()["memories"]
                 .as_array()
                 .unwrap()
                 .len()
@@ -1009,6 +1046,46 @@ mod tests {
             Some("work:me")
         );
         assert_eq!(s.get(&p).unwrap().unwrap().scope, None);
+    }
+
+    /// The daemon's own transport reads in the mode of the session the
+    /// request names.
+    #[test]
+    fn the_direct_door_reads_in_the_session_s_mode() {
+        let store = store();
+        store
+            .lock()
+            .unwrap()
+            .set_session_mode("w", crate::mode::Choice::Work)
+            .unwrap();
+        let backend = Backend::Direct(store, Arc::new(None));
+        let who = |s: &str| Who {
+            session: Some(s.into()),
+            hint: None,
+            among: Vec::new(),
+        };
+        backend
+            .remember(
+                NewMemory::new("the deploy cluster is heron"),
+                None,
+                &who("w"),
+            )
+            .unwrap();
+        backend
+            .remember(NewMemory::new("the deploy bike is green"), None, &who("p"))
+            .unwrap();
+        let count = |v: serde_json::Value| v["memories"].as_array().unwrap().len();
+        let all = ListFilter::default();
+        assert_eq!(
+            count(backend.recall("deploy", all.clone(), &who("w")).unwrap()),
+            1
+        );
+        assert_eq!(count(backend.list(all.clone(), &who("w")).unwrap()), 1);
+        assert_eq!(
+            count(backend.recall("deploy", all.clone(), &who("p")).unwrap()),
+            2
+        );
+        assert_eq!(count(backend.list(all, &who("p")).unwrap()), 2);
     }
 
     #[test]

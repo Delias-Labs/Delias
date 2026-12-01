@@ -111,6 +111,18 @@ fn in_subagent(payload: &serde_json::Value) -> bool {
         .is_some_and(|p| crate::watcher::is_codex_subagent(std::path::Path::new(p)))
 }
 
+/// The session a hook reads and chooses for: the one its payload names,
+/// except in a Codex subagent's thread, whose output flows back into the
+/// session that started it. There it names none, and the daemon goes by the
+/// agent process (`ApiClient::as_hook`): the session that process ran, or the
+/// strictest of several, never a thread nobody chose a mode for.
+fn own_session(payload: &serde_json::Value) -> Option<&str> {
+    match in_subagent(payload) {
+        true => None,
+        false => payload.get("session_id").and_then(|s| s.as_str()),
+    }
+}
+
 /// Put what we know about this project in front of the agent before it is
 /// asked anything.
 ///
@@ -141,9 +153,9 @@ fn inject(config: &Config) -> anyhow::Result<()> {
     // The session and why it started: after a compaction its brief is due
     // again (see `recall`).
     let mut path = format!("/api/context?project={}", encode(&project));
-    for key in ["session_id", "source"] {
-        if let Some(v) = payload.get(key).and_then(|v| v.as_str()) {
-            let name = if key == "session_id" { "session" } else { key };
+    let source = payload.get("source").and_then(|v| v.as_str());
+    for (name, v) in [("session", own_session(&payload)), ("source", source)] {
+        if let Some(v) = v {
             path.push_str(&format!("&{name}={}", encode(v)));
         }
     }
@@ -204,7 +216,7 @@ fn recall(
         encode(prompt),
         encode(&project)
     );
-    if let Some(session) = payload.get("session_id").and_then(|s| s.as_str()) {
+    if let Some(session) = own_session(payload) {
         path.push_str(&format!("&session={}", encode(session)));
     }
     let body = client.get_within(&path, SEARCH_WAIT)?;
@@ -556,6 +568,28 @@ mod tests {
             "embedded": 1, "score": score,
         }))
         .unwrap()
+    }
+
+    /// A subagent's thread reads and chooses for no session of its own.
+    #[test]
+    fn a_codex_subagent_s_thread_names_no_session() {
+        let dir = crate::store::scratch("delias-own-session");
+        let payload = |source: serde_json::Value| {
+            let path = dir.join(format!("{source}.jsonl"));
+            std::fs::write(
+                &path,
+                serde_json::json!({"type": "session_meta",
+                    "payload": {"id": "t", "source": source}})
+                .to_string(),
+            )
+            .unwrap();
+            serde_json::json!({"session_id": "s", "transcript_path": path})
+        };
+        assert_eq!(own_session(&payload(serde_json::json!("cli"))), Some("s"));
+        assert_eq!(
+            own_session(&payload(serde_json::json!({"subagent": {}}))),
+            None
+        );
     }
 
     #[test]

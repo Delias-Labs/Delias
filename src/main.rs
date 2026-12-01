@@ -86,7 +86,7 @@ enum Command {
         steering_model: Option<String>,
         /// Make this install one person's in a team: its unlabelled memories,
         /// and everything it stores from now on, are labelled
-        /// `person:<name>`. Sessions still see every label. A short alias is
+        /// `person:<name>`, and work memories `work:<name>`. A short alias is
         /// enough; it travels with exports
         #[arg(long, conflicts_with_all = ["key", "model", "local_embeddings", "agent_writes",
                                           "steering_key", "steering_model", "brief"])]

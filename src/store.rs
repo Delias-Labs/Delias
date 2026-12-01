@@ -1127,6 +1127,16 @@ impl Store {
         ))
     }
 
+    /// The scopes a session in `who`'s mode is shown: every label for
+    /// personal, as before; only the work label for work, so nothing from a
+    /// personal session reaches a work one.
+    pub fn view_of(&self, who: &Who) -> rusqlite::Result<Scopes> {
+        Ok(match self.mode_of(who)?.mode {
+            Mode::Personal => Scopes::All,
+            Mode::Work => Scopes::AnyOf(vec![self.work_label()?]),
+        })
+    }
+
     /// What a writer in `mode` sets `NewMemory::scope` to: the work label,
     /// or nothing for personal, which takes the store's own label.
     pub fn label_for(&self, mode: Mode) -> rusqlite::Result<Option<String>> {
@@ -1422,14 +1432,30 @@ impl Store {
         // most of the store, and that join cost 8 ms of a 9 ms search on
         // 50,000 memories.
         let allowed = self.allowed_rows(f)?;
+        // Nothing may answer (a work view before anything is work): the
+        // window below would widen to every match looking for one.
+        if allowed.as_ref().is_some_and(HashSet::is_empty) {
+            return Ok(Vec::new());
+        }
         let mut stmt = self.conn.prepare_cached(
             "SELECT rowid, -bm25(memories_fts) FROM memories_fts \
              WHERE memories_fts MATCH ?1 ORDER BY bm25(memories_fts) LIMIT ?2",
         )?;
         // Only the best matches are ranked, in a window that widens until
         // the filter has let `limit` of them through or there are no more.
-        // Sorting every match of a common word was half a slow search.
-        let mut window = limit * 16;
+        // Sorting every match of a common word was half a slow search. A
+        // narrow view (a work session's) lets through a small share of the
+        // matches, so its window starts at what that share needs: one
+        // ranking rather than three, each as costly as the last.
+        let mut window = match &allowed {
+            Some(a) => {
+                let rows: Option<i64> =
+                    self.conn
+                        .query_row("SELECT max(rowid) FROM memories", [], |r| r.get(0))?;
+                (limit * 16).max(limit * 2 * rows.unwrap_or(0) as usize / a.len())
+            }
+            _ => limit * 16,
+        };
         let ranked = loop {
             let mut ranked: Vec<(i64, f64)> = Vec::with_capacity(limit);
             let mut seen = 0;

@@ -78,14 +78,13 @@ impl ApiClient {
 
     /// The same client, as a hook: naming its agent process, so the session
     /// it acts for is noted as one that process runs, unless it runs in a
-    /// Codex subagent's thread, which is not a session the user is in.
+    /// Codex subagent's thread, which is not a session the user is in. There
+    /// the process is named without being noted, and the daemon reads it as
+    /// the session that process ran (see `mode::Who::from_headers`).
     pub fn as_hook(self, subagent: bool) -> Self {
-        match subagent {
-            true => self,
-            false => Self {
-                hook: true,
-                ..self.with_process()
-            },
+        Self {
+            hook: !subagent,
+            ..self.with_process()
         }
     }
 
@@ -257,10 +256,10 @@ impl ApiClient {
 mod tests {
     use super::*;
 
-    /// A hook names its process, and so its session as the process's, only
-    /// from a thread the user is in.
+    /// A hook names its process always, and its session as the process's
+    /// only from a thread the user is in.
     #[test]
-    fn a_codex_subagent_s_hook_names_no_process() {
+    fn a_codex_subagent_s_hook_names_its_process_without_noting_a_session() {
         let config = crate::config::Config {
             home: crate::store::scratch("delias-thread"),
             port: 1,
@@ -269,7 +268,7 @@ mod tests {
             let c = ApiClient::new(&config).as_hook(subagent);
             (c.process.is_some(), c.hook)
         };
-        assert_eq!(named(true), (false, false));
+        assert_eq!(named(true), (true, false));
         assert_eq!(named(false), (true, true));
     }
 

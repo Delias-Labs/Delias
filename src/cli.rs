@@ -1993,8 +1993,9 @@ pub fn person(config: &Config, name: &str) -> Result<()> {
         body["relabelled"]
     );
     println!(
-        "  The label travels with each memory through export and import. Sessions still see\n  \
-         every label, and a label does not protect the store file."
+        "  The label travels with each memory through export and import. A work session sees\n  \
+         only work memories, a personal one every label, and a label does not protect the\n  \
+         store file."
     );
     Ok(())
 }

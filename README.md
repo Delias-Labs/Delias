@@ -154,14 +154,40 @@ It is one file baked into the binary — no build step, no CDN, works offline.
 holds without a label, and everything it stores from then on, are labelled `person:<name>`; a
 memory imported with a label of its own keeps it. Today a label travels with its memory, through
 export and import, and shows in the dashboard and in `delias doctor`, and nothing this install
-saves confirms or replaces a memory with another label. Sessions still see every label, until
-sessions can be given scopes of their own. A label is not a security boundary either: anyone who
+saves confirms or replaces a memory with another label. A work session sees only its own work
+label; a personal one sees every label. A label is not a security boundary either: anyone who
 can open `~/.delias/delias.db` can read every memory in it, whatever its label. Running it again
 with another name renames the label on everything that carried the old one; there is no way back
 to no label yet. To restore an export from a labelled install, run it with the same name, before
 or after the import: until then the imported memories are someone else's to this install. A
 name that already labels memories here — imported ones — makes them this install's own, so pick
 one nobody else in the team uses.
+
+**Personal and work sessions.** Every session is personal unless you say otherwise, and a
+personal session sees all your memories, as before. A session you make a work session marks
+what it saves as work and is shown only work memories and the rules you had to tell your agent
+twice, never memories from personal sessions. The mode belongs to the session, not to a folder:
+the next session in the same repository starts personal again. Memories from before you first
+chose a mode stay personal. Until you choose one, none of this changes what Delias does. Modes
+are a pollution filter, not a security boundary: they keep personal memories out of work
+sessions, but anyone who can open `~/.delias/delias.db` can read every memory in it, whatever
+its mode, until access tokens exist. Marking a memory work shares it with nobody. A session
+switched to work after it began is filtered from then on, but what it was shown when it began
+is already in its context; for a work session that never saw a personal memory, start the
+agent with `DELIAS_MODE=work`. In Codex, the agent's own recall, list and remember follow the
+session its hooks named in the same Codex process. Once one process has run more than one
+session (the terminal app after `/new` or `/resume`, or once its agent starts a background
+task; the desktop app and the editor extensions, which keep all their threads in one),
+Delias cannot tell which of them a call comes from, and does not guess: recall and list there
+show only work memories if any of those sessions is a work session, and what the agent saves
+is tied to no session and kept as work only if every one of them is a work session, else as
+personal, so switching or discarding a session does not reach it, and the agent is told so.
+This lasts until that Codex process exits. A Codex subagent's thread reads as the session
+that started it, or as the strictest of them. Claude Code is the same after `/clear` where
+it writes no file for its process under `~/.claude/sessions` (older versions), or writes it
+more than about three seconds after starting the MCP server. Until Codex's hooks have run in a process
+(they need approving once, with `/hooks`), its agent's tools follow only `DELIAS_MODE`, and are
+personal without it.
 
 A **Map** tab draws what it knows as a radial tree over subjects, so "what does it think
 it knows about deploys" is a glance rather than a search. Clicking a branch takes you to

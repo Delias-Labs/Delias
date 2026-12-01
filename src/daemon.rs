@@ -69,6 +69,14 @@ fn scopes(view: Option<&str>) -> ApiResult<Scopes> {
     })
 }
 
+/// What a reader sees: the scopes it names, or else its session's mode's.
+fn seen_by(store: &Store, who: &Who, view: Option<&str>) -> ApiResult<Scopes> {
+    match view {
+        Some(_) => scopes(view),
+        None => store.view_of(who).map_err(db),
+    }
+}
+
 fn db(e: rusqlite::Error) -> ApiError {
     tracing::error!("db error: {e}");
     err(StatusCode::INTERNAL_SERVER_ERROR, e)
@@ -945,10 +953,6 @@ async fn context(
     Query(q): Query<ContextQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let budget = q.budget.unwrap_or(4800).clamp(200, 40_000);
-    let view = View {
-        scopes: scopes(q.view.as_deref())?,
-        ..View::in_project(&q.project)
-    };
     let mut store = state.store.lock().unwrap();
     let who = Who::from_headers(&headers, q.session.clone(), &store).map_err(db)?;
     // The mode the session's environment asks for (`DELIAS_MODE`) becomes
@@ -962,6 +966,10 @@ async fn context(
     {
         store.set_session_mode(session, hint).map_err(db)?;
     }
+    let view = View {
+        scopes: seen_by(&store, &who, q.view.as_deref())?,
+        ..View::in_project(&q.project)
+    };
     // What the brief said before the compaction is gone from the agent's
     // context with everything else, so the next message gets one again.
     if let (Some(session), Some("compact")) = (q.session.as_deref(), q.source.as_deref()) {
@@ -972,9 +980,13 @@ async fn context(
         state.late_briefs.lock().unwrap().remove(session);
     }
     let memories = store.context_for(&view, budget).map_err(db)?;
-    // What the user had to say twice, in their words, ahead of the notes.
+    // What the user had to say twice, in their words, ahead of the notes:
+    // their own rules, in every mode.
     let pins: Vec<Memory> = store
-        .rules(&view)
+        .rules(&View {
+            scopes: Scopes::All,
+            ..view
+        })
         .map_err(db)?
         .into_iter()
         .filter(|m| m.agent == crate::store::RETOLD)
@@ -1029,20 +1041,25 @@ struct ListQuery {
 
 async fn list(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<Vec<Memory>>> {
+    let store = state.store.lock().unwrap();
     let filter = ListFilter {
         view: View {
             project: q.project,
             shelf: q.shelf.unwrap_or(Shelf::Own),
-            scopes: scopes(q.view.as_deref())?,
+            scopes: seen_by(
+                &store,
+                &Who::from_headers(&headers, None, &store).map_err(db)?,
+                q.view.as_deref(),
+            )?,
         },
         kind: q.kind,
         status: q.status,
         limit: q.limit,
         offset: q.offset,
     };
-    let store = state.store.lock().unwrap();
     Ok(Json(store.list(&filter).map_err(db)?))
 }
 
@@ -1730,6 +1747,7 @@ fn take_late_brief(state: &AppState, session: &str) -> Option<String> {
 
 async fn search(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(sq): Query<SearchQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let started = std::time::Instant::now();
@@ -1753,11 +1771,18 @@ async fn search(
         None => (false, false),
     };
     let limit = sq.limit;
+    // The brief is chosen from these hits, so it too is only what the
+    // session's mode sees.
+    let seen = {
+        let store = state.store.lock().unwrap();
+        let who = Who::from_headers(&headers, sq.session.clone(), &store).map_err(db)?;
+        seen_by(&store, &who, sq.view.as_deref())?
+    };
     let filter = ListFilter {
         view: View {
             project: sq.project,
             shelf: sq.shelf.unwrap_or_default(),
-            scopes: scopes(sq.view.as_deref())?,
+            scopes: seen,
         },
         kind: sq.kind,
         // The model chooses among more than the caller asked to see. Only

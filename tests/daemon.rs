@@ -3711,6 +3711,151 @@ fn a_personal_and_a_work_memory_on_one_subject_never_replace_each_other() {
     );
 }
 
+/// A work session is shown work memories and the user's pinned rules, and
+/// nothing from a personal session, on every path an agent reads by: the
+/// opening context, the per-message search and the brief a model chooses
+/// from it, and MCP `recall` and `list`. A personal session, and the
+/// dashboard, see both; a reader naming scopes gets those.
+#[test]
+fn a_work_session_never_sees_personal_memories() {
+    let (url, seen) = provider(r#"{"notes": [0]}"#, Duration::ZERO);
+    let d = Daemon::start_with(&[
+        ("DELIAS_EXTRACT_BASE_URL", &url),
+        ("DELIAS_EXTRACT_API_KEY", "test"),
+        ("DELIAS_EXTRACT_MODEL", "test"),
+    ]);
+    let id = |n: u32| format!("0d0d0d0d-0000-4000-8000-{n:012}");
+    let (work, personal) = (id(1), id(2));
+    d.post(
+        &format!("/api/sessions/{work}/mode"),
+        serde_json::json!({"mode": "work"}),
+    );
+    const MINE: &str = "Deploys of the user's bike shop site happen on Sundays.";
+    const WORK: &str = "Deploys of the billing service happen on Tuesdays.";
+    const PIN: &str = "Answer deploy questions in English.";
+    for (content, session, agent) in [
+        (MINE, personal.as_str(), "claude-code"),
+        (WORK, work.as_str(), "claude-code"),
+        (PIN, personal.as_str(), "retold"),
+    ] {
+        d.post(
+            "/api/memories",
+            serde_json::json!({"content": content, "session_id": session, "agent": agent,
+                "project": "/work/a"}),
+        );
+    }
+    let start = |session: &str| {
+        d.hook(
+            "session-start",
+            serde_json::json!({"session_id": session, "cwd": "/work/a",
+                "hook_event_name": "SessionStart", "source": "startup"}),
+        )
+        .0
+    };
+    let opening = start(&work);
+    assert!(opening.contains(WORK) && opening.contains(PIN), "{opening}");
+    assert!(!opening.contains(MINE), "{opening}");
+    let opening = start(&personal);
+    assert!(
+        opening.contains(WORK) && opening.contains(MINE),
+        "{opening}"
+    );
+    // A Codex subagent's thread, whose output flows back into the session
+    // that started it, goes by its agent process, which ran a work session
+    // (this test's, beside a personal one): never by its own id, which
+    // nobody chose a mode for.
+    let thread = d.home.join("rollout-thread.jsonl");
+    std::fs::write(
+        &thread,
+        serde_json::json!({"type": "session_meta", "payload": {"id": "thread",
+            "source": {"subagent": {}}}})
+        .to_string()
+            + "\n",
+    )
+    .unwrap();
+    let (opening, _) = d.hook(
+        "session-start",
+        serde_json::json!({"session_id": "thread", "cwd": "/work/a",
+            "transcript_path": thread, "source": "startup"}),
+    );
+    assert!(opening.contains(WORK), "{opening}");
+    assert!(
+        !opening.contains(MINE),
+        "a subagent's thread read personal: {opening}"
+    );
+
+    // The first message: the model is offered the notes to choose from.
+    assert!(
+        d.hook("prompt", task(&work, "/work/a", "how do deploys work here"))
+            .1
+    );
+    let asked = seen.lock().unwrap().join("\n");
+    assert!(asked.contains("billing service"), "{asked}");
+    assert!(
+        !asked.contains("bike shop"),
+        "the model was shown a personal note: {asked}"
+    );
+    // Nor from the subagent's thread, whose first message would otherwise
+    // be a session of its own, personal, with a brief due.
+    let mut p = task("thread", "/work/a", "how do deploys work here");
+    p["transcript_path"] = serde_json::json!(thread);
+    assert!(d.hook("prompt", p).1);
+    let asked = seen.lock().unwrap().join("\n");
+    assert!(
+        !asked.contains("bike shop"),
+        "a subagent's thread was briefed as personal: {asked}"
+    );
+
+    let found = |path: &str| -> Vec<String> {
+        let v = d.get(path);
+        let list = if v.is_array() {
+            v
+        } else {
+            v["memories"].clone()
+        };
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["content"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let q = "/api/search?q=deploys&project=%2Fwork%2Fa";
+    assert!(!found(&format!("{q}&session={work}")).contains(&MINE.to_string()));
+    assert!(found(&format!("{q}&session={personal}")).contains(&MINE.to_string()));
+    assert!(
+        found(q).contains(&MINE.to_string()),
+        "no session: as before"
+    );
+    assert_eq!(
+        found(&format!("{q}&session={personal}&view=work:me")),
+        vec![WORK.to_string()],
+        "a named view wins over the mode"
+    );
+    assert!(found("/api/memories?project=%2Fwork%2Fa").contains(&MINE.to_string()));
+
+    let mut shim = Shim::start_as(
+        &d.home,
+        d.port,
+        &[],
+        &[("CLAUDE_CODE_SESSION_ID", work.as_str())],
+    );
+    for (n, tool, args) in [
+        (
+            1,
+            "recall",
+            serde_json::json!({"query": "deploys", "project": "/work/a"}),
+        ),
+        (2, "list", serde_json::json!({"project": "/work/a"})),
+    ] {
+        let answer = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": n,
+            "method": "tools/call", "params": {"name": tool, "arguments": args,
+            "_meta": modern_meta()}}));
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(WORK), "{tool}: {text}");
+        assert!(!text.contains("bike shop"), "{tool}: {text}");
+    }
+}
+
 /// Where two answers first differ, as a path of keys and indexes with the
 /// value on each side; `None` when they are equal. Key order is not a
 /// difference, as it is not to `==`.
