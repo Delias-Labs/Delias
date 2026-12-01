@@ -197,6 +197,16 @@ enum Command {
         /// The session id, or at least its first 8 characters
         session: String,
     },
+    /// Make one session personal, work or no-record. A work session sees only
+    /// work memories and your pinned rules, and what it saves is work; a
+    /// no-record session keeps nothing
+    Session {
+        /// personal | work | off
+        #[arg(value_parser = ["personal", "work", "off"])]
+        mode: String,
+        /// The session id, or at least its first 8 characters
+        session: String,
+    },
     /// Rules you had to tell your agent twice: those pinned, shown at every
     /// session start, and candidates waiting for you
     Rules {
@@ -377,6 +387,7 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Forget { id, hard } => cli::forget(&config, id, hard),
         Command::Discard { session } => cli::discard(&config, &session),
+        Command::Session { mode, session } => cli::session(&config, &mode, &session),
     }
 }
 

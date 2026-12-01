@@ -17,6 +17,7 @@ pub mod hook;
 pub mod llm;
 pub mod local_embed;
 pub mod mcp;
+pub mod mode;
 pub mod project;
 pub mod rename;
 pub mod retell;

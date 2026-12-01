@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::mode::Choice;
 use crate::store::{ListFilter, Memory, NewMemory, Scopes, Shelf, Store, View};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -168,6 +169,7 @@ async fn serve(
         .route("/api/memories/{id}/release", post(release))
         .route("/api/memories/{id}/shelf", post(shelf))
         .route("/api/sessions/{id}", get(session).delete(discard_session))
+        .route("/api/sessions/{id}/mode", post(session_mode))
         .layer(axum::middleware::from_fn(check_host))
         .with_state(state.clone());
 
@@ -1260,6 +1262,32 @@ async fn discard_session(
     state.late_briefs.lock().unwrap().remove(&session);
     Ok(Json(serde_json::json!({
         "session": session, "forgotten": forgotten, "restored": restored,
+    })))
+}
+
+#[derive(Deserialize)]
+struct ModeBody {
+    mode: String,
+}
+
+/// Put a session in the mode the user chose: what it is shown, how what it
+/// saves is labelled, and whether anything is kept. See
+/// `Store::set_session_mode`.
+async fn session_mode(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ModeBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let choice = Choice::parse(&body.mode)
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "mode is personal, work or off"))?;
+    let mut store = state.store.lock().unwrap();
+    let (session, _) = one_session(&store, &id)?;
+    let (mode, relabelled, restored) = store.set_session_mode(&session, choice).map_err(db)?;
+    // A brief still parked was picked from what the old mode saw.
+    state.late_briefs.lock().unwrap().remove(&session);
+    Ok(Json(serde_json::json!({
+        "session": session, "mode": mode.stored(), "record": mode.record,
+        "relabelled": relabelled, "restored": restored, "line": mode.line(),
     })))
 }
 

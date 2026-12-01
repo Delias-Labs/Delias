@@ -340,6 +340,29 @@ pub fn discard(config: &Config, session: &str) -> Result<()> {
     Ok(())
 }
 
+/// Put one session in a mode: `personal`, `work` or `off`.
+pub fn session(config: &Config, mode: &str, session: &str) -> Result<()> {
+    let out = client(config)?.post(
+        &format!("/api/sessions/{}/mode", encode(session)),
+        &json!({ "mode": mode }),
+    )?;
+    println!(
+        "· {} ({})",
+        out["line"].as_str().unwrap_or_default(),
+        out["session"].as_str().unwrap_or(session)
+    );
+    if out["relabelled"].as_u64().unwrap_or(0) > 0 {
+        println!("  {} memories it saved moved with it", out["relabelled"]);
+    }
+    if out["restored"].as_u64().unwrap_or(0) > 0 {
+        println!(
+            "  {} it had replaced are current again in work sessions",
+            out["restored"]
+        );
+    }
+    Ok(())
+}
+
 /// Register the MCP server with Claude Code. Prefers the `claude` CLI (it owns
 /// its config format); falls back to editing ~/.claude.json in place.
 pub fn install(config: &Config, after_update: bool) -> Result<()> {
