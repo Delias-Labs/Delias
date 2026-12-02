@@ -30,6 +30,11 @@ pub struct AppState {
     /// Briefs the model was still writing when their session's first message
     /// stopped waiting, by session (see `park_brief`).
     pub late_briefs: LateBriefs,
+    /// Per session, how many memories the prompt hook put in front of the
+    /// agent for its latest message: what the indicator says was found.
+    /// Known limit: in memory, so a restarted daemon says 0 until the next
+    /// message, and a message too short to search leaves the last count.
+    pub found: Arc<Mutex<std::collections::HashMap<String, usize>>>,
 }
 
 /// Per session: when its brief call started, which also tells one call from
@@ -54,6 +59,9 @@ pub type LateBriefs =
 /// cost of being wrong that way is a check that times out, fails open and
 /// says so only in the log.
 const SAVE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Sessions the indicator's found count is kept for before it starts over.
+const FOUND_KEPT: usize = 1024;
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
 type ApiResult<T> = Result<T, ApiError>;
@@ -139,6 +147,7 @@ async fn serve(
             SAVE_DEADLINE,
         )),
         late_briefs: Default::default(),
+        found: Default::default(),
     };
 
     let app: Router = Router::new()
@@ -184,6 +193,7 @@ async fn serve(
         .route("/api/sessions/{id}/mode", post(session_mode))
         .route("/api/sessions/latest", get(latest_session))
         .route("/api/sessions/own", get(own_session))
+        .route("/api/indicator", get(indicator))
         .layer(axum::middleware::from_fn(check_host))
         .with_state(state.clone());
 
@@ -1380,6 +1390,38 @@ async fn own_session(
 }
 
 #[derive(Deserialize)]
+struct IndicatorQuery {
+    session: Option<String>,
+}
+
+/// One session at a glance, for a line an agent's interface keeps on
+/// screen: its mode (`off` when nothing from it is kept), the memories the
+/// prompt hook found for its latest message, and those it holds now. Asked
+/// every second or so, so it reads two meta rows and one index.
+async fn indicator(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<IndicatorQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let store = state.store.lock().unwrap();
+    let who = Who::from_headers(&headers, q.session, &store).map_err(db)?;
+    let mode = store.mode_of(&who).map_err(db)?;
+    let kept = mode.record && !store.who_discarded(&who);
+    let (found, saved) = match who.session.as_deref() {
+        Some(s) => (
+            state.found.lock().unwrap().get(s).copied().unwrap_or(0),
+            store.saved_in(s).map_err(db)?,
+        ),
+        None => (0, 0),
+    };
+    Ok(Json(serde_json::json!({
+        "mode": if kept { mode.word() } else { "off" },
+        "found": found,
+        "saved": saved,
+    })))
+}
+
+#[derive(Deserialize)]
 struct ModeBody {
     mode: String,
 }
@@ -1928,6 +1970,18 @@ async fn search(
         false => None,
     };
     hits.truncate(limit.unwrap_or(30).clamp(1, 200) as usize);
+    // A session named in the query is the prompt hook's search for the
+    // user's latest message: count what it will put in front of the agent.
+    if let Some(s) = sq.session.as_deref() {
+        let brief = brief.as_deref().unwrap_or_default();
+        let spoken = crate::hook::unbriefed(&hits, brief).len()
+            + brief.lines().filter(|l| l.starts_with("- ")).count();
+        let mut found = state.found.lock().unwrap();
+        if found.len() >= FOUND_KEPT && !found.contains_key(s) {
+            found.clear();
+        }
+        found.insert(s.to_string(), spoken);
+    }
     tracing::debug!(
         "search: keyword {t_keyword:?}, vector ready at {t_vector:?}, total {:?}, {} hits",
         started.elapsed(),

@@ -232,6 +232,13 @@ fn the_hot_queries_never_sort_the_whole_table() {
         "a work session reads rows to check their labels:\n{at_work}"
     );
 
+    // The indicator asks this about a session every second or so.
+    let saved = store.explain_saved_in().unwrap();
+    assert!(
+        saved.contains("COVERING INDEX idx_mem_session"),
+        "counting one session's memories reads every row:\n{saved}"
+    );
+
     // Every read with the global shelf hides the global memories the
     // project's own have replaced there. Those few links are looked up on
     // their own index, and what they point at by id.

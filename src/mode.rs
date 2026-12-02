@@ -173,6 +173,16 @@ impl SessionMode {
             .find(|m| m.stored() == value)
     }
 
+    /// `personal`, `work` or `off`: the mode in one word, as the indicator
+    /// shows it.
+    pub fn word(self) -> &'static str {
+        match (self.mode, self.record) {
+            (_, false) => "off",
+            (Mode::Personal, true) => "personal",
+            (Mode::Work, true) => "work",
+        }
+    }
+
     /// The line that tells the user which mode the session is in.
     pub fn line(self) -> &'static str {
         match (self.mode, self.record) {

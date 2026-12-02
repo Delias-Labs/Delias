@@ -5080,3 +5080,125 @@ fn a_team_install_writes_personal() {
         "person:ana-k"
     );
 }
+
+/// What an agent's interface keeps on screen about one session: its mode,
+/// the memories the prompt hook put in front of the agent for the latest
+/// message, and what the session holds. A Codex shim that can only name its
+/// process is shown the strictest of the sessions that process ran.
+#[test]
+fn the_indicator_says_the_mode_and_what_memory_did() {
+    fn embed(text: &str) -> Vec<f32> {
+        let mut v = vec![0.0; 384];
+        v[usize::from(!(text.contains("ledger") || text.contains("invoice")))] = 1.0;
+        v
+    }
+    let (url, _) = provider_with(r#"{"notes": [0]}"#, Duration::ZERO, Some(embed));
+    let d = Daemon::start_seeded(
+        &[
+            ("DELIAS_EXTRACT_BASE_URL", &url),
+            ("DELIAS_EXTRACT_API_KEY", "test"),
+            ("DELIAS_EXTRACT_MODEL", "test"),
+            ("DELIAS_EMBED_MODEL", "test-embed"),
+        ],
+        |store| {
+            for content in [
+                "the quarterly ledger export reconciles each invoice",
+                "the office plants are watered on Fridays",
+            ] {
+                let mut m = delias::store::NewMemory::new(content.to_string());
+                m.project = Some("/work/demo".into());
+                store.insert(m).unwrap();
+            }
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while d.get("/api/status")["memories"]["embedded"] != 2 {
+        assert!(Instant::now() < deadline, "never embedded");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let s = "0c0c0c0c-0000-4000-8000-000000000001";
+    let shown = |q: &str| d.get(&format!("/api/indicator?{q}"));
+    assert_eq!(
+        shown(&format!("session={s}")),
+        serde_json::json!({"mode": "personal", "found": 0, "saved": 0})
+    );
+
+    d.cli(&["setup", "--brief", "false"]);
+    let (said, ok) = d.hook(
+        "prompt",
+        task(s, "/work/demo", "how is the invoice ledger reconciled"),
+    );
+    assert!(ok && said.contains("## Delias recall"), "{said:?}");
+    let spoken = said.lines().filter(|l| l.starts_with("- ")).count();
+    assert_eq!(spoken, 1, "{said:?}");
+    assert_eq!(shown(&format!("session={s}"))["found"], 1);
+    // A message with nothing found says so, rather than the last count.
+    d.hook("prompt", task(s, "/work/demo", "what is the weather like"));
+    assert_eq!(shown(&format!("session={s}"))["found"], 0);
+
+    // A brief the model wrote counts its notes, and a note it shares with
+    // the recall block once.
+    d.cli(&["setup", "--brief"]);
+    let b = "0c0c0c0c-0000-4000-8000-000000000003";
+    let (said, _) = d.hook(
+        "prompt",
+        task(b, "/work/demo", "how is the invoice ledger reconciled"),
+    );
+    assert!(said.contains(BRIEF) && said.contains("ledger"), "{said:?}");
+    assert_eq!(shown(&format!("session={b}"))["found"], 1, "{said:?}");
+
+    let saved = d.post(
+        "/api/memories",
+        serde_json::json!({"content": "The staging host is called kestrel.",
+            "source": "mcp", "session_id": s, "project": "/work/demo"}),
+    );
+    assert_eq!(shown(&format!("session={s}"))["saved"], 1);
+    d.delete(&format!("/api/memories/{}", saved["id"].as_str().unwrap()));
+    assert_eq!(shown(&format!("session={s}"))["saved"], 0, "forgotten");
+
+    for (mode, word) in [("work", "work"), ("off", "off"), ("personal", "personal")] {
+        d.post(
+            &format!("/api/sessions/{s}/mode"),
+            serde_json::json!({ "mode": mode }),
+        );
+        assert_eq!(shown(&format!("session={s}"))["mode"], word);
+    }
+
+    let gone = "0c0c0c0c-0000-4000-8000-000000000004";
+    d.delete(&format!("/api/sessions/{gone}"));
+    assert_eq!(
+        shown(&format!("session={gone}"))["mode"],
+        "off",
+        "discarded"
+    );
+
+    // As Codex's hooks name their sessions under one process, then its shim
+    // asks naming only the process.
+    let process = "4321:Mon Dec  1 00:00:00 2026";
+    let ask = |session: Option<&str>| {
+        let mut req = d
+            .agent
+            .get(d.url(&format!(
+                "/api/indicator{}",
+                session.map(|s| format!("?session={s}")).unwrap_or_default()
+            )))
+            .header("X-Delias-Process", process);
+        if session.is_some() {
+            req = req.header("X-Delias-Hook", "1");
+        }
+        req.call()
+            .unwrap()
+            .body_mut()
+            .read_json::<serde_json::Value>()
+            .unwrap()
+    };
+    let w = "0c0c0c0c-0000-4000-8000-000000000002";
+    d.post(
+        &format!("/api/sessions/{w}/mode"),
+        serde_json::json!({"mode": "work"}),
+    );
+    ask(Some(s));
+    assert_eq!(ask(None)["mode"], "personal", "one session: that one");
+    ask(Some(w));
+    assert_eq!(ask(None)["mode"], "work", "two: the strictest");
+}

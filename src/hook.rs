@@ -231,7 +231,7 @@ fn recall(
 
 /// What the per-turn recall speaks, less what the brief in the same message
 /// already says: nothing is said twice in one message.
-fn unbriefed<'a>(hits: &'a [crate::store::Hit], brief: &str) -> Vec<&'a crate::store::Hit> {
+pub fn unbriefed<'a>(hits: &'a [crate::store::Hit], brief: &str) -> Vec<&'a crate::store::Hit> {
     agreed(hits)
         .into_iter()
         .filter(|h| !brief.contains(&format!("- {}\n", h.memory.content)))

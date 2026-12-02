@@ -214,6 +214,9 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE memories ADD COLUMN shadows TEXT;
      CREATE INDEX idx_mem_shadows ON memories(project, shadows, agent, scope)
        WHERE status = 'active' AND shadows IS NOT NULL;",
+    // v16: what one session holds, asked about every second by the
+    // indicator (`Store::saved_in`), without reading every row.
+    "CREATE INDEX idx_mem_session ON memories(session_id, status);",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
@@ -1128,6 +1131,16 @@ impl Store {
         })
     }
 
+    /// How many memories `session` holds now: what its agent saved and what
+    /// was extracted from it, less what was since replaced or forgotten.
+    pub fn saved_in(&self, session: &str) -> rusqlite::Result<i64> {
+        self.conn.query_row(SAVED_IN_SQL, [session], |r| r.get(0))
+    }
+
+    pub fn explain_saved_in(&self) -> rusqlite::Result<String> {
+        self.explain(SAVED_IN_SQL, vec![Value::from("s".to_string())])
+    }
+
     /// The label work memories carry: `work:<person>`, or `work:me` in a
     /// store nobody named. `setup --person` renames it with the rest.
     pub fn work_label(&self) -> rusqlite::Result<String> {
@@ -1371,6 +1384,9 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.join("\n"))
     }
 }
+
+const SAVED_IN_SQL: &str =
+    "SELECT count(*) FROM memories WHERE session_id = ?1 AND status = 'active'";
 
 /// Built here rather than inline so the gate can explain the same SQL that
 /// runs, instead of a copy of it that drifts.
