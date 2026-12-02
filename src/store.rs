@@ -1131,6 +1131,25 @@ impl Store {
         })
     }
 
+    /// Of the sessions someone chose a mode for: how many are work sessions
+    /// that record, and how many record nothing.
+    pub fn chosen_modes(&self) -> rusqlite::Result<(usize, usize)> {
+        let mut q = self
+            .conn
+            .prepare("SELECT value FROM meta WHERE substr(key, 1, length(?1)) = ?1")?;
+        let modes: Vec<SessionMode> = q
+            .query_map([SESSION_MODE], |r| r.get::<_, String>(0))?
+            .filter_map(|v| v.ok().as_deref().and_then(SessionMode::from_stored))
+            .collect();
+        Ok((
+            modes
+                .iter()
+                .filter(|m| m.record && m.mode == Mode::Work)
+                .count(),
+            modes.iter().filter(|m| !m.record).count(),
+        ))
+    }
+
     /// How many memories `session` holds now: what its agent saved and what
     /// was extracted from it, less what was since replaced or forgotten.
     pub fn saved_in(&self, session: &str) -> rusqlite::Result<i64> {

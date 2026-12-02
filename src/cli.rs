@@ -1015,6 +1015,16 @@ pub fn doctor(config: &Config) -> Result<()> {
     if let Some(scope) = report["scope"].as_str() {
         println!("· memory scope   {scope}");
     }
+    let modes = &report["modes"];
+    match (modes["work"].as_u64(), modes["off"].as_u64()) {
+        (Some(0), Some(0)) => println!(
+            "· session modes  every session personal; /delias:work or /delias:off chooses for one"
+        ),
+        (Some(work), Some(off)) => {
+            println!("· session modes  {work} work, {off} no-record, the rest personal")
+        }
+        _ => {}
+    }
 
     let cur = &report["cursors"];
     let (followed, missing, ahead) = (

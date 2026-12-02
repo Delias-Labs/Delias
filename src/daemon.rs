@@ -494,6 +494,7 @@ async fn doctor(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
 
         let (embedded, total) = store.lock().unwrap().embedding_coverage()?;
         let scope = store.lock().unwrap().default_scope()?;
+        let (work, unrecorded) = store.lock().unwrap().chosen_modes()?;
         let rules = store.lock().unwrap().rules(&View::default())?;
         let pinned = rules
             .iter()
@@ -506,6 +507,7 @@ async fn doctor(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
             "cursors": { "followed": cursors.len(), "missing": missing, "ahead": ahead },
             "rules": { "pinned": pinned, "candidates": rules.len() - pinned },
             "scope": scope,
+            "modes": { "work": work, "off": unrecorded },
         }))
     })
     .await
@@ -1011,6 +1013,17 @@ async fn context(
         state.late_briefs.lock().unwrap().remove(session);
     }
     let memories = store.context_for(&view, budget).map_err(db)?;
+    // Once a mode was chosen in this store, every session says which it is
+    // in: a line to the user; the agent hears of any mode but the default.
+    let mode = store.mode_of(&who).map_err(db)?;
+    let shown = store
+        .meta_get(crate::mode::MODES_USED)
+        .map_err(db)?
+        .is_some();
+    let told = match mode != crate::mode::SessionMode::DEFAULT {
+        true => format!("{}\n\n", mode.agent_line()),
+        false => String::new(),
+    };
     // What the user had to say twice, in their words, ahead of the notes:
     // their own rules, in every mode.
     let pins: Vec<Memory> = store
@@ -1022,14 +1035,19 @@ async fn context(
         .into_iter()
         .filter(|m| m.agent == crate::store::RETOLD)
         .collect();
-    Ok(Json(serde_json::json!({
+    let mut out = serde_json::json!({
         "markdown": format!(
-            "{}{}",
+            "{told}{}{}",
             crate::hook::render_rules(&pins),
             crate::hook::render_context(&memories)
         ),
         "memories": memories,
-    })))
+    });
+    // Absent rather than null until then: the answer stays as it always was.
+    if shown {
+        out["system_message"] = mode.line().into();
+    }
+    Ok(Json(out))
 }
 
 #[derive(Deserialize)]
@@ -1335,8 +1353,20 @@ async fn session(
     let forked_from = store
         .meta_get(&format!("{}{session}", crate::watcher::FORKED_FROM))
         .map_err(db)?;
+    let mode = store
+        .mode_of(&Who {
+            session: Some(session.clone()),
+            ..Default::default()
+        })
+        .map_err(db)?;
+    let discarded = store.session_discarded(&session);
+    let mode = match discarded {
+        true => "off",
+        false => mode.word(),
+    };
     Ok(Json(serde_json::json!({
-        "session": session, "active": active, "forked_from": forked_from,
+        "session": session, "active": active, "forked_from": forked_from, "mode": mode,
+        "discarded": discarded,
     })))
 }
 
@@ -1424,6 +1454,10 @@ async fn indicator(
 #[derive(Deserialize)]
 struct ModeBody {
     mode: String,
+    /// Set by the agent's own `session_mode` tool, whose answer already told
+    /// it; anyone else's switch is told to the agent with the next message.
+    #[serde(default)]
+    told: bool,
 }
 
 /// Put a session in the mode the user chose: what it is shown, how what it
@@ -1439,6 +1473,11 @@ async fn session_mode(
     let mut store = state.store.lock().unwrap();
     let (session, _) = one_session(&store, &id)?;
     let (mode, relabelled, restored) = store.set_session_mode(&session, choice).map_err(db)?;
+    if !body.told {
+        store
+            .meta_set(&format!("{}{session}", crate::mode::MODE_NEWS), "1")
+            .map_err(db)?;
+    }
     // A brief still parked was picked from what the old mode saw.
     state.late_briefs.lock().unwrap().remove(&session);
     Ok(Json(serde_json::json!({
@@ -1982,12 +2021,30 @@ async fn search(
         }
         found.insert(s.to_string(), spoken);
     }
+    // The user switched this session's mode since its agent last heard:
+    // told once, with the next message.
+    let mode_line = match sq.session.as_deref() {
+        Some(s) => {
+            let store = state.store.lock().unwrap();
+            let key = format!("{}{s}", crate::mode::MODE_NEWS);
+            match store.meta_get(&key).map_err(db)? {
+                Some(_) => {
+                    store.meta_delete(&key).map_err(db)?;
+                    Some(store.mode_of(&who).map_err(db)?.agent_line())
+                }
+                None => None,
+            }
+        }
+        None => None,
+    };
     tracing::debug!(
         "search: keyword {t_keyword:?}, vector ready at {t_vector:?}, total {:?}, {} hits",
         started.elapsed(),
         hits.len()
     );
-    Ok(Json(
-        serde_json::json!({ "memories": hits, "brief": brief }),
-    ))
+    let mut out = serde_json::json!({ "memories": hits, "brief": brief });
+    if let Some(line) = mode_line {
+        out["mode_line"] = line.into();
+    }
+    Ok(Json(out))
 }

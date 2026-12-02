@@ -62,6 +62,9 @@ pub const UNSIGNED: &str = "Saved and tied to no session: this agent process has
 
 /// Meta, per session: its mode, once one was chosen. `session_mode:<id>`.
 pub const SESSION_MODE: &str = "session_mode:";
+/// Meta, per session: the user switched its mode and its agent has not been
+/// told yet. Taken by the prompt hook's next search. `mode_news:<id>`.
+pub const MODE_NEWS: &str = "mode_news:";
 /// Meta: when a mode was first chosen in this store.
 pub const MODES_USED: &str = "modes_used";
 /// The headers that carry `Who` to the daemon.
@@ -171,6 +174,26 @@ impl SessionMode {
                 ]
             })
             .find(|m| m.stored() == value)
+    }
+
+    /// What the agent is told about the mode: at a session's start, unless it
+    /// is personal and recording as every session was before modes; and once
+    /// after the user switches it.
+    pub fn agent_line(self) -> &'static str {
+        match (self.mode, self.record) {
+            (_, false) => {
+                "Delias: nothing from this session is recorded. Memory is read as usual; \
+                 do not call remember."
+            }
+            (Mode::Work, true) => {
+                "Delias: this is a work session. Memories from the user's personal sessions \
+                 are not shown here, and what you save is marked work."
+            }
+            (Mode::Personal, true) => {
+                "Delias: this is a personal session. Every memory can be shown here, and \
+                 what you save is personal."
+            }
+        }
     }
 
     /// `personal`, `work` or `off`: the mode in one word, as the indicator

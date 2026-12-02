@@ -148,7 +148,7 @@ impl Backend {
                 };
                 let out = api.post(
                     &format!("/api/sessions/{}/mode", encode(&session)),
-                    &json!({ "mode": choice.as_str() }),
+                    &json!({ "mode": choice.as_str(), "told": true }),
                 )?;
                 Ok(out["line"].as_str().unwrap_or_default().to_string())
             }

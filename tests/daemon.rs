@@ -3579,7 +3579,7 @@ fn a_store_where_no_mode_was_chosen_answers_as_before_and_records_no_mode() {
     let keys: Vec<String> = db
         .prepare(
             "SELECT key FROM meta WHERE key LIKE 'session_mode:%' OR key LIKE 'mode_said:%' \
-             OR key = 'modes_used'",
+             OR key LIKE 'mode_news:%' OR key = 'modes_used'",
         )
         .unwrap()
         .query_map([], |r| r.get(0))
@@ -5201,4 +5201,104 @@ fn the_indicator_says_the_mode_and_what_memory_did() {
     assert_eq!(ask(None)["mode"], "personal", "one session: that one");
     ask(Some(w));
     assert_eq!(ask(None)["mode"], "work", "two: the strictest");
+}
+
+/// Once anyone has chosen a mode in a store, every session opens saying
+/// which mode it is in: a line for the user, and one for the agent unless it
+/// is personal and recording as before. A switch made from outside the
+/// agent is told to it once, with the next message; one the agent made with
+/// its own tool is not told again.
+#[test]
+fn the_mode_is_shown_once_chosen() {
+    let d = Daemon::start();
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "The deploy pipeline runs on GitHub Actions.",
+            "project": "/work/a"}),
+    );
+    let id = |n: u32| format!("0d0d0d0d-0000-4000-8000-{n:012}");
+    let start = |session: &str, env: &[(&str, &str)]| {
+        let (out, ok) = d.hook_with(
+            "session-start",
+            serde_json::json!({"session_id": session, "cwd": "/work/a",
+                "hook_event_name": "SessionStart", "source": "startup"}),
+            env,
+        );
+        assert!(ok);
+        out
+    };
+    let before = start(&id(1), &[]);
+    assert!(
+        before.starts_with("## Delias memory") && !before.contains("systemMessage"),
+        "shown before anyone chose: {before:?}"
+    );
+
+    d.post(
+        &format!("/api/sessions/{}/mode", id(9)),
+        serde_json::json!({"mode": "personal"}),
+    );
+    let json = |out: &str| serde_json::from_str::<serde_json::Value>(out.trim()).unwrap();
+    let personal = json(&start(&id(2), &[]));
+    assert_eq!(personal["systemMessage"], "Delias: personal session");
+    let context = personal["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        context.starts_with("## Delias memory") && context.contains("GitHub Actions"),
+        "personal: the context as before, nothing for the agent: {context:?}"
+    );
+    let work = json(&start(&id(3), &[("DELIAS_MODE", "work")]));
+    assert_eq!(work["systemMessage"], "Delias: work session");
+    assert!(
+        work["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .starts_with("Delias: this is a work session."),
+        "{work}"
+    );
+    let off = json(&start(&id(4), &[("DELIAS_MODE", "off")]));
+    assert_eq!(
+        off["systemMessage"],
+        "Delias: no-record session (reads memory, keeps nothing)"
+    );
+
+    // A switch from outside: the next message tells the agent, once.
+    let say = |session: &str| {
+        d.hook(
+            "prompt",
+            task(session, "/work/a", "where does the deploy run"),
+        )
+        .0
+    };
+    d.post(
+        &format!("/api/sessions/{}/mode", id(2)),
+        serde_json::json!({"mode": "work"}),
+    );
+    let told = say(&id(2));
+    assert!(
+        told.starts_with("Delias: this is a work session."),
+        "{told:?}"
+    );
+    assert!(!say(&id(2)).contains("Delias: this is"), "told twice");
+    // The agent's own tool already said it.
+    d.post(
+        &format!("/api/sessions/{}/mode", id(2)),
+        serde_json::json!({"mode": "personal", "told": true}),
+    );
+    assert!(!say(&id(2)).contains("Delias: this is"), "told what it did");
+
+    assert_eq!(d.get(&format!("/api/sessions/{}", id(3)))["mode"], "work");
+    let modes = &d.post("/api/doctor", serde_json::json!({}))["modes"];
+    assert_eq!(modes, &serde_json::json!({"work": 1, "off": 1}), "{modes}");
+
+    // The dashboard offers no mode to a discarded session.
+    assert_eq!(
+        d.get(&format!("/api/sessions/{}", id(3)))["discarded"],
+        false
+    );
+    d.delete(&format!("/api/sessions/{}", id(3)));
+    assert_eq!(
+        d.get(&format!("/api/sessions/{}", id(3)))["discarded"],
+        true
+    );
 }

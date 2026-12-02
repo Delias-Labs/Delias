@@ -199,7 +199,10 @@ with `DELIAS_MODE=work`. Switching a work session to personal takes what it save
 sessions and brings back what it had replaced there. Like `discard`, a switch reaches what
 carries a session: everything extracted, and what your agent saves, except in a Codex process
 that has run more than one session, where the agent's saves carry none and telling the agent
-gets the answer to send `delias work` instead.
+gets the answer to send `delias work` instead. Once you have chosen a mode, every session starts
+with a line saying which one it is, and its agent is told once after each switch. `delias doctor`
+counts work and no-record sessions; the dashboard marks work memories and switches a session's
+mode.
 
 A **Map** tab draws what it knows as a radial tree over subjects, so "what does it think
 it knows about deploys" is a glance rather than a search. Clicking a branch takes you to

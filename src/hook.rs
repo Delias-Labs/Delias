@@ -161,12 +161,25 @@ fn inject(config: &Config) -> anyhow::Result<()> {
     }
     let body = client.get(&path)?;
 
-    if let Some(md) = body.get("markdown").and_then(|m| m.as_str())
-        && !md.trim().is_empty()
-    {
-        // Silence for a project we know nothing about: an empty header would
-        // just be noise competing with the user's own CLAUDE.md.
-        println!("{md}");
+    // Silence for a project we know nothing about: an empty header would
+    // just be noise competing with the user's own CLAUDE.md.
+    let md = body["markdown"].as_str().unwrap_or_default();
+    match body["system_message"].as_str() {
+        // Once a mode was chosen in this store: the line the user sees, and
+        // the context as the agent's, which plain stdout would have been.
+        // Both Claude Code and Codex take this shape at session start.
+        Some(line) => {
+            let mut out = serde_json::json!({ "systemMessage": line });
+            if !md.trim().is_empty() {
+                out["hookSpecificOutput"] = serde_json::json!({
+                    "hookEventName": "SessionStart",
+                    "additionalContext": md,
+                });
+            }
+            println!("{out}");
+        }
+        None if !md.trim().is_empty() => println!("{md}"),
+        None => {}
     }
     Ok(())
 }
@@ -223,10 +236,16 @@ fn recall(
     let hits: Vec<crate::store::Hit> =
         serde_json::from_value(body["memories"].clone()).unwrap_or_default();
     let brief = body["brief"].as_str().unwrap_or_default().to_string();
-    Ok((
+    // A mode the user switched to since the agent last heard goes first.
+    let found = [
+        body["mode_line"].as_str().unwrap_or_default().to_string(),
         render_recall(&unbriefed(&hits, &(brief.clone() + late))),
-        brief,
-    ))
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n");
+    Ok((found, brief))
 }
 
 /// What the per-turn recall speaks, less what the brief in the same message

@@ -29,3 +29,4 @@ index, then use the matching feature file as the recipe.
 - [Save request](./save-request.md) — the agent is asked, invisibly, to save after a portion of work.
 - [Restart line](./restart-line.md) — a session that cannot save is told once to restart.
 - [Memory scopes](./scopes.md) — one visibility rule, shadowing inside a project, a team member's personal label, and reconcile staying inside its scope.
+- [Session mode](./session-mode.md) — personal, work and no-record sessions: choosing one from inside, what each sees and keeps, switching, and the lines that say which mode a session is in.

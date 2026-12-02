@@ -320,6 +320,8 @@ function facets(m) {
   if (m.agent === "transient") f.append(el("span", "state", "status note"));
   if (m.agent === "retold") f.append(el("span", "state", "rule you set"));
   if (m.agent === "retold-candidate") f.append(el("span", "state", "waiting rule"));
+  // Shown only to work sessions, which see nothing else saved but the rules.
+  if (m.scope && m.scope.startsWith("work:")) f.append(el("span", "state", "work"));
   f.append(el("span", "tag", m.type));
   // "conf 0.91" is a number the extractor invented; "confirmed 4 times" is a
   // thing that happened, and it is what makes the number believable.
@@ -502,6 +504,33 @@ function sessionActions(id, reload) {
       catch (e) { wrap.replaceChildren(el("div", "err", e.message)); }
     };
     if (s.active > 0) wrap.append(discard);
+    // What the session sees and how what it saved is labelled. Switching
+    // moves its memories to the new mode's label at once.
+    const mode = el("select");
+    mode.title = "personal sees every memory; work sees only work memories and your rules; " +
+      "no-record reads memory and keeps nothing";
+    for (const [value, label] of [["personal", "personal session"], ["work", "work session"],
+      ["off", "no-record session"]]) {
+      const o = el("option", null, label);
+      o.value = value;
+      o.selected = value === s.mode;
+      mode.append(o);
+    }
+    // A discarded session keeps nothing whatever its mode, so none is offered.
+    if (s.discarded) {
+      mode.disabled = true;
+      mode.title = "discarded: nothing from this session is kept";
+      wrap.append(el("span", "state", "discarded"));
+    }
+    mode.onchange = async () => {
+      try {
+        await api(`/api/sessions/${encodeURIComponent(id)}/mode`,
+          { method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ mode: mode.value }) });
+        reload();
+      } catch (e) { wrap.replaceChildren(el("div", "err", e.message)); }
+    };
+    wrap.append(mode);
   }).catch(() => {});
   return wrap;
 }
