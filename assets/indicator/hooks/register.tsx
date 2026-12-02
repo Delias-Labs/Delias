@@ -17,7 +17,7 @@ export const register: Register = on => {
     if (polling) return result
     polling = true
     const ask = async () => {
-      let said = '◆ delias down'
+      let said = '◌ delias down'
       try {
         const id = await $.session.id()
         const r = await $.http.fetch(`${BASE}/api/indicator?session=${encodeURIComponent(id)}`, {
@@ -25,7 +25,8 @@ export const register: Register = on => {
         })
         if (r.ok) {
           const s = JSON.parse(r.text)
-          said = `◆ delias ${s.mode} · ${s.found} found · ${s.saved} saved`
+          const mark = s.mode === 'work' ? '❖' : s.mode === 'off' ? '◇' : '◆'
+          said = `${mark} delias ${s.mode} · ${s.found} found · ${s.saved} saved`
         }
       } catch {}
       if (said !== line) {

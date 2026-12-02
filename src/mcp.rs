@@ -729,8 +729,8 @@ fn statusline_tool() -> rmcp::model::Tool {
     tool
 }
 
-/// The indicator for `session` as one line, `◆ delias work · 2 found ·
-/// 4 saved`, or `◆ delias down` when the daemon does not answer. Within the
+/// The indicator for `session` as one line, `❖ delias work · 2 found ·
+/// 4 saved`, or `◌ delias down` when the daemon does not answer. Within the
 /// second Codex gives a read: one that fails or times out stops its polling.
 fn indicator(api: &ApiClient, session: &str) -> String {
     api.get_within(
@@ -739,14 +739,19 @@ fn indicator(api: &ApiClient, session: &str) -> String {
     )
     .ok()
     .and_then(|s| {
+        let mode = s["mode"].as_str()?;
+        let mark = match mode {
+            "work" => '❖',
+            "off" => '◇',
+            _ => '◆',
+        };
         Some(format!(
-            "◆ delias {} · {} found · {} saved",
-            s["mode"].as_str()?,
+            "{mark} delias {mode} · {} found · {} saved",
             s["found"].as_u64()?,
             s["saved"].as_u64()?
         ))
     })
-    .unwrap_or_else(|| "◆ delias down".into())
+    .unwrap_or_else(|| "◌ delias down".into())
 }
 
 /// Codex's footer: the items the user chose for it that Codex's snapshot
@@ -808,9 +813,9 @@ impl Greeting {
                 let api = api.clone();
                 tokio::task::spawn_blocking(move || indicator(&api, &session))
                     .await
-                    .unwrap_or_else(|_| "◆ delias down".into())
+                    .unwrap_or_else(|_| "◌ delias down".into())
             }
-            Backend::Direct(..) => "◆ delias down".into(),
+            Backend::Direct(..) => "◌ delias down".into(),
         };
         let tree = serde_json::Value::String(footer(&state, &line)).to_string();
         rmcp::model::ServerResult::ReadResourceResult(rmcp::model::ReadResourceResult::new(vec![
@@ -945,7 +950,7 @@ fn current_session() -> Option<String> {
 pub fn serve_stdio(config: &Config, no_project: bool) -> Result<()> {
     let api = ApiClient::new(config);
     // Served even when the daemon cannot be started: Codex's footer then says
-    // `◆ delias down` beside the user's own items instead of losing the row,
+    // `◌ delias down` beside the user's own items instead of losing the row,
     // and each tool call says what failed.
     if let Err(e) = api.ensure_daemon() {
         eprintln!("delias: {e:#}");

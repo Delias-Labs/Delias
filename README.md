@@ -206,9 +206,10 @@ counts work and no-record sessions; the dashboard marks work memories and switch
 mode.
 
 **Seeing it.** Claude Code keeps one row under the prompt, below your own status line:
-`◆ delias work · 2 found · 4 saved` — the session's mode, how many memories Delias put in front
+`❖ delias work · 2 found · 4 saved` — the session's mode, how many memories Delias put in front
 of your agent for your latest message, and how many this session holds now — or
-`◆ delias down` when the daemon does not answer. `delias install` writes it to
+`◌ delias down` when the daemon does not answer. The mark says the mode at a glance: `◆` personal,
+`❖` work, `◇` no-record, `◌` down. `delias install` writes it to
 `~/.claude/skills/delias-indicator`, which Claude Code loads in sessions started after, and
 `delias doctor` repairs it. It asks the local daemon every two seconds; nothing leaves the
 machine. Codex shows the same line in its footer, from the Codex session after `delias install`,

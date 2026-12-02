@@ -92,12 +92,12 @@ enum Command {
                                           "steering_key", "steering_model", "brief"])]
         person: Option<String>,
         /// Whether Claude Code keeps Delias's row under the prompt
-        /// (`◆ delias work · 2 found · 4 saved`). On unless you set false
+        /// (`❖ delias work · 2 found · 4 saved`). On unless you set false
         #[arg(long, num_args = 0..=1, default_missing_value = "true",
               conflicts_with_all = ["key", "model", "local_embeddings", "agent_writes",
                                     "steering_key", "steering_model", "brief", "person"])]
         claude_indicator: Option<bool>,
-        /// Whether Codex's footer shows Delias (`◆ delias work · 2 found ·
+        /// Whether Codex's footer shows Delias (`❖ delias work · 2 found ·
         /// 4 saved`) after the items you chose for it, through its
         /// experimental status line providers. On unless you set false, or
         /// have a status line provider of your own

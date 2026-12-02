@@ -448,7 +448,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
         ),
         Some(0) => println!("· status line indicator already there"),
         _ => println!(
-            "· added a status line row in Claude Code, `◆ delias <mode> · found · saved` (new sessions)"
+            "· added a status line row in Claude Code, `◆ delias personal · found · saved` (❖ work, ◇ off, ◌ down) (new sessions)"
         ),
     }
     match rename_permission_rules() {
@@ -1317,8 +1317,8 @@ fn install_commands(claude_dir: &std::path::Path) -> Result<usize> {
     Ok(written)
 }
 
-/// The line Claude Code keeps under the prompt (`◆ delias work · 2 found ·
-/// 4 saved`, or `◆ delias down`): a mod that asks the daemon every two
+/// The line Claude Code keeps under the prompt (`❖ delias work · 2 found ·
+/// 4 saved`, or `◌ delias down`): a mod that asks the daemon every two
 /// seconds and adds a row under the user's own status line. Claude Code
 /// loads a folder under `skills/` that holds a plugin manifest as a mod, with
 /// no settings to edit, when a session starts.
@@ -1724,7 +1724,7 @@ fn install_codex(config: &Config, exe: &str, agent_writes: Option<bool>) -> Resu
     }
     match codex_footer_default(config, &home)? {
         Footer::Shown => println!(
-            "· Codex's footer shows `◆ delias <mode> · found · saved` after the items you chose \
+            "· Codex's footer shows `◆ delias personal · found · saved` (❖ work, ◇ off, ◌ down) after the items you chose \
              for it (new Codex sessions); to give Codex its own back: \
              delias setup --codex-statusline false"
         ),
@@ -2130,7 +2130,7 @@ pub fn codex_statusline(config: &Config, on: bool) -> Result<()> {
     config.save_codex_statusline(on)?;
     match on {
         true => println!(
-            "· Codex's footer shows `◆ delias <mode> · found · saved` after the items you \
+            "· Codex's footer shows `◆ delias personal · found · saved` (❖ work, ◇ off, ◌ down) after the items you \
              chose for it, from the next Codex session; to give Codex its own back: \
              delias setup --codex-statusline false"
         ),
