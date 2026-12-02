@@ -484,7 +484,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     }
     let daemon = client.ensure_daemon();
     let writes = agent_writes_on(config);
-    let codex = install_codex(&exe, writes)?;
+    let codex = install_codex(config, &exe, writes)?;
     daemon?;
     println!("· daemon running on {}", config.base_url());
     // Held like history below: optional, and must not skip what follows.
@@ -879,6 +879,22 @@ pub fn doctor(config: &Config) -> Result<()> {
             println!("· codex          was missing or stale — re-registered (approve with /hooks)");
         } else {
             println!("· codex          registered");
+        }
+        match codex_footer_default(config, &codex)? {
+            Footer::Shown => {
+                problems += 1;
+                fixed += 1;
+                println!("· codex footer   was missing — Delias's line added (new Codex sessions)");
+            }
+            Footer::There => println!(
+                "· codex footer   Delias's line — delias setup --codex-statusline false gives \
+                 Codex its own back"
+            ),
+            Footer::Declined => println!(
+                "· codex footer   Codex's own, as you chose — delias setup --codex-statusline \
+                 true shows Delias there"
+            ),
+            Footer::Left(why) => println!("· codex footer   {why}"),
         }
     }
 
@@ -1686,7 +1702,7 @@ fn mcp_reached(config: &Config) -> bool {
 /// Register with Codex, when Codex is on this machine: the same MCP server,
 /// and the same hooks — its `hooks.json` takes Claude Code's shape and events.
 /// Returns whether Codex was found.
-fn install_codex(exe: &str, agent_writes: Option<bool>) -> Result<bool> {
+fn install_codex(config: &Config, exe: &str, agent_writes: Option<bool>) -> Result<bool> {
     let home = Config::codex_home();
     if !home.is_dir() {
         return Ok(false);
@@ -1700,6 +1716,19 @@ fn install_codex(exe: &str, agent_writes: Option<bool>) -> Result<bool> {
     match install_hooks(&hooks, exe)? {
         0 => println!("· Codex hooks already registered"),
         n => println!("· registered {n} hooks in {}", hooks.display()),
+    }
+    match codex_footer_default(config, &home)? {
+        Footer::Shown => println!(
+            "· Codex's footer shows `◆ delias <mode> · found · saved` after the items you chose \
+             for it (new Codex sessions); to give Codex its own back: \
+             delias setup --codex-statusline false"
+        ),
+        Footer::There => println!("· Codex's footer already shows Delias"),
+        Footer::Declined => println!(
+            "· Codex's footer left as Codex's own, as you chose (delias setup --codex-statusline \
+             true shows Delias there)"
+        ),
+        Footer::Left(why) => println!("· {why}"),
     }
     Ok(true)
 }
@@ -1879,6 +1908,237 @@ fn ours_only(text: &str, keys: &[&str]) -> bool {
         }
     }
     body == ["approval_mode=\"approve\""]
+}
+
+/// What Codex's `[tui] status_line_provider` is set to for Delias's footer:
+/// the `statusline` tool of the `delias` MCP server (`mcp::STATUSLINE_TOOL`).
+const CODEX_PROVIDER: &str = r#"{ server = "delias", tool = "statusline" }"#;
+
+/// Whether Codex's footer is Delias's: `[tui] status_line_provider` names
+/// the `delias` server, as `setup --codex-statusline` or Codex's own
+/// `/statusline` picker writes it.
+pub fn codex_statusline_named(text: &str) -> bool {
+    toml_value(text, "tui", "status_line_provider").is_some_and(|v| {
+        let v = v.replace(' ', "");
+        v.contains(r#"server="delias""#) || v.contains("server='delias'")
+    })
+}
+
+/// A status line provider of the user's own in Codex's config: one set in
+/// `[tui]` that is not Delias's, or any table under
+/// `[tui.status_line_provider]`, where adding ours would define it twice.
+fn their_provider(text: &str) -> Option<String> {
+    toml_value(text, "tui", "status_line_provider")
+        .filter(|_| !codex_statusline_named(text))
+        .or_else(|| {
+            text.lines()
+                .find(|l| {
+                    toml_header(l).is_some_and(|(_, k)| {
+                        k.starts_with(&["tui".into(), "status_line_provider".into()])
+                    })
+                })
+                .map(|l| l.trim().to_string())
+        })
+}
+
+/// The key a `key = value` line sets, up to its first dot: `tui` for
+/// `tui.status_line_provider = …`. `None` for a comment or a header.
+fn line_key(line: &str) -> Option<&str> {
+    let (k, _) = line.split_once('=')?;
+    let k = k.trim();
+    if k.starts_with('#') || k.starts_with('[') {
+        return None;
+    }
+    Some(unquoted(k.split('.').next().unwrap_or(k).trim()))
+}
+
+/// The raw value of `key` in the one-level table `table`, or of a dotted key
+/// under it (`key.x = …`). Known limit: a dotted key outside the table
+/// (`tui.status_line_provider = …`) is not found, nor a value spread over
+/// several lines.
+fn toml_value(text: &str, table: &str, key: &str) -> Option<String> {
+    let mut inside = false;
+    for line in text.lines() {
+        if let Some((array, keys)) = toml_header(line) {
+            inside = !array && keys == [table];
+        } else if inside && line_key(line) == Some(key) {
+            return Some(line.split_once('=')?.1.trim().to_string());
+        }
+    }
+    None
+}
+
+/// Whether the top of the file, before any table, sets `table` as a dotted
+/// key or an inline table: a `[table]` added after it would define it twice,
+/// which Codex refuses.
+fn set_above_tables(text: &str, table: &str) -> bool {
+    text.lines()
+        .take_while(|l| toml_header(l).is_none())
+        .any(|l| line_key(l) == Some(table))
+}
+
+/// `text` with `key = value` in the one-level table `table`, replacing the
+/// key where it stands, adding it under the table's header, or adding the
+/// table at the end; with `None`, without the key. Every other line as it
+/// was. Same known limit as `toml_value`.
+fn set_toml_key(text: &str, table: &str, key: &str, value: Option<&str>) -> String {
+    let line_for = |v: &str| format!("{key} = {v}\n");
+    let (mut out, mut inside, mut done) = (String::new(), false, false);
+    for line in text.split_inclusive('\n') {
+        if let Some((array, keys)) = toml_header(line) {
+            inside = !array && keys == [table];
+            out.push_str(line);
+            if inside
+                && !done
+                && let Some(v) = value
+            {
+                if !line.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(&line_for(v));
+                done = true;
+            }
+            continue;
+        }
+        if !(inside && line_key(line) == Some(key)) {
+            out.push_str(line);
+        }
+    }
+    if let (false, Some(v)) = (done, value) {
+        out = out.trim_end().to_string();
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(&format!("[{table}]\n{}", line_for(v)));
+    }
+    out
+}
+
+/// Codex's config with Delias in its footer, or why that is not ours to do:
+/// a status line provider of the user's own, which is never replaced, or a
+/// `features` or `tui` set above the tables, where adding the table would
+/// break the file.
+fn footer_on(text: &str) -> std::result::Result<String, String> {
+    if let Some(theirs) = their_provider(text) {
+        return Err(format!(
+            "Codex's footer has a status line provider of your own ({theirs}), left as it is"
+        ));
+    }
+    if let Some(flag) = toml_value(text, "features", "tui_extensions_statusline")
+        .filter(|v| v.split('#').next().unwrap_or("").trim() != "true")
+    {
+        return Err(format!(
+            "Codex's status line providers are turned off in your config \
+             (`tui_extensions_statusline = {flag}`), so its footer was left as it is"
+        ));
+    }
+    if let Some(table) = ["features", "tui"]
+        .into_iter()
+        .find(|t| set_above_tables(text, t))
+    {
+        return Err(format!(
+            "Codex's config.toml sets `{table}` above its tables, so it was left as it is; \
+             to show Delias there, add `tui_extensions_statusline = true` to features and \
+             `status_line_provider = {CODEX_PROVIDER}` to tui yourself"
+        ));
+    }
+    Ok(set_toml_key(
+        &set_toml_key(text, "features", "tui_extensions_statusline", Some("true")),
+        "tui",
+        "status_line_provider",
+        Some(CODEX_PROVIDER),
+    ))
+}
+
+/// Codex's config without Delias in its footer: only its provider goes. The
+/// feature flag stays, since the user may have set it, and with no provider
+/// it leaves Codex's own footer. A provider of the user's own stays.
+fn footer_off(text: &str) -> String {
+    match codex_statusline_named(text) {
+        true => set_toml_key(text, "tui", "status_line_provider", None),
+        false => text.to_string(),
+    }
+}
+
+/// What turning Delias's Codex footer on by default did.
+enum Footer {
+    /// Turned on now, or repaired.
+    Shown,
+    /// Already there.
+    There,
+    /// The user turned it off (`setup --codex-statusline false`).
+    Declined,
+    /// Not ours to do, and why (`footer_on`).
+    Left(String),
+}
+
+/// Turn Delias's line on in Codex's footer, as install and doctor do, unless
+/// the user turned it off or the footer is not ours to change.
+fn codex_footer_default(config: &Config, codex: &std::path::Path) -> Result<Footer> {
+    if config.codex_statusline_off() {
+        return Ok(Footer::Declined);
+    }
+    let path = codex.join("config.toml");
+    let read = read_or_empty(&path)?;
+    match footer_on(&read) {
+        Ok(text) if text == read => Ok(Footer::There),
+        Ok(text) => {
+            write_text_atomic(&path, &text)?;
+            Ok(Footer::Shown)
+        }
+        Err(why) => Ok(Footer::Left(why)),
+    }
+}
+
+/// A file's text, or nothing when it does not exist yet.
+fn read_or_empty(path: &std::path::Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => Ok(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Put Delias in Codex's footer, or take it back out, and remember the
+/// choice, so install and doctor never turn it back on after `false`.
+pub fn codex_statusline(config: &Config, on: bool) -> Result<()> {
+    let home = Config::codex_home();
+    if !home.is_dir() {
+        if on {
+            anyhow::bail!("no Codex here: {} does not exist", home.display());
+        }
+        config.save_codex_statusline(false)?;
+        println!(
+            "· no Codex here yet; once there is, install and doctor leave its footer as its own"
+        );
+        return Ok(());
+    }
+    let path = home.join("config.toml");
+    let read = read_or_empty(&path)?;
+    let text = match on {
+        true => footer_on(&read).map_err(|why| anyhow::anyhow!(why))?,
+        false => footer_off(&read),
+    };
+    if text != read {
+        write_text_atomic(&path, &text)?;
+    }
+    config.save_codex_statusline(on)?;
+    match on {
+        true => println!(
+            "· Codex's footer shows `◆ delias <mode> · found · saved` after the items you \
+             chose for it, from the next Codex session; to give Codex its own back: \
+             delias setup --codex-statusline false"
+        ),
+        false if their_provider(&text).is_some() => println!(
+            "· Delias stays out of Codex's footer, which keeps your own status line provider; \
+             install and doctor leave it that way"
+        ),
+        false => println!(
+            "· Codex's footer is its own again, from the next Codex session; install and \
+             doctor leave it that way"
+        ),
+    }
+    Ok(())
 }
 
 /// A TOML key without the quotes around it: `"command"` and `'command'` are
@@ -2535,6 +2795,89 @@ pub fn import(config: &Config, file: std::path::PathBuf) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Codex's footer is turned on in the tables already there, keeps every
+    /// other line, never replaces a provider of the user's own, and off takes
+    /// back only what is Delias's.
+    #[test]
+    fn the_codex_footer_is_set_in_place_and_only_ours_is_taken_back() {
+        let on = |t: &str| footer_on(t).unwrap();
+        let mine = "model = \"x\"\n\n[tui]\n# mine\ntheme = \"dark\"\n\n[features]\nfoo = true\n";
+        let text = on(mine);
+        assert_eq!(
+            text,
+            "model = \"x\"\n\n[tui]\nstatus_line_provider = { server = \"delias\", tool = \
+             \"statusline\" }\n# mine\ntheme = \"dark\"\n\n[features]\n\
+             tui_extensions_statusline = true\nfoo = true\n"
+        );
+        assert!(codex_statusline_named(&text));
+        assert_eq!(on(&text), text, "again changes nothing");
+        assert_eq!(
+            on(""),
+            "[features]\ntui_extensions_statusline = true\n\n[tui]\nstatus_line_provider = \
+             { server = \"delias\", tool = \"statusline\" }\n"
+        );
+        assert_eq!(
+            footer_off(&text),
+            mine.replace(
+                "[features]\n",
+                "[features]\ntui_extensions_statusline = true\n"
+            ),
+            "off takes only the provider; the flag may be the user's"
+        );
+        assert_eq!(footer_off(mine), mine);
+        let quoted = "[tui]\nstatus_line_provider = { server = 'delias', tool = 'statusline' }\n";
+        assert!(codex_statusline_named(quoted));
+        assert_eq!(footer_off(quoted), "[tui]\n");
+
+        // The flag set false by the user is theirs: never flipped.
+        for off in [
+            "[features]\ntui_extensions_statusline = false\n",
+            "[features]\ntui_extensions_statusline = false # mine\n",
+            "[features]\ntui_extensions_statusline = false\n\n[tui]\n\
+             status_line_provider = { server = \"delias\", tool = \"statusline\" }\n",
+        ] {
+            let why = footer_on(off).unwrap_err();
+            assert!(why.contains("= false"), "{why}");
+        }
+
+        // Theirs: named, never replaced, and off leaves it with its flag.
+        let theirs = "[features]\ntui_extensions_statusline = true\n\n[tui]\n\
+                      status_line_provider = { server = \"mine\", tool = \"bar\" }\n";
+        let refused = footer_on(theirs).unwrap_err();
+        assert!(refused.contains("server = \"mine\""), "{refused}");
+        assert_eq!(footer_off(theirs), theirs);
+        assert!(!codex_statusline_named(theirs));
+        let dotted = "[tui]\nstatus_line_provider.server = \"mine\"\n";
+        assert!(footer_on(dotted).is_err() && footer_off(dotted) == dotted);
+        // A provider written as its own table would be defined twice.
+        for table in [
+            "[tui.status_line_provider]\nserver = \"mine\"\ntool = \"bar\"\n",
+            "[tui]\ntheme = \"dark\"\n\n[ tui . 'status_line_provider' ]\nserver = \"delias\"\n",
+        ] {
+            let why = footer_on(table).unwrap_err();
+            assert!(why.contains("of your own"), "{why}");
+            assert_eq!(footer_off(table), table);
+        }
+        assert!(!codex_statusline_named(
+            "[mcp_servers.x]\nstatus_line_provider = { server = \"delias\" }\n"
+        ));
+
+        // A table set above the tables cannot be added again below them.
+        for top in [
+            "features.foo = true\n",
+            "features = { foo = true }\n",
+            "tui.theme = \"dark\"\n",
+            "\"tui\" = { theme = \"dark\" }\n",
+        ] {
+            let text = format!("{top}\n[mcp_servers.delias]\ncommand = \"d\"\n");
+            assert!(footer_on(&text).is_err(), "{text}");
+        }
+        assert!(
+            footer_on("[x]\nfeatures.foo = true\n").is_ok(),
+            "x.features, not features"
+        );
+    }
 
     fn tmp_config(body: &str) -> std::path::PathBuf {
         let dir = crate::store::scratch("delias-cli");

@@ -99,6 +99,23 @@ impl Config {
             .unwrap_or_else(|| "jev-latest".into())
     }
 
+    /// Whether the user took Delias out of Codex's footer
+    /// (`setup --codex-statusline false`), which install and doctor respect.
+    pub fn codex_statusline_off(&self) -> bool {
+        std::fs::read_to_string(self.config_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .is_some_and(|v| v["codex_statusline"] == false)
+    }
+
+    pub fn save_codex_statusline(&self, on: bool) -> std::io::Result<()> {
+        self.write_config(|root| {
+            if root.is_object() {
+                root["codex_statusline"] = serde_json::json!(on);
+            }
+        })
+    }
+
     pub fn save_steering(&self, key: &str, model: Option<&str>) -> std::io::Result<()> {
         self.write_config(|root| {
             // Replaced whole rather than indexed into: a hand-edited file

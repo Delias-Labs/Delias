@@ -210,13 +210,22 @@ of your agent for your latest message, and how many this session holds now — o
 `◆ delias down` when the daemon does not answer. `delias install` writes it to
 `~/.claude/skills/delias-indicator`, which Claude Code loads in sessions started after, and
 `delias doctor` repairs it. It asks the local daemon every two seconds; nothing leaves the
-machine. To take it out and keep it out:
+machine. Codex shows the same line in its footer, from the Codex session after `delias install`,
+through its experimental status line providers. One provider replaces Codex's own status line
+row, so Delias keeps the items you chose for that row that Codex hands it (model, folder, thread
+name, context left), but not the ones it does not, such as the git branch. If you already have a
+status line provider of your own, or have set `tui_extensions_statusline = false`, install
+leaves it and says so. The footer's tool is kept out
+of what Codex sends the model, so it costs no tokens. In a Codex process that has run more than
+one session, the footer shows the session on screen while the agent reads as the strictest of
+them. To take Delias's row out of Claude Code, or give Codex its own footer back:
 
 ```sh
 delias setup --claude-indicator false   # true puts the row back
+delias setup --codex-statusline false   # true puts Delias back
 ```
 
-`install` and `doctor` then leave it that way.
+`install` and `doctor` then leave it that way, and `doctor` says which footer is on.
 
 A **Map** tab draws what it knows as a radial tree over subjects, so "what does it think
 it knows about deploys" is a glance rather than a search. Clicking a branch takes you to
@@ -583,8 +592,10 @@ delias update --daily-check false   # never look
 delias update --auto true           # install new versions without asking
 ```
 
-To undo: `claude mcp remove delias`, remove `[mcp_servers.delias]` from
-`~/.codex/config.toml` and `delias` from `mcpServers` in
+To undo: `claude mcp remove delias`, run `delias setup --codex-statusline false` (it takes
+Delias's `status_line_provider` back out of `~/.codex/config.toml` and leaves the
+`tui_extensions_statusline` flag, which without a provider keeps Codex's own footer; a footer still naming a removed server says `Status line unavailable`), remove `[mcp_servers.delias]`
+from `~/.codex/config.toml` and `delias` from `mcpServers` in
 `~/Library/Application Support/Claude/claude_desktop_config.json`, take the Delias hooks out of `~/.claude/settings.json` and
 `~/.codex/hooks.json`, run `delias setup --claude-indicator false` (it deletes
 `~/.claude/skills/delias-indicator`), delete

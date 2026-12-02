@@ -97,6 +97,15 @@ enum Command {
               conflicts_with_all = ["key", "model", "local_embeddings", "agent_writes",
                                     "steering_key", "steering_model", "brief", "person"])]
         claude_indicator: Option<bool>,
+        /// Whether Codex's footer shows Delias (`◆ delias work · 2 found ·
+        /// 4 saved`) after the items you chose for it, through its
+        /// experimental status line providers. On unless you set false, or
+        /// have a status line provider of your own
+        #[arg(long, num_args = 0..=1, default_missing_value = "true",
+              conflicts_with_all = ["key", "model", "local_embeddings", "agent_writes",
+                                    "steering_key", "steering_model", "brief", "person",
+                                    "claude_indicator"])]
+        codex_statusline: Option<bool>,
     },
     /// Run the MCP server over stdio (used by agents, not by humans)
     #[command(hide = true)]
@@ -334,6 +343,10 @@ fn main() -> anyhow::Result<()> {
             ..
         } => cli::claude_indicator(&config, on),
         Command::Setup {
+            codex_statusline: Some(on),
+            ..
+        } => cli::codex_statusline(&config, on),
+        Command::Setup {
             key,
             model,
             local_embeddings,
@@ -343,6 +356,7 @@ fn main() -> anyhow::Result<()> {
             brief: None,
             person: None,
             claude_indicator: None,
+            codex_statusline: None,
         } => cli::setup(
             &config,
             key,

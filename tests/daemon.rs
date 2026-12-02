@@ -5334,3 +5334,182 @@ fn the_mode_is_shown_once_chosen() {
         true
     );
 }
+
+/// Codex's footer shows Delias unless the user said no or has a provider of
+/// their own: doctor adds it, `setup --codex-statusline false` takes it out
+/// for good, and a provider of the user's own is never replaced. Codex's MCP
+/// client — and no other — is offered the statusline tool, kept from the
+/// model, and reading its resource gives back the items Codex sent and the
+/// session's indicator.
+#[test]
+fn codex_s_footer_shows_delias_unless_declined() {
+    let d = Daemon::start();
+    let codex = d.home.join(".codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    let toml = codex.join("config.toml");
+    std::fs::write(&toml, "model = \"x\"\n").unwrap();
+    let read = || std::fs::read_to_string(&toml).unwrap();
+    let ours = r#"status_line_provider = { server = "delias", tool = "statusline" }"#;
+    let codex_env = [("CODEX_HOME", codex.to_str().unwrap())];
+    let listed = |client: &str| {
+        let mut shim = Shim::start_as(&d.home, d.port, &[], &codex_env);
+        let hello = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": 1,
+            "method": "initialize", "params": {"protocolVersion": "2025-06-18",
+            "capabilities": {}, "clientInfo": {"name": client, "version": "0"}}}));
+        let tools = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": 2,
+            "method": "tools/list", "params": {}}));
+        let tool = tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "statusline")
+            .cloned();
+        (
+            tool,
+            hello["result"]["capabilities"]["resources"].is_object(),
+            shim,
+        )
+    };
+    assert!(
+        listed("codex-mcp-client").0.is_none(),
+        "offered before it was there"
+    );
+
+    // Declined: doctor leaves it out.
+    let (out, ok) = d.cli(&["setup", "--codex-statusline", "false"]);
+    assert!(ok, "{out}");
+    let (out, ok) = d.cli(&["doctor"]);
+    assert!(
+        ok && out.contains("codex footer   Codex's own, as you chose"),
+        "{out}"
+    );
+    assert!(!read().contains("status_line_provider"), "{}", read());
+
+    let (out, ok) = d.cli(&["setup", "--codex-statusline"]);
+    assert!(ok, "{out}");
+    assert!(
+        read().contains("tui_extensions_statusline = true") && read().contains(ours),
+        "{}",
+        read()
+    );
+    let (tool, resources, _) = listed("claude-code");
+    assert!(tool.is_none() && !resources, "offered to another client");
+    let (tool, resources, mut shim) = listed("codex-mcp-client");
+    let tool = tool.expect("offered to Codex");
+    assert!(resources);
+    assert_eq!(
+        tool["_meta"]["ui"]["visibility"],
+        serde_json::json!(["app"]),
+        "{tool}"
+    );
+
+    let s = "0e0e0e0e-0000-4000-8000-000000000001";
+    d.post(
+        &format!("/api/sessions/{s}/mode"),
+        serde_json::json!({"mode": "work"}),
+    );
+    let read_footer = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": 3,
+        "method": "resources/read", "params": {"uri": "ui://delias/statusline", "_meta": {
+            "progressToken": 3,
+            "com.openai/codex-statusline-state": {
+                "config": {"statusline_items": ["model-with-reasoning", "git-branch", "thread-name"]},
+                "thread": {"id": s, "name": "fix the build", "agent": {"state": "ready"},
+                    "model": {"display_name": "gpt-x", "provider": "openai",
+                        "reasoning_level": "high"},
+                    "workspace": {"cwd": "/work/a"}, "usage": {"context": {}}}}}}}));
+    let content = &read_footer["result"]["contents"][0];
+    assert_eq!(content["mimeType"], "application/json", "{read_footer}");
+    let tree: serde_json::Value = serde_json::from_str(content["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        tree,
+        "gpt-x high · fix the build · ◆ delias work · 0 found · 0 saved"
+    );
+    drop(shim);
+
+    // A call that looks for its Claude Code parent, which takes seconds where
+    // there is none (a Codex started from a Claude Code shell), never holds
+    // up the footer, whose polling ends at a read that takes over a second.
+    let mut shim = Shim::start_as(
+        &d.home,
+        d.port,
+        &[],
+        &[codex_env[0], ("CLAUDE_CODE_SESSION_ID", s)],
+    );
+    shim.ask(
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "codex-mcp-client", "version": "0"}}}),
+    );
+    use std::io::{BufRead, Write};
+    let recall = serde_json::json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+        "params": {"name": "recall", "arguments": {"query": "build"}}});
+    let footer = serde_json::json!({"jsonrpc": "2.0", "id": 5, "method": "resources/read",
+        "params": {"uri": "ui://delias/statusline",
+        "_meta": {"com.openai/codex-statusline-state": {"thread": {"id": s}}}}});
+    writeln!(shim.to, "{recall}").unwrap();
+    let asked = std::time::Instant::now();
+    writeln!(shim.to, "{footer}").unwrap();
+    let mut line = String::new();
+    shim.from.read_line(&mut line).unwrap();
+    let first: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(first["id"], 5, "{first}");
+    assert!(
+        asked.elapsed() < std::time::Duration::from_secs(1),
+        "{:?}",
+        asked.elapsed()
+    );
+    drop(shim);
+
+    let (out, _) = d.cli(&["doctor"]);
+    assert!(out.contains("codex footer   Delias's line"), "{out}");
+
+    // Not declined: doctor puts it back.
+    std::fs::write(&toml, "model = \"x\"\n").unwrap();
+    let (out, _) = d.cli(&["doctor"]);
+    assert!(out.contains("codex footer   was missing"), "{out}");
+    assert!(read().contains(ours), "{}", read());
+
+    // A provider of the user's own is never replaced, and is named.
+    let theirs = "[tui]\nstatus_line_provider = \"default\"\n";
+    std::fs::write(&toml, theirs).unwrap();
+    let (out, ok) = d.cli(&["setup", "--codex-statusline", "true"]);
+    assert!(!ok, "{out}");
+    assert_eq!(read(), theirs);
+    let (out, _) = d.cli(&["doctor"]);
+    assert!(out.contains("provider of your own (\"default\")"), "{out}");
+    assert!(
+        read().contains(theirs) && !read().contains(ours),
+        "{}",
+        read()
+    );
+    d.cli(&["setup", "--codex-statusline", "false"]);
+    assert!(
+        read().contains(theirs) && !read().contains(ours),
+        "{}",
+        read()
+    );
+    // A refused true is not recorded: the false before it still holds.
+    let (out, ok) = d.cli(&["setup", "--codex-statusline", "true"]);
+    assert!(!ok, "{out}");
+    let (out, _) = d.cli(&["doctor"]);
+    assert!(
+        out.contains("codex footer   Codex's own, as you chose"),
+        "{out}"
+    );
+
+    // false is kept even before Codex is installed.
+    std::fs::write(&toml, "model = \"x\"\n").unwrap();
+    let (out, ok) = d.cli(&["setup", "--codex-statusline", "true"]);
+    assert!(ok, "{out}");
+    std::fs::remove_dir_all(&codex).unwrap();
+    let (out, ok) = d.cli(&["setup", "--codex-statusline", "false"]);
+    assert!(ok, "{out}");
+    std::fs::create_dir_all(&codex).unwrap();
+    std::fs::write(&toml, "model = \"x\"\n").unwrap();
+    let (out, _) = d.cli(&["doctor"]);
+    assert!(
+        out.contains("codex footer   Codex's own, as you chose"),
+        "{out}"
+    );
+    assert!(!read().contains("status_line_provider"), "{}", read());
+}

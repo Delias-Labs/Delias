@@ -304,11 +304,18 @@ impl DeliasMcp {
     /// The session a call is signed with. Only where Claude Code started
     /// this shim: over HTTP, or under a harness that names no session, a
     /// file for the parent's pid would be someone else's.
-    fn signed(&self) -> Option<String> {
-        self.session
-            .as_ref()
-            .filter(|_| claude_parent().is_some())
-            .map(|named| current_session().unwrap_or_else(|| named.clone()))
+    ///
+    /// Off the runtime's thread: the shim's runtime has one, finding the
+    /// parent can wait seconds once, and Codex's footer, read on the same
+    /// thread, stops for good after a read that takes over a second.
+    async fn signed(&self) -> Option<String> {
+        let named = self.session.clone()?;
+        tokio::task::spawn_blocking(move || {
+            claude_parent().map(|_| current_session().unwrap_or(named))
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// Named again at every call, not once: a repository moved while the
@@ -443,7 +450,7 @@ impl DeliasMcp {
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let backend = self.backend.clone();
-        let who = who_of(&context, self.signed(), &backend)?;
+        let who = who_of(&context, self.signed().await, &backend)?;
         let filter = ListFilter {
             view: View {
                 project: self.project(p.project),
@@ -502,7 +509,7 @@ impl DeliasMcp {
             harness(context.client_info().as_ref().map(|c| c.name.as_str()))
         }
         .into();
-        new.session_id = self.signed();
+        new.session_id = self.signed().await;
         // Curated by the agent, so it outranks passively extracted memories.
         new.confidence = 0.95;
         let answer = match (p.relation, p.relates_to) {
@@ -564,7 +571,7 @@ impl DeliasMcp {
             ));
         }
         let backend = self.backend.clone();
-        let who = who_of(&context, self.signed(), &backend)?;
+        let who = who_of(&context, self.signed().await, &backend)?;
         let session = who.session.clone();
         let done = tokio::task::spawn_blocking(move || backend.set_mode(who.session, choice))
             .await
@@ -612,7 +619,7 @@ impl DeliasMcp {
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let backend = self.backend.clone();
-        let who = who_of(&context, self.signed(), &backend)?;
+        let who = who_of(&context, self.signed().await, &backend)?;
         let filter = ListFilter {
             view: View {
                 project: self.project(p.project),
@@ -685,8 +692,137 @@ impl ServerHandler for DeliasMcp {
 }
 
 /// A stdio client's every request, greeted before it is served: only the
-/// handshake reaches `get_info`, and a client may skip the handshake.
+/// handshake reaches `get_info`, and a client may skip the handshake. Also
+/// where Codex's footer is served from, when the user chose Delias for it.
 struct Greeting(DeliasMcp);
+
+/// The tool Codex's `[tui] status_line_provider` names, and the resource it
+/// reads about once a second for the footer's text.
+pub const STATUSLINE_TOOL: &str = "statusline";
+const STATUSLINE_URI: &str = "ui://delias/statusline";
+
+/// Whether Codex's footer is Delias's in this user's Codex config.
+fn statusline_chosen() -> bool {
+    std::fs::read_to_string(Config::codex_home().join("config.toml"))
+        .is_ok_and(|t| crate::cli::codex_statusline_named(&t))
+}
+
+/// The tool Codex's footer picker lists: its entrypoint is what Codex reads.
+fn statusline_tool() -> rmcp::model::Tool {
+    let mut tool = rmcp::model::Tool::new(
+        STATUSLINE_TOOL,
+        "Codex's footer line for Delias. Not for the agent: it only repeats what the footer shows.",
+        Arc::new(serde_json::Map::from_iter([(
+            "type".into(),
+            json!("object"),
+        )])),
+    );
+    tool.title = Some("Delias".into());
+    // `ui.visibility` of `app` alone keeps it out of the tools the model is
+    // sent: checked in Codex 0.145, 0.153 and 0.172, whose footer still
+    // finds it.
+    tool.meta = serde_json::from_value(json!({
+        "openai/ui": { "entrypoints": [{ "type": "statusline", "resourceUri": STATUSLINE_URI }] },
+        "ui": { "visibility": ["app"] }
+    }))
+    .ok();
+    tool
+}
+
+/// The indicator for `session` as one line, `◆ delias work · 2 found ·
+/// 4 saved`, or `◆ delias down` when the daemon does not answer. Within the
+/// second Codex gives a read: one that fails or times out stops its polling.
+fn indicator(api: &ApiClient, session: &str) -> String {
+    api.get_within(
+        &format!("/api/indicator?session={}", encode(session)),
+        std::time::Duration::from_millis(700),
+    )
+    .ok()
+    .and_then(|s| {
+        Some(format!(
+            "◆ delias {} · {} found · {} saved",
+            s["mode"].as_str()?,
+            s["found"].as_u64()?,
+            s["saved"].as_u64()?
+        ))
+    })
+    .unwrap_or_else(|| "◆ delias down".into())
+}
+
+/// Codex's footer: the items the user chose for it that Codex's snapshot
+/// carries, as Codex itself would show them, then Delias's line. A provider
+/// replaces the whole row, so leaving them out would take them away.
+/// Known limit: items the snapshot does not carry (git branch, limits) are
+/// left out.
+fn footer(state: &serde_json::Value, delias: &str) -> String {
+    let t = &state["thread"];
+    let s = |v: &serde_json::Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    let used = t["usage"]["context"]["used_percentage"].as_f64();
+    let cwd = s(&t["workspace"]["cwd"]);
+    let items = state["config"]["statusline_items"].as_array();
+    let mut parts: Vec<String> = items
+        .into_iter()
+        .flatten()
+        .filter_map(|item| match item.as_str()? {
+            "model" => s(&t["model"]["display_name"]),
+            "model-with-reasoning" => {
+                s(&t["model"]["display_name"]).map(|m| match s(&t["model"]["reasoning_level"]) {
+                    Some(r) => format!("{m} {r}"),
+                    None => m,
+                })
+            }
+            "reasoning" => s(&t["model"]["reasoning_level"]),
+            "current-dir" => cwd.clone().map(|d| {
+                match dirs::home_dir().and_then(|h| std::path::Path::new(&d).strip_prefix(h).ok()) {
+                    Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+                    Some(rest) => format!("~/{}", rest.display()),
+                    None => d,
+                }
+            }),
+            "project-name" => cwd
+                .as_deref()
+                .and_then(|d| d.rsplit('/').find(|p| !p.is_empty()))
+                .map(str::to_string),
+            "thread-name" | "thread-title" => s(&t["name"]),
+            "thread-id" => s(&t["id"]),
+            "run-state" => s(&t["agent"]["state"]),
+            "context-remaining" => used.map(|p| format!("{:.0}% context left", 100.0 - p)),
+            "context-used" => used.map(|p| format!("{p:.0}% context used")),
+            "codex-version" => s(&state["app"]["cli_version"]),
+            _ => None,
+        })
+        .collect();
+    parts.push(delias.to_string());
+    parts.join(" · ")
+}
+
+impl Greeting {
+    /// Codex's footer for the thread its snapshot names.
+    async fn statusline(&self, state: serde_json::Value) -> rmcp::model::ServerResult {
+        let session = state["thread"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let line = match &self.0.backend {
+            Backend::Remote(api) => {
+                let api = api.clone();
+                tokio::task::spawn_blocking(move || indicator(&api, &session))
+                    .await
+                    .unwrap_or_else(|_| "◆ delias down".into())
+            }
+            Backend::Direct(..) => "◆ delias down".into(),
+        };
+        let tree = serde_json::Value::String(footer(&state, &line)).to_string();
+        rmcp::model::ServerResult::ReadResourceResult(rmcp::model::ReadResourceResult::new(vec![
+            rmcp::model::ResourceContents::TextResourceContents {
+                uri: STATUSLINE_URI.into(),
+                mime_type: Some("application/json".into()),
+                text: tree,
+                meta: None,
+            },
+        ]))
+    }
+}
 
 impl rmcp::Service<rmcp::RoleServer> for Greeting {
     fn handle_request(
@@ -696,8 +832,50 @@ impl rmcp::Service<rmcp::RoleServer> for Greeting {
     ) -> impl Future<Output = Result<rmcp::model::ServerResult, ErrorData>>
     + rmcp::service::MaybeSendFuture
     + '_ {
+        use rmcp::model::{ClientRequest as Asked, ServerResult as Answer};
         self.0.greet();
-        self.0.handle_request(request, context)
+        async move {
+            match &request {
+                Asked::ReadResourceRequest(r) if r.params.uri == STATUSLINE_URI => {
+                    // Where Codex puts it, or where rmcp moves a request's `_meta`.
+                    let from = |m: Option<serde_json::Value>| {
+                        m.map(|m| m["com.openai/codex-statusline-state"].clone())
+                            .filter(|s| !s.is_null())
+                    };
+                    let state = from(serde_json::to_value(&r.params.meta).ok())
+                        .or_else(|| from(serde_json::to_value(&context.meta).ok()))
+                        .unwrap_or_default();
+                    return Ok(self.statusline(state).await);
+                }
+                Asked::CallToolRequest(r) if r.params.name == STATUSLINE_TOOL => {
+                    return Ok(Answer::CallToolResult(text(
+                        "This only feeds Codex's footer; it does nothing for you.",
+                    )));
+                }
+                _ => {}
+            }
+            // Offered only to Codex, and only once its footer is Delias's:
+            // to anyone else it would be one more tool to read past.
+            let client = match &request {
+                Asked::InitializeRequest(r) => Some(r.params.client_info.name.clone()),
+                _ => context.client_info().map(|c| c.name),
+            };
+            let codex = harness(client.as_deref()) == "codex";
+            let listing = codex && matches!(request, Asked::ListToolsRequest(_));
+            let hello = codex && matches!(request, Asked::InitializeRequest(_));
+            let mut answer = self.0.handle_request(request, context).await;
+            match &mut answer {
+                Ok(Answer::ListToolsResult(list)) if listing && statusline_chosen() => {
+                    list.tools.push(statusline_tool());
+                }
+                // Codex's footer reads a resource; none is listed under it.
+                Ok(Answer::InitializeResult(info)) if hello && statusline_chosen() => {
+                    info.capabilities.resources = Some(Default::default());
+                }
+                _ => {}
+            }
+            answer
+        }
     }
 
     fn handle_notification(
@@ -766,7 +944,12 @@ fn current_session() -> Option<String> {
 /// stdio transport, spawned per agent by Claude Code (`delias mcp`).
 pub fn serve_stdio(config: &Config, no_project: bool) -> Result<()> {
     let api = ApiClient::new(config);
-    api.ensure_daemon()?;
+    // Served even when the daemon cannot be started: Codex's footer then says
+    // `◆ delias down` beside the user's own items instead of losing the row,
+    // and each tool call says what failed.
+    if let Err(e) = api.ensure_daemon() {
+        eprintln!("delias: {e:#}");
+    }
     // Claude Code launches the shim inside the project directory, so the cwd
     // identifies the project — once a worktree has been resolved back to the
     // repository it belongs to. A chat has no project, and wherever its app
