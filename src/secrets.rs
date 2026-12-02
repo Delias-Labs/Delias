@@ -136,6 +136,25 @@ const RULES: &[Rule] = &[
         pattern: r"(?i)\b(?:AccountKey|SharedAccessKey)=(?P<s>[A-Za-z0-9+/]{20,}={0,2})",
         accept: |_, _| true,
     },
+    // A store's key as `delias key show` prints it.
+    Rule {
+        kind: "store-key",
+        pattern: r"delias-key-(?P<s>[0-9a-fA-F]{64})",
+        accept: |_, _| true,
+    },
+    // The same printed bare by a version before the prefix: after the line
+    // naming it where the two streams are merged (as Claude Code records a
+    // prompt shell today), before it where stdout is recorded first.
+    Rule {
+        kind: "store-key",
+        pattern: r"\b(?P<s>[0-9a-f]{64})\s*</bash-stdout>\s*<bash-stderr>· the key to ",
+        accept: |_, _| true,
+    },
+    Rule {
+        kind: "store-key",
+        pattern: r"· the key to [^\n]*\r?\n[ \t]*(?P<s>[0-9a-f]{64})\b",
+        accept: |_, _| true,
+    },
     // Header and payload are both JSON objects, so both begin `eyJ`.
     Rule {
         kind: "jwt",
@@ -393,6 +412,31 @@ mod tests {
 
     fn kept(text: &str) {
         assert_eq!(scrub(text), text, "a non-secret was changed");
+    }
+
+    #[test]
+    fn what_key_show_prints_is_redacted() {
+        let key = "f".repeat(8) + &"0a".repeat(28);
+        let header = "· the key to /Users/u/.delias/delias.db, from the login Keychain \
+                      (service delias). Keep it somewhere safe";
+        for shown in [
+            // Today's printout, wherever it lands.
+            format!(
+                "<bash-stdout>delias-key-{key}\n</bash-stdout><bash-stderr>{header}\n</bash-stderr>"
+            ),
+            format!("the key is delias-key-{key}."),
+            // An earlier version's bare key, as an agent's prompt shell records it
+            // (stdout first) and as a terminal merging the two shows it.
+            format!("<bash-stdout>{key}\n</bash-stdout><bash-stderr>{header}\n</bash-stderr>"),
+            format!("{header}\n{key}"),
+        ] {
+            let out = scrub(&shown);
+            assert!(!out.contains(&key), "{out}");
+            assert!(out.contains("[redacted store-key]"), "{out}");
+        }
+        // A sha256 sum on its own is not a key.
+        kept(&format!("sha256 {key}  delias-aarch64-apple-darwin.tar.gz"));
+        kept(&format!("the key to the release is its checksum:\n{key}"));
     }
 
     #[test]

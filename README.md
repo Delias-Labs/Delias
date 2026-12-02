@@ -745,6 +745,10 @@ Keep a copy of the key: `delias key show` prints it, and `delias key restore` ta
 back on a new machine, after restoring the data directory from a backup, or if the
 Keychain item is lost. Without it, the store cannot be read by anyone, you included.
 `delias export` needs the key too and finds it the same way, with or without the daemon.
+Run `delias key show` in a terminal of its own, not through an agent: what an agent's
+shell prints lands in its transcript. Inside a Claude Code session it refuses unless given
+`--here`, and if its output does land in a transcript, the key is redacted like any other
+credential before it is stored or sent to a model.
 
 ## Design budgets
 

@@ -248,8 +248,13 @@ enum Command {
 
 #[derive(Subcommand)]
 enum KeyAction {
-    /// Print the key (64 hex characters) to keep in a password manager
-    Show,
+    /// Print the key (`delias-key-` and 64 hex characters) to keep in a password manager
+    Show {
+        /// Print it even inside an agent's session, where it lands in the
+        /// transcript the agent and Delias read
+        #[arg(long)]
+        here: bool,
+    },
     /// Read a key from stdin and keep it, once it opens the store
     Restore,
 }
@@ -404,8 +409,8 @@ fn main() -> anyhow::Result<()> {
         Command::Export { out } => cli::export(&config, out),
         Command::Import { file } => cli::import(&config, file),
         Command::Key {
-            action: KeyAction::Show,
-        } => cli::key_show(&config),
+            action: KeyAction::Show { here },
+        } => cli::key_show(&config, here),
         Command::Key {
             action: KeyAction::Restore,
         } => cli::key_restore(&config),

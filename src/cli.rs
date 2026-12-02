@@ -2837,7 +2837,14 @@ pub fn export(config: &Config, out: Option<std::path::PathBuf>) -> Result<()> {
 /// Print the store's key, for a password manager: with it, a copy of the
 /// data directory can be read on another machine or after the Keychain item
 /// is lost; without it, it cannot.
-pub fn key_show(config: &Config) -> Result<()> {
+pub fn key_show(config: &Config, here: bool) -> Result<()> {
+    if !here && std::env::var_os("CLAUDECODE").is_some() {
+        anyhow::bail!(
+            "this shell belongs to a Claude Code session: what it prints lands in the \
+             session's transcript, which the agent reads and Delias sends to your extraction \
+             model. Run `delias key show` in a terminal of its own, or pass --here"
+        );
+    }
     let db = config.db_path();
     if !db.exists() {
         anyhow::bail!("there is no store at {} yet", db.display());
@@ -2867,7 +2874,7 @@ pub fn key_show(config: &Config) -> Result<()> {
          anyone with it and a copy of the store can read it",
         db.display()
     );
-    println!("{}", key.hex());
+    println!("{}", key.shown());
     Ok(())
 }
 
@@ -2882,12 +2889,12 @@ pub fn key_restore(config: &Config) -> Result<()> {
         );
     }
     if std::io::stdin().is_terminal() {
-        eprintln!("Paste the key (64 hex characters) and press Enter:");
+        eprintln!("Paste the key, as `delias key show` printed it, and press Enter:");
     }
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
     let key = crate::encrypt::Key::parse(&line).context(
-        "that is not a Delias key: it is 64 hex characters, as `delias key show` prints",
+        "that is not a Delias key: it is `delias-key-` and 64 hex characters, as `delias key show` prints",
     )?;
     if !crate::encrypt::opens(&db, &key) {
         anyhow::bail!("that key does not open {}; nothing was saved", db.display());

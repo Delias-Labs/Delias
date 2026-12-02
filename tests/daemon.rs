@@ -519,6 +519,7 @@ impl Daemon {
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("CLAUDECODE")
             .env_remove("DELIAS_MODE")
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("OPENAI_API_KEY")
@@ -3605,7 +3606,29 @@ fn an_older_store_is_encrypted_and_its_key_can_be_kept_and_restored() {
     let (shown, ok) = d.cli(&["key", "show"]);
     assert!(ok);
     let shown = shown.trim().to_string();
-    assert_eq!(shown.len(), 64, "{shown}");
+    assert!(shown.starts_with("delias-key-"), "{shown}");
+    assert_eq!(shown.len(), "delias-key-".len() + 64, "{shown}");
+    // Inside a Claude Code session it refuses, and prints no key, unless told.
+    let in_agent = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_delias"))
+            .args(["key", "show"])
+            .args(extra)
+            .env("DELIAS_HOME", &d.home)
+            .env("DELIAS_KEY_FILE", key_file())
+            .env("DELIAS_PORT", d.port.to_string())
+            .env("HOME", &d.home)
+            .env("CLAUDECODE", "1")
+            .output()
+            .unwrap()
+    };
+    let refused = in_agent(&[]);
+    assert!(!refused.status.success());
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("--here"), "{said}");
+    assert!(!String::from_utf8_lossy(&refused.stdout).contains(&shown));
+    let here = in_agent(&["--here"]);
+    assert!(here.status.success());
+    assert_eq!(String::from_utf8_lossy(&here.stdout).trim(), shown);
     let restore = |key: &str| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_delias"))
             .args(["key", "restore"])
@@ -3629,7 +3652,7 @@ fn an_older_store_is_encrypted_and_its_key_can_be_kept_and_restored() {
     assert!(!ok && said.contains("does not open"), "{said}");
     assert_eq!(
         std::fs::read_to_string(key_file()).unwrap().trim(),
-        shown,
+        shown.trim_start_matches("delias-key-"),
         "a key that does not open the store replaced the one that does"
     );
     let (said, ok) = restore(&shown);

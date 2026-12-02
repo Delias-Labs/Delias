@@ -604,6 +604,25 @@ mod tests {
     }
 
     #[test]
+    /// `delias key show` run from an agent's prompt shell: today Claude Code
+    /// merges stderr into stdout, header first; older records keep stdout first.
+    fn a_store_key_printed_in_a_prompt_shell_never_leaves_the_parser() {
+        let key = "0a".repeat(32);
+        let header = "· the key to /Users/u/.delias/delias.db, from the login Keychain";
+        for out in [format!("delias-key-{key}"), key.clone()] {
+            for text in [
+                format!("<bash-stdout>{header}\n{out}</bash-stdout><bash-stderr></bash-stderr>"),
+                format!("<bash-stdout>{out}\n</bash-stdout><bash-stderr>{header}\n</bash-stderr>"),
+            ] {
+                let line = user(&text);
+                let e = parse_line(&line).expect("a prompt shell's output is read");
+                assert!(!e.text.contains(&key), "{}", e.text);
+                assert!(e.text.contains("[redacted store-key]"), "{}", e.text);
+            }
+        }
+    }
+
+    #[test]
     fn strip_private_keeps_the_question_and_drops_the_secret() {
         assert_eq!(
             strip_private("what is <private>hunter2</private> used for"),

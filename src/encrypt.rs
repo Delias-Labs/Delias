@@ -13,6 +13,9 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, ErrorCode};
 use std::path::{Path, PathBuf};
 
+/// What `Key::shown` puts in front of the hex.
+pub const SHOWN_PREFIX: &str = "delias-key-";
+
 /// A store's key. Deliberately without `Debug`, so it cannot end up in a log.
 pub struct Key([u8; 32]);
 
@@ -24,9 +27,11 @@ impl Key {
         Ok(Self(bytes))
     }
 
-    /// 64 hex characters, as `hex` writes them; surrounding space is ignored.
+    /// 64 hex characters, as `hex` writes them, with or without the prefix
+    /// `shown` puts in front; surrounding space is ignored.
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
+        let text = text.strip_prefix(SHOWN_PREFIX).unwrap_or(text);
         if text.len() != 64 || !text.is_ascii() {
             return None;
         }
@@ -39,6 +44,12 @@ impl Key {
 
     pub fn hex(&self) -> String {
         self.0.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The form `delias key show` prints: a prefix of its own, so the key is
+    /// recognised and redacted wherever the printout lands, in any order.
+    pub fn shown(&self) -> String {
+        format!("{SHOWN_PREFIX}{}", self.hex())
     }
 
     /// The form the cipher takes a raw key in. A raw key skips the password
@@ -684,6 +695,7 @@ mod tests {
         assert_eq!(Key::parse(&format!("  {}\n", key.hex())).unwrap().0, key.0);
         assert!(Key::parse(&key.hex()[..63]).is_none());
         assert!(Key::parse(&"g".repeat(64)).is_none());
+        assert_eq!(Key::parse(&key.shown()).unwrap().0, key.0);
     }
 
     #[test]
