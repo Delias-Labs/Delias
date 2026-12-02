@@ -607,6 +607,41 @@ Remove the hooks together with the server, not one without the other: hooks left
 while the daemon still runs keep asking your agent to save, with no tool to save with.
 Once the daemon is gone they fail quietly and cost nothing.
 
+### Verifying a download
+
+Starting with the first public release, every tarball on the releases page is signed by
+the workflow that built it, through GitHub's artifact attestations. The install script and
+`delias update` do not check that signature: they compare the file only with the sha256
+published beside it, which shows the download arrived whole. To check the signature of a
+tarball you downloaded, with GitHub's CLI:
+
+```sh
+gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo lexaisnotdead/Delias \
+  --signer-workflow lexaisnotdead/Delias/.github/workflows/release.yml \
+  --source-ref refs/tags/v0.1.0 --hostname github.com
+```
+
+with the tag of the release you downloaded in `--source-ref`.
+
+Beside each tarball is its software bill of materials, `delias-<target>.cdx.json`
+(CycloneDX): every crate compiled into that binary, with its version and license. It errs
+toward naming too much — crates behind optional features that are off are listed too —
+never too little. It is attested against the tarball as well:
+
+```sh
+gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo lexaisnotdead/Delias \
+  --signer-workflow lexaisnotdead/Delias/.github/workflows/release.yml \
+  --source-ref refs/tags/v0.1.0 --hostname github.com \
+  --predicate-type https://cyclonedx.org/bom
+```
+
+What a passing check proves: the file is byte for byte what this repository's release
+workflow built when it ran for that tag. What it does not prove: that the file is safe
+from someone who controls this repository, since they can run that workflow themselves
+and it signs whatever they built; that the code at that tag is free of bugs; or that a
+crate listed in the bill of materials is safe — it says which code is in the binary, not
+whether to trust it.
+
 ### By hand
 
 ```sh

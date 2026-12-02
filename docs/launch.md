@@ -3,6 +3,10 @@
 Not published. For HN / r/ClaudeAI / X, pain first, product second. The
 benchmark line is filled in from the ten-conversation run.
 
+Release order: make the repository public before pushing the `v*` tag —
+attestations fail on a private user-owned repository, and the release then
+publishes nothing.
+
 ---
 
 **Show HN: Delias — your coding agent forgets everything at compaction. This

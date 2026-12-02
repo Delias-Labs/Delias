@@ -5,8 +5,9 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# Read-only by default; the two jobs that need more ask for it themselves.
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -71,23 +72,88 @@ jobs:
             echo "over the 20 MB budget"; exit 1;
           }
 
+      # One bill of materials per target, because the crates compiled in
+      # differ by platform. Build-only dependencies are left out: they are
+      # not in the binary.
+      # Known limit: the generator lists optional dependencies whose feature
+      # is off (31 crates more than `cargo tree -e normal` on 0.1.0), so the
+      # list errs on the side of naming too much, never too little.
+      - name: SBOM
+        run: |
+          cargo install cargo-cyclonedx --version 0.5.10 --locked
+          cargo cyclonedx --format json --spec-version 1.5 --no-build-deps \
+            --target ${{ matrix.target }} \
+            --override-filename delias-${{ matrix.target }}.cdx
+
       - uses: actions/upload-artifact@v4
         with:
           name: delias-${{ matrix.target }}
           path: |
             delias-${{ matrix.target }}.tar.gz
             delias-${{ matrix.target }}.tar.gz.sha256
+            delias-${{ matrix.target }}.cdx.json
 
-  release:
+  # Signs each tarball with where and how it was built, and with its bill of
+  # materials, so `gh attestation verify` can check a download. Kept apart
+  # from the build: the token that signs is never in the same job as the
+  # crates' build scripts. Works only on a public repository (or Enterprise
+  # Cloud), so the first public release is the first one signed.
+  attest:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      matrix:
+        # The same four as the build.
+        target:
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+          - x86_64-unknown-linux-musl
+          - aarch64-unknown-linux-musl
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: delias-${{ matrix.target }}
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: delias-${{ matrix.target }}.tar.gz
+      - name: Attest SBOM
+        uses: actions/attest@v4
+        with:
+          subject-path: delias-${{ matrix.target }}.tar.gz
+          sbom-path: delias-${{ matrix.target }}.cdx.json
+
+  release:
+    # Nothing is published that was not signed first.
+    needs: attest
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      attestations: read
     steps:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
+      # The attest job lists the targets by hand; a tarball it missed would go
+      # out unsigned. Checked here, against this run's ref, so such a release
+      # is never published.
+      - name: Every tarball is signed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for f in *.tar.gz; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF"
+          done
       - uses: softprops/action-gh-release@v2
         with:
           files: |
             *.tar.gz
             *.tar.gz.sha256
+            *.cdx.json
           generate_release_notes: true

@@ -96,6 +96,8 @@ fetch "$BASE/$ASSET" "$TMP/$ASSET" || die "could not download $BASE/$ASSET"
 
 # Checksums are published beside every asset. A missing one is worth saying out
 # loud rather than passing over in silence — this script installs software.
+# Known limit: the checksum comes from the same release as the file, and so does
+# this script, so neither guards against someone who can replace release assets.
 if fetch "$BASE/$ASSET.sha256" "$TMP/$ASSET.sha256" 2>/dev/null; then
   want=$(cut -d' ' -f1 <"$TMP/$ASSET.sha256")
   got=$(sha256 "$TMP/$ASSET")

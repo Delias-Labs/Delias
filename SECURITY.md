@@ -34,13 +34,62 @@ tell us when it gets something wrong.
 
 Please do not open a public issue for anything that could expose a user's
 memory. Use GitHub's private vulnerability reporting on this repository
-(*Security → Report a vulnerability*). You will get an acknowledgement within
-a week, and a fix or a plan within thirty days for anything confirmed.
+(*Security → Report a vulnerability*). That is the one channel: it keeps the
+report, the discussion and the fix in a private advisory until it is
+published.
 
 In scope: anything that lets memory leave the machine unintentionally, lets
 another local user or process read it, gets a `<private>` span stored or
-sent, or lets the daemon be reached from off the host.
+sent, or lets the daemon be reached from off the host. A vulnerable crate
+compiled into Delias counts too, when the binary is affected by it.
+
+What happens after you report:
+
+1. **Acknowledgement within a week**, from a person, saying the report was
+   read.
+2. **An assessment within two weeks**: whether it is confirmed, how severe,
+   and which versions it affects. If we cannot reproduce it, we say what we
+   tried.
+3. **A fix within thirty days** of confirmation, sooner for anything that
+   lets memory leave the machine. If it needs longer, we say why and agree a
+   date with you.
+4. **Coordinated disclosure.** We ask you to keep the details private until a
+   fixed release is out, or ninety days after your report, whichever comes
+   first; if a fix is close at ninety days, we ask for the extra time rather
+   than assume it. You are credited in the advisory unless you would rather
+   not be.
+5. **Publication.** Each fixed vulnerability is published as a GitHub
+   Security Advisory on this repository, with a CVE ID requested through
+   GitHub, the affected and fixed versions, its severity, and what to do. The
+   release notes of the fixing release link to it.
+
+A fix ships as a new release, free, through the same routes as every other:
+`delias update`, the install script, and the releases page. The daemon's daily
+look for a new version (README, "Updating") is what tells a running install
+that one is out.
+
+If we learn that a vulnerability in Delias is being actively exploited, we
+also report it through the EU's single reporting platform under the Cyber
+Resilience Act: an early warning within 24 hours of learning of it, a fuller
+notification within 72 hours, and a final report within 14 days of a fix
+being available; and we say in the advisory what users should do.
+
+## What each release carries
+
+Starting with the first public release, every tarball is signed by the
+workflow that built it (a GitHub artifact attestation of build provenance),
+and ships with a software bill of materials, `delias-<target>.cdx.json` in
+CycloneDX, listing each crate compiled into that binary with its version and
+license; the bill of materials is attested against the tarball too. Both live
+on the release page and in the repository's attestations. README, "Verifying
+a download", has the commands to check them and what a check does and does
+not prove: it shows a file was built by this repository's release workflow
+for that tag, not that it is safe from someone who controls the repository.
+The install script and `delias update` do not check the signature; they
+compare the file only with its published sha256. When an advisory names a crate,
+the bill of materials of a release says whether that release contains it.
 
 ## Supported versions
 
-The latest release only. There is no long-term branch yet.
+The latest release only. There is no long-term branch yet: a security fix is
+a new release, not a patch to an older one, and `delias update` moves to it.
