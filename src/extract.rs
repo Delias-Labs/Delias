@@ -171,7 +171,10 @@ pub fn gray_question(store: &Store, new: &NewMemory) -> Result<Option<crate::sto
                 gray_neighbours(store, &candidate, new.project.as_deref(), scope.clone())?
                     .into_iter()
                     .filter(|m| {
-                        (m.subject.is_some() && m.subject == candidate.subject)
+                        (m.subject
+                            .as_deref()
+                            .is_some_and(|s| !crate::secrets::has_marker(s))
+                            && m.subject == candidate.subject)
                             || similarity(&m.content, &candidate.content) >= ASK_FLOOR
                     })
                     .collect();
@@ -507,7 +510,8 @@ pub fn similarity(a: &str, b: &str) -> f64 {
 }
 
 fn words(s: &str) -> std::collections::HashSet<String> {
-    s.split(|c: char| !c.is_alphanumeric())
+    crate::secrets::comparable(s)
+        .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.len() > 2)
         .map(|w| w.to_lowercase())
         .collect()
@@ -1107,6 +1111,14 @@ pub fn prepare_saved(
     new: &mut NewMemory,
     llm: Option<&(dyn crate::llm::Voucher + '_)>,
 ) {
+    // An agent's save is text that did not come through the parser: redacted
+    // here, before a decision model is asked about it below or in
+    // `answer_for`, and before reconcile compares it with stored rows.
+    new.content = crate::secrets::scrub(&new.content).into_owned();
+    new.subject = new
+        .subject
+        .take()
+        .map(|s| crate::secrets::scrub(&s).into_owned());
     let chat = new.agent == crate::store::DESKTOP_CHAT;
     let (source_ref, pauses) = {
         let store = store.lock().unwrap();
@@ -3023,6 +3035,78 @@ mod tests {
         assert_eq!(similarity("", "anything"), 0.0);
     }
 
+    /// Two memories that each held a key of their own say different things,
+    /// though both now carry the same marker where the key was.
+    #[test]
+    fn a_redacted_key_is_no_evidence_two_memories_agree() {
+        // Same subject: a different deploy, not the same claim with a new value.
+        let mut s = store();
+        let release = candidate(
+            &format!("Release workflow uses ghp_{}", "a1B2c3D4e5".repeat(4)),
+            Some("deploy token"),
+        );
+        let release_id = created(reconcile(&mut s, &release, as_new(&release), &[]).unwrap());
+        let docs = candidate(
+            "Docs site deploy uses [redacted github-token]",
+            Some("deploy token"),
+        );
+        let out = reconcile(&mut s, &docs, as_new(&docs), &[]).unwrap();
+        assert!(matches!(out, Outcome::Created(_)), "{out:?}");
+        assert_eq!(s.get(&release_id).unwrap().unwrap().status, "active");
+        // Staging and production each read their own key: not one fact twice.
+        let mut s = store();
+        let staging = candidate(
+            &format!(
+                "Staging deploys read AKIA{} from the vault",
+                "Q3EXAMPLE7KEYID9"
+            ),
+            Some("staging credentials"),
+        );
+        created(reconcile(&mut s, &staging, as_new(&staging), &[]).unwrap());
+        let production = candidate(
+            "Production deploys read [redacted aws-access-key] from the vault",
+            Some("production credentials"),
+        );
+        let out = reconcile(&mut s, &production, as_new(&production), &[]).unwrap();
+        assert!(matches!(out, Outcome::Created(_)), "{out:?}");
+        assert_eq!(s.list(&ListFilter::default()).unwrap().len(), 2);
+    }
+
+    /// A marker stands for a value of its own, whatever its kind: two texts
+    /// or two subjects that differ only in the key they held are not known
+    /// to be one fact.
+    #[test]
+    fn a_marker_is_never_a_word_two_memories_share() {
+        // A change of host, not the same fact said again.
+        let mut s = store();
+        let github = candidate("CI pushes with [redacted github-token]", None);
+        created(reconcile(&mut s, &github, as_new(&github), &[]).unwrap());
+        let gitlab = candidate("CI pushes with [redacted gitlab-token]", None);
+        created(reconcile(&mut s, &gitlab, as_new(&gitlab), &[]).unwrap());
+        // A subject that held a key is not the topic of another that did:
+        // the subject rule leaves the first standing.
+        let mut s = store();
+        let subject = Some("bot [redacted github-token]");
+        let first = candidate("Release tags are pushed by the deploy bot", subject);
+        let first_id = created(reconcile(&mut s, &first, as_new(&first), &[]).unwrap());
+        let next = candidate(
+            "Release tags are pushed by the deploy bot from now on",
+            subject,
+        );
+        created(reconcile(&mut s, &next, as_new(&next), &[]).unwrap());
+        assert_eq!(s.get(&first_id).unwrap().unwrap().status, "active");
+        // Nor is the saving agent asked about a memory on that alone.
+        let mut s = store();
+        let mut stored = NewMemory::new("Deploys are frozen in December, ask Ana");
+        stored.subject = Some("bot [redacted github-token]".into());
+        s.insert(stored).unwrap();
+        let mut saved = NewMemory::new("Docs deploys happen on Fridays");
+        saved.kind = "episodic".into();
+        saved.subject = Some("bot [redacted github-token]".into());
+        saved.source = "mcp".into();
+        assert!(gray_question(&s, &saved).unwrap().is_none());
+    }
+
     #[test]
     fn a_failing_provider_backs_off_and_keeps_the_error_visible() {
         let s = Arc::new(Mutex::new(store()));
@@ -3737,6 +3821,42 @@ mod tests {
         assert_eq!(*llm.0.lock().unwrap(), vec![String::new()]);
         assert_eq!(n.agent, crate::store::UNVOUCHED);
         assert_eq!(n.held_agent.as_deref(), Some(crate::store::DESKTOP_CHAT));
+    }
+
+    /// A key in what an agent saves is gone before a decision model is asked
+    /// about the memory, and so before reconcile or the store see it.
+    #[test]
+    fn a_decision_model_never_reads_a_key_an_agent_saved() {
+        let s = Arc::new(Mutex::new(store()));
+        struct Reads(Mutex<Vec<String>>);
+        impl crate::llm::Voucher for Reads {
+            fn vouches(&self, _m: &str, _c: &str, _s: &str) -> Result<Option<bool>> {
+                Ok(None)
+            }
+            fn transient(&self, memory: &str) -> Result<Option<bool>> {
+                self.0.lock().unwrap().push(memory.to_string());
+                Ok(Some(false))
+            }
+            fn describe(&self) -> String {
+                "reads".into()
+            }
+        }
+        let key = format!("xoxb-{}", "1234567890-AbCd".repeat(3));
+        let llm = Reads(Mutex::new(Vec::new()));
+        let mut n = NewMemory::new(format!("The deploy bot posts with {key}."));
+        n.subject = Some(format!("bot {key}"));
+        n.agent = "claude-code".into();
+        n.source = "mcp".into();
+        prepare_saved(&s, &mut n, Some(&llm));
+        assert_eq!(
+            *llm.0.lock().unwrap(),
+            vec!["The deploy bot posts with [redacted slack-token].".to_string()]
+        );
+        assert_eq!(
+            n.content,
+            "The deploy bot posts with [redacted slack-token]."
+        );
+        assert_eq!(n.subject.as_deref(), Some("bot [redacted slack-token]"));
     }
 
     /// What a decision model reads as a passing status is held back — kept,

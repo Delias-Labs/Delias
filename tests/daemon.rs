@@ -258,6 +258,50 @@ fn a_superseded_fact_leaves_search_but_stays_as_history() {
     assert_eq!(old["chain"][0]["content"], "project budget is $50K");
 }
 
+/// A key pasted into a memory, by a person or by an agent, is never kept:
+/// what comes back, by id or by search, says where it was and not what.
+#[test]
+fn a_key_in_a_saved_memory_comes_back_redacted() {
+    let d = Daemon::start();
+    // Built here so the test file carries nothing a scanner would flag.
+    let key = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
+    // The agent's first: reconcile would find the person's note beside it.
+    let by_agent = d.post(
+        "/api/memories",
+        serde_json::json!({
+            "content": format!("CI pushes tags with DEPLOY_TOKEN={key}"),
+            "source": "mcp",
+            "project": "/w",
+        }),
+    );
+    let by_hand = d.post(
+        "/api/memories",
+        serde_json::json!({"content": format!("the release workflow uses {key}"), "subject": "release"}),
+    );
+    for (created, said) in [
+        (
+            &by_hand,
+            "the release workflow uses [redacted github-token]",
+        ),
+        (
+            &by_agent,
+            "CI pushes tags with DEPLOY_TOKEN=[redacted github-token]",
+        ),
+    ] {
+        let id = created["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{created}"));
+        assert_eq!(
+            d.get(&format!("/api/memories/{id}"))["memory"]["content"],
+            said
+        );
+    }
+    let found = d.get("/api/search?q=redacted%20github");
+    assert_eq!(found["memories"].as_array().unwrap().len(), 2, "{found}");
+    let everything = d.get("/api/memories?status=all").to_string();
+    assert!(!everything.contains(&key), "{everything}");
+}
+
 /// `/api/memories` answers with a bare array while `/api/search` wraps its
 /// results — the mismatch that once made the MCP `list` tool report an empty
 /// store. Pin both shapes so a change to either is caught here.

@@ -217,6 +217,20 @@ const MIGRATIONS: &[&str] = &[
     // v16: what one session holds, asked about every second by the
     // indicator (`Store::saved_in`), without reading every row.
     "CREATE INDEX idx_mem_session ON memories(session_id, status);",
+    // v17: credentials out of what was stored before they were redacted on
+    // the way in (`crate::secrets`, applied by `delias_scrub`, which `open`
+    // registers). Every row, current or not: an old version is still read
+    // by `chain` and by export. A changed row is embedded again from its new
+    // text, a sentence kept for `crate::retell` that held one is dropped
+    // with its vector, and the search index is rebuilt from the active rows
+    // the way v6 built it.
+    "UPDATE memories SET content = delias_scrub(content), subject = delias_scrub(subject),
+            embedding = NULL, embedded = 0
+      WHERE content IS NOT delias_scrub(content) OR subject IS NOT delias_scrub(subject);
+     DELETE FROM user_sentences WHERE text IS NOT delias_scrub(text);
+     INSERT INTO memories_fts(memories_fts) VALUES ('delete-all');
+     INSERT INTO memories_fts(rowid, content, subject)
+       SELECT rowid, content, subject FROM memories WHERE status = 'active';",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
@@ -746,9 +760,24 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        // What a write replaces or deletes from now on is overwritten with
+        // zeros, not left in a free page for anyone who reads the file. Space
+        // an older version freed is not revisited, and older page images stay
+        // in the write-ahead log until it is checkpointed.
+        conn.pragma_update(None, "secure_delete", "ON")?;
         // An import or a CLI command can open the database while the daemon
         // writes: wait for the lock instead of failing on the first try.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.create_scalar_function(
+            "delias_scrub",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8
+                | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                let text: Option<String> = ctx.get(0)?;
+                Ok(text.map(|t| crate::secrets::scrub(&t).into_owned()))
+            },
+        )?;
         let mut store = Self { conn };
         store.migrate()?;
         // The moment this store came into being. Transcripts older than it are
@@ -772,6 +801,18 @@ impl Store {
                 tx.execute_batch(sql)?;
                 tx.pragma_update(None, "user_version", target)?;
                 tx.commit()?;
+            }
+        }
+        // The pages a migration replaced are still in the write-ahead log
+        // until it is copied into the file and emptied; v17's are the
+        // credentials it redacted. A reader holding the log open keeps them
+        // there until a later checkpoint, which is not worth failing over.
+        if version < MIGRATIONS.len() as i64 {
+            let busy: i64 = self
+                .conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+            if busy != 0 {
+                tracing::warn!("the write-ahead log was busy; it is emptied at a later checkpoint");
             }
         }
         Ok(())
@@ -833,12 +874,13 @@ impl Store {
             return Ok(None);
         }
         // The same old wording, told again or re-read by a retried job, is
-        // already in the history; it is not added twice.
+        // already in the history; it is not added twice. Compared as it
+        // would be stored.
         let known: Option<String> = self
             .conn
             .query_row(
                 "SELECT id FROM memories WHERE superseded_by=?1 AND content=?2",
-                params![by, new.content],
+                params![by, crate::secrets::scrub(&new.content).as_ref()],
                 |r| r.get(0),
             )
             .optional()?;
@@ -1310,10 +1352,12 @@ impl Store {
         let Some(old) = indexed_row(&tx, id)? else {
             return Ok(None);
         };
-        let content = content.unwrap_or_else(|| old.content.clone());
+        let content =
+            crate::secrets::scrub(&content.unwrap_or_else(|| old.content.clone())).into_owned();
         let subject = subject
             .or_else(|| old.subject.clone())
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.is_empty())
+            .map(|s| crate::secrets::scrub(&s).into_owned());
         // A link is reconcile's judgment of two texts (see `View::select`):
         // once either is rewritten it judged neither, so the global memory
         // is shown again until a new save links it.
@@ -1719,6 +1763,10 @@ impl Store {
             if get_tx(&tx, &m.id)?.is_some() {
                 continue;
             }
+            // A file exported before credentials were redacted, or written
+            // by hand, still lands without them.
+            let content = crate::secrets::scrub(&m.content);
+            let subject = m.subject.as_deref().map(crate::secrets::scrub);
             tx.execute(
                 &format!(
                     "INSERT INTO memories ({COLS}) VALUES \
@@ -1727,8 +1775,8 @@ impl Store {
                 params![
                     m.id,
                     m.kind,
-                    m.content,
-                    m.subject,
+                    content.as_ref(),
+                    subject.as_deref(),
                     m.project,
                     m.agent,
                     m.session_id,
@@ -1748,12 +1796,7 @@ impl Store {
                 ],
             )?;
             if m.status == "active" {
-                fts_add(
-                    &tx,
-                    tx.last_insert_rowid(),
-                    &m.content,
-                    m.subject.as_deref(),
-                )?;
+                fts_add(&tx, tx.last_insert_rowid(), &content, subject.as_deref())?;
             }
             added += 1;
         }
@@ -2348,6 +2391,10 @@ impl Store {
         kind: &str,
         view: &View,
     ) -> rusqlite::Result<Option<Memory>> {
+        // `[redacted …]` could stand for any value: not the same topic.
+        if crate::secrets::has_marker(subject) {
+            return Ok(None);
+        }
         let (mut sql, args) = view.select(
             COLS,
             "status='active' AND subject=? AND type=?",
@@ -2884,8 +2931,13 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
     let m = Memory {
         id: Uuid::now_v7().to_string(),
         kind: new.kind,
-        content: new.content,
-        subject: new.subject.filter(|s| !s.is_empty()),
+        // Every new row comes through here, and a credential is never one
+        // of them (`crate::secrets`).
+        content: crate::secrets::scrub(&new.content).into_owned(),
+        subject: new
+            .subject
+            .filter(|s| !s.is_empty())
+            .map(|s| crate::secrets::scrub(&s).into_owned()),
         project: new.project,
         agent: new.agent,
         session_id: new.session_id,
@@ -4257,6 +4309,187 @@ mod tests {
         assert_eq!(s.counts().unwrap()["memories"]["total"], 0);
         drop(s);
         Store::open(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Built at run time, so this file carries nothing a scanner would flag.
+    fn fake_key() -> String {
+        format!("sk-ant-api03-{}", "Zq9xL2mK7vB4".repeat(5))
+    }
+
+    /// No row holds the key, current or not, in content or subject, and no
+    /// term of the search index holds its random part.
+    fn nowhere(s: &Store, key: &str) -> bool {
+        let count = |sql: &str, needle: &str| -> i64 {
+            s.conn.query_row(sql, [needle], |r| r.get(0)).unwrap()
+        };
+        count(
+            "SELECT COUNT(*) FROM memories WHERE instr(content, ?1) OR instr(coalesce(subject, ''), ?1)",
+            key,
+        ) == 0
+            && count(
+                "SELECT COUNT(*) FROM fts_vocab WHERE instr(term, ?1)",
+                &key[key.len() - 12..].to_lowercase(),
+            ) == 0
+    }
+
+    /// Every way a row is written keeps the memory and drops the key, and
+    /// the memory is found by what it says now.
+    #[test]
+    fn a_key_in_a_saved_memory_is_stored_redacted() {
+        let key = fake_key();
+        let mut s = store();
+        let mut new = NewMemory::new(format!("the release job reads {key} from the vault"));
+        new.subject = Some(format!("release key {key}"));
+        let m = s.insert(new).unwrap();
+        assert_eq!(
+            m.content,
+            "the release job reads [redacted anthropic-key] from the vault"
+        );
+        assert_eq!(
+            s.get(&m.id).unwrap().unwrap().subject.as_deref(),
+            Some("release key [redacted anthropic-key]")
+        );
+        assert_eq!(hits(&s, "redacted vault"), vec![m.content.clone()]);
+
+        let newer = s
+            .supersede(
+                &m.id,
+                NewMemory::new(format!("the release job reads {key} now")),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            newer.content,
+            "the release job reads [redacted anthropic-key] now"
+        );
+        let old = s
+            .record_superseded(NewMemory::new(format!("it once read {key}")), &newer.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(old.content, "it once read [redacted anthropic-key]");
+        // Told again, the old wording is recognised as the one already kept.
+        let again = s
+            .record_superseded(NewMemory::new(format!("it once read {key}")), &newer.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(again.id, old.id);
+
+        let edited = s
+            .edit(
+                &newer.id,
+                Some(format!("moved to {key}")),
+                Some(key.clone()),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(edited.content, "moved to [redacted anthropic-key]");
+        assert_eq!(edited.subject.as_deref(), Some("[redacted anthropic-key]"));
+
+        let mut row = edited.clone();
+        row.id = Uuid::now_v7().to_string();
+        row.content = format!("imported {key}");
+        s.import(&[row.clone()]).unwrap();
+        assert_eq!(
+            s.get(&row.id).unwrap().unwrap().content,
+            "imported [redacted anthropic-key]"
+        );
+        assert_eq!(hits(&s, "imported").len(), 1);
+
+        assert!(nowhere(&s, &key));
+        assert_eq!(s.fts_drift().unwrap().0, s.fts_drift().unwrap().1);
+    }
+
+    /// A store written before keys were redacted loses them on upgrade, in
+    /// every version of every memory, and its search index follows.
+    #[test]
+    fn upgrading_redacts_keys_stored_before() {
+        let key = fake_key();
+        let dir = scratch("delias-v17");
+        let path = dir.join("t.db");
+        let (current, old) = {
+            let mut s = Store::open(&path).unwrap();
+            let first = s.insert(NewMemory::new("deploys read a key")).unwrap();
+            let current = s
+                .supersede(&first.id, NewMemory::new("deploys read another key"))
+                .unwrap()
+                .unwrap();
+            // As large as the vector a real embedder gives.
+            let vector: Vec<f32> = (0..crate::llm::EMBED_DIMS).map(|i| i as f32).collect();
+            s.set_embedding(&current.id, &vector).unwrap();
+            // Written the way a v16 binary wrote them: the key in the row and
+            // in the index.
+            let rowid: i64 = s
+                .conn
+                .query_row(
+                    "SELECT rowid FROM memories WHERE id=?1",
+                    [&current.id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            s.conn
+                .execute(
+                    "INSERT INTO memories_fts(memories_fts, rowid, content, subject) \
+                     VALUES ('delete', ?1, 'deploys read another key', NULL)",
+                    [rowid],
+                )
+                .unwrap();
+            let text = format!("deploys read {key} from CI");
+            s.conn
+                .execute(
+                    "UPDATE memories SET content=?1, subject=?2 WHERE id=?3",
+                    params![text, format!("ci {key}"), current.id],
+                )
+                .unwrap();
+            fts_add(&s.conn, rowid, &text, Some(&format!("ci {key}"))).unwrap();
+            // Embedded after it was written, as a v16 daemon did.
+            s.set_embedding(&current.id, &vector).unwrap();
+            s.conn
+                .execute(
+                    "UPDATE memories SET content=?1 WHERE id=?2",
+                    params![format!("deploys once read {key}"), first.id],
+                )
+                .unwrap();
+            for text in [format!("always use {key}"), "always use pnpm".to_string()] {
+                s.conn
+                    .execute(
+                        "INSERT INTO user_sentences (project, session, said_at, text, vector) \
+                         VALUES ('p', 's', 1, ?1, x'00')",
+                        [text],
+                    )
+                    .unwrap();
+            }
+            s.conn.execute("PRAGMA user_version = 16", []).unwrap();
+            (current.id, first.id)
+        };
+        let s = Store::open(&path).unwrap();
+        let current = s.get(&current).unwrap().unwrap();
+        assert_eq!(
+            current.content,
+            "deploys read [redacted anthropic-key] from CI"
+        );
+        assert_eq!(
+            current.subject.as_deref(),
+            Some("ci [redacted anthropic-key]")
+        );
+        assert_eq!(current.embedded, 0, "its vector was of the old text");
+        assert_eq!(
+            s.get(&old).unwrap().unwrap().content,
+            "deploys once read [redacted anthropic-key]"
+        );
+        assert!(nowhere(&s, &key));
+        assert_eq!(hits(&s, "redacted"), vec![current.content.clone()]);
+        assert_eq!(s.fts_drift().unwrap(), (1, 1));
+        let kept: Vec<String> = s
+            .conn
+            .prepare("SELECT text FROM user_sentences")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(kept, vec!["always use pnpm".to_string()]);
+        drop(s);
         std::fs::remove_dir_all(&dir).ok();
     }
 

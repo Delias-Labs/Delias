@@ -632,6 +632,7 @@ dependencies = [
  "half",
  "memmap2",
  "notify",
+ "regex",
  "rmcp",
  "rusqlite",
  "safetensors",

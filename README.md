@@ -110,7 +110,7 @@ its next step — its next tool call or your next message — once it is ready. 
 not answered within 60 seconds is given up on, the agent gets the line below at that next
 step instead, and your model is not asked for a brief again for a day (`delias setup
 --brief`, or a new key, tries it again at once); one that fails sooner, such as on a rate limit, is just asked again at the next session start.
-What it sends is the message, without its `<private>` spans, and up to 30 memories, less
+What it sends is the message, without its `<private>` spans or credentials of a known shape, and up to 30 memories, less
 the rules above and anything held back, to the same provider that already reads your
 transcripts — nothing while capture is paused, or for a session you discarded. `delias
 setup --brief false` turns it off and leaves the line; `delias doctor` says which of the
@@ -127,8 +127,8 @@ memory holds nothing for the message, or when the model finds none of it applies
 **Memory as an index, not only a summary.** Distillation is lossy on purpose, so every
 memory keeps the byte range it came from and can hand back that stretch of conversation
 on request — for the questions whose answer was in the detail that got compressed away.
-It is read through the same parser as capture, so `<private>` spans never come back out
-this way either.
+It is read through the same parser as capture, so `<private>` spans and credentials of a known
+shape never come back out this way either.
 
 **See and correct everything.** `delias dashboard` opens a local page listing every
 memory with where it came from, how a fact changed over time, and which transcripts are
@@ -355,6 +355,37 @@ anything is sent anywhere:
 my key is <private>s3cr3t</private>
 ```
 
+Credentials of a known shape you did not wrap are caught at the same point, and again by
+the store before any row is written: private key blocks; AWS access and secret keys, Azure
+storage account keys and Google API keys; Anthropic, OpenAI, OpenRouter and Hugging Face
+keys; GitHub, GitLab, npm and Slack tokens; Stripe secret and restricted keys; JWTs;
+`Authorization: Bearer` and `Authorization: Basic` values; the password in
+`scheme://user:password@host`; a `password = …`, `X-Api-Key: …`, `DEPLOY_TOKEN=…` or
+`OPENAI_KEY=…` value that looks generated, taken whole up to a space, a quote, a backtick, `;` or `,`,
+symbols included; and any value of eight characters or more with letters and digits in it
+under a name that says password, secret, token or access (`DB_PASSWORD`, `HF_TOKEN`,
+`client_secret`) or is `API_KEY` with a service's name in front (`DEPLOY_API_KEY`, not the
+header-like `X_API_KEY`), unless it is a placeholder such as `$DB_PASSWORD`, a path starting with `/`, `.` or `~`, or a
+URL. Code assigned to such a name goes too when it has a digit in it — `token =
+tokens[0]` becomes `token = [redacted secret]` — because telling code from a generated
+password by its shape let passwords through; `password: string` and `token = getToken()`
+stay. Each becomes `[redacted <kind>]`, so the memory
+keeps the fact and loses the key — "the release job signs with `[redacted private-key]`". It
+covers what an agent saves through `remember`, before any model is asked about it, and the
+memories of a store from an earlier version, old versions included, the first time the new
+version opens it. It does not reach the copy `backup-before-rename.db` made of the store at
+the rename, lines an earlier version wrote to `deliasd.log`, or what is left of the old
+values in the free space of the database file. The full list of shapes is in
+`src/secrets.rs`. A key of any other shape, or a short password made of words, is not
+caught: wrap that one. Under any other upper-case name ending in `_KEY`, or
+one with `private` in it, a value is redacted only when it looks generated and is not a
+path, so `STORAGE_KEY = "todos-v2"` and `private_key: "keys/dev.pem"` stay, and so does a
+short key or a base64 one with a `/` in it there. The other way, a quoted value with digits
+under a name ending in `Token`, such as a protocol's `progressToken`, is redacted although
+it is not a credential, and so is a generated-looking public value under a `_KEY` name,
+such as `PUBLIC_KEY=AAAAC3Nz…`, and an unquoted value takes the rest of a query string
+after `?token=…` with it.
+
 And for a whole sensitive session, `delias pause`. Bytes written while paused are
 skipped rather than deferred: resuming does not go back for them. While paused, a
 session's first message gets the line asking the agent to recall rather than a brief, so
@@ -491,7 +522,8 @@ twice is not a rule — a question, a complaint about the state of the work, a o
 task — so with the key each re-told sentence is asked about: what is sent is your
 sentence, your other wording of it, and the last 400 characters of the agent's message you
 were answering, one short request per re-telling. Those 400 characters are whatever the
-agent printed there, so a secret it echoed back would be sent with them; nothing said
+agent printed there, read through the same parser, so a credential of a known shape it
+echoed back is redacted (above) but any other secret would be sent with them; nothing said
 while capture was paused is. Only a line read as a standing rule is pinned; the rest, and
 every question, wait as candidates the way they do without a key.
 Without the key nothing is sent and every re-telling waits for you.

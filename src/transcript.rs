@@ -106,8 +106,9 @@ pub fn parse_line(line: &str) -> Option<Entry> {
 
 /// The fields every Claude Code line carries, around text already cleaned.
 fn entry(v: &serde_json::Value, role: Role, cleaned: String, is_report: bool) -> Option<Entry> {
-    // Both roles: whatever the user wrapped, the agent tends to say back.
-    let cleaned = strip_tag(&cleaned, PRIVATE_TAG);
+    // Both roles: whatever the user wrapped, or pasted, the agent tends to
+    // say back.
+    let cleaned = strip_private(&cleaned);
     let text = salience(&cleaned, role)?;
 
     Some(Entry {
@@ -179,7 +180,7 @@ fn codex_line(v: &serde_json::Value) -> Option<Entry> {
         Role::User => clean_user(&raw),
         Role::Assistant => raw,
     };
-    let text = salience(&strip_tag(&cleaned, PRIVATE_TAG), role)?;
+    let text = salience(&strip_private(&cleaned), role)?;
     Some(Entry {
         uuid: String::new(),
         session_id: String::new(),
@@ -407,10 +408,12 @@ pub fn typed_by_user(text: &str) -> bool {
 /// one in particular.
 pub const PRIVATE_TAG: &str = "private";
 
-/// `text` without its `<private>` spans — for anything that leaves the
-/// parser's path on its way to a model, such as a search query.
+/// `text` without its `<private>` spans and with its credentials redacted
+/// (`crate::secrets`). Every entry the parser makes has been through here,
+/// and so has anything that reaches a model by another way, such as a
+/// search query.
 pub fn strip_private(text: &str) -> String {
-    strip_tag(text, PRIVATE_TAG)
+    crate::secrets::scrub(&strip_tag(text, PRIVATE_TAG)).into_owned()
 }
 
 /// Remove every `<tag>…</tag>` span, content included.
@@ -576,6 +579,28 @@ mod tests {
     #[test]
     fn a_private_tag_in_any_case_is_private() {
         assert_eq!(strip_private("a <PRIVATE>s3cr3t</Private> b"), "a  b");
+    }
+
+    /// What leaves through the parser or a query has no key in it, whichever
+    /// role said it.
+    #[test]
+    fn a_pasted_key_never_leaves_the_parser() {
+        let key = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
+        let user = format!(
+            r#"{{"type":"user","uuid":"u1","sessionId":"s1","message":{{"role":"user","content":"use {key} for the release workflow"}}}}"#
+        );
+        let said = format!(
+            r#"{{"type":"assistant","uuid":"a1","sessionId":"s1","message":{{"role":"assistant","content":[{{"type":"text","text":"Saved {key} as the release token."}}]}}}}"#
+        );
+        for line in [user, said] {
+            let e = parse_line(&line).unwrap();
+            assert!(!e.text.contains(&key), "{}", e.text);
+            assert!(e.text.contains("[redacted github-token]"), "{}", e.text);
+        }
+        assert_eq!(
+            strip_private(&format!("where is {key} used")),
+            "where is [redacted github-token] used"
+        );
     }
 
     #[test]

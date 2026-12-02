@@ -25,8 +25,10 @@ memmap2 = "0.9"
 safetensors = "0.7"
 half = "2"
 notify = "8.2.0"
+# Credential shapes, replaced before text is stored or sent (src/secrets.rs).
+regex = "1.13.1"
 rmcp = { version = "3.11.0", features = ["transport-io", "transport-streamable-http-server", "server-side-http", "tower"] }
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.40.2", features = ["bundled", "functions"] }
 schemars = "1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["preserve_order"] }

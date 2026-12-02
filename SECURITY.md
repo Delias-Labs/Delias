@@ -11,7 +11,29 @@ tell us when it gets something wrong.
   except the extraction request to the model provider you configured.
 - **The provider sees what the daemon sends it.** That is the transcript
   chunk being distilled, minus anything inside `<private>…</private>`, which
-  is stripped before the request is built and never stored.
+  is stripped before the request is built and never stored. At the same
+  point, credentials of a known shape are replaced with
+  `[redacted <kind>]`: private key blocks; AWS, Azure storage and Google API
+  keys; Anthropic, OpenAI, OpenRouter and Hugging Face keys; GitHub, GitLab,
+  npm and Slack tokens; Stripe secret keys; JWTs; `Authorization: Bearer`
+  and `Basic` values; passwords in URLs; `password = …` style assignments
+  whose value looks generated, symbols included; and any value of eight
+  characters or more with letters and digits under a name that says password, secret, token or access, or names a service's
+  API key (`DEPLOY_API_KEY`), unless it is a placeholder, a path
+  starting with `/`, `.` or `~`, or a URL.
+  The full list is in `src/secrets.rs`. What an agent saves
+  through `remember` is redacted before any model is asked about it, every row is
+  redacted again as the store writes it, and the memories of a store from an
+  earlier version are redacted when the new version first opens it, old
+  versions included. That does not reach `backup-before-rename.db`, lines an
+  earlier version wrote to `deliasd.log`, or what is left of the old values
+  in the free space of the database file. A key of any other shape, or a
+  short password made of words, is not caught; wrap it in `<private>`.
+  Under a name that says password, secret, token or access, any value of
+  eight or more with letters and digits is redacted, code assigned there
+  included. Under an upper-case `…_KEY` name or
+  a private-key name, only a generated-looking value that is not a path is
+  redacted, so a short key there is kept.
 - **What a subagent reported is never pushed into a session.** A subagent's
   report often summarises web pages nobody vetted, and memory is put in front
   of every future session unasked. So memories taken from a report are marked
@@ -39,9 +61,10 @@ report, the discussion and the fix in a private advisory until it is
 published.
 
 In scope: anything that lets memory leave the machine unintentionally, lets
-another local user or process read it, gets a `<private>` span stored or
-sent, or lets the daemon be reached from off the host. A vulnerable crate
-compiled into Delias counts too, when the binary is affected by it.
+another local user or process read it, gets a `<private>` span or a
+credential of a shape listed above stored or sent, or lets the daemon be
+reached from off the host. A vulnerable crate compiled into Delias counts
+too, when the binary is affected by it.
 
 What happens after you report:
 
