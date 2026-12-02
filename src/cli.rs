@@ -497,7 +497,10 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
         return local;
     }
     if codex {
-        println!("\nIn Codex, approve Delias's hooks once with /hooks.");
+        println!(
+            "\nCodex asks about Delias's hooks at its next start: choose Review hooks or \
+             Trust all and continue."
+        );
     }
     // Said out loud, and not only to the user with no model: the mode spends
     // the agent's own tokens and, in Codex, changes what it may do unasked.
@@ -876,7 +879,9 @@ pub fn doctor(config: &Config) -> Result<()> {
         if repaired {
             problems += 1;
             fixed += 1;
-            println!("· codex          was missing or stale — re-registered (approve with /hooks)");
+            println!(
+                "· codex          was missing or stale — re-registered (Codex asks about its hooks at its next start)"
+            );
         } else {
             println!("· codex          registered");
         }

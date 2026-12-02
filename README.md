@@ -186,7 +186,8 @@ This lasts until that Codex process exits. A Codex subagent's thread reads as th
 that started it, or as the strictest of them. Claude Code is the same after `/clear` where
 it writes no file for its process under `~/.claude/sessions` (older versions), or writes it
 more than about three seconds after starting the MCP server. Until Codex's hooks have run in a process
-(they need approving once, with `/hooks`), its agent's tools follow only `DELIAS_MODE`, and are
+(Codex asks about them once, at its next start: choose Review hooks or Trust all
+and continue), its agent's tools follow only `DELIAS_MODE`, and are
 personal without it.
 
 **Choosing a session's mode.** In Claude Code type `/delias:work`, `/delias:personal` or
@@ -555,8 +556,8 @@ curl -fsSL https://raw.githubusercontent.com/lexaisnotdead/Delias/main/install.s
 
 or, inside Claude Code, the plugin — `/plugin marketplace add lexaisnotdead/Delias` then
 `/plugin install delias@delias`; in Codex, `codex plugin marketplace add
-lexaisnotdead/Delias` then `codex plugin add delias@delias`, and approve its hook once
-with `/hooks`.
+lexaisnotdead/Delias` then `codex plugin add delias@delias`, and at Codex's next start
+choose Review hooks or Trust all and continue for its hook.
 
 Memory is written from both sides. Extraction reads your transcripts with a model of its
 own, and your agent is asked — once per portion of a session, with your next message or
