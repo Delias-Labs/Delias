@@ -719,6 +719,64 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
+/// Meta key: doctor has said once how the store is encrypted and how to keep
+/// a copy of its key.
+const ENCRYPTION_TOLD: &str = "encryption_told";
+
+/// Doctor's lines on encryption: whether the store is, where its key is
+/// (with how to keep a copy, the first time), and every unencrypted copy of
+/// a store left in the data directory. Returns the problems found.
+fn encryption(config: &Config) -> usize {
+    let db = config.db_path();
+    let mut problems = 0;
+    if crate::encrypt::is_plaintext(&db) {
+        problems += 1;
+        println!(
+            "· encryption     {} is not encrypted yet; the daemon encrypts it when it starts \
+             with nothing else holding it open, and its log says why if it could not",
+            db.display()
+        );
+    } else if db.exists() {
+        let opened = crate::encrypt::Place::for_store(&db)
+            .and_then(|place| Ok((crate::store::Store::open_keyed(&db, &place)?, place)));
+        match opened {
+            Ok((store, place)) if store.meta_get(ENCRYPTION_TOLD).ok().flatten().is_none() => {
+                println!(
+                    "· encryption     the store is encrypted, its key in {place}. Keep a copy of \
+                     the key: `delias key show` prints it for a password manager, and \
+                     `delias key restore` takes it back on a new machine. Without it a copy of \
+                     the store cannot be read"
+                );
+                store.meta_set(ENCRYPTION_TOLD, "1").ok();
+            }
+            Ok((_, place)) => println!("· encryption     on, the key in {place}"),
+            Err(e) => {
+                problems += 1;
+                println!("· encryption     {e:#}");
+            }
+        }
+    }
+    let mut copies: Vec<_> = std::fs::read_dir(&config.home)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name() != db.file_name()
+                && p.file_name().is_some_and(|n| n != crate::rename::BACKUP)
+                && crate::encrypt::is_plaintext(p)
+        })
+        .collect();
+    copies.sort();
+    for copy in copies {
+        println!(
+            "· plaintext copy {} holds memory unencrypted; delete it once you no longer need it",
+            copy.display()
+        );
+    }
+    problems
+}
+
 /// Check everything and repair what can be repaired.
 ///
 /// A product that lives inside someone else's tool breaks in ways they cannot
@@ -762,10 +820,11 @@ pub fn doctor(config: &Config) -> Result<()> {
     if backup.exists() {
         println!(
             "· old store      {} is a full copy from before the rename, forgotten and discarded \
-             memories included; delete it once everything works",
+             memories included, and not encrypted; delete it once everything works",
             backup.display()
         );
     }
+    problems += encryption(config);
     let base = crate::config::var_os("DELIAS_HOME")
         .is_none()
         .then(dirs::home_dir)
@@ -2735,9 +2794,10 @@ pub fn status(config: &Config) -> Result<()> {
 /// The whole store as one JSON-LD document, to stdout or a file.
 ///
 /// Reads the database directly rather than asking the daemon, on purpose:
-/// this has to work with the daemon stopped, the account lapsed, the key
-/// gone. The memory is the user's, and getting it out must never depend on
-/// anything that can be switched off.
+/// this has to work with the daemon stopped or the provider account lapsed.
+/// The memory is the user's, and getting it out must never depend on
+/// anything that can be switched off. It does need the store's own key,
+/// found the way every open finds it.
 pub fn export(config: &Config, out: Option<std::path::PathBuf>) -> Result<()> {
     let store = crate::store::Store::open(&config.db_path())?;
     let rows = store.export_all()?;
@@ -2771,6 +2831,70 @@ pub fn export(config: &Config, out: Option<std::path::PathBuf>) -> Result<()> {
         }
         None => println!("{text}"),
     }
+    Ok(())
+}
+
+/// Print the store's key, for a password manager: with it, a copy of the
+/// data directory can be read on another machine or after the Keychain item
+/// is lost; without it, it cannot.
+pub fn key_show(config: &Config) -> Result<()> {
+    let db = config.db_path();
+    if !db.exists() {
+        anyhow::bail!("there is no store at {} yet", db.display());
+    }
+    let place = crate::encrypt::Place::for_store(&db)?;
+    // A store still in plaintext is encrypted first, so the key printed is
+    // the one that opens it.
+    if crate::encrypt::is_plaintext(&db) {
+        let done = crate::encrypt::encrypt_now(&db, &place).with_context(|| {
+            format!(
+                "{} is not encrypted yet, and encrypting it now failed",
+                db.display()
+            )
+        })?;
+        if !done {
+            anyhow::bail!(
+                "{} is not encrypted yet: another process has it open. \
+                 Stop the daemon (`delias daemon stop`) and run this again",
+                db.display()
+            );
+        }
+    }
+    drop(crate::store::Store::open_keyed(&db, &place)?);
+    let key = place.load()?.context("the store has no key")?;
+    eprintln!(
+        "· the key to {}, from {place}. Keep it somewhere safe, such as a password manager; \
+         anyone with it and a copy of the store can read it",
+        db.display()
+    );
+    println!("{}", key.hex());
+    Ok(())
+}
+
+/// Take a key from stdin (`delias key show` on the machine it came from)
+/// and keep it for this store, once it is shown to open it.
+pub fn key_restore(config: &Config) -> Result<()> {
+    let db = config.db_path();
+    if !db.exists() || crate::encrypt::is_plaintext(&db) {
+        anyhow::bail!(
+            "there is no encrypted store at {} to restore a key for",
+            db.display()
+        );
+    }
+    if std::io::stdin().is_terminal() {
+        eprintln!("Paste the key (64 hex characters) and press Enter:");
+    }
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let key = crate::encrypt::Key::parse(&line).context(
+        "that is not a Delias key: it is 64 hex characters, as `delias key show` prints",
+    )?;
+    if !crate::encrypt::opens(&db, &key) {
+        anyhow::bail!("that key does not open {}; nothing was saved", db.display());
+    }
+    let place = crate::encrypt::Place::for_store(&db)?;
+    place.replace(&key)?;
+    println!("· the key is saved in {place}, and the store opens with it");
     Ok(())
 }
 

@@ -9,6 +9,17 @@ use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+/// One key for every store this test process makes, in a file: the e2e
+/// tests never reach the login Keychain. Every spawned process is given it.
+fn key_file() -> PathBuf {
+    std::env::temp_dir().join(format!("delias-e2e-{}.key", std::process::id()))
+}
+
+/// A store the daemon under test also opens, with the same key.
+fn open_store(db: &std::path::Path) -> delias::store::Store {
+    delias::store::Store::open_keyed(db, &delias::encrypt::Place::File(key_file())).unwrap()
+}
+
 struct Daemon {
     child: Child,
     port: u16,
@@ -28,9 +39,7 @@ impl Daemon {
 
     /// `start_with`, on a store `seed` fills before the daemon opens it.
     fn start_seeded(extra: &[(&str, &str)], seed: impl FnOnce(&mut delias::store::Store)) -> Self {
-        Self::start_in(extra, |home| {
-            seed(&mut delias::store::Store::open(&home.join("delias.db")).unwrap())
-        })
+        Self::start_in(extra, |home| seed(&mut open_store(&home.join("delias.db"))))
     }
 
     /// On a copy of a store file that nothing but the daemon opens.
@@ -51,6 +60,7 @@ impl Daemon {
         let child = Command::new(env!("CARGO_BIN_EXE_delias"))
             .args(["daemon", "run"])
             .env("DELIAS_HOME", &home)
+            .env("DELIAS_KEY_FILE", key_file())
             // Never download the local embedding model: 471 MB, and online.
             .env("DELIAS_MODEL_URL", "")
             .env("DELIAS_PORT", port.to_string())
@@ -389,6 +399,7 @@ impl Daemon {
         let mut child = Command::new(env!("CARGO_BIN_EXE_delias"))
             .args(["hook", event])
             .env("DELIAS_HOME", &self.home)
+            .env("DELIAS_KEY_FILE", key_file())
             .env("DELIAS_MODEL_URL", "")
             .env("DELIAS_PORT", self.port.to_string())
             .env("HOME", &self.home)
@@ -501,6 +512,7 @@ impl Daemon {
         let out = Command::new(env!("CARGO_BIN_EXE_delias"))
             .args(args)
             .env("DELIAS_HOME", &self.home)
+            .env("DELIAS_KEY_FILE", key_file())
             .env("DELIAS_MODEL_URL", "")
             .env("DELIAS_PORT", self.port.to_string())
             .env("HOME", &self.home)
@@ -987,6 +999,7 @@ fn memory_survives_a_daemon_restart() {
         Command::new(env!("CARGO_BIN_EXE_delias"))
             .args(["daemon", "run"])
             .env("DELIAS_HOME", &home)
+            .env("DELIAS_KEY_FILE", key_file())
             .env("DELIAS_MODEL_URL", "")
             .env("DELIAS_PORT", port.to_string())
             .env("HOME", &home)
@@ -1273,6 +1286,7 @@ fn installing_the_server_again_forgets_the_old_greeting() {
         let out = Command::new(env!("CARGO_BIN_EXE_delias"))
             .arg("install")
             .env("DELIAS_HOME", &d.home)
+            .env("DELIAS_KEY_FILE", key_file())
             .env("DELIAS_MODEL_URL", "")
             .env("DELIAS_PORT", d.port.to_string())
             .env("HOME", &d.home)
@@ -1317,6 +1331,7 @@ fn setup_says_what_turning_the_mode_on_changes() {
             .args(["setup", "--agent-writes", on])
             .env("DELIAS_UPDATE_URL", "")
             .env("DELIAS_HOME", &d.home)
+            .env("DELIAS_KEY_FILE", key_file())
             .env("DELIAS_MODEL_URL", "")
             .env("DELIAS_PORT", d.port.to_string())
             .env("HOME", &d.home)
@@ -1375,6 +1390,7 @@ fn update(d: &Daemon, release: &str, installer: &str, args: &[&str]) -> (String,
         .arg("update")
         .args(args)
         .env("DELIAS_HOME", &d.home)
+        .env("DELIAS_KEY_FILE", key_file())
         .env("DELIAS_MODEL_URL", "")
         .env("DELIAS_PORT", d.port.to_string())
         .env("HOME", &d.home)
@@ -1473,7 +1489,7 @@ fn a_new_version_is_mentioned_once_at_stop() {
     assert!(ok && out.is_empty(), "{out}");
 
     // What the daily look would have found.
-    let store = delias::store::Store::open(&d.home.join("delias.db")).unwrap();
+    let store = open_store(&d.home.join("delias.db"));
     store
         .meta_set(delias::update::LATEST_KEY, "v999.0.0")
         .unwrap();
@@ -1695,6 +1711,7 @@ fn the_mcp_server_signs_what_it_saves_with_its_session() {
     let mut shim = Command::new(env!("CARGO_BIN_EXE_delias"))
         .arg("mcp")
         .env("DELIAS_HOME", &d.home)
+        .env("DELIAS_KEY_FILE", key_file())
         .env("DELIAS_MODEL_URL", "")
         .env("DELIAS_PORT", d.port.to_string())
         .env("HOME", &d.home)
@@ -1782,7 +1799,7 @@ fn a_shim_claude_code_did_not_start_goes_by_its_process_in_any_locale() {
         "arguments": {"content": "The billing service deploys on Tuesdays."},
         "_meta": modern_meta()}}));
     assert_eq!(answer["result"]["isError"], false, "{answer}");
-    let db = rusqlite::Connection::open(d.home.join("delias.db")).unwrap();
+    let db = open_store(&d.home.join("delias.db")).conn;
     let session: Option<String> = db
         .query_row(
             "SELECT session_id FROM memories WHERE content LIKE '%billing service%'",
@@ -1817,6 +1834,7 @@ fn a_chat_server_with_no_project_saves_globally_and_recalls_everywhere() {
     let mut shim = Command::new(env!("CARGO_BIN_EXE_delias"))
         .args(["mcp", "--no-project"])
         .env("DELIAS_HOME", &d.home)
+        .env("DELIAS_KEY_FILE", key_file())
         .env("DELIAS_MODEL_URL", "")
         .env("DELIAS_PORT", d.port.to_string())
         .env("HOME", &d.home)
@@ -1974,6 +1992,7 @@ impl Daemon {
         let out = Command::new(env!("CARGO_BIN_EXE_delias"))
             .arg("install")
             .env("DELIAS_HOME", &self.home)
+            .env("DELIAS_KEY_FILE", key_file())
             .env("DELIAS_MODEL_URL", "")
             .env("DELIAS_PORT", self.port.to_string())
             .env("HOME", &self.home)
@@ -2069,7 +2088,7 @@ fn install_with_an_embedding_provider_leaves_local_embeddings_alone() {
     d.post("/api/shutdown", serde_json::json!({}));
     assert_eq!(status, "not_needed");
     assert!(!out.contains("--local-embeddings"), "{out}");
-    let store = delias::store::Store::open(&d.home.join("delias.db")).unwrap();
+    let store = open_store(&d.home.join("delias.db"));
     assert_eq!(
         store.meta_get(delias::local_embed::META_KEY).unwrap(),
         None,
@@ -2085,6 +2104,7 @@ fn setup_local_embeddings_reports_the_download_and_turns_it_off() {
     let out = Command::new(env!("CARGO_BIN_EXE_delias"))
         .args(["setup", "--local-embeddings"])
         .env("DELIAS_HOME", &d.home)
+        .env("DELIAS_KEY_FILE", key_file())
         .env("DELIAS_MODEL_URL", "")
         .env("DELIAS_PORT", d.port.to_string())
         .env("HOME", &d.home)
@@ -2191,14 +2211,14 @@ fn a_daemon_that_loses_the_port_starts_no_download() {
     let d = Daemon::start();
     let home = d.home.join("second");
     std::fs::create_dir_all(&home).unwrap();
-    delias::store::Store::open(&home.join("delias.db"))
-        .unwrap()
+    open_store(&home.join("delias.db"))
         .meta_set(delias::local_embed::META_KEY, "on")
         .unwrap();
     let models = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_delias"))
         .args(["daemon", "run"])
         .env("DELIAS_HOME", &home)
+        .env("DELIAS_KEY_FILE", key_file())
         .env(
             "DELIAS_MODEL_URL",
             format!("http://{}", models.local_addr().unwrap()),
@@ -2235,6 +2255,7 @@ fn the_daemon_outlives_the_terminal_that_started_it() {
     let cli = Command::new(env!("CARGO_BIN_EXE_delias"))
         .arg("list")
         .env("DELIAS_HOME", &home)
+        .env("DELIAS_KEY_FILE", key_file())
         .env("DELIAS_MODEL_URL", "")
         .env("DELIAS_LOCAL_URL", "")
         .env("DELIAS_UPDATE_URL", "")
@@ -2304,6 +2325,7 @@ impl Shim {
             .arg("mcp")
             .args(args)
             .env("DELIAS_HOME", home)
+            .env("DELIAS_KEY_FILE", key_file())
             .env("DELIAS_MODEL_URL", "")
             .env("DELIAS_PORT", port.to_string())
             .env("HOME", home)
@@ -2563,8 +2585,8 @@ fn a_memory_saved_through_a_link_lands_in_the_repository() {
 fn discard_refuses_an_id_that_is_not_one_id() {
     let d = Daemon::start();
     let discarded = || -> i64 {
-        rusqlite::Connection::open(d.home.join("delias.db"))
-            .unwrap()
+        open_store(&d.home.join("delias.db"))
+            .conn
             .query_row(
                 "SELECT count(*) FROM meta WHERE key LIKE 'discarded:%'",
                 [],
@@ -3453,6 +3475,7 @@ fn install_and_doctor_keep_a_second_profile_as_it_was() {
     let doctor = Command::new(env!("CARGO_BIN_EXE_delias"))
         .arg("doctor")
         .env("DELIAS_HOME", &d.home)
+        .env("DELIAS_KEY_FILE", key_file())
         .env("DELIAS_MODEL_URL", "")
         .env("DELIAS_PORT", d.port.to_string())
         .env("HOME", &d.home)
@@ -3529,6 +3552,88 @@ fn a_v14_store_answers_as_it_did_before_scopes() {
     }
     assert!(golden.len() >= 17, "the golden lost requests");
     assert!(differ.is_empty(), "{}", differ.join("\n"));
+    // Answered from the store as the new binary leaves it: encrypted.
+    assert!(!delias::encrypt::is_plaintext(&d.home.join("delias.db")));
+}
+
+/// A store an older version left in plaintext is encrypted by the daemon's
+/// first start; export still reads it with the daemon stopped; the key comes
+/// out with `key show` and goes back with `key restore`, which refuses a key
+/// that does not open the store; doctor says where the key is, in full once.
+#[test]
+fn an_older_store_is_encrypted_and_its_key_can_be_kept_and_restored() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v14");
+    let d = Daemon::start_on_copy(&fixture.join("delias.db"));
+    let db = d.home.join("delias.db");
+    let mut head = [0u8; 16];
+    std::io::Read::read_exact(&mut std::fs::File::open(&db).unwrap(), &mut head).unwrap();
+    assert_ne!(&head, b"SQLite format 3\0", "still plaintext");
+    assert!(!d.get("/api/memories").as_array().unwrap().is_empty());
+    let total: i64 = rusqlite::Connection::open(fixture.join("delias.db"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM memories", [], |r| r.get(0))
+        .unwrap();
+    assert!(total > 0);
+
+    let (said, ok) = d.cli(&["doctor"]);
+    assert!(ok || said.contains("encryption"), "{said}");
+    assert!(said.contains("delias key show"), "{said}");
+    let (said, _) = d.cli(&["doctor"]);
+    assert!(said.contains("· encryption     on"), "{said}");
+    assert!(
+        !said.contains("delias key show"),
+        "said in full twice: {said}"
+    );
+
+    // The daemon stopped, export reads the encrypted store by itself.
+    d.agent
+        .post(d.url("/api/shutdown"))
+        .send_json(serde_json::json!({}))
+        .ok();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while d.agent.get(d.url("/api/health")).call().is_ok() {
+        assert!(Instant::now() < deadline, "the daemon did not stop");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let file = d.home.join("out.jsonld");
+    let (_, ok) = d.cli(&["export", "--out", file.to_str().unwrap()]);
+    assert!(ok);
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(doc["memories"].as_array().unwrap().len() as i64, total);
+
+    let (shown, ok) = d.cli(&["key", "show"]);
+    assert!(ok);
+    let shown = shown.trim().to_string();
+    assert_eq!(shown.len(), 64, "{shown}");
+    let restore = |key: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_delias"))
+            .args(["key", "restore"])
+            .env("DELIAS_HOME", &d.home)
+            .env("DELIAS_KEY_FILE", key_file())
+            .env("DELIAS_PORT", d.port.to_string())
+            .env("HOME", &d.home)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write;
+        writeln!(child.stdin.take().unwrap(), "{key}").unwrap();
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string()
+            + &String::from_utf8_lossy(&out.stderr);
+        (text, out.status.success())
+    };
+    let (said, ok) = restore(&"0".repeat(64));
+    assert!(!ok && said.contains("does not open"), "{said}");
+    assert_eq!(
+        std::fs::read_to_string(key_file()).unwrap().trim(),
+        shown,
+        "a key that does not open the store replaced the one that does"
+    );
+    let (said, ok) = restore(&shown);
+    assert!(ok, "{said}");
 }
 
 /// Nothing about session modes shows until someone chooses one. On the v14
@@ -3619,7 +3724,7 @@ fn a_store_where_no_mode_was_chosen_answers_as_before_and_records_no_mode() {
     }
     drop(shim);
 
-    let db = rusqlite::Connection::open(d.home.join("delias.db")).unwrap();
+    let db = open_store(&d.home.join("delias.db")).conn;
     let keys: Vec<String> = db
         .prepare(
             "SELECT key FROM meta WHERE key LIKE 'session_mode:%' OR key LIKE 'mode_said:%' \
@@ -4164,6 +4269,7 @@ fn the_mode_is_chosen_from_inside_the_session() {
         cmd.args(["session", mode])
             .current_dir(dir)
             .env("DELIAS_HOME", &d.home)
+            .env("DELIAS_KEY_FILE", key_file())
             .env("DELIAS_MODEL_URL", "")
             .env("DELIAS_PORT", d.port.to_string())
             .env("HOME", &d.home)
@@ -4220,7 +4326,7 @@ fn the_mode_is_chosen_from_inside_the_session() {
         "{printed}"
     );
 
-    let db = rusqlite::Connection::open(d.home.join("delias.db")).unwrap();
+    let db = open_store(&d.home.join("delias.db")).conn;
     let mode = |session: &str| -> Option<String> {
         db.query_row(
             "SELECT value FROM meta WHERE key = ?1",
@@ -4257,7 +4363,7 @@ fn in_codex_the_agent_s_own_tools_follow_the_session_its_hooks_named() {
         );
     }
     // The work one moves to work with a session of its own.
-    let db = rusqlite::Connection::open(d.home.join("delias.db")).unwrap();
+    let db = open_store(&d.home.join("delias.db")).conn;
     db.execute(
         "UPDATE memories SET scope = 'work:me' WHERE content = ?1",
         [WORK],
@@ -4921,6 +5027,7 @@ fn an_agents_update_of_a_global_memory_in_other_words_hides_it_in_the_project() 
     let mut shim = Command::new(env!("CARGO_BIN_EXE_delias"))
         .arg("mcp")
         .env("DELIAS_HOME", &d.home)
+        .env("DELIAS_KEY_FILE", key_file())
         .env("DELIAS_MODEL_URL", "")
         .env("DELIAS_PORT", d.port.to_string())
         .env("HOME", &d.home)
@@ -5079,6 +5186,7 @@ fn a_team_install_writes_personal() {
     let mut shim = Command::new(env!("CARGO_BIN_EXE_delias"))
         .arg("mcp")
         .env("DELIAS_HOME", &d.home)
+        .env("DELIAS_KEY_FILE", key_file())
         .env("DELIAS_PORT", d.port.to_string())
         .env("HOME", &d.home)
         .env_remove("CLAUDE_CODE_SESSION_ID")

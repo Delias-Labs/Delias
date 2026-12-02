@@ -23,6 +23,7 @@ envrun() {
   ${NV_EXEC:+exec} env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" TERM="${TERM:-dumb}" \
       LANG="${LANG:-C}" USER="${USER:-}" \
       HOME="$HOME_DIR" DELIAS_HOME="$HOME_DIR/.delias" DELIAS_PORT="$PORT" \
+      DELIAS_KEY_FILE="$RUN/store.key" \
       DELIAS_LOCAL_URL="" DELIAS_UPDATE_URL="" DELIAS_MODEL_URL="" "$@"
 }
 # Is this pid one of ours — a process running this instance's binary?

@@ -7,8 +7,28 @@ tell us when it gets something wrong.
 ## What the design assumes
 
 - **Everything stays on the machine.** The daemon binds `127.0.0.1` only, the
-  store is a SQLite file under `~/.delias`, and nothing is sent anywhere
-  except the extraction request to the model provider you configured.
+  store is an encrypted SQLite file under `~/.delias`, and nothing is sent
+  anywhere except the extraction request to the model provider you configured.
+- **A copy of the data directory does not reveal memory.** Every page of the
+  store, the search index and the vectors included, is encrypted with AES-256
+  in CBC mode, a fresh random IV for every page, under a random 256-bit key
+  made for that store. Pages are not authenticated: this keeps a copy from
+  being read, but someone with write access to the file can alter pages or
+  roll them back to older copies, page by page, undetected. The key is not in
+  the data directory: it is in the login Keychain on macOS (service `delias`, account the store's directory),
+  in an owner-only file under `~/.config/delias/keys/` elsewhere, or where
+  `DELIAS_KEY_FILE` points. This protects a backup, a synced folder or a disk
+  image holding the data directory without the key. It does not protect
+  against a process running as you, which can ask for the key the way Delias
+  does, nor, on Linux, against a copy of your whole home directory, which
+  holds the key file too. A store from an earlier version is encrypted the
+  first time the new version opens it, and its plaintext file is deleted;
+  plaintext copies made before (the rename's `backup-before-rename.db`, any
+  copy made by hand) are left for you to delete, and `delias doctor` names
+  them. Deleting a file does not overwrite the disk beneath it, so snapshots
+  and backups from before the upgrade still hold plaintext. `delias key show`
+  prints the key for safekeeping; without it nobody can read the store,
+  you included.
 - **The provider sees what the daemon sends it.** That is the transcript
   chunk being distilled, minus anything inside `<private>…</private>`, which
   is stripped before the request is built and never stored. At the same
@@ -26,8 +46,9 @@ tell us when it gets something wrong.
   redacted again as the store writes it, and the memories of a store from an
   earlier version are redacted when the new version first opens it, old
   versions included. That does not reach `backup-before-rename.db`, lines an
-  earlier version wrote to `deliasd.log`, or what is left of the old values
-  in the free space of the database file. A key of any other shape, or a
+  earlier version wrote to `deliasd.log`, or the disk under that version's
+  plaintext store, which is deleted once the store is encrypted but not
+  overwritten. A key of any other shape, or a
   short password made of words, is not caught; wrap it in `<private>`.
   Under a name that says password, secret, token or access, any value of
   eight or more with letters and digits is redacted, code assigned there
@@ -46,7 +67,10 @@ tell us when it gets something wrong.
   memory layer cannot break your agent — but it also means a hook problem is
   reported on stderr and in `delias doctor`, not by stopping you.
 - **Export always works.** `delias export` reads the database directly; it
-  does not need the daemon, a key, or an account.
+  does not need the daemon or an account, or a key for any service. It does
+  need the store's own key, which it finds where the daemon does, and which
+  `delias key restore` puts back if it is lost. The file it writes is plain
+  JSON, readable by your user only.
 - **The log holds status, not memory.** A background daemon writes to
   `~/.delias/deliasd.log`: counts, timings, provider errors, what the doctor
   would want to see. No memory content is ever logged, and `delias doctor`

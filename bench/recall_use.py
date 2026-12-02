@@ -243,6 +243,7 @@ def main():
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
            "TERM": os.environ.get("TERM", "dumb"), "LANG": os.environ.get("LANG", "C"),
            "USER": os.environ.get("USER", ""), "HOME": tmp, "DELIAS_HOME": os.path.join(tmp, ".delias"),
+           "DELIAS_KEY_FILE": os.path.join(tmp, "key"),
            "DELIAS_PORT": str(port), "DELIAS_LOCAL_URL": "", "DELIAS_UPDATE_URL": ""}
     if a.brief_ms:
         env["DELIAS_BRIEF_MS"] = a.brief_ms

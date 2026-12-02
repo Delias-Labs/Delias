@@ -170,6 +170,12 @@ enum Command {
     },
     /// Read memories back from an export; rows already present are skipped
     Import { file: std::path::PathBuf },
+    /// The key the store is encrypted with: print it to keep a copy, or
+    /// restore it on a new machine
+    Key {
+        #[command(subcommand)]
+        action: KeyAction,
+    },
     /// List stored memories
     List {
         #[arg(short, long)]
@@ -238,6 +244,14 @@ enum Command {
         #[arg(long)]
         hard: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum KeyAction {
+    /// Print the key (64 hex characters) to keep in a password manager
+    Show,
+    /// Read a key from stdin and keep it, once it opens the store
+    Restore,
 }
 
 #[derive(Subcommand)]
@@ -389,6 +403,12 @@ fn main() -> anyhow::Result<()> {
         } => cli::remember(&config, content, r#type, subject, project, supersedes),
         Command::Export { out } => cli::export(&config, out),
         Command::Import { file } => cli::import(&config, file),
+        Command::Key {
+            action: KeyAction::Show,
+        } => cli::key_show(&config),
+        Command::Key {
+            action: KeyAction::Restore,
+        } => cli::key_restore(&config),
         Command::List {
             project,
             r#type,

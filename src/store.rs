@@ -755,8 +755,15 @@ pub struct Store {
 }
 
 impl Store {
-    pub fn open(path: &Path) -> rusqlite::Result<Self> {
-        let conn = Connection::open(path)?;
+    /// Open the store at `path`, with its key from where this system keeps it.
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        Self::open_keyed(path, &crate::encrypt::Place::for_store(path)?)
+    }
+
+    /// Open the store at `path` with its key from `place`: the one way into
+    /// a store, encrypting it first if an older version left it in plaintext.
+    pub fn open_keyed(path: &Path, place: &crate::encrypt::Place) -> anyhow::Result<Self> {
+        let conn = crate::encrypt::connect(path, place)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;

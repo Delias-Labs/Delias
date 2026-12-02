@@ -21,6 +21,11 @@ An older binary ignores the labels and the view, which is what makes it the
 baseline: the same store and the same queries, without the work scopes add.
 
 Costs no tokens. Embedding 50,000 memories locally is the slow part.
+
+The store's key is kept in a file in the scratch home (DELIAS_KEY_FILE), never
+in the login Keychain. Known limit: --scopes and --rewrite-text edit the store
+with Python's SQLite, which cannot open an encrypted store, so they work only
+with a binary from before the store was encrypted.
 """
 import argparse, json, os, random, shutil, statistics, subprocess, sys, tempfile, time, urllib.request
 
@@ -116,7 +121,9 @@ def main():
     home = os.path.abspath(a.home) if a.home else tempfile.mkdtemp(prefix="delias-budgets-")
     reuse = os.path.exists(os.path.join(home, ".delias", "delias.db"))
     env = dict(os.environ, HOME=home, DELIAS_HOME=os.path.join(home, ".delias"), DELIAS_PORT=a.port,
-               DELIAS_LOG="debug", DELIAS_UPDATE_URL="")
+               DELIAS_LOG="debug", DELIAS_UPDATE_URL="",
+               # The store's key in a file beside it, never in the login Keychain.
+               DELIAS_KEY_FILE=os.path.join(home, "key"))
     for k in list(env):
         if k.endswith("_API_KEY") or k.startswith("DELIAS_EXTRACT") or k in ("DELIAS_MODE", "CLAUDE_CODE_SESSION_ID"):
             env.pop(k)

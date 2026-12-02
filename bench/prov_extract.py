@@ -77,8 +77,9 @@ def main():
     os.makedirs(tdir, exist_ok=True)
     tpath = os.path.join(tdir, "session.jsonl")
 
+    # The key in the scratch home, not the login Keychain on macOS.
     env = dict(os.environ, HOME=home, DELIAS_HOME=os.path.join(home, ".delias"),
-               DELIAS_PORT=args.port,
+               DELIAS_PORT=args.port, DELIAS_KEY_FILE=os.path.join(home, "key"),
                DELIAS_EXTRACT_BASE_URL=f"http://127.0.0.1:{args.shim_port}/v1",
                DELIAS_EXTRACT_API_KEY="shim", DELIAS_EXTRACT_MODEL="claude-p")
     # An override inherited from the shell would change the arm under test.

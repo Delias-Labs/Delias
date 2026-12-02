@@ -12,6 +12,9 @@ candidate embedder is judged before anyone writes a line to support it.
 Measured 3 Sep 2026 with intfloat/multilingual-e5-small (int8) against the
 shipped model2vec table: right note in top 30 83% -> 90% (conv-26), 72% -> 79%
 (conv-30); answer words in the 30 recalled notes 64% -> 72% on both.
+
+Known limit: Python's SQLite cannot read an encrypted store, which every store
+is since the store was encrypted at rest; this reads only a plaintext one.
 """
 import json, re, sqlite3, sys, time
 import numpy as np, onnxruntime as ort

@@ -51,7 +51,9 @@ fn seeded(name: &str) -> Store {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{name}.db"));
     std::fs::remove_file(&path).ok();
-    let mut store = Store::open(&path).unwrap();
+    // Encrypted as a real store is, its key in a file rather than the Keychain.
+    let key = delias::encrypt::Place::File(dir.join(format!("{name}.key")));
+    let mut store = Store::open_keyed(&path, &key).unwrap();
 
     // The global memory last stored in each scope, for project rows to shadow.
     let mut globals = std::collections::HashMap::new();

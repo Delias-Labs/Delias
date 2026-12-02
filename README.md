@@ -374,8 +374,9 @@ keeps the fact and loses the key — "the release job signs with `[redacted priv
 covers what an agent saves through `remember`, before any model is asked about it, and the
 memories of a store from an earlier version, old versions included, the first time the new
 version opens it. It does not reach the copy `backup-before-rename.db` made of the store at
-the rename, lines an earlier version wrote to `deliasd.log`, or what is left of the old
-values in the free space of the database file. The full list of shapes is in
+the rename, lines an earlier version wrote to `deliasd.log`, or the disk under the
+plaintext store an earlier version left, which is deleted once the store is encrypted
+(below) but not overwritten. The full list of shapes is in
 `src/secrets.rs`. A key of any other shape, or a short password made of words, is not
 caught: wrap that one. Under any other upper-case name ending in `_KEY`, or
 one with `private` in it, a value is redacted only when it looks generated and is not a
@@ -634,7 +635,12 @@ from `~/.codex/config.toml` and `delias` from `mcpServers` in
 `~/.codex/hooks.json`, run `delias setup --claude-indicator false` (it deletes
 `~/.claude/skills/delias-indicator`), delete
 `work.md`, `personal.md` and `off.md` in `~/.claude/commands/delias`,
-stop the daemon (`delias daemon stop`), and delete `~/.delias`.
+stop the daemon (`delias daemon stop`), delete the store's key, then delete `~/.delias`.
+The key is on macOS a login Keychain item whose account is the data directory's full
+path with links resolved, so delete it while the directory still exists:
+`security delete-generic-password -s delias -a "$(cd ~/.delias && pwd -P)"`
+(`security find-generic-password -s delias` shows the account of an item left by a store
+elsewhere); on other systems delete `~/.config/delias/keys/`.
 Remove the hooks together with the server, not one without the other: hooks left behind
 while the daemon still runs keep asking your agent to save, with no tool to save with.
 Once the daemon is gone they fail quietly and cost nothing.
@@ -695,6 +701,8 @@ delias status            # daemon state and counts
 delias doctor            # check everything, repair what can be repaired
 delias export -o memory.jsonld   # everything, every version — works with the daemon stopped
 delias import memory.jsonld      # back in; rows already present are skipped
+delias key show          # the store's key, to keep in a password manager
+delias key restore       # paste a key back, e.g. on a new machine
 delias pause             # stop remembering;  delias resume  starts again
 ```
 
@@ -713,6 +721,31 @@ Data lives in `~/.delias/delias.db` (override with `DELIAS_HOME`). The daemon bi
 `127.0.0.1:5757` only (`DELIAS_PORT`), rejects non-localhost `Host` headers, and starts
 itself on first use.
 
+The store is encrypted, every page of it, the search index and the vectors included:
+AES-256 in CBC mode with a fresh random IV for every page, under a random 256-bit key
+made for that store alone. Pages are not authenticated: a copy cannot be read, but someone
+with write access to the file can alter pages or roll them back to older copies, page by
+page, without it being detected; what they cannot do is read them. With a MAC on every page a recall took
+48–58 ms on 50,000 memories, without one 36 (`bench/README.md`, "The store encrypted").
+The key is kept apart from the data: on macOS in your login Keychain (a password named `delias`, its account the store's
+directory), elsewhere in an owner-only file under `~/.config/delias/keys/` (or
+`$XDG_CONFIG_HOME`), or wherever `DELIAS_KEY_FILE` points. So the memory store in a copy
+of `~/.delias` on its own (a backup, a synced folder, a disk image) reads as noise; the
+extraction provider's API key in `~/.delias/config.json` beside it does not, it is stored
+as you entered it. It does not protect against
+anything running as you: any program you run can ask for the key the way Delias does.
+On Linux, a backup of your whole home directory carries the key file with the data, and
+protects nothing. A store made by an earlier version is encrypted the first time the new
+one opens it, and its plaintext file is deleted. Copies made before — the
+`backup-before-rename.db` the rename left, a copy you made by hand — are left alone, and
+`delias doctor` names each one it finds in `~/.delias` itself. Deleting a file does not overwrite the disk under it, and
+a snapshot or backup taken before the upgrade still holds the plaintext.
+
+Keep a copy of the key: `delias key show` prints it, and `delias key restore` takes it
+back on a new machine, after restoring the data directory from a backup, or if the
+Keychain item is lost. Without it, the store cannot be read by anyone, you included.
+`delias export` needs the key too and finds it the same way, with or without the daemon.
+
 ## Design budgets
 
 Lightness is treated as a product requirement, not an optimization — this thing lives on
@@ -720,29 +753,31 @@ your machine next to your editor:
 
 | | Budget | Now |
 |---|---|---|
-| Binary size | < 20 MB | 8.5 MiB |
-| Idle RAM | < 30 MB | 17.8 MB |
-| Cold start | < 100 ms | 17 ms |
-| Local recall (p95) | < 50 ms | 32 ms |
-| MCP tool call (p95) | < 50 ms | 31 ms |
+| Binary size | < 20 MB | 13.3 MiB |
+| Idle RAM | < 30 MB | 20.9 MB |
+| Cold start | < 100 ms | 12 ms |
+| Local recall (p95) | < 50 ms | 36 ms |
+| MCP tool call (p95) | < 50 ms | 37 ms |
 
 Idle means idle, including with local embeddings downloaded. The model runs in a child
 process that starts on the first query and ends ten minutes after the last one; while it
 lives it costs ~140 MB (~190 MB right after re-embedding a large backlog), and when it
-ends the system takes all of it back. The daemon itself stays under 18 MB throughout;
+ends the system takes all of it back. The daemon itself stays near the figure above;
 even the one-time conversion of a fresh download to half precision runs in that child.
 How the model came down from a gigabyte, and why it had to leave the daemon's process to
 give its memory back, is in `bench/README.md`.
 
-Measured on 2026-09-29 with `bench/budgets.py`, on 50,000 memories, all with vectors, on
-an M-series laptop. Treat them as a snapshot rather than a guarantee: what CI re-checks is
+Measured on 2026-12-02 with `bench/budgets.py`, on 50,000 memories, all with vectors, on
+an M-series laptop, with the store encrypted; the build before encryption and credential
+redaction measured 9.0 MiB, 18.3 MB, 10 ms, 31 ms and 31 ms on the same store, and
+redaction's patterns are 1.1 MiB of the binary. Treat them as a snapshot rather than a guarantee: what CI re-checks is
 looser (see below). How long 50,000 takes to collect depends on how much you work and
 whether extraction is on; `bench/README.md` has what the machine this was built on
 suggests. Recall runs on every message you send, so its budget sits well under the tenth
 of a second commonly cited as where a delay starts to be noticed. Recall is a two-word query
 by keyword and by meaning together, as the per-message hook asks it: the keyword search
 runs while the query is turned into a vector (about 10 ms), then the vectors are compared
-(about 7 ms). The slow end of it is a query with a word most memories contain — the
+(about 13 ms, of which decrypting the pages they are on is 5). The slow end of it is a query with a word most memories contain — the
 keyword side has to rank every one of them. The MCP figure is the same recall as a real
 round-trip over stdio, framing included, since that is what the agent actually waits
 for. While the model is still embedding a large backlog — right after turning on local

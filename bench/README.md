@@ -1127,6 +1127,40 @@ away but reaches the agent at its next hook. The `claude -p` arm above (2.4 s me
 now miss that wait, so a rerun of it sets `DELIAS_BRIEF_MS=6000`, the old wait and the most
 it accepts.
 
+## The store encrypted (2026-12-02)
+
+`bench/budgets.py` on 50,000 memories, all embedded, one store copied twice: the build
+before encryption on the plaintext copy, the encrypted build on the other copy (its first
+open encrypted it, 1.5–5.8 s across four tries). Each settings row is its own session,
+alternated base, encrypted, base, encrypted on this machine with nothing else running,
+both rounds shown; the base row is from the session of the shipped settings, and the
+base build measured 30.4–34.3 ms recall p95 in every session.
+
+| cipher settings | recall p95 | MCP recall p95 | cold start | daemon RSS |
+|---|---|---|---|---|
+| none (the build before) | 30.6, 30.8 ms | 30.7, 30.8 ms | 9, 10 ms | 18.4, 18.2 MB |
+| 4 KiB pages, HMAC-SHA512 (the cipher's defaults) | 57.1, 58.5 ms | 56.5, 68.3 ms | 13, 11 ms | 19.8, 19.2 MB |
+| 64 KiB pages, HMAC-SHA256 | 146.7, 132.8 ms | 131.2, 135.4 ms | 14, 11 ms | 18.4, 21.5 MB |
+| 4 KiB pages, HMAC-SHA256 | 48.7, 48.2 ms | 49.1, 48.3 ms | 13, 13 ms | 21.5, 21.2 MB |
+| 4 KiB pages, no HMAC (shipped) | 35.5, 35.6 ms | 37.3, 37.2 ms | 11, 12 ms | 20.9, 20.8 MB |
+
+Where the time goes, from the daemon's own stage lines: the keyword side and the query
+vector are ready at the same moment in every row (10–11 ms median); what grows is the
+vector scan after it, 8 ms unencrypted, 32 ms with the defaults, 13 ms shipped. A recall
+reads every vector in view, and a project's view is a few thousand rows scattered over
+the table, so the scan reads one page per row: the cost is per page decrypted, and most
+of it was the HMAC. A scratch scan of the whole table outside the daemon said the same:
+30 ms plaintext, 150 ms with the defaults, 52 ms without an HMAC, and the system's own
+crypto library on macOS was no faster than the compiled-in one (144 ms with the
+defaults). It also said 64 KiB pages would be nearly free (32 ms without an HMAC), which
+the daemon refuted: in a scattered scan every row decrypts a whole 64 KiB page. A page
+cache big enough to hold the decrypted table took the scan to 12 ms, at the price of
+the table's size in daemon memory, which the idle budget does not allow.
+
+So pages are encrypted and not authenticated: a copy cannot be read, and a page altered
+on disk is not detected. A recall costs about 5 ms more than before, an MCP call 6–7,
+the daemon 2.5 MB more memory, the binary 3.2 MiB more (12.2 MiB against 9.0).
+
 ## Running it
 
 ```sh

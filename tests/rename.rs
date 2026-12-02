@@ -28,6 +28,7 @@ fn command(exe: &Path, home: &Path, env: &[(&str, &str)]) -> Command {
     c.env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", home)
+        .env("DELIAS_KEY_FILE", key_file())
         .env("DELIAS_MODEL_URL", "")
         .env("DELIAS_LOCAL_URL", "")
         .env("DELIAS_UPDATE_URL", "")
@@ -88,8 +89,21 @@ fn post(port: u16, path: &str) {
         .ok();
 }
 
+/// One key for every store these tests make, never the login Keychain.
+fn key_file() -> PathBuf {
+    std::env::temp_dir().join(format!("delias-rename-{}.key", std::process::id()))
+}
+
+/// The ids in a store: the old one and the backup in plaintext as they were
+/// left, the store in use encrypted by the daemon that moved it.
 fn ids(db: &Path) -> Vec<String> {
-    let conn = rusqlite::Connection::open(db).unwrap();
+    let conn = if delias::encrypt::is_plaintext(db) {
+        rusqlite::Connection::open(db).unwrap()
+    } else {
+        delias::store::Store::open_keyed(db, &delias::encrypt::Place::File(key_file()))
+            .unwrap()
+            .conn
+    };
     let mut q = conn.prepare("SELECT id FROM memories ORDER BY id").unwrap();
     q.query_map([], |r| r.get(0))
         .unwrap()
@@ -103,7 +117,11 @@ fn old_store(dir: &Path) -> Vec<String> {
     std::fs::create_dir_all(dir).unwrap();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v14/delias.db");
     std::fs::copy(fixture, dir.join("noesis.db")).unwrap();
-    let mut store = delias::store::Store::open(&dir.join("noesis.db")).unwrap();
+    let mut store = delias::store::Store::open_keyed(
+        &dir.join("noesis.db"),
+        &delias::encrypt::Place::File(key_file()),
+    )
+    .unwrap();
     let row = serde_json::json!({
         "id": "00000000-0000-7000-8000-000000000999", "type": "semantic",
         "content": "Only in the log.", "subject": null, "project": null, "agent": "claude",

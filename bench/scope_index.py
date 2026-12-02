@@ -6,6 +6,9 @@
 Times the rows half a recall may answer from (one project and the global
 shelf), asked the way `View::select` asks for them, with and without each
 index. Python's own SQLite, not the one built into the binary. Costs no tokens.
+
+Known limit: Python's SQLite cannot read an encrypted store, which every store
+is since the store was encrypted at rest; this reads only a plaintext one.
 """
 import os, shutil, sqlite3, statistics, sys, tempfile, time
 

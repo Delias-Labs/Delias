@@ -66,8 +66,9 @@ def main():
         f.seek(max(args.start - 1, 0))
         raw = f.read(args.end - args.start + (1 if args.start else 0))
 
+    # The key in the scratch home, not the login Keychain on macOS.
     env = dict(os.environ, HOME=home, DELIAS_HOME=os.path.join(home, ".delias"),
-               DELIAS_PORT=args.port,
+               DELIAS_PORT=args.port, DELIAS_KEY_FILE=os.path.join(home, "key"),
                DELIAS_EXTRACT_BASE_URL=f"http://127.0.0.1:{args.shim_port}/v1",
                DELIAS_EXTRACT_API_KEY="shim", DELIAS_EXTRACT_MODEL="claude-p")
     # The product's own prompt and the local embedder, whatever the shell was

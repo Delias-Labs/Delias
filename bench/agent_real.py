@@ -377,8 +377,10 @@ def main():
         f.seek(max(args.start - 1, 0))
         raw = whole_lines(f.read(args.end - args.start + (1 if args.start else 0)), args.start)
 
+    # The key in the scratch home: on macOS a store's key otherwise goes to
+    # the login Keychain, one item left behind per run.
     env = dict(os.environ, HOME=home, DELIAS_HOME=os.path.join(home, ".delias"),
-               DELIAS_PORT=args.port)
+               DELIAS_PORT=args.port, DELIAS_KEY_FILE=os.path.join(home, "key"))
     # No extraction in this arm, whatever is in the environment or listening
     # locally: only what the agent saves may reach the store.
     for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
@@ -398,7 +400,8 @@ def main():
             shutil.copytree(e5, dst)
     mcp = os.path.join(home, "mcp.json")
     json.dump({"mcpServers": {"delias": {"command": os.path.abspath(DELIAS), "args": ["mcp"],
-               "env": {"DELIAS_HOME": env["DELIAS_HOME"], "DELIAS_PORT": args.port}}}},
+               "env": {"DELIAS_HOME": env["DELIAS_HOME"], "DELIAS_PORT": args.port,
+                       "DELIAS_KEY_FILE": env["DELIAS_KEY_FILE"]}}}},
               open(mcp, "w"))
 
     refuse_project_memory(proj)

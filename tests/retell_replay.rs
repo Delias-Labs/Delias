@@ -165,7 +165,9 @@ fn replay_transcripts() {
     for ext in ["", "-wal", "-shm"] {
         std::fs::remove_file(format!("{}{ext}", db.display())).ok();
     }
-    let store = Mutex::new(Store::open(&db).unwrap());
+    // The key in a file beside the store: a replay never reaches the Keychain.
+    let key = delias::encrypt::Place::File(out.join(format!("{mode}.key")));
+    let store = Mutex::new(Store::open_keyed(&db, &key).unwrap());
     let embed = |t: &[String]| embedder.embed(t);
     let (mut seen, mut sizes, mut next) = (Vec::new(), Vec::new(), 0usize);
     let mut k = 0;

@@ -12,6 +12,7 @@ pub mod cli;
 pub mod config;
 pub mod daemon;
 pub mod embed;
+pub mod encrypt;
 pub mod extract;
 pub mod hook;
 pub mod llm;

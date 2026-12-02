@@ -90,6 +90,19 @@ your agent asks again — and `claude -p` refuses the tool, losing its saves.
 The plugin is now `delias@delias`: add it from the renamed repository and
 remove the old one.
 
+**The store is encrypted.** The first time the new version opens a store an
+earlier one left in plaintext, it makes the store a key, copies it into an
+encrypted file, checks the copy, puts it in place and deletes the plaintext
+file. The key is in your login Keychain on macOS and under
+`~/.config/delias/keys/` elsewhere, never in `~/.delias`. Run
+`delias key show` once and keep what it prints: without it a copy of the
+store cannot be read, by you either. There is no going back to an earlier
+version with the same file: an earlier binary cannot open the encrypted
+store, and the only way back is `delias export` with this version and
+`delias import` with the earlier one. Older plaintext copies, such as
+`backup-before-rename.db`, are left alone, and `delias doctor` names them
+until you delete them.
+
 **Your agent starts writing memories of its own.** A store made before this
 release turns the mode on the first time the new binary opens it, and nothing
 says so on screen unless you run `delias install` again. What it means is
