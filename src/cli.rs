@@ -438,6 +438,19 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
             "· wrote {n} commands: /delias:work, /delias:personal, /delias:off (new sessions)"
         ),
     }
+    let indicator = (!config.claude_indicator_off())
+        .then(|| install_indicator(&Config::claude_dir(), &config.base_url()))
+        .transpose()?;
+    match indicator {
+        None => println!(
+            "· status line indicator left out, as you chose (delias setup --claude-indicator \
+             true puts it back)"
+        ),
+        Some(0) => println!("· status line indicator already there"),
+        _ => println!(
+            "· added a status line row in Claude Code, `◆ delias <mode> · found · saved` (new sessions)"
+        ),
+    }
     match rename_permission_rules() {
         0 => {}
         n => println!("· renamed {n} permission rule(s) for the old tools to mcp__delias"),
@@ -811,6 +824,20 @@ pub fn doctor(config: &Config) -> Result<()> {
             problems += 1;
             fixed += 1;
             println!("· commands       {n} of /delias:work, :personal, :off needed repair — fixed");
+        }
+    }
+    let indicator = (!config.claude_indicator_off())
+        .then(|| install_indicator(&Config::claude_dir(), &config.base_url()))
+        .transpose()?;
+    match indicator {
+        None => println!(
+            "· indicator      off, as you chose — delias setup --claude-indicator true puts it back"
+        ),
+        Some(0) => println!("· indicator      in Claude Code's status line"),
+        _ => {
+            problems += 1;
+            fixed += 1;
+            println!("· indicator      was missing or stale — rewritten (new sessions)");
         }
     }
     if let n @ 1.. = rename_permission_rules() {
@@ -1267,6 +1294,75 @@ fn install_commands(claude_dir: &std::path::Path) -> Result<usize> {
         written += 1;
     }
     Ok(written)
+}
+
+/// The line Claude Code keeps under the prompt (`◆ delias work · 2 found ·
+/// 4 saved`, or `◆ delias down`): a mod that asks the daemon every two
+/// seconds and adds a row under the user's own status line. Claude Code
+/// loads a folder under `skills/` that holds a plugin manifest as a mod, with
+/// no settings to edit, when a session starts.
+const INDICATOR: [(&str, &str); 3] = [
+    (
+        ".claude-plugin/plugin.json",
+        include_str!("../assets/indicator/.claude-plugin/plugin.json"),
+    ),
+    (
+        "hooks/hooks.json",
+        include_str!("../assets/indicator/hooks/hooks.json"),
+    ),
+    (
+        "hooks/register.tsx",
+        include_str!("../assets/indicator/hooks/register.tsx"),
+    ),
+];
+/// Where the indicator lives under Claude Code's directory.
+pub const INDICATOR_DIR: &str = "skills/delias-indicator";
+
+/// Write the indicator under `claude_dir`, pointed at `base_url`, each file
+/// only where it is missing or differs. Returns how many were written.
+fn install_indicator(claude_dir: &std::path::Path, base_url: &str) -> Result<usize> {
+    let dir = claude_dir.join(INDICATOR_DIR);
+    let mut written = 0;
+    for (name, body) in INDICATOR {
+        let body = body.replace("http://127.0.0.1:5757", base_url);
+        let path = dir.join(name);
+        if std::fs::read_to_string(&path).is_ok_and(|b| b == body) {
+            continue;
+        }
+        let parent = path.parent().unwrap_or(&dir);
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+        std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+/// Put Delias's row in Claude Code, or take it out, and remember the choice,
+/// so install and doctor never put it back after `false`.
+pub fn claude_indicator(config: &Config, on: bool) -> Result<()> {
+    let dir = Config::claude_dir();
+    match on {
+        true => {
+            install_indicator(&dir, &config.base_url())?;
+        }
+        false => match std::fs::remove_dir_all(dir.join(INDICATOR_DIR)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        },
+    }
+    config.save_claude_indicator(on)?;
+    match on {
+        true => println!(
+            "· Claude Code shows Delias's row under the prompt from its next session; \
+             delias setup --claude-indicator false takes it out"
+        ),
+        false => println!(
+            "· Delias's row is out of Claude Code from its next session; install and doctor \
+             leave it that way"
+        ),
+    }
+    Ok(())
 }
 
 /// Add our hook commands to `~/.claude/settings.json`, leaving every other hook

@@ -91,6 +91,12 @@ enum Command {
         #[arg(long, conflicts_with_all = ["key", "model", "local_embeddings", "agent_writes",
                                           "steering_key", "steering_model", "brief"])]
         person: Option<String>,
+        /// Whether Claude Code keeps Delias's row under the prompt
+        /// (`◆ delias work · 2 found · 4 saved`). On unless you set false
+        #[arg(long, num_args = 0..=1, default_missing_value = "true",
+              conflicts_with_all = ["key", "model", "local_embeddings", "agent_writes",
+                                    "steering_key", "steering_model", "brief", "person"])]
+        claude_indicator: Option<bool>,
     },
     /// Run the MCP server over stdio (used by agents, not by humans)
     #[command(hide = true)]
@@ -324,6 +330,10 @@ fn main() -> anyhow::Result<()> {
             person: Some(name), ..
         } => cli::person(&config, &name),
         Command::Setup {
+            claude_indicator: Some(on),
+            ..
+        } => cli::claude_indicator(&config, on),
+        Command::Setup {
             key,
             model,
             local_embeddings,
@@ -332,6 +342,7 @@ fn main() -> anyhow::Result<()> {
             steering_model,
             brief: None,
             person: None,
+            claude_indicator: None,
         } => cli::setup(
             &config,
             key,

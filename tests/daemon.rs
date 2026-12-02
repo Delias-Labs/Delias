@@ -4401,11 +4401,43 @@ fn install_writes_the_mode_commands_and_doctor_repairs_them() {
         std::fs::read_to_string(commands.join("delias/notes.md")).unwrap(),
         "also mine"
     );
+    // The status line indicator, asking this daemon and no other.
+    let module = d
+        .home
+        .join(".claude/skills/delias-indicator/hooks/register.tsx");
+    let source = std::fs::read_to_string(&module).unwrap();
+    assert!(
+        source.contains(&format!("const BASE = 'http://127.0.0.1:{}'", d.port)),
+        "{source}"
+    );
+    assert!(
+        d.home
+            .join(".claude/skills/delias-indicator/.claude-plugin/plugin.json")
+            .exists()
+    );
     std::fs::remove_file(commands.join("delias/off.md")).unwrap();
+    std::fs::write(&module, "stale").unwrap();
     let (out, _) = d.cli(&["doctor"]);
     assert!(out.contains("commands       1 of"), "{out}");
+    assert!(out.contains("indicator      was missing or stale"), "{out}");
     assert!(commands.join("delias/off.md").exists());
+    assert_eq!(std::fs::read_to_string(&module).unwrap(), source);
     assert_eq!(std::fs::read_to_string(&codex).unwrap(), toml);
+    let (out, _) = d.cli(&["doctor"]);
+    assert!(out.contains("indicator      in Claude Code"), "{out}");
+
+    // Taken out by the user: gone, and install and doctor leave it out.
+    let (out, ok) = d.cli(&["setup", "--claude-indicator", "false"]);
+    assert!(ok, "{out}");
+    let indicator = d.home.join(".claude/skills/delias-indicator");
+    assert!(!indicator.exists());
+    let (out, _) = d.cli(&["doctor"]);
+    assert!(out.contains("indicator      off, as you chose"), "{out}");
+    d.install(&[]);
+    assert!(!indicator.exists());
+    let (out, ok) = d.cli(&["setup", "--claude-indicator"]);
+    assert!(ok, "{out}");
+    assert_eq!(std::fs::read_to_string(&module).unwrap(), source);
 }
 
 /// Where two answers first differ, as a path of keys and indexes with the

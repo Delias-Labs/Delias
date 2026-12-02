@@ -152,6 +152,23 @@ impl Config {
         std::fs::rename(&tmp, &path)
     }
 
+    /// Whether the user took Delias's row out of Claude Code
+    /// (`setup --claude-indicator false`), which install and doctor respect.
+    pub fn claude_indicator_off(&self) -> bool {
+        std::fs::read_to_string(self.config_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .is_some_and(|v| v["claude_indicator"] == false)
+    }
+
+    pub fn save_claude_indicator(&self, on: bool) -> std::io::Result<()> {
+        self.write_config(|root| {
+            if root.is_object() {
+                root["claude_indicator"] = serde_json::json!(on);
+            }
+        })
+    }
+
     pub fn pid_path(&self) -> PathBuf {
         self.home.join("deliasd.pid")
     }

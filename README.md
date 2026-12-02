@@ -204,6 +204,20 @@ with a line saying which one it is, and its agent is told once after each switch
 counts work and no-record sessions; the dashboard marks work memories and switches a session's
 mode.
 
+**Seeing it.** Claude Code keeps one row under the prompt, below your own status line:
+`◆ delias work · 2 found · 4 saved` — the session's mode, how many memories Delias put in front
+of your agent for your latest message, and how many this session holds now — or
+`◆ delias down` when the daemon does not answer. `delias install` writes it to
+`~/.claude/skills/delias-indicator`, which Claude Code loads in sessions started after, and
+`delias doctor` repairs it. It asks the local daemon every two seconds; nothing leaves the
+machine. To take it out and keep it out:
+
+```sh
+delias setup --claude-indicator false   # true puts the row back
+```
+
+`install` and `doctor` then leave it that way.
+
 A **Map** tab draws what it knows as a radial tree over subjects, so "what does it think
 it knows about deploys" is a glance rather than a search. Clicking a branch takes you to
 those memories — the map is navigation, not a picture. Drawn as plain SVG for the same
@@ -572,7 +586,10 @@ delias update --auto true           # install new versions without asking
 To undo: `claude mcp remove delias`, remove `[mcp_servers.delias]` from
 `~/.codex/config.toml` and `delias` from `mcpServers` in
 `~/Library/Application Support/Claude/claude_desktop_config.json`, take the Delias hooks out of `~/.claude/settings.json` and
-`~/.codex/hooks.json`, stop the daemon (`delias daemon stop`), and delete `~/.delias`.
+`~/.codex/hooks.json`, run `delias setup --claude-indicator false` (it deletes
+`~/.claude/skills/delias-indicator`), delete
+`work.md`, `personal.md` and `off.md` in `~/.claude/commands/delias`,
+stop the daemon (`delias daemon stop`), and delete `~/.delias`.
 Remove the hooks together with the server, not one without the other: hooks left behind
 while the daemon still runs keep asking your agent to save, with no tool to save with.
 Once the daemon is gone they fail quietly and cost nothing.
