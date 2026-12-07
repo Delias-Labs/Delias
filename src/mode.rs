@@ -3,8 +3,10 @@
 //! The mode belongs to the session, never to a folder: the user chooses it
 //! for the session they are in, and the next one starts personal again.
 //! Here the types, their spelling, and which session a request comes from;
-//! the store decides a session's mode (`Store::mode_of`) and switches it
-//! (`Store::set_session_mode`).
+//! the store decides a session's mode (`Store::mode_of`), the mode it was in
+//! at a moment (`Store::mode_at`), and switches it
+//! (`Store::set_session_mode`). A memory keeps the mode of the stretch it was
+//! said in: switching never relabels what was saved.
 
 use crate::store::Store;
 
@@ -15,6 +17,17 @@ pub enum Mode {
     Personal,
     /// Sees only work memories and the pinned rules; saves `work:<name>`.
     Work,
+}
+
+impl Mode {
+    /// The mode a memory's label puts it in: work for a `work:` label,
+    /// personal for any other or none.
+    pub fn of_label(scope: Option<&str>) -> Mode {
+        match scope.is_some_and(|s| s.starts_with("work:")) {
+            true => Mode::Work,
+            false => Mode::Personal,
+        }
+    }
 }
 
 /// A session's mode as the store holds it.
@@ -62,8 +75,32 @@ pub const UNSIGNED: &str = "Saved and tied to no session: this agent process has
 
 /// Meta, per session: its mode, once one was chosen. `session_mode:<id>`.
 pub const SESSION_MODE: &str = "session_mode:";
+/// Meta, per session: every switch of its mode, one `<unix ms> <stored>` per
+/// line, oldest first, the first line the mode before the first switch.
+/// Written with `session_mode:`; read by `Store::mode_at`. `mode_log:<id>`.
+pub const MODE_LOG: &str = "mode_log:";
+/// Meta, per session: when the prompt hook last saw a message from the user,
+/// in unix ms (`Store::note_prompt`). `last_prompt:<id>`.
+pub const LAST_PROMPT: &str = "last_prompt:";
+/// How long before its hook reached the daemon a prompt's line may be
+/// stamped: a switch to off by the agent's tool is logged this far before
+/// the last prompt. The line is stamped about when the hook starts; on this
+/// machine's transcripts the hook's result followed it by a median 0.09 s.
+/// Generous, since what it costs is the last seconds before a prompt.
+pub const PROMPT_SLACK_MS: i64 = 5_000;
+/// Told to the agent with the news of a switch to work from personal, once:
+/// what it learned before the switch was said in a personal stretch and
+/// stays there.
+pub const NOT_INTO_WORK: &str = "What you learned earlier in this session, while it was \
+     personal, stays personal: do not save it into work memory.";
+/// Told to the agent with the news that the session records again, once:
+/// what was said while it kept nothing is not to be saved now.
+pub const NOT_FROM_OFF: &str = "Nothing said while this session was not recording is kept: \
+     do not save any of it now.";
 /// Meta, per session: the user switched its mode and its agent has not been
-/// told yet. Taken by the prompt hook's next search. `mode_news:<id>`.
+/// told yet, holding the modes it was in before each such switch, comma
+/// separated (`SessionMode::stored`). Taken by the prompt hook's next
+/// search. `mode_news:<id>`.
 pub const MODE_NEWS: &str = "mode_news:";
 /// Meta: when a mode was first chosen in this store.
 pub const MODES_USED: &str = "modes_used";
@@ -186,14 +223,39 @@ impl SessionMode {
                  do not call remember."
             }
             (Mode::Work, true) => {
-                "Delias: this is a work session. Memories from the user's personal sessions \
-                 are not shown here, and what you save is marked work."
+                "Delias: this is a work session. The user's personal memories are not shown \
+                 here, and what you save is marked work."
             }
             (Mode::Personal, true) => {
                 "Delias: this is a personal session. Every memory can be shown here, and \
                  what you save is personal."
             }
         }
+    }
+
+    /// What the agent is told, once, after the session was switched to this
+    /// mode from those in `passed`, the modes it was in since its agent last
+    /// heard: `agent_line` and `cautions`.
+    pub fn news_line(self, passed: &[SessionMode]) -> String {
+        std::iter::once(self.agent_line())
+            .chain(self.cautions(passed))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// What the agent must leave unsaved on reaching this mode from those in
+    /// `passed`: in work, what it learned while the session was personal;
+    /// once recording again, what was said while it was not.
+    pub fn cautions(self, passed: &[SessionMode]) -> Vec<&'static str> {
+        let mut said = Vec::new();
+        if self.record && self.mode == Mode::Work && passed.iter().any(|m| m.mode == Mode::Personal)
+        {
+            said.push(NOT_INTO_WORK);
+        }
+        if self.record && passed.iter().any(|m| !m.record) {
+            said.push(NOT_FROM_OFF);
+        }
+        said
     }
 
     /// `personal`, `work` or `off`: the mode in one word, as the indicator
@@ -299,6 +361,29 @@ impl Who {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The agent is told to leave the personal stretch out of work only when
+    /// there was one since it last heard, and to leave a no-record stretch
+    /// unsaved whenever the session records again after one.
+    #[test]
+    fn the_news_of_a_switch_names_only_the_stretches_it_passed() {
+        let work = SessionMode::DEFAULT.after(Choice::Work);
+        let personal = SessionMode::DEFAULT;
+        let off = |m: SessionMode| m.after(Choice::Off);
+        assert_eq!(work.cautions(&[personal]), vec![NOT_INTO_WORK]);
+        assert_eq!(work.cautions(&[work, off(work)]), vec![NOT_FROM_OFF]);
+        assert_eq!(
+            work.cautions(&[personal, off(personal)]),
+            vec![NOT_INTO_WORK, NOT_FROM_OFF]
+        );
+        assert_eq!(personal.cautions(&[off(personal)]), vec![NOT_FROM_OFF]);
+        assert_eq!(personal.cautions(&[work]), Vec::<&str>::new());
+        assert_eq!(off(work).cautions(&[personal]), Vec::<&str>::new());
+        assert_eq!(
+            work.news_line(&[personal]),
+            format!("{} {NOT_INTO_WORK}", work.agent_line())
+        );
+    }
 
     #[test]
     fn every_mode_reads_back_as_it_was_stored() {

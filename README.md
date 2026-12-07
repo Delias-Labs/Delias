@@ -128,7 +128,12 @@ memory holds nothing for the message, or when the model finds none of it applies
 memory keeps the byte range it came from and can hand back that stretch of conversation
 on request — for the questions whose answer was in the detail that got compressed away.
 It is read through the same parser as capture, so `<private>` spans and credentials of a known
-shape never come back out this way either.
+shape never come back out this way either, and it holds only what was said in the memory's own
+mode (personal or work, below), never what was said while the session kept nothing, and a
+compaction summary only from a session never switched before it. What an agent saves in a Codex
+process that has run more than one session is tied to no session, so nothing from a Codex
+conversation is shown for it, and one that names somewhere to send things is held back (below)
+as nothing you typed established it.
 
 **See and correct everything.** `delias dashboard` opens a local page listing every
 memory with where it came from, how a fact changed over time, and which transcripts are
@@ -165,8 +170,13 @@ one nobody else in the team uses.
 
 **Personal and work sessions.** Every session is personal unless you say otherwise, and a
 personal session sees all your memories, as before. A session you make a work session marks
-what it saves as work and is shown only work memories and the rules you had to tell your agent
-twice, never memories from personal sessions. The mode belongs to the session, not to a folder:
+what is said and saved in it from then on as work and is shown only work memories and the rules
+you had to tell your agent twice, never personal memories. A memory keeps the mode of the
+stretch it was said in: switching a session from personal to work and back never relabels what
+it already saved, and on a switch to work its agent is told once not to save into work memory
+what it learned while the session was personal. To move one memory, run
+`delias move <id> work` or `delias move <id> personal`, or use Make work / Make personal on the
+dashboard; no MCP tool can. The mode belongs to the session, not to a folder:
 the next session in the same repository starts personal again. Memories from before you first
 chose a mode stay personal. Until you choose one, none of this changes what Delias does. Modes
 are a pollution filter, not a security boundary: they keep personal memories out of work
@@ -181,7 +191,7 @@ task; the desktop app and the editor extensions, which keep all their threads in
 Delias cannot tell which of them a call comes from, and does not guess: recall and list there
 show only work memories if any of those sessions is a work session, and what the agent saves
 is tied to no session and kept as work only if every one of them is a work session, else as
-personal, so switching or discarding a session does not reach it, and the agent is told so.
+personal, so discarding a session does not reach it, and the agent is told so.
 This lasts until that Codex process exits. A Codex subagent's thread reads as the session
 that started it, or as the strictest of them. Claude Code is the same after `/clear` where
 it writes no file for its process under `~/.claude/sessions` (older versions), or writes it
@@ -196,14 +206,28 @@ message. Delias sets the mode before the message reaches the model, so it costs 
 `delias install` writes those three Claude Code commands, which sessions started after it
 offer. You can also just tell your agent ("this is a work session"), run `delias session work`
 in a terminal (it picks the newest session in that folder and says which), or start the agent
-with `DELIAS_MODE=work`. Switching a work session to personal takes what it saved out of work
-sessions and brings back what it had replaced there. Like `discard`, a switch reaches what
-carries a session: everything extracted, and what your agent saves, except in a Codex process
-that has run more than one session, where the agent's saves carry none and telling the agent
-gets the answer to send `delias work` instead. Once you have chosen a mode, every session starts
-with a line saying which one it is, and its agent is told once after each switch. `delias doctor`
-counts work and no-record sessions; the dashboard marks work memories and switches a session's
-mode.
+with `DELIAS_MODE=work`. A switch decides only what comes after it: what is extracted from the
+session is labelled by the mode it was said in, even when the extraction runs after a later
+switch, so `/delias:off` keeps what was said before it; and what was said while the session
+kept nothing is never extracted, even once it records again. Telling your agent "don't record
+this: …" also leaves out the message that said it, along with the five seconds before it:
+extraction waits a minute past the newest line it reads, so the agent's switch lands first
+unless it takes longer than that; "make this personal: …" in a work session keeps its message
+personal the same way. A sentence of a "don't record this" message read before the switch, for spotting a
+rule you tell your agent twice (below), is dropped when the switch lands, with anything noticed
+from it, and a decision model is asked about a sentence only once it is a minute old. A
+summary written when the conversation is compacted retells everything before it, so it is
+extracted only from a session never switched before it; a session made work by its first
+message or by `DELIAS_MODE` counts as switched, so its summaries are not read (what they retell
+was extracted as it was said). A fork reads as the session it was copied from until it is
+switched itself. In a Codex process that has run more than one session, telling the agent gets
+the answer to send `delias work` instead. Once you have chosen a mode, every session starts
+with a line saying which one it is, and its agent is told once after each switch, with the next
+message or tool call. With the agent saving what matters as it works, a request to save never
+reaches back across a switch, so up to about 2,000 characters said just before one are never
+asked about; without an extraction model nothing else saves them. `delias doctor`
+counts work and no-record sessions; the dashboard marks work memories, moves one between
+personal and work, and switches a session's mode.
 
 **Seeing it.** Claude Code keeps one row under the prompt, below your own status line:
 `❖ delias work · 2 found · 4 saved` — the session's mode, how many memories Delias put in front
@@ -393,9 +417,11 @@ session's first message gets the line asking the agent to recall rather than a b
 none of it goes to your extraction model.
 
 For one session rather than everything, make it a no-record session (`/delias:off`, see
-"Choosing a session's mode"): nothing from it is kept, its agent is never
+"Choosing a session's mode"): nothing said from then on is kept, its agent is never
 asked to save, and its first message gets the line asking the agent to recall rather than a
-brief, while it still reads memory. Where a Codex process has run more than one session and one
+brief, while it still reads memory. What was said before the switch is kept. When the session
+records again, its agent is told once not to save what was said meanwhile, and is asked to
+save only what comes after. Where a Codex process has run more than one session and one
 of them is a no-record session or was discarded, what its agent saves is refused, since Delias
 cannot tell whether it comes from that one.
 

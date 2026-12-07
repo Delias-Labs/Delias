@@ -286,12 +286,13 @@ fn on_prompt(config: &Config) -> anyhow::Result<()> {
     }
     // Independent of each other: a one-word "go on" has nothing to recall
     // against and may still close a portion, or collect a late brief.
-    let (due, late) = save_due(&client, &payload).unwrap_or_default();
+    let Saving { due, late, news } = save_due(&client, &payload, true).unwrap_or_default();
     let (found, brief) = recall(&client, &payload, &late).unwrap_or_else(|e| {
         eprintln!("delias: recall skipped: {e}");
         Default::default()
     });
     let said: Vec<&str> = [
+        news.as_str(),
         found.as_str(),
         brief.as_str(),
         late.as_str(),
@@ -351,11 +352,15 @@ fn on_tool_done(config: &Config) -> anyhow::Result<()> {
     }
     // No separate health check: this runs after every tool call, and the post
     // fails the same way a check would.
-    let (due, late) = save_due(&ApiClient::new(config), &payload)?;
-    let said: Vec<&str> = [late.as_str(), if due { SAVE_REQUEST } else { "" }]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect();
+    let Saving { due, late, news } = save_due(&ApiClient::new(config), &payload, false)?;
+    let said: Vec<&str> = [
+        news.as_str(),
+        late.as_str(),
+        if due { SAVE_REQUEST } else { "" },
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect();
     if !said.is_empty() {
         println!(
             "{}",
@@ -368,11 +373,25 @@ fn on_tool_done(config: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Is a portion of this session due to be saved? The daemon counts and
-/// records; asking it once is what marks the portion asked about. Second:
-/// the session's brief, when the model finished it only after the first
-/// message stopped waiting (`daemon::park_brief`), handed over once.
-fn save_due(client: &ApiClient, payload: &serde_json::Value) -> anyhow::Result<(bool, String)> {
+/// What the daemon answers a hook asking whether to save.
+#[derive(Default)]
+struct Saving {
+    /// A portion of this session is due to be saved. The daemon counts and
+    /// records; asking it once is what marks the portion asked about.
+    due: bool,
+    /// The session's brief, when the model finished it only after the first
+    /// message stopped waiting (`daemon::park_brief`), handed over once.
+    late: String,
+    /// A switch of the session's mode its agent has not heard of, told once.
+    news: String,
+}
+
+/// Ask the daemon (`Saving`). `prompt`: the user has just sent a message.
+fn save_due(
+    client: &ApiClient,
+    payload: &serde_json::Value,
+    prompt: bool,
+) -> anyhow::Result<Saving> {
     let Some(transcript) = payload.get("transcript_path").and_then(|p| p.as_str()) else {
         return Ok(Default::default());
     };
@@ -386,12 +405,15 @@ fn save_due(client: &ApiClient, payload: &serde_json::Value) -> anyhow::Result<(
             "session_id": payload.get("session_id"),
             "nudge": false,
             "brief": true,
+            "prompt": prompt,
         }),
     )?;
-    Ok((
-        body["save"].as_bool() == Some(true),
-        body["brief"].as_str().unwrap_or_default().to_string(),
-    ))
+    let text = |k: &str| body[k].as_str().unwrap_or_default().to_string();
+    Ok(Saving {
+        due: body["save"].as_bool() == Some(true),
+        late: text("brief"),
+        news: text("mode_line"),
+    })
 }
 
 /// Below this many words a prompt is an acknowledgement, not a question.

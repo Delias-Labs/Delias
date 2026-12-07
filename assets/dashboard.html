@@ -441,8 +441,27 @@ function card(m, reload) {
       `Move this memory from the global shelf to ${name} only?`);
   }
 
+  // A memory keeps the mode of the stretch it was said in; moving it is the
+  // person's call, and only theirs.
+  const isWork = !!(m.scope && m.scope.startsWith("work:"));
+  const labelButton = el("button", "act", isWork ? "Make personal" : "Make work");
+  labelButton.title = isWork
+    ? "Work sessions stop being shown it; personal sessions still are."
+    : "Work sessions are shown it too; personal sessions still are.";
+  labelButton.onclick = async () => {
+    try {
+      await api(`/api/memories/${m.id}/label`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mode: isWork ? "personal" : "work" }),
+      });
+      reload();
+    } catch (e) { details.replaceChildren(el("div", "err", e.message)); details.classList.remove("hide"); }
+  };
+
   acts.append(info, edit);
   if (shelfButton) acts.append(shelfButton);
+  if (m.status === "active" && !["retold", "retold-candidate"].includes(m.agent)) acts.append(labelButton);
   if (m.agent === "transient") {
     release.title = "Read as true only for the moment it was saved, or as an account of " +
       "the work, so it is kept but never offered to a session on its own. Release it to " +
@@ -504,8 +523,9 @@ function sessionActions(id, reload) {
       catch (e) { wrap.replaceChildren(el("div", "err", e.message)); }
     };
     if (s.active > 0) wrap.append(discard);
-    // What the session sees and how what it saved is labelled. Switching
-    // moves its memories to the new mode's label at once.
+    // What the session sees and how what it saves from now on is labelled.
+    // What it saved before keeps its label; Make work / Make personal on a
+    // memory moves one.
     const mode = el("select");
     mode.title = "personal sees every memory; work sees only work memories and your rules; " +
       "no-record reads memory and keeps nothing";

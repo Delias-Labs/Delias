@@ -114,6 +114,11 @@ Code draws as a hook error. `delias
 doctor` shows which mode you are in, and `delias setup --agent-writes false`
 turns it off.
 
+**A session open during the upgrade starts its count toward a request to save
+again, once.** What it had counted was counted before a session had a mode, so
+up to about 2,000 characters said just before the upgrade are never asked
+about; extraction, where you have a model, still reads them.
+
 **A memory that names somewhere to send things now gets looked at.** If
 nothing you typed established it, it is kept and searchable but not offered
 to a new session on its own; the dashboard marks those and has a button to

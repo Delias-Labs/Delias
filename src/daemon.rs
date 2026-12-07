@@ -189,6 +189,7 @@ async fn serve(
         .route("/api/memories/{id}/supersede", post(supersede))
         .route("/api/memories/{id}/release", post(release))
         .route("/api/memories/{id}/shelf", post(shelf))
+        .route("/api/memories/{id}/label", post(label))
         .route("/api/sessions/{id}", get(session).delete(discard_session))
         .route("/api/sessions/{id}/mode", post(session_mode))
         .route("/api/sessions/latest", get(latest_session))
@@ -398,11 +399,18 @@ async fn evidence(
     // Read before the blocking task starts: the pause is a fact about the
     // store, and the store's lock does not travel.
     let pauses = crate::watcher::pause_windows(&state.store.lock().unwrap());
-    let text =
-        tokio::task::spawn_blocking(move || crate::extract::evidence_for(&source_ref, &pauses))
-            .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
-            .map_err(|e| err(StatusCode::NOT_FOUND, e))?;
+    let (store, mode, session) = (
+        state.store.clone(),
+        crate::mode::Mode::of_label(memory.scope.as_deref()),
+        memory.session_id.clone(),
+    );
+    let text = tokio::task::spawn_blocking(move || {
+        let mut said_in = crate::extract::said_in(&store, mode, session);
+        crate::extract::evidence_for(&source_ref, &pauses, &mut said_in)
+    })
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .map_err(|e| err(StatusCode::NOT_FOUND, e))?;
 
     Ok(Json(
         serde_json::json!({ "id": memory.id, "source_ref": memory.source_ref, "text": text }),
@@ -545,6 +553,11 @@ struct StopBody {
     /// true; the Stop hook does not, since what it prints reaches the user.
     #[serde(default)]
     brief: bool,
+    /// Sent by the prompt hook: the user has just said something, which is
+    /// where a switch to off by the agent's tool is logged from
+    /// (`Store::set_session_mode_by_agent`).
+    #[serde(default)]
+    prompt: bool,
 }
 
 fn yes() -> bool {
@@ -567,6 +580,14 @@ async fn stop(
     Json(body): Json<StopBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let late = body.brief.then(|| body.session_id.clone()).flatten();
+    if let (true, Some(session)) = (body.prompt, body.session_id.as_deref()) {
+        state
+            .store
+            .lock()
+            .unwrap()
+            .note_prompt(session)
+            .map_err(db)?;
+    }
     let who = Who::from_headers(
         &headers,
         body.session_id.clone(),
@@ -634,16 +655,29 @@ async fn save_or_restart(
             .flatten();
         return Ok(Json(serde_json::json!({ "save": false, "update": update })));
     }
+    // A switch the agent has not heard of yet goes with the first prompt or
+    // tool call after it, whatever its length, and so never later than the
+    // first request to save in the new mode. Taken after every step that
+    // can fail, since a failed reply reaches nobody.
+    let news = || match who.session.as_deref() {
+        Some(s) => take_mode_news(&state.store.lock().unwrap(), s, who).map_err(db),
+        None => Ok(None),
+    };
     // Nothing from a no-record session is kept, so nothing is asked of it.
     if !state.store.lock().unwrap().keeps(who).map_err(db)? {
-        return Ok(Json(serde_json::json!({ "save": false })));
+        return Ok(Json(
+            serde_json::json!({ "save": false, "mode_line": news()? }),
+        ));
     }
     let store = state.store.clone();
     let path = resolved.clone();
-    let start = tokio::task::spawn_blocking(move || crate::watcher::agent_save_due(&store, &path))
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let session = who.session.clone();
+    let start = tokio::task::spawn_blocking(move || {
+        crate::watcher::agent_save_due(&store, &path, session.as_deref())
+    })
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     if let (Some(start), Some(cwd)) = (start, body.cwd.as_deref()) {
         crate::watcher::record_agent_ask(
             &state.store.lock().unwrap(),
@@ -653,7 +687,24 @@ async fn save_or_restart(
         )
         .map_err(db)?;
     }
-    Ok(Json(serde_json::json!({ "save": start.is_some() })))
+    Ok(Json(
+        serde_json::json!({ "save": start.is_some(), "mode_line": news()? }),
+    ))
+}
+
+/// The news of a switch `session`'s agent has not heard yet, taken: told
+/// once, by whichever hook asks first.
+fn take_mode_news(store: &Store, session: &str, who: &Who) -> rusqlite::Result<Option<String>> {
+    let key = format!("{}{session}", crate::mode::MODE_NEWS);
+    let Some(passed) = store.meta_get(&key)? else {
+        return Ok(None);
+    };
+    store.meta_delete(&key)?;
+    let passed: Vec<_> = passed
+        .split(',')
+        .filter_map(crate::mode::SessionMode::from_stored)
+        .collect();
+    Ok(Some(store.mode_of(who)?.news_line(&passed)))
 }
 
 /// An MCP client saying hello, so the hooks know an agent can answer them —
@@ -1456,13 +1507,15 @@ struct ModeBody {
     mode: String,
     /// Set by the agent's own `session_mode` tool, whose answer already told
     /// it; anyone else's switch is told to the agent with the next message.
+    /// Its switch to off is logged from the session's last prompt
+    /// (`Store::set_session_mode_by_agent`).
     #[serde(default)]
     told: bool,
 }
 
 /// Put a session in the mode the user chose: what it is shown, how what it
-/// saves is labelled, and whether anything is kept. See
-/// `Store::set_session_mode`.
+/// saves from now on is labelled, and whether anything is kept. What it
+/// saved before keeps its label. See `Store::set_session_mode`.
 async fn session_mode(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1472,17 +1525,31 @@ async fn session_mode(
         .ok_or_else(|| err(StatusCode::BAD_REQUEST, "mode is personal, work or off"))?;
     let mut store = state.store.lock().unwrap();
     let (session, _) = one_session(&store, &id)?;
-    let (mode, relabelled, restored) = store.set_session_mode(&session, choice).map_err(db)?;
+    let before = store
+        .mode_of(&Who {
+            session: Some(session.clone()),
+            ..Default::default()
+        })
+        .map_err(db)?;
+    // The agent's own tool says so (`told`): see `set_session_mode_by_agent`.
+    let mode = match body.told {
+        true => store.set_session_mode_by_agent(&session, choice),
+        false => store.set_session_mode(&session, choice),
+    }
+    .map_err(db)?;
     if !body.told {
-        store
-            .meta_set(&format!("{}{session}", crate::mode::MODE_NEWS), "1")
-            .map_err(db)?;
+        let key = format!("{}{session}", crate::mode::MODE_NEWS);
+        let passed = match store.meta_get(&key).map_err(db)? {
+            Some(had) => format!("{had},{}", before.stored()),
+            None => before.stored().to_string(),
+        };
+        store.meta_set(&key, &passed).map_err(db)?;
     }
     // A brief still parked was picked from what the old mode saw.
     state.late_briefs.lock().unwrap().remove(&session);
     Ok(Json(serde_json::json!({
         "session": session, "mode": mode.stored(), "record": mode.record,
-        "relabelled": relabelled, "restored": restored, "line": mode.line(),
+        "line": mode.line(), "cautions": mode.cautions(&[before]),
     })))
 }
 
@@ -1506,6 +1573,37 @@ async fn shelf(
     match store.move_to(&id, project.as_deref()).map_err(db)? {
         true => Ok(Json(serde_json::json!({ "ok": true, "project": project }))),
         false => Err(err(StatusCode::NOT_FOUND, "no such current memory")),
+    }
+}
+
+#[derive(Deserialize)]
+struct LabelBody {
+    /// personal or work.
+    mode: String,
+}
+
+/// Move one memory to personal or work. A person's call, from the dashboard
+/// or `delias move`; no MCP tool reaches it. See `Store::set_label`.
+async fn label(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<LabelBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let mode = match Choice::parse(&body.mode) {
+        Some(Choice::Personal) => crate::mode::Mode::Personal,
+        Some(Choice::Work) => crate::mode::Mode::Work,
+        _ => return Err(err(StatusCode::BAD_REQUEST, "mode is personal or work")),
+    };
+    let mut store = state.store.lock().unwrap();
+    match store.set_label(&id, mode).map_err(db)? {
+        true => Ok(Json(serde_json::json!({
+            "ok": true,
+            "scope": store.get(&id).map_err(db)?.and_then(|m| m.scope),
+        }))),
+        false => Err(err(
+            StatusCode::NOT_FOUND,
+            "no such current memory, or it is one of your rules",
+        )),
     }
 }
 
@@ -2024,17 +2122,7 @@ async fn search(
     // The user switched this session's mode since its agent last heard:
     // told once, with the next message.
     let mode_line = match sq.session.as_deref() {
-        Some(s) => {
-            let store = state.store.lock().unwrap();
-            let key = format!("{}{s}", crate::mode::MODE_NEWS);
-            match store.meta_get(&key).map_err(db)? {
-                Some(_) => {
-                    store.meta_delete(&key).map_err(db)?;
-                    Some(store.mode_of(&who).map_err(db)?.agent_line())
-                }
-                None => None,
-            }
-        }
+        Some(s) => take_mode_news(&state.store.lock().unwrap(), s, &who).map_err(db)?,
         None => None,
     };
     tracing::debug!(

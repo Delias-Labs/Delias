@@ -1,4 +1,7 @@
-use crate::mode::{Choice, MODES_USED, Mode, SESSION_MODE, SessionMode, Who};
+use crate::mode::{
+    Choice, LAST_PROMPT, MODE_LOG, MODES_USED, Mode, PROMPT_SLACK_MS, SESSION_MODE, SessionMode,
+    Who,
+};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 use serde::{Deserialize, Serialize};
@@ -1102,7 +1105,7 @@ impl Store {
         };
         let (mut forgotten, mut restored) = (0, 0);
         for id in &ids {
-            restored += restore_replaced(&tx, id, session, None)?;
+            restored += restore_replaced(&tx, id, session)?;
             if let Some(row) = indexed_row(&tx, id)? {
                 tx.execute(
                     "UPDATE memories SET status='forgotten', updated_at=?1 WHERE id=?2",
@@ -1257,71 +1260,243 @@ impl Store {
         self.label_for(self.mode_of(who)?.mode)
     }
 
-    /// Put `session` in the mode the user chose, and move what it saved to
-    /// that mode's label: every status, so a chain of versions stays in one
-    /// scope, except the pinned rules, which are the user's own in every mode.
-    /// Leaving work gives back to work sessions what this one had replaced
-    /// there, as discarding gives it back to everyone: otherwise the fact
-    /// would vanish from them with a replacement they cannot see. Entering
-    /// work gives nothing back, since a personal session sees work memories.
-    /// One transaction. Returns the new mode, how many rows were relabelled
-    /// and how many were given back.
-    ///
-    /// Known limit: relabelled memories are not reconciled against what
-    /// their new label already holds.
+    /// Put `session` in the mode the user chose. What it already saved keeps
+    /// the label it was saved under: a memory keeps the mode of the stretch
+    /// it was said in, and only `set_label`, a person's call, moves one.
+    /// The switch is written to the session's mode log (`mode_at`) in the
+    /// same transaction, so text extracted later is labelled by the mode it
+    /// was said in, not the one the session has reached by then. Returns the
+    /// new mode.
     pub fn set_session_mode(
         &mut self,
         session: &str,
         choice: Choice,
-    ) -> rusqlite::Result<(SessionMode, usize, usize)> {
+    ) -> rusqlite::Result<SessionMode> {
+        self.switch_mode(session, choice, now_ms())
+    }
+
+    /// `set_session_mode`, asked for by the agent's own tool. The user's
+    /// "don't record this: …" or "make this personal: …" is a line said
+    /// before the agent calls the tool, so a switch toward keeping less (to
+    /// off, or from work to personal) is logged from the session's last
+    /// prompt (`note_prompt`), never later than now. One toward keeping
+    /// more keeps its own time, so the line before it stays where it was
+    /// said. A switch from `/delias:off`, the CLI or the dashboard keeps its
+    /// own time: the line that asks holds nothing, or is not in the session
+    /// at all.
+    ///
+    /// What the re-telling watch kept from those seconds goes with the
+    /// switch (`forget_unrecorded`), and a decision model is asked about a
+    /// line only once it is as old as a job's wait.
+    /// Known limit: a line extracted, or asked about, in the seconds between
+    /// the prompt and the tool call is kept or sent, which that wait
+    /// (`watcher::SETTLE_SECS`) rules out unless the tool call comes later
+    /// than that. So is a prompt whose
+    /// line was written more than `PROMPT_SLACK_MS` before its hook ran (a
+    /// message queued while the agent worked). And where the prompt hook
+    /// could not reach the daemon, an earlier prompt's time is used, which
+    /// keeps less, never more.
+    pub fn set_session_mode_by_agent(
+        &mut self,
+        session: &str,
+        choice: Choice,
+    ) -> rusqlite::Result<SessionMode> {
+        let now = now_ms();
+        let before = self.mode_of(&Who {
+            session: Some(session.to_string()),
+            hint: None,
+            among: Vec::new(),
+        })?;
+        let keeps_less = before.record
+            && (choice == Choice::Off || (choice == Choice::Personal && before.mode == Mode::Work));
+        let at = match keeps_less {
+            true => self
+                .meta_get(&format!("{LAST_PROMPT}{session}"))?
+                .and_then(|v| v.parse::<i64>().ok())
+                .map_or(now, |p| (p - PROMPT_SLACK_MS).min(now)),
+            false => now,
+        };
+        self.switch_mode(session, choice, at)
+    }
+
+    /// The prompt hook saw a message from the user in `session`, now: where
+    /// a switch to off by the agent's tool is logged from.
+    pub fn note_prompt(&self, session: &str) -> rusqlite::Result<()> {
+        self.meta_set(&format!("{LAST_PROMPT}{session}"), &now_ms().to_string())
+    }
+
+    fn switch_mode(
+        &mut self,
+        session: &str,
+        choice: Choice,
+        at: i64,
+    ) -> rusqlite::Result<SessionMode> {
         let before = self.mode_of(&Who {
             session: Some(session.to_string()),
             hint: None,
             among: Vec::new(),
         })?;
         let after = before.after(choice);
-        let labels = [before.mode, after.mode].map(|m| match m {
-            Mode::Work => self.work_label().map(Some),
-            Mode::Personal => self.default_scope(),
-        });
-        let [from, to] = labels;
-        let (from, to) = (from?, to?);
+        let log_key = format!("{MODE_LOG}{session}");
+        // The first switch also writes down what came before it, from the
+        // start of time, so the stretch before it reads as it was then: a
+        // fork's, its parent's log, which its copied history was said under.
+        // Never before the last switch logged, so the log stays in order.
+        let log = match after != before {
+            true => {
+                let had = self.mode_log(session)?;
+                let had = had.unwrap_or_else(|| format!("0 {}", before.stored()));
+                let last = had
+                    .lines()
+                    .filter_map(|l| l.split_once(' ')?.0.parse::<i64>().ok())
+                    .max()
+                    .unwrap_or(0);
+                let logged = at.max(last);
+                Some((format!("{had}\n{logged} {}", after.stored()), logged))
+            }
+            false => None,
+        };
         let tx = self.conn.transaction()?;
+        let set = "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value";
         tx.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            set,
             [
                 format!("{SESSION_MODE}{session}"),
                 after.stored().to_string(),
             ],
         )?;
+        if let Some((log, logged)) = log {
+            tx.execute(set, [log_key, log])?;
+            // What the re-telling watch kept from the stretch now logged as
+            // keeping nothing goes with the switch, however late it landed:
+            // a switch by the agent is logged from before its own call.
+            if before.record && !after.record {
+                forget_unrecorded(&tx, session, logged.div_euclid(1000))?;
+            }
+        }
         tx.execute(
             "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, ?2)",
             [MODES_USED.to_string(), now().to_string()],
         )?;
-        let (mut relabelled, mut restored) = (0, 0);
-        if before.mode != after.mode {
-            if let (Mode::Work, Some(work)) = (before.mode, from.as_deref()) {
-                let ids: Vec<String> = {
-                    let mut stmt = tx.prepare(
-                        "SELECT id FROM memories WHERE session_id=?1 AND status='active' \
-                         AND scope IS ?2",
-                    )?;
-                    stmt.query_map(params![session, work], |r| r.get(0))?
-                        .collect::<rusqlite::Result<_>>()?
-                };
-                for id in &ids {
-                    restored += restore_replaced(&tx, id, session, Some(work))?;
-                }
+        tx.commit()?;
+        Ok(after)
+    }
+
+    /// `session`'s mode log as stored: its own, else, for a fork that never
+    /// chose a mode of its own, its parent's, since until it chooses it is
+    /// in whatever mode its parent is (`mode_of`), and its copied history
+    /// was said in the parent. One level, as `mode_of` follows one.
+    fn mode_log(&self, session: &str) -> rusqlite::Result<Option<String>> {
+        if let Some(own) = self.meta_get(&format!("{MODE_LOG}{session}"))? {
+            return Ok(Some(own));
+        }
+        if self
+            .meta_get(&format!("{SESSION_MODE}{session}"))?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        match self.meta_get(&format!("{}{session}", crate::watcher::FORKED_FROM))? {
+            Some(parent) => self.meta_get(&format!("{MODE_LOG}{parent}")),
+            None => Ok(None),
+        }
+    }
+
+    /// Which modes `session` was in when (`ModeHistory`).
+    pub fn mode_history(&self, session: &str) -> rusqlite::Result<ModeHistory> {
+        Ok(match self.mode_log(session)? {
+            Some(log) => ModeHistory::Log(
+                log.lines()
+                    .filter_map(|l| {
+                        let (at, mode) = l.split_once(' ')?;
+                        Some((at.parse::<i64>().ok()?, SessionMode::from_stored(mode)?))
+                    })
+                    .collect(),
+            ),
+            None => ModeHistory::Steady(self.mode_of(&Who {
+                session: Some(session.to_string()),
+                hint: None,
+                among: Vec::new(),
+            })?),
+        })
+    }
+
+    /// The mode `session` was in at `unix_ms`: the last switch at or before
+    /// then. A session never switched since the log began is in the mode
+    /// `mode_of` gives it, as before.
+    pub fn mode_at(&self, session: &str, unix_ms: i64) -> rusqlite::Result<SessionMode> {
+        Ok(self.mode_history(session)?.at(unix_ms))
+    }
+
+    /// Every mode `session` was in from `from_ms` to `to_ms`
+    /// (`ModeHistory::between`).
+    pub fn modes_between(
+        &self,
+        session: &str,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> rusqlite::Result<Vec<SessionMode>> {
+        Ok(self.mode_history(session)?.between(from_ms, to_ms))
+    }
+
+    /// Move one current memory to personal or work, whatever stretch it was
+    /// said in: a person's call, from the dashboard or `delias move`, and
+    /// never an agent's. History stays where it was said, as with `move_to`,
+    /// and so do the user's pins, which are theirs in every mode. A link to
+    /// a global memory hides it only while both carry one label (see
+    /// `View::select`), so it is kept: moved back, it is the same judgment of
+    /// the same two texts. Moved out of work, it gives work sessions back
+    /// the work memory it replaced, which they would otherwise lose to a
+    /// replacement they cannot see; moved into work it gives nothing back,
+    /// since a personal session sees work memories. False when there is no
+    /// such current memory.
+    ///
+    /// Known limit: moved back into work, it does not replace again what it
+    /// gave back; both stay current until reconcile or a person settles it.
+    /// Known limit: moved into work, it is not reconciled against a work
+    /// memory on the same subject either; both stay current.
+    /// Known limit: moved out of work, the work memory it gives back is seen
+    /// by personal sessions too, which see work memories, so they are shown
+    /// the old value beside the new one.
+    pub fn set_label(&mut self, id: &str, mode: Mode) -> rusqlite::Result<bool> {
+        let work = self.work_label()?;
+        let label = match mode {
+            Mode::Work => Some(work.clone()),
+            Mode::Personal => self.default_scope()?,
+        };
+        let tx = self.conn.transaction()?;
+        let had: Option<Option<String>> = tx
+            .query_row(
+                "SELECT scope FROM memories WHERE id=?1 AND status='active' \
+                 AND agent NOT IN (?2, ?3)",
+                params![id, RETOLD, RETOLD_CANDIDATE],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(had) = had else {
+            return Ok(false);
+        };
+        tx.execute(
+            "UPDATE memories SET scope=?2 WHERE id=?1",
+            params![id, label],
+        )?;
+        if had.as_deref() == Some(&work) && label.as_deref() != Some(&work) {
+            let replaced: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT p.id FROM memories p JOIN memories s ON p.superseded_by = s.id \
+                     WHERE s.id=?1 AND p.status='superseded' AND p.rowid < s.rowid \
+                     AND p.scope IS ?2",
+                )?;
+                stmt.query_map(params![id, work], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?
+            };
+            for earlier in &replaced {
+                bring_back(&tx, earlier)?;
             }
-            relabelled = tx.execute(
-                "UPDATE memories SET scope = ?1 \
-                 WHERE session_id = ?2 AND scope IS ?3 AND agent NOT IN (?4, ?5)",
-                params![to, session, from, RETOLD, RETOLD_CANDIDATE],
-            )?;
         }
         tx.commit()?;
-        Ok((after, relabelled, restored))
+        Ok(true)
     }
 
     /// Put a memory on another shelf: a project's, or with `None` the global
@@ -2121,11 +2296,21 @@ impl Store {
     // ---- job queue -------------------------------------------------------
 
     pub fn enqueue(&self, kind: &str, payload: &serde_json::Value) -> rusqlite::Result<i64> {
+        self.enqueue_after(kind, payload, None)
+    }
+
+    /// `enqueue`, not to be claimed before `run_after` (unix seconds).
+    pub fn enqueue_after(
+        &self,
+        kind: &str,
+        payload: &serde_json::Value,
+        run_after: Option<i64>,
+    ) -> rusqlite::Result<i64> {
         let ts = now();
         self.conn.execute(
-            "INSERT INTO jobs (kind, payload, status, created_at, updated_at) \
-             VALUES (?1, ?2, 'queued', ?3, ?3)",
-            params![kind, payload.to_string(), ts],
+            "INSERT INTO jobs (kind, payload, status, created_at, updated_at, run_after) \
+             VALUES (?1, ?2, 'queued', ?3, ?3, ?4)",
+            params![kind, payload.to_string(), ts, run_after],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -2615,6 +2800,8 @@ impl Store {
     /// The sentence of this project closest in meaning to `vector`, if one
     /// reaches `floor`, among those said strictly before `said_at` in another
     /// session or at least `apart` seconds before it. The earliest wins a tie.
+    /// Never one said while its session kept nothing, which a switch to off
+    /// drops (`forget_unrecorded`) and is asked about here as well.
     pub fn said_before(
         &self,
         project: &str,
@@ -2625,7 +2812,7 @@ impl Store {
         apart: i64,
     ) -> rusqlite::Result<Option<Earlier>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT text, source_ref, vector FROM user_sentences \
+            "SELECT text, source_ref, vector, session, said_at FROM user_sentences \
              WHERE project=?1 AND said_at < ?3 AND (session != ?2 OR said_at <= ?3 - ?4) \
              ORDER BY said_at, id",
         )?;
@@ -2634,7 +2821,17 @@ impl Store {
         while let Some(row) = rows.next()? {
             let blob = row.get_ref(2)?.as_blob()?;
             let score = dot_bytes(vector, blob);
-            if score >= floor && best.as_ref().is_none_or(|b| score > b.score) {
+            let kept = |from: String, at: i64| -> rusqlite::Result<bool> {
+                let ms = at * 1000;
+                Ok(self
+                    .modes_between(&from, ms, ms + 999)?
+                    .iter()
+                    .all(|m| m.record))
+            };
+            if score >= floor
+                && best.as_ref().is_none_or(|b| score > b.score)
+                && kept(row.get(3)?, row.get(4)?)?
+            {
                 best = Some(Earlier {
                     text: row.get(0)?,
                     source_ref: row.get(1)?,
@@ -2870,46 +3067,107 @@ const PERSON: &str = "person";
 /// changed its mind twice holds the other's fact two links down. Only a
 /// memory that was current and then replaced comes back (`rowid` below its
 /// successor's): one filed straight into history as an older statement was
-/// inserted after what it sits under, and never was current. With `only`,
-/// only what carries that label. Returns how many came back.
-fn restore_replaced(
-    tx: &Connection,
-    id: &str,
-    session: &str,
-    only: Option<&str>,
-) -> rusqlite::Result<usize> {
+/// inserted after what it sits under, and never was current. Returns how
+/// many came back.
+fn restore_replaced(tx: &Connection, id: &str, session: &str) -> rusqlite::Result<usize> {
     let mut restored = 0;
     let mut todo = vec![id.to_string()];
     while let Some(next) = todo.pop() {
-        let replaced: Vec<(String, Option<String>, Option<String>)> = {
+        let replaced: Vec<(String, Option<String>)> = {
             let mut stmt = tx.prepare(
-                "SELECT p.id, p.session_id, p.scope FROM memories p JOIN memories s \
+                "SELECT p.id, p.session_id FROM memories p JOIN memories s \
                  ON p.superseded_by = s.id \
                  WHERE s.id=?1 AND p.status='superseded' AND p.rowid < s.rowid",
             )?;
-            stmt.query_map([&next], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            stmt.query_map([&next], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?
         };
-        for (earlier, from, scope) in replaced {
+        for (earlier, from) in replaced {
             if from.as_deref() == Some(session) {
                 todo.push(earlier);
                 continue;
             }
-            if only.is_some_and(|label| scope.as_deref() != Some(label)) {
-                continue;
-            }
-            tx.execute(
-                "UPDATE memories SET status='active', superseded_by=NULL, updated_at=?1 \
-                 WHERE id=?2",
-                params![now(), earlier],
-            )?;
-            if let Some(row) = indexed_row(tx, &earlier)? {
-                fts_add(tx, row.rowid, &row.content, row.subject.as_deref())?;
-            }
+            bring_back(tx, &earlier)?;
             restored += 1;
         }
     }
     Ok(restored)
+}
+
+/// Drop what `crate::retell` kept from `session` said at or after `second`
+/// (whole seconds, so the switch's own second counts as keeping nothing):
+/// its sentences with their vectors, and every pin or candidate written
+/// from one of them, gone rather than forgotten, since the user never meant
+/// the text kept. What such a pin replaced is current again when the pin
+/// was; otherwise it points at whatever replaced the pin.
+fn forget_unrecorded(tx: &Connection, session: &str, second: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM user_sentences WHERE session=?1 AND said_at >= ?2",
+        params![session, second],
+    )?;
+    let pins: Vec<(String, i64, Option<String>, bool)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, rowid, superseded_by, status = 'active' FROM memories \
+             WHERE session_id=?1 AND said_at >= ?2 AND agent IN (?3, ?4)",
+        )?;
+        stmt.query_map(params![session, second, RETOLD, RETOLD_CANDIDATE], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    let gone = |id: &str| pins.iter().find(|p| p.0 == id);
+    for (id, rowid, next, active) in &pins {
+        // What replaced this pin, past the others going with it, and whether
+        // the last of those was the one shown.
+        let (mut next, mut shown) = (next.clone(), *active);
+        while let Some((_, _, after, on)) = next.as_deref().and_then(gone) {
+            (next, shown) = (after.clone(), *on);
+        }
+        let replaced: Vec<(String, i64, bool)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, rowid, status = 'superseded' FROM memories WHERE superseded_by=?1",
+            )?;
+            stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for (old, old_rowid, superseded) in replaced {
+            if gone(&old).is_some() {
+                continue;
+            }
+            if next.is_none() && shown && superseded && old_rowid < *rowid {
+                bring_back(tx, &old)?;
+            } else {
+                tx.execute(
+                    "UPDATE memories SET superseded_by=?1 WHERE id=?2",
+                    params![next, old],
+                )?;
+            }
+        }
+    }
+    for (id, ..) in &pins {
+        if let Some(row) = indexed_row(tx, id)? {
+            row.unindex(tx)?;
+        }
+        // Links among them first, so the deletes cannot trip the FK.
+        tx.execute("UPDATE memories SET superseded_by=NULL WHERE id=?1", [id])?;
+        tx.execute("DELETE FROM meta WHERE key = ?1", [rewords_key(id)])?;
+    }
+    for (id, ..) in &pins {
+        tx.execute("DELETE FROM memories WHERE id=?1", [id])?;
+    }
+    Ok(())
+}
+
+/// Make a replaced memory current again, and searchable.
+fn bring_back(tx: &Connection, id: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE memories SET status='active', superseded_by=NULL, updated_at=?1 WHERE id=?2",
+        params![now(), id],
+    )?;
+    if let Some(row) = indexed_row(tx, id)? {
+        fts_add(tx, row.rowid, &row.content, row.subject.as_deref())?;
+    }
+    Ok(())
 }
 
 /// The scope a new memory is written in: the one it names, else
@@ -3205,11 +3463,60 @@ fn context_score(m: &Memory, now: i64) -> f64 {
     m.confidence * recency * kind * curated
 }
 
+/// Which modes a session was in when (`Store::mode_history`).
+#[derive(Debug, Clone)]
+pub enum ModeHistory {
+    /// Never switched since the log began: one mode throughout.
+    Steady(SessionMode),
+    /// `(unix ms, mode)` per switch, oldest first, the first the mode before
+    /// the first switch (`MODE_LOG`).
+    Log(Vec<(i64, SessionMode)>),
+}
+
+impl ModeHistory {
+    /// Every mode from `from_ms` to `to_ms`, oldest first: the one at
+    /// `from_ms`, then each switched to by `to_ms`. Never empty, and no two
+    /// neighbours alike, since only a change is logged: one entry means one
+    /// mode throughout.
+    pub fn between(&self, from_ms: i64, to_ms: i64) -> Vec<SessionMode> {
+        let log = match self {
+            Self::Steady(m) => return vec![*m],
+            Self::Log(log) => log,
+        };
+        let at_start = log
+            .iter()
+            .take_while(|(at, _)| *at <= from_ms)
+            .last()
+            .map_or(SessionMode::DEFAULT, |(_, m)| *m);
+        std::iter::once(at_start)
+            .chain(
+                log.iter()
+                    .filter(|(at, _)| *at > from_ms && *at <= to_ms)
+                    .map(|(_, m)| *m),
+            )
+            .collect()
+    }
+
+    /// The mode at `unix_ms`: the last switch at or before then.
+    pub fn at(&self, unix_ms: i64) -> SessionMode {
+        self.between(unix_ms, unix_ms)[0]
+    }
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64
+}
+
+/// Unix milliseconds: a mode switch and the next line said can fall within
+/// one second.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
 }
 
 /// Unix seconds → "2026-08-19T12:34:56Z". Display/export only.
@@ -3648,17 +3955,22 @@ mod tests {
         assert_eq!(shelf(None, None).len(), 3);
     }
 
-    /// A session switched to work takes everything it saved with it, every
-    /// status but the user's pins; switched back, it gives work sessions back
-    /// what it had replaced there. A fork starts in its parent's mode.
+    /// A memory keeps the mode it was saved in: switching a session back and
+    /// forth relabels nothing it saved, in either direction, and gives back
+    /// nothing it replaced. The log answers which mode it was in when. A
+    /// fork starts in its parent's mode.
     #[test]
-    fn switching_a_session_moves_what_it_saved() {
+    fn switching_a_session_never_relabels_what_it_saved() {
         let mut s = store();
-        let from = |content: &str, session: &str, scope: Option<String>| {
+        let saved_in = |s: &mut Store, content: &str, session: &str| {
+            let who = Who {
+                session: Some(session.into()),
+                ..Default::default()
+            };
             let mut n = NewMemory::new(content);
             n.session_id = Some(session.into());
-            n.scope = scope;
-            n
+            n.scope = s.label_of(&who).unwrap();
+            s.insert(n).unwrap()
         };
         let label = |s: &Store, id: &str| s.get(id).unwrap().unwrap().scope;
         let work = Some("work:me".to_string());
@@ -3671,86 +3983,68 @@ mod tests {
             .unwrap()
         };
         assert_eq!(mode(&s, "w1"), SessionMode::DEFAULT, "nobody chose");
-
-        s.set_session_mode("w1", Choice::Work).unwrap();
-        assert_eq!(mode(&s, "w1").mode, Mode::Work);
-        let theirs = s
-            .insert(from("the deploy target is k8s", "w1", work.clone()))
-            .unwrap();
-
-        let kept = s.insert(from("the user likes tea", "s2", None)).unwrap();
-        let draft = s.insert(from("try redis", "s2", None)).unwrap();
-        let settled = s
-            .supersede(&draft.id, from("try memcached", "s2", None))
-            .unwrap()
-            .unwrap();
-        let global = s
-            .insert(NewMemory::new("deploys happen on tuesdays"))
-            .unwrap();
-        let mut local = from("alpha deploys on thursdays", "s2", None);
-        local.project = Some("/p".into());
-        local.shadows = Some(global.id.clone());
-        let local = s.insert(local).unwrap();
-        let mut pin = from("answer in english", "s2", None);
-        pin.agent = RETOLD.into();
-        let pin = s.insert(pin).unwrap();
-        let in_p = |s: &Store| -> Vec<String> {
-            s.list(&ListFilter {
-                view: View::in_project("/p"),
-                ..Default::default()
-            })
-            .unwrap()
-            .into_iter()
-            .map(|m| m.content)
-            .collect()
+        let tick = || {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            let t = now_ms();
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            t
         };
-        assert!(!in_p(&s).contains(&global.content), "shadowed before");
 
-        let (m, relabelled, restored) = s.set_session_mode("s2", Choice::Work).unwrap();
-        assert_eq!((m.mode, relabelled, restored), (Mode::Work, 4, 0));
-        for id in [&kept.id, &draft.id, &settled.id, &local.id] {
-            assert_eq!(label(&s, id), work, "every status moves");
-        }
-        assert_eq!(label(&s, &pin.id), None, "the pin stays the user's own");
-        assert!(
-            in_p(&s).contains(&global.content),
-            "the link no longer hides it"
+        let t_personal = tick();
+        let personal = saved_in(&mut s, "the user likes tea", "s2");
+        assert_eq!(
+            s.set_session_mode("s2", Choice::Work).unwrap().mode,
+            Mode::Work
         );
-
+        let t_work = tick();
+        let at_work = saved_in(&mut s, "the deploy target is k8s", "s2");
         // In work, it replaces another work session's fact.
-        let replaced = s
-            .supersede(
-                &theirs.id,
-                from("the deploy target is nomad", "s2", work.clone()),
-            )
-            .unwrap()
-            .unwrap();
-        let (m, relabelled, restored) = s.set_session_mode("s2", Choice::Personal).unwrap();
-        assert_eq!((m, relabelled, restored), (SessionMode::DEFAULT, 5, 1));
-        assert_eq!(s.get(&theirs.id).unwrap().unwrap().status, "active");
-        assert_eq!(label(&s, &replaced.id), None);
+        s.set_session_mode("w1", Choice::Work).unwrap();
+        let theirs = saved_in(&mut s, "the queue is rabbitmq", "w1");
+        let mut newer = NewMemory::new("the queue is kafka");
+        newer.session_id = Some("s2".into());
+        newer.scope = work.clone();
+        s.supersede(&theirs.id, newer).unwrap().unwrap();
         assert_eq!(
             s.set_session_mode("s2", Choice::Personal).unwrap(),
-            (SessionMode::DEFAULT, 0, 0),
-            "twice is nothing"
+            SessionMode::DEFAULT
         );
-        // What it replaced while personal is not given back on leaving work:
-        // it was never a work session's, and both versions would be current.
-        let older = s.insert(from("the editor is vim", "s9", None)).unwrap();
-        s.supersede(&older.id, from("the editor is helix", "s3", None))
-            .unwrap()
-            .unwrap();
-        s.set_session_mode("s3", Choice::Work).unwrap();
-        assert_eq!(s.set_session_mode("s3", Choice::Personal).unwrap().2, 0);
-        assert_eq!(s.get(&older.id).unwrap().unwrap().status, "superseded");
-        // Off keeps the view and records the choice.
-        let (m, relabelled, _) = s.set_session_mode("w1", Choice::Off).unwrap();
-        assert_eq!((m.mode, m.record, relabelled), (Mode::Work, false, 0));
+        let t_back = tick();
+        let back = saved_in(&mut s, "the user cycles to work", "s2");
 
-        // A discard after a switch still forgets the session and keeps the
-        // fact it gave back.
-        assert_eq!(s.forget_session("s2").unwrap().0, 5);
-        assert_eq!(s.get(&theirs.id).unwrap().unwrap().status, "active");
+        assert_eq!(label(&s, &personal.id), None, "personal stays personal");
+        assert_eq!(label(&s, &at_work.id), work, "work stays work");
+        assert_eq!(label(&s, &back.id), None);
+        assert_eq!(
+            s.get(&theirs.id).unwrap().unwrap().status,
+            "superseded",
+            "leaving work gives nothing back"
+        );
+        assert_eq!(s.mode_at("s2", t_personal).unwrap(), SessionMode::DEFAULT);
+        assert_eq!(s.mode_at("s2", t_work).unwrap().mode, Mode::Work);
+        assert_eq!(s.mode_at("s2", t_back).unwrap(), SessionMode::DEFAULT);
+        assert_eq!(
+            s.mode_at("never-switched", t_work).unwrap(),
+            SessionMode::DEFAULT
+        );
+        // Off keeps the view and records the choice, and when.
+        let m = s.set_session_mode("w1", Choice::Off).unwrap();
+        assert_eq!((m.mode, m.record), (Mode::Work, false));
+        let t_off = tick();
+        assert!(!s.mode_at("w1", t_off).unwrap().record);
+        assert!(s.mode_at("w1", t_work).unwrap().record);
+
+        // A session chosen work by an earlier version, with no log, reads as
+        // work before its first switch here.
+        s.meta_set(&format!("{SESSION_MODE}old"), "work").unwrap();
+        let t_old = tick();
+        assert_eq!(s.mode_at("old", t_old).unwrap().mode, Mode::Work);
+        s.set_session_mode("old", Choice::Personal).unwrap();
+        assert_eq!(s.mode_at("old", t_old).unwrap().mode, Mode::Work);
+        assert_eq!(
+            s.mode_at("old", now_ms() + 1).unwrap(),
+            SessionMode::DEFAULT
+        );
 
         s.meta_set(&format!("{}fork", crate::watcher::FORKED_FROM), "w1")
             .unwrap();
@@ -3780,6 +4074,181 @@ mod tests {
             "a choice beats the env"
         );
         assert!(s.meta_get(MODES_USED).unwrap().is_some());
+    }
+
+    /// A fork that never chose a mode reads its parent's log: its copied
+    /// history was said in the parent's modes as they were then, so a
+    /// summary retelling it is not read as one mode throughout. Choosing,
+    /// it starts its own log from its parent's.
+    #[test]
+    fn a_fork_reads_its_parents_modes_as_they_were() {
+        let mut s = store();
+        let tick = || {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            let t = now_ms();
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            t
+        };
+        let t_personal = tick();
+        s.set_session_mode("par", Choice::Work).unwrap();
+        let t_work = tick();
+        s.meta_set(&format!("{}fork", crate::watcher::FORKED_FROM), "par")
+            .unwrap();
+        assert_eq!(s.mode_at("fork", t_personal).unwrap(), SessionMode::DEFAULT);
+        assert_eq!(s.mode_at("fork", t_work).unwrap().mode, Mode::Work);
+        assert_eq!(s.modes_between("fork", 0, t_work).unwrap().len(), 2);
+        s.set_session_mode("fork", Choice::Off).unwrap();
+        assert_eq!(s.mode_at("fork", t_personal).unwrap(), SessionMode::DEFAULT);
+        assert_eq!(s.mode_at("fork", t_work).unwrap().mode, Mode::Work);
+        assert!(!s.mode_at("fork", now_ms() + 1).unwrap().record);
+    }
+
+    /// "Make this personal: …" said in a work session is a line before the
+    /// agent's tool call, so its switch from work to personal is logged from
+    /// that prompt; its switch to work keeps its own time.
+    #[test]
+    fn the_agents_switch_from_work_to_personal_starts_at_the_prompt_that_asked() {
+        let mut s = store();
+        s.set_session_mode("a", Choice::Work).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.note_prompt("a").unwrap();
+        let asked = now_ms();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        s.set_session_mode_by_agent("a", Choice::Personal).unwrap();
+        assert_eq!(s.mode_at("a", asked).unwrap(), SessionMode::DEFAULT);
+
+        s.note_prompt("b").unwrap();
+        let asked = now_ms();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        s.set_session_mode_by_agent("b", Choice::Work).unwrap();
+        assert_eq!(s.mode_at("b", asked).unwrap(), SessionMode::DEFAULT);
+        assert_eq!(s.mode_at("b", now_ms()).unwrap().mode, Mode::Work);
+    }
+
+    /// A switch to off by the agent's tool is logged from the last prompt,
+    /// so the line that asked for it reads as not recording; anyone else's
+    /// keeps its own time; and none is logged before the last switch.
+    #[test]
+    fn the_agents_switch_to_off_starts_at_the_prompt_that_asked() {
+        let mut s = store();
+        // Before the prompt is noted: the asking line is never later than it.
+        let asked = now_ms();
+        s.note_prompt("a").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        s.set_session_mode_by_agent("a", Choice::Off).unwrap();
+        assert!(!s.mode_at("a", asked).unwrap().record, "the asking line");
+        assert!(s.mode_at("a", asked - PROMPT_SLACK_MS - 1).unwrap().record);
+
+        s.note_prompt("b").unwrap();
+        let asked = now_ms();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        s.set_session_mode("b", Choice::Off).unwrap();
+        assert!(s.mode_at("b", asked).unwrap().record, "its own time");
+
+        s.note_prompt("c").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let between = now_ms();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.set_session_mode("c", Choice::Work).unwrap();
+        s.set_session_mode_by_agent("c", Choice::Off).unwrap();
+        assert_eq!(
+            s.modes_between("c", 0, between).unwrap(),
+            vec![SessionMode::DEFAULT],
+            "not logged before the switch to work"
+        );
+        assert!(!s.mode_at("c", now_ms() + 1).unwrap().record);
+        // Back on: the agent's tool keeps its own time there.
+        s.set_session_mode_by_agent("c", Choice::Work).unwrap();
+        assert!(s.mode_at("c", now_ms() + 1).unwrap().record);
+    }
+
+    /// A person moves one current memory between personal and work; history
+    /// and the user's own rules stay where they are.
+    #[test]
+    fn a_person_moves_one_memory_between_personal_and_work() {
+        let mut s = store();
+        let label = |s: &Store, id: &str| s.get(id).unwrap().unwrap().scope;
+        let global = s
+            .insert(NewMemory::new("deploys happen on tuesdays"))
+            .unwrap();
+        let mut local = NewMemory::new("alpha deploys on thursdays");
+        local.project = Some("/p".into());
+        local.shadows = Some(global.id.clone());
+        let local = s.insert(local).unwrap();
+        let in_p = |s: &Store| -> Vec<String> {
+            s.list(&ListFilter {
+                view: View::in_project("/p"),
+                ..Default::default()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|m| m.content)
+            .collect()
+        };
+        assert!(!in_p(&s).contains(&global.content), "shadowed before");
+        assert!(s.set_label(&local.id, Mode::Work).unwrap());
+        assert_eq!(label(&s, &local.id).as_deref(), Some("work:me"));
+        assert!(
+            in_p(&s).contains(&global.content),
+            "a link holds within one label"
+        );
+        assert!(s.set_label(&local.id, Mode::Personal).unwrap());
+        assert_eq!(label(&s, &local.id), None);
+        assert!(!in_p(&s).contains(&global.content), "and holds again");
+
+        let old = s.insert(NewMemory::new("the editor is vim")).unwrap();
+        s.supersede(&old.id, NewMemory::new("the editor is helix"))
+            .unwrap()
+            .unwrap();
+        assert!(!s.set_label(&old.id, Mode::Work).unwrap(), "history stays");
+        let mut pin = NewMemory::new("answer in english");
+        pin.agent = RETOLD.into();
+        let pin = s.insert(pin).unwrap();
+        assert!(!s.set_label(&pin.id, Mode::Work).unwrap(), "rules stay");
+        assert!(!s.set_label("no-such-id", Mode::Work).unwrap());
+
+        // Made personal, a work memory gives work sessions back the work
+        // memory it replaced; made work again, it gives nothing back.
+        let work_view = View {
+            scopes: Scopes::AnyOf(vec!["work:me".into()]),
+            ..View::in_project("/p")
+        };
+        let in_work = |s: &Store| -> Vec<String> {
+            s.list(&ListFilter {
+                view: work_view.clone(),
+                ..Default::default()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|m| m.content)
+            .collect()
+        };
+        let mut queue = NewMemory::new("the queue is rabbitmq");
+        queue.scope = Some("work:me".into());
+        let queue = s.insert(queue).unwrap();
+        let mut newer = NewMemory::new("the queue is kafka");
+        newer.scope = Some("work:me".into());
+        let newer = s.supersede(&queue.id, newer).unwrap().unwrap();
+        assert_eq!(in_work(&s), vec!["the queue is kafka".to_string()]);
+        assert!(s.set_label(&newer.id, Mode::Personal).unwrap());
+        assert_eq!(in_work(&s), vec!["the queue is rabbitmq".to_string()]);
+        let found = s.search(
+            "rabbitmq",
+            &ListFilter {
+                view: work_view.clone(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(found.unwrap().len(), 1, "searchable again");
+        assert!(s.set_label(&newer.id, Mode::Work).unwrap());
+        assert_eq!(s.get(&queue.id).unwrap().unwrap().status, "active");
+
+        // In a team install, personal is the person's own label.
+        s.set_person("ana").unwrap();
+        assert!(s.set_label(&local.id, Mode::Work).unwrap());
+        assert_eq!(label(&s, &local.id).as_deref(), Some("work:ana"));
+        assert!(s.set_label(&local.id, Mode::Personal).unwrap());
+        assert_eq!(label(&s, &local.id).as_deref(), Some("person:ana"));
     }
 
     /// A caller that may be in any of several sessions reads as the

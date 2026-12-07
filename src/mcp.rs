@@ -126,17 +126,26 @@ impl Backend {
     }
 
     /// Put `session` in the mode the user chose and return the line that
-    /// says which. A shim that names no session (Codex's) is in the one its
-    /// agent process's hooks named, as the daemon knows it; where they named
-    /// more than one, nothing is guessed.
+    /// says which, with what the agent must now leave unsaved
+    /// (`SessionMode::cautions`). A shim that names no session (Codex's) is
+    /// in the one its agent process's hooks named, as the daemon knows it;
+    /// where they named more than one, nothing is guessed.
     pub fn set_mode(&self, session: Option<String>, choice: Choice) -> Result<String> {
         match self {
             Self::Direct(store, _) => {
                 let session = session.ok_or_else(|| {
                     anyhow::anyhow!("no session named: send it in the X-Delias-Session header")
                 })?;
-                let (mode, _, _) = store.lock().unwrap().set_session_mode(&session, choice)?;
-                Ok(mode.line().to_string())
+                let mut store = store.lock().unwrap();
+                let before = store.mode_of(&Who {
+                    session: Some(session.clone()),
+                    ..Default::default()
+                })?;
+                let mode = store.set_session_mode_by_agent(&session, choice)?;
+                Ok(std::iter::once(mode.line())
+                    .chain(mode.cautions(&[before]))
+                    .collect::<Vec<_>>()
+                    .join("\n"))
             }
             Self::Remote(api) => {
                 let session = match session {
@@ -150,7 +159,11 @@ impl Backend {
                     &format!("/api/sessions/{}/mode", encode(&session)),
                     &json!({ "mode": choice.as_str(), "told": true }),
                 )?;
-                Ok(out["line"].as_str().unwrap_or_default().to_string())
+                Ok(std::iter::once(&out["line"])
+                    .chain(out["cautions"].as_array().into_iter().flatten())
+                    .filter_map(|l| l.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"))
             }
         }
     }
@@ -549,8 +562,9 @@ impl DeliasMcp {
         description = "Put this session in the mode the user asks for: \"work\" (it is shown \
                        only work memories and the user's rules, and what is saved is work), \
                        \"personal\" (it sees every memory; the default), or \"off\" (nothing \
-                       from it is kept; memory is still read). Call it only when the user says \
-                       which, as in \"this is a work session\", and tell them the line it returns.",
+                       said from then on is kept; memory is still read). Call it only when the \
+                       user says which, as in \"this is a work session\", and tell them the line \
+                       it returns.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -581,6 +595,7 @@ impl DeliasMcp {
             late.lock().unwrap().remove(session);
         }
         Ok(match done {
+            // Its own switch is news to it the hook will not repeat.
             Ok(line) => text(line),
             Err(e) => failed(e),
         })

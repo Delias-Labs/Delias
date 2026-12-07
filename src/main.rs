@@ -218,9 +218,10 @@ enum Command {
         /// The session id, or at least its first 8 characters
         session: String,
     },
-    /// Make one session personal, work or no-record. A work session sees only
-    /// work memories and your pinned rules, and what it saves is work; a
-    /// no-record session keeps nothing
+    /// Make one session personal, work or no-record from now on. A work
+    /// session sees only work memories and your pinned rules, and what it
+    /// saves is work; a no-record session keeps nothing. What it saved
+    /// before keeps its label
     Session {
         /// personal | work | off
         #[arg(value_parser = ["personal", "work", "off"])]
@@ -228,6 +229,14 @@ enum Command {
         /// The session id, or at least its first 8 characters. Without it:
         /// the agent's session this runs in, else the newest in this folder
         session: Option<String>,
+    },
+    /// Move one memory to personal or work. A memory keeps the mode of the
+    /// session stretch it was said in; this is how to change your mind
+    Move {
+        id: String,
+        /// personal | work
+        #[arg(value_parser = ["personal", "work"])]
+        mode: String,
     },
     /// Rules you had to tell your agent twice: those pinned, shown at every
     /// session start, and candidates waiting for you
@@ -439,6 +448,7 @@ fn main() -> anyhow::Result<()> {
         Command::Forget { id, hard } => cli::forget(&config, id, hard),
         Command::Discard { session } => cli::discard(&config, &session),
         Command::Session { mode, session } => cli::session(&config, &mode, session),
+        Command::Move { id, mode } => cli::move_label(&config, &id, &mode),
     }
 }
 

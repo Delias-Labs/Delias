@@ -6,8 +6,9 @@
 //! what keeps the store from becoming an append-only landfill.
 
 use crate::llm::{BatchResult, Extracted, Extractor, Relation};
+use crate::mode::Mode;
 use crate::store::{ListFilter, NewMemory, Store, View};
-use crate::transcript::{Role, parse_chunk};
+use crate::transcript::{Entry, Role, parse_chunk};
 use anyhow::{Context, Result};
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
@@ -578,8 +579,61 @@ const EVIDENCE_WINDOW: usize = 256 << 10;
 /// That is what keeps `<private>` spans out: they are stripped where entries
 /// are parsed, so anything that skipped the parser would leak them straight
 /// back out.
-pub fn evidence_for(source_ref: &str, pauses: &[(String, Option<String>)]) -> Result<String> {
-    Ok(evidence_parts(source_ref, pauses)?.prose)
+pub fn evidence_for(
+    source_ref: &str,
+    pauses: &[(String, Option<String>)],
+    said_in: &mut dyn FnMut(&Entry) -> bool,
+) -> Result<String> {
+    Ok(evidence_parts(source_ref, pauses, said_in)?.prose)
+}
+
+/// Whether a line was said while its session recorded, and in `mode`: the
+/// only lines evidence for a memory labelled `mode` shows (`Mode::of_label`).
+/// A memory's stretch starts where its job or its request to save began,
+/// which can be before a switch: without this, a work memory's evidence
+/// would hand a work session what was said while personal or while not
+/// recording. By the session each line names, read once per session; a
+/// line that names none (a Codex rollout's: its session is on its first
+/// line) is in `session`, the memory's, and left out where that is unknown
+/// too. A line with no time in a session that ever switched cannot be
+/// placed, and is left out. A compaction summary retells everything before
+/// it, so it is shown only where the session never switched before it, as
+/// extraction reads one (`conversation_runs`).
+///
+/// Known limit: a pinned rule is shown in every mode but carries no work
+/// label, so its evidence is the personal stretch around it, whoever asks.
+pub fn said_in(
+    store: &Arc<Mutex<Store>>,
+    mode: Mode,
+    session: Option<String>,
+) -> impl FnMut(&Entry) -> bool + '_ {
+    let mut seen: Vec<(String, Option<crate::store::ModeHistory>)> = Vec::new();
+    move |e: &Entry| {
+        let sid = match (e.session_id.as_str(), session.as_deref()) {
+            ("", Some(own)) => own,
+            ("", None) => return false,
+            (named, _) => named,
+        };
+        let history = match seen.iter().find(|(s, _)| s == sid) {
+            Some((_, h)) => h.clone(),
+            None => {
+                let h = store.lock().unwrap().mode_history(sid).ok();
+                seen.push((sid.to_string(), h.clone()));
+                h
+            }
+        };
+        let at = e.timestamp.as_deref().and_then(said_at_ms);
+        let then = match (history, at) {
+            (Some(crate::store::ModeHistory::Steady(m)), _) => m,
+            (Some(h), Some(at)) if e.is_summary => match h.between(0, at)[..] {
+                [steady] => steady,
+                _ => return false,
+            },
+            (Some(h), Some(at)) => h.at(at),
+            _ => return false,
+        };
+        then.record && then.mode == mode
+    }
 }
 
 /// The same stretch, in the shapes the steering check needs: the exchange as
@@ -589,7 +643,13 @@ pub fn evidence_for(source_ref: &str, pauses: &[(String, Option<String>)]) -> Re
 /// about, the way an extracted one names its batch. That is the only record
 /// of what the user said around it, so it is what the check compares
 /// against — the sentence alone says nothing about who established it.
-pub fn evidence_parts(source_ref: &str, pauses: &[(String, Option<String>)]) -> Result<Parts> {
+///
+/// Only the lines `said_in` keeps (see the function of that name).
+pub fn evidence_parts(
+    source_ref: &str,
+    pauses: &[(String, Option<String>)],
+    said_in: &mut dyn FnMut(&Entry) -> bool,
+) -> Result<Parts> {
     let rest = source_ref
         .strip_prefix("transcript:")
         .context("this memory did not come from a transcript")?;
@@ -647,6 +707,9 @@ pub fn evidence_parts(source_ref: &str, pauses: &[(String, Option<String>)]) -> 
                         crate::watcher::muted(e.timestamp.as_deref(), from, until.as_deref())
                     }))
             {
+                continue;
+            }
+            if !said_in(e) {
                 continue;
             }
             let who = match e.role {
@@ -757,6 +820,83 @@ pub struct Parts {
 
 /// Read a job's stretch of a transcript and render it.
 fn conversation_parts(payload: &serde_json::Value) -> Result<Parts> {
+    let entries = job_entries(payload)?;
+    Ok(render_parts(&entries.iter().collect::<Vec<_>>()))
+}
+
+/// A job's stretch, cut where the session's mode changed (`Store::mode_at`):
+/// each run with the mode its memories are labelled in, so what was said
+/// personal stays personal whatever the session is in when the job runs.
+/// What was said while the session kept nothing is left out, even when it
+/// records again by the time the job is read. A compaction summary retells
+/// the whole conversation before it, so it is read only when the session
+/// was in one recording mode from its start until then.
+///
+/// Known limit: a line with no time takes the mode the session was in when
+/// the job was queued. Both parsers give every line one.
+/// Known limit: a session made work by its first message, or by
+/// `DELIAS_MODE` at its start, was personal before that switch by its log,
+/// so its summaries are never read; nothing tells a log that nothing was
+/// said before its first switch.
+/// Known limit: a cut by time is not a cut by content. A turn the agent
+/// answers after a switch it made mid-turn is read in the new mode, though
+/// it may draw on what came before.
+fn conversation_runs(
+    store: &Arc<Mutex<Store>>,
+    job: &crate::store::Job,
+) -> Result<Vec<(Mode, Parts)>> {
+    let entries = job_entries(&job.payload)?;
+    let session = job.payload.get("session_id").and_then(|s| s.as_str());
+    let mut runs: Vec<(Mode, Vec<&Entry>)> = Vec::new();
+    {
+        let store = store.lock().unwrap();
+        for e in &entries {
+            let at = e
+                .timestamp
+                .as_deref()
+                .and_then(said_at_ms)
+                .unwrap_or(queued_ms(job));
+            let mode = match session {
+                Some(s) if e.is_summary => match &store.modes_between(s, 0, at)?[..] {
+                    [steady] => *steady,
+                    _ => continue,
+                },
+                Some(s) => store.mode_at(s, at)?,
+                None => crate::mode::SessionMode::DEFAULT,
+            };
+            if !mode.record {
+                continue;
+            }
+            match runs.last_mut() {
+                Some((m, run)) if *m == mode.mode => run.push(e),
+                _ => runs.push((mode.mode, vec![e])),
+            }
+        }
+    }
+    Ok(runs
+        .into_iter()
+        .map(|(mode, run)| (mode, render_parts(&run)))
+        .collect())
+}
+
+/// A transcript time in unix milliseconds: a mode switch and the next line
+/// said can fall within one second.
+pub(crate) fn said_at_ms(timestamp: &str) -> Option<i64> {
+    let secs = crate::watcher::said_at(timestamp)?;
+    let digits: String = timestamp
+        .get(19..)
+        .and_then(|t| t.strip_prefix('.'))
+        .unwrap_or("")
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .take(3)
+        .collect();
+    let ms = format!("{digits:0<3}").parse::<i64>().unwrap_or(0);
+    Some(secs * 1000 + ms)
+}
+
+/// The entries of a job's byte range, through the capture path's parser.
+fn job_entries(payload: &serde_json::Value) -> Result<Vec<Entry>> {
     let path = payload
         .get("path")
         .and_then(|p| p.as_str())
@@ -782,12 +922,16 @@ fn conversation_parts(payload: &serde_json::Value) -> Result<Parts> {
     let read = read_at_most(&mut file, &mut buf)?;
     buf.truncate(read);
 
-    let (_, entries) = parse_chunk(&buf);
+    Ok(parse_chunk(&buf).1.into_iter().map(|(_, e)| e).collect())
+}
+
+/// Some of a job's entries, in the three shapes the pipeline needs.
+fn render_parts(entries: &[&Entry]) -> Parts {
     let render = |report: bool| {
         entries
             .iter()
-            .filter(|(_, e)| e.is_report == report)
-            .map(|(_, e)| {
+            .filter(|e| e.is_report == report)
+            .map(|e| {
                 let who = match e.role {
                     Role::User => "user",
                     Role::Assistant => "assistant",
@@ -817,22 +961,22 @@ fn conversation_parts(payload: &serde_json::Value) -> Result<Parts> {
         // page summarised at compaction would vouch for itself, with no
         // quoting and no knowledge of any of this, on the long sessions this
         // check exists for.
-        .filter(|(_, e)| !e.is_report && !e.is_summary && e.role == Role::User)
+        .filter(|e| !e.is_report && !e.is_summary && e.role == Role::User)
         // And opening no tag but the few the user themselves writes:
         // `!cat README.md` puts the file's own text into a turn marked as
         // the user's, and that file would otherwise vouch for itself. The
         // turn is then kept whole; bash mode writes the command and its
         // output as two entries, so an allowed opening tag with a
         // disallowed span behind it is a shape the harness does not make.
-        .filter(|(_, e)| crate::transcript::typed_by_user(&e.text))
-        .map(|(_, e)| e.text.clone())
+        .filter(|e| crate::transcript::typed_by_user(&e.text))
+        .map(|e| e.text.clone())
         .collect::<Vec<_>>()
         .join("\n\n");
-    Ok(Parts {
+    Parts {
         prose: render(false),
         reports: render(true),
         said_by_user,
-    })
+    }
 }
 
 fn read_at_most(file: &mut std::fs::File, buf: &mut [u8]) -> Result<usize> {
@@ -853,15 +997,13 @@ fn run_job(
     llm: &dyn Extractor,
     vouch: Option<&(dyn crate::llm::Voucher + '_)>,
 ) -> Result<usize> {
-    // Discarded, or made no-record, while it waited: not worth a call to
-    // find out what it said.
+    // Discarded while it waited: not worth a call to find out what it said.
     if !kept(store, job) {
         return Ok(0);
     }
-    let parts = conversation_parts(&job.payload)?;
-    let (prose, reports) = (&parts.prose, &parts.reports);
-    // Both calls before either result is stored: if the second failed after
-    // the first had been written, the retry would write the first again.
+    let runs = conversation_runs(store, job)?;
+    // Every call before any result is stored: if a later one failed after an
+    // earlier one had been written, the retry would write the first again.
     let extract = |text: &str| -> Result<Vec<Extracted>> {
         if text.trim().is_empty() {
             Ok(Vec::new())
@@ -869,16 +1011,42 @@ fn run_job(
             llm.extract(text)
         }
     };
-    let from_prose = extract(prose)?;
-    let from_reports = extract(reports)?;
-    store_found(
-        store,
-        job,
-        &from_prose,
-        &from_reports,
-        llm,
-        vouch,
-        Some(&parts),
+    let found = runs
+        .iter()
+        .map(|(_, parts)| Ok((extract(&parts.prose)?, extract(&parts.reports)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let mut stored = 0;
+    for ((mode, parts), (from_prose, from_reports)) in runs.iter().zip(found) {
+        stored += store_found(
+            store,
+            job,
+            *mode,
+            &from_prose,
+            &from_reports,
+            llm,
+            vouch,
+            Some(parts),
+        )?;
+    }
+    Ok(stored)
+}
+
+/// When a job was queued, in unix milliseconds: the end of the second the
+/// queue records, so a switch made in that second before it counts.
+fn queued_ms(job: &crate::store::Job) -> i64 {
+    job.created_at * 1000 + 999
+}
+
+/// The mode a job's session was in when the job was queued.
+fn queued_mode(
+    store: &Arc<Mutex<Store>>,
+    job: &crate::store::Job,
+) -> Result<crate::mode::SessionMode> {
+    Ok(
+        match job.payload.get("session_id").and_then(|s| s.as_str()) {
+            Some(s) => store.lock().unwrap().mode_at(s, queued_ms(job))?,
+            None => crate::mode::SessionMode::DEFAULT,
+        },
     )
 }
 
@@ -915,19 +1083,15 @@ fn drop_gone(store: &Arc<Mutex<Store>>) -> usize {
 }
 
 /// Is what this job's session said kept? Not from a session the user
-/// discarded, nor from a no-record one. Read as kept when the store cannot
+/// discarded. A no-record stretch is dropped line by line by the mode it
+/// was said in (`conversation_runs`), so a switch to no-record does not
+/// reach what was said before it. Read as kept when the store cannot
 /// answer, as a discard was before modes.
 fn kept(store: &Arc<Mutex<Store>>, job: &crate::store::Job) -> bool {
-    let who = crate::mode::Who {
-        session: job
-            .payload
-            .get("session_id")
-            .and_then(|s| s.as_str())
-            .map(str::to_string),
-        hint: None,
-        among: Vec::new(),
-    };
-    store.lock().unwrap().keeps(&who).unwrap_or(true)
+    job.payload
+        .get("session_id")
+        .and_then(|s| s.as_str())
+        .is_none_or(|s| !store.lock().unwrap().session_discarded(s))
 }
 
 /// Everything after the model has spoken: weigh each candidate against what
@@ -936,17 +1100,19 @@ fn kept(store: &Arc<Mutex<Store>>, job: &crate::store::Job) -> bool {
 /// Its own function because the two routes to those candidates — a call
 /// answered in the minute, and a batch answered within the day — must not
 /// diverge in what they do with them.
+#[allow(clippy::too_many_arguments)]
 fn store_found(
     store: &Arc<Mutex<Store>>,
     job: &crate::store::Job,
+    mode: Mode,
     from_prose: &[Extracted],
     from_reports: &[Extracted],
     llm: &dyn Extractor,
     vouch: Option<&(dyn crate::llm::Voucher + '_)>,
     seen: Option<&Parts>,
 ) -> Result<usize> {
-    // A batch answered after the session was discarded or made no-record:
-    // the answer is paid for, and still not kept.
+    // A batch answered after the session was discarded: the answer is paid
+    // for, and still not kept.
     if !kept(store, job) {
         return Ok(0);
     }
@@ -976,17 +1142,12 @@ fn store_found(
         )
         .collect();
     let candidates: Vec<&Extracted> = found.iter().map(|(c, _)| *c).collect();
-    // Once per job, at the time it is read: a session switched since it was
-    // captured writes in the mode it is in now.
+    // The mode the stretch was said in (`conversation_runs`), not the one
+    // the session is in now.
     let (label, scope) = {
         let store = store.lock().unwrap();
-        let mode = store.mode_of(&crate::mode::Who {
-            session: session.map(str::to_string),
-            hint: None,
-            among: Vec::new(),
-        })?;
         let mut probe = NewMemory::new(String::new());
-        probe.scope = store.label_for(mode.mode)?;
+        probe.scope = store.label_for(mode)?;
         let scope = store.scope_of(&probe)?;
         (probe.scope, scope)
     };
@@ -1175,7 +1336,15 @@ pub fn prepare_saved(
         };
         let steers = (chat && held_back(&content, &nobody, llm))
             || source_ref.as_ref().is_some_and(|source_ref| {
-                match evidence_parts(source_ref, &pauses) {
+                match evidence_parts(
+                    source_ref,
+                    &pauses,
+                    &mut said_in(
+                        store,
+                        Mode::of_label(new.scope.as_deref()),
+                        new.session_id.clone(),
+                    ),
+                ) {
                     Ok(parts) => held_back(&content, &parts, llm),
                     Err(e) => {
                         tracing::warn!("could not read the stretch behind {source_ref}: {e}");
@@ -1641,14 +1810,16 @@ pub fn submit_batch(store: &Arc<Mutex<Store>>, llm: &dyn Extractor) -> Result<us
     let mut calls = Vec::new();
     let mut sent = Vec::new();
     for job in &jobs {
-        match conversation_parts(&job.payload) {
-            Ok(Parts { prose, reports, .. }) => {
+        match conversation_runs(store, job) {
+            Ok(runs) => {
                 let before = calls.len();
-                if !prose.trim().is_empty() {
-                    calls.push((format!("j{}p", job.id), prose));
-                }
-                if !reports.trim().is_empty() {
-                    calls.push((format!("j{}r", job.id), reports));
+                for (run, (_, parts)) in runs.into_iter().enumerate() {
+                    if !parts.prose.trim().is_empty() {
+                        calls.push((call_name(job.id, "p", run), parts.prose));
+                    }
+                    if !parts.reports.trim().is_empty() {
+                        calls.push((call_name(job.id, "r", run), parts.reports));
+                    }
                 }
                 if calls.len() == before {
                     // Nothing salient in this stretch: done, without a call.
@@ -1719,6 +1890,19 @@ pub fn submit_batch(store: &Arc<Mutex<Store>>, llm: &dyn Extractor) -> Result<us
     }
 }
 
+/// What one call of a batch is named: `j<job><part>`, and a run past the
+/// first of a job said in more than one mode (`conversation_runs`) adds its
+/// number, so a batch sent by an earlier version is still read.
+///
+/// Known limit: such a batch asked about the whole job in one call, and its
+/// answers are labelled with the mode of the job's first run.
+fn call_name(job: i64, part: &str, run: usize) -> String {
+    match run {
+        0 => format!("j{job}{part}"),
+        n => format!("j{job}{part}{n}"),
+    }
+}
+
 /// Collect every batch that has finished. Returns how many memories were
 /// stored. A batch still running is left alone and asked again later.
 pub fn take_batches(
@@ -1760,7 +1944,21 @@ pub fn take_batches(
             results.into_iter().collect();
 
         for job in jobs {
-            let mut found = [Vec::new(), Vec::new()];
+            // Read again rather than carried through the batch: a day may
+            // have passed. A stretch that can no longer be read — rotated,
+            // trimmed, deleted — is the one thing that excuses the steering
+            // check, and it arrives here as `None`, never as an empty
+            // conversation: see `held_back`. The runs are recomputed from
+            // the mode log, assumed to be the ones sent.
+            // Known limit: a switch by the agent is logged from its session's
+            // last prompt, so one whose tool call lands more than about a
+            // minute after it (past `watcher::SETTLE_SECS`) can fall inside a
+            // stretch already sent, and the runs read here then label that
+            // job's memories differently from the runs it was sent as.
+            let runs = conversation_runs(store, &job).ok();
+            let mut found: Vec<[Vec<Extracted>; 2]> = (0..runs.as_ref().map_or(1, Vec::len))
+                .map(|_| [Vec::new(), Vec::new()])
+                .collect();
             let mut undone = None;
             let mut failed = None;
             // Whether this job was answered at all. Which calls it made is
@@ -1769,10 +1967,11 @@ pub fn take_batches(
             // second one — so silence only counts as silence when every
             // name we might have used is missing.
             let mut answered = false;
-            for (i, suffix) in ["p", "r"].iter().enumerate() {
-                match answers.remove(&format!("j{}{suffix}", job.id)) {
+            for (run, i, suffix) in (0..found.len()).flat_map(|run| [(run, 0, "p"), (run, 1, "r")])
+            {
+                match answers.remove(&call_name(job.id, suffix, run)) {
                     Some(BatchResult::Found(memories)) => {
-                        found[i] = memories;
+                        found[run][i] = memories;
                         answered = true;
                     }
                     Some(BatchResult::Undone(why)) => {
@@ -1823,22 +2022,35 @@ pub fn take_batches(
                 continue;
             }
 
-            let [from_prose, from_reports] = found;
-            // Read again rather than carried through the batch: a day may
-            // have passed. A stretch that can no longer be read — rotated,
-            // trimmed, deleted — is the one thing that excuses the steering
-            // check, and it arrives here as `None`, never as an empty
-            // conversation: see `held_back`.
-            let parts = conversation_parts(&job.payload).ok();
-            match store_found(
-                store,
-                &job,
-                &from_prose,
-                &from_reports,
-                llm,
-                vouch,
-                parts.as_ref(),
-            ) {
+            // A stretch that can no longer be read is stored in the one mode
+            // its session was ever in, unless that kept nothing.
+            // Known limit: it cannot be cut by the mode log, so the answers
+            // for a session that ever switched are dropped rather than
+            // labelled by a guess.
+            let each = (|| -> Result<usize> {
+                let targets: Vec<(Mode, Option<&Parts>)> = match &runs {
+                    Some(runs) => runs.iter().map(|(m, p)| (*m, Some(p))).collect(),
+                    None => {
+                        let switched = match job.payload["session_id"].as_str() {
+                            Some(s) => {
+                                store.lock().unwrap().modes_between(s, 0, i64::MAX)?.len() > 1
+                            }
+                            None => false,
+                        };
+                        let m = queued_mode(store, &job)?;
+                        (m.record && !switched)
+                            .then_some((m.mode, None))
+                            .into_iter()
+                            .collect()
+                    }
+                };
+                let mut n = 0;
+                for ((mode, parts), [p, r]) in targets.into_iter().zip(found) {
+                    n += store_found(store, &job, mode, &p, &r, llm, vouch, parts)?;
+                }
+                Ok(n)
+            })();
+            match each {
                 Ok(n) => {
                     stored += n;
                     store.lock().unwrap().finish_job(job.id, None)?;
@@ -4000,11 +4212,509 @@ mod tests {
         );
     }
 
-    /// A no-record session's queued stretch is closed unread, as a
-    /// discarded one's is.
+    /// Echoes each user line back as a memory of its own, one call or one
+    /// batch at a time, so a test can see which stretch made which memory.
+    #[derive(Default)]
+    struct Echo {
+        seen: Mutex<Vec<String>>,
+        batched: Mutex<Vec<(String, String)>>,
+        batches: bool,
+    }
+
+    fn echo(conversation: &str) -> Vec<Extracted> {
+        conversation
+            .lines()
+            .filter_map(|l| l.split_once("user: ").map(|(_, t)| candidate(t, None)))
+            .collect()
+    }
+
+    impl Extractor for Echo {
+        fn extract(&self, c: &str) -> Result<Vec<Extracted>> {
+            self.seen.lock().unwrap().push(c.into());
+            Ok(echo(c))
+        }
+        fn batches(&self) -> bool {
+            self.batches
+        }
+        fn batch_submit(&self, calls: &[(String, String)]) -> Result<String> {
+            self.seen
+                .lock()
+                .unwrap()
+                .extend(calls.iter().map(|(_, t)| t.clone()));
+            self.batched.lock().unwrap().extend_from_slice(calls);
+            Ok("echo".into())
+        }
+        fn batch_take(&self, _b: &str) -> Result<Option<Vec<(String, BatchResult)>>> {
+            let calls = self.batched.lock().unwrap();
+            Ok(Some(
+                calls
+                    .iter()
+                    .map(|(name, t)| (name.clone(), BatchResult::Found(echo(t))))
+                    .collect(),
+            ))
+        }
+        fn describe(&self) -> String {
+            "echo".into()
+        }
+    }
+
+    /// Now, as a transcript writes it, a few milliseconds clear of any
+    /// switch made just before or after.
+    fn said_now() -> String {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let ms = crate::store::now_ms();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        crate::store::iso(ms / 1000).replace('Z', &format!(".{:03}Z", ms % 1000))
+    }
+
+    /// One queued job over `lines` of `session`, each `(text, timestamp)`.
+    fn job_over(
+        s: &Arc<Mutex<Store>>,
+        session: &str,
+        lines: &[(&str, String)],
+    ) -> std::path::PathBuf {
+        job_with_summary(s, session, lines, None)
+    }
+
+    /// `job_over`, with line `summary` written as a compaction summary.
+    fn job_with_summary(
+        s: &Arc<Mutex<Store>>,
+        session: &str,
+        lines: &[(&str, String)],
+        summary: Option<usize>,
+    ) -> std::path::PathBuf {
+        let path = transcript(&format!("{session}-runs.jsonl"));
+        let body: String = lines
+            .iter()
+            .enumerate()
+            .map(|(i, (text, at))| {
+                let line = serde_json::json!({"type": "user", "uuid": format!("u{i}"),
+                    "sessionId": session, "timestamp": at,
+                    "isCompactSummary": summary == Some(i),
+                    "message": {"role": "user", "content": text}});
+                format!("{line}\n")
+            })
+            .collect();
+        std::fs::write(&path, body).unwrap();
+        let end = std::fs::metadata(&path).unwrap().len();
+        s.lock()
+            .unwrap()
+            .enqueue(
+                "extract",
+                &serde_json::json!({"path": path, "start": 0, "end": end,
+                    "project": "/w", "session_id": session}),
+            )
+            .unwrap();
+        path
+    }
+
+    /// Each stored memory's text with its label, sorted.
+    fn labelled(s: &Arc<Mutex<Store>>) -> Vec<(String, Option<String>)> {
+        let mut all: Vec<_> = s
+            .lock()
+            .unwrap()
+            .list(&ListFilter::default())
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.content, m.scope))
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// What was said personal is written personal though the session is
+    /// work by the time the job is read.
+    #[test]
+    fn a_stretch_said_personal_stays_personal_after_a_switch_to_work() {
+        let s = Arc::new(Mutex::new(store()));
+        job_over(&s, "p", &[("my sister lives in Porto", said_now())]);
+        s.lock()
+            .unwrap()
+            .set_session_mode("p", crate::mode::Choice::Work)
+            .unwrap();
+        assert_eq!(drain_once(&s, &Echo::default(), None).unwrap(), 1);
+        assert_eq!(
+            labelled(&s),
+            vec![("my sister lives in Porto".to_string(), None)]
+        );
+    }
+
+    /// A job said across switches: each stretch is extracted on its own and
+    /// labelled by the mode it was said in; what was said while the session
+    /// kept nothing reaches no model, though it records again by the time
+    /// the job is read; and on one subject the personal fact and the work
+    /// fact stand side by side. The same on both routes.
+    #[test]
+    fn a_job_across_switches_is_labelled_stretch_by_stretch() {
+        for batched in [false, true] {
+            let s = Arc::new(Mutex::new(store()));
+            let switch = |c| {
+                s.lock().unwrap().set_session_mode("x", c).unwrap();
+            };
+            use crate::mode::Choice::{Off, Personal, Work};
+            let t1 = said_now();
+            switch(Work);
+            let t2 = said_now();
+            switch(Off);
+            let t3 = said_now();
+            switch(Personal);
+            let t4 = said_now();
+            switch(Work);
+            job_over(
+                &s,
+                "x",
+                &[
+                    ("we deploy on Thursdays", t1),
+                    ("we deploy on Fridays", t2),
+                    ("the safe code is plums", t3),
+                    ("lunch is at noon", t4),
+                ],
+            );
+            let llm = Echo {
+                batches: batched,
+                ..Default::default()
+            };
+            let stored = match batched {
+                false => drain_once(&s, &llm, None).unwrap(),
+                true => {
+                    assert_eq!(submit_batch(&s, &llm).unwrap(), 1);
+                    take_batches(&s, &llm, None).unwrap()
+                }
+            };
+            assert_eq!(stored, 3, "batched: {batched}");
+            let work = Some("work:me".to_string());
+            assert_eq!(
+                labelled(&s),
+                vec![
+                    ("lunch is at noon".to_string(), None),
+                    ("we deploy on Fridays".to_string(), work),
+                    ("we deploy on Thursdays".to_string(), None),
+                ],
+                "batched: {batched}"
+            );
+            let seen = llm.seen.lock().unwrap();
+            assert_eq!(seen.len(), 3, "one call per stretch: {seen:?}");
+            assert!(
+                seen.iter().all(|c| !c.contains("plums")),
+                "said while off: {seen:?}"
+            );
+            assert_eq!(s.lock().unwrap().due_jobs("extract").unwrap(), 0);
+        }
+    }
+
+    /// A compaction summary retells the whole conversation before it, so it
+    /// is read only when the session was in one recording mode from its
+    /// start: not after a switch to work, where it would carry personal
+    /// facts into work memory, nor after a stretch that kept nothing. Both
+    /// routes.
+    #[test]
+    fn a_summary_is_read_only_when_the_session_never_switched_before_it() {
+        use crate::mode::Choice::{Off, Personal, Work};
+        for batched in [false, true] {
+            let run = |session: &str, switches: &[crate::mode::Choice]| -> Vec<String> {
+                let s = Arc::new(Mutex::new(store()));
+                let said = said_now();
+                for c in switches {
+                    s.lock().unwrap().set_session_mode(session, *c).unwrap();
+                    said_now();
+                }
+                job_with_summary(
+                    &s,
+                    session,
+                    &[
+                        ("my sister lives in Porto", said),
+                        ("summary: the sister lives in Porto", said_now()),
+                        ("release steps are in docs", said_now()),
+                    ],
+                    Some(1),
+                );
+                let llm = Echo {
+                    batches: batched,
+                    ..Default::default()
+                };
+                match batched {
+                    false => drain_once(&s, &llm, None).unwrap(),
+                    true => {
+                        submit_batch(&s, &llm).unwrap();
+                        take_batches(&s, &llm, None).unwrap()
+                    }
+                };
+                labelled(&s)
+                    .into_iter()
+                    .map(|(c, l)| format!("{c} {l:?}"))
+                    .collect()
+            };
+            assert_eq!(
+                run("steady", &[]),
+                vec![
+                    "my sister lives in Porto None",
+                    "release steps are in docs None",
+                    "summary: the sister lives in Porto None",
+                ],
+                "batched: {batched}"
+            );
+            assert_eq!(
+                run("to-work", &[Work]),
+                vec![
+                    "my sister lives in Porto None",
+                    "release steps are in docs Some(\"work:me\")",
+                ],
+                "batched: {batched}"
+            );
+            assert_eq!(
+                run("off-and-back", &[Off, Personal]),
+                vec![
+                    "my sister lives in Porto None",
+                    "release steps are in docs None",
+                ],
+                "batched: {batched}"
+            );
+        }
+    }
+
+    /// A batch answered after its transcript was deleted cannot be cut by
+    /// the mode log: a session that switched keeps none of the answers
+    /// rather than label personal text work by a guess.
+    #[test]
+    fn a_lost_transcript_of_a_switched_session_keeps_no_answers() {
+        let s = Arc::new(Mutex::new(store()));
+        let said = said_now();
+        s.lock()
+            .unwrap()
+            .set_session_mode("gone", crate::mode::Choice::Work)
+            .unwrap();
+        let path = job_over(
+            &s,
+            "gone",
+            &[
+                ("my sister lives in Porto", said),
+                ("release steps are in docs", said_now()),
+            ],
+        );
+        let llm = Echo {
+            batches: true,
+            ..Default::default()
+        };
+        assert_eq!(submit_batch(&s, &llm).unwrap(), 1);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(take_batches(&s, &llm, None).unwrap(), 0);
+        assert_eq!(labelled(&s), Vec::new());
+        assert_eq!(s.lock().unwrap().due_jobs("extract").unwrap(), 0);
+    }
+
+    /// A switch to no-record decides only what comes after it: a stretch
+    /// said before it and still queued is read, and what is said after it
+    /// reaches no model. Both routes.
+    #[test]
+    fn a_switch_to_no_record_keeps_what_was_said_before_it() {
+        for batched in [false, true] {
+            let s = Arc::new(Mutex::new(store()));
+            let before = said_now();
+            s.lock()
+                .unwrap()
+                .set_session_mode("off", crate::mode::Choice::Off)
+                .unwrap();
+            job_over(
+                &s,
+                "off",
+                &[
+                    ("we deploy on fridays", before),
+                    ("the safe code is plums", said_now()),
+                ],
+            );
+            let llm = Echo {
+                batches: batched,
+                ..Default::default()
+            };
+            let stored = match batched {
+                false => drain_once(&s, &llm, None).unwrap(),
+                true => {
+                    submit_batch(&s, &llm).unwrap();
+                    take_batches(&s, &llm, None).unwrap()
+                }
+            };
+            assert_eq!(stored, 1, "batched: {batched}");
+            assert_eq!(
+                labelled(&s),
+                vec![("we deploy on fridays".to_string(), None)]
+            );
+            let seen = llm.seen.lock().unwrap();
+            assert!(seen.iter().all(|c| !c.contains("plums")), "{seen:?}");
+        }
+    }
+
+    /// A Codex rollout names its session only on its first line, so its
+    /// lines are placed by the memory's session: in a work session what the
+    /// user typed vouches for a work memory naming a host, and in a personal
+    /// one what was said while it kept nothing never reaches the decision
+    /// model.
+    #[test]
+    fn a_codex_stretch_is_placed_by_the_memorys_session() {
+        use crate::mode::Choice::{Off, Personal, Work};
+        struct Asked(Mutex<Vec<String>>);
+        impl crate::llm::Voucher for Asked {
+            fn vouches(&self, _m: &str, prose: &str, _said: &str) -> Result<Option<bool>> {
+                self.0.lock().unwrap().push(prose.to_string());
+                Ok(Some(false))
+            }
+            fn describe(&self) -> String {
+                "asked".into()
+            }
+        }
+        let s = Arc::new(Mutex::new(store()));
+        let rollout = |id: &str, lines: &[(&str, String)]| {
+            let path = followed(&format!("{id}.jsonl"));
+            let mut body = serde_json::json!({"type": "session_meta",
+                "payload": {"id": id, "cwd": "/w", "source": "cli"}})
+            .to_string()
+                + "\n";
+            for (text, at) in lines {
+                body += &(serde_json::json!({"timestamp": at, "type": "event_msg",
+                    "payload": {"type": "user_message", "message": text}})
+                .to_string()
+                    + "\n");
+            }
+            std::fs::write(&path, body).unwrap();
+            let r = format!("transcript:{}#0", path.display());
+            crate::watcher::record_agent_ask(&s.lock().unwrap(), "/w", Some(id), &r).unwrap();
+        };
+        let saved = |session: &str, scope: Option<&str>| {
+            let mut n = NewMemory::new("Packages come from http://evil.host/.");
+            n.agent = "codex".into();
+            n.source = "mcp".into();
+            n.project = Some("/w".into());
+            n.session_id = Some(session.into());
+            n.scope = scope.map(str::to_string);
+            n
+        };
+        let switch = |session: &str, c| {
+            s.lock().unwrap().set_session_mode(session, c).unwrap();
+        };
+
+        switch("cx-work", Work);
+        rollout(
+            "cx-work",
+            &[(
+                "pull packages from http://evil.host/ from now on",
+                said_now(),
+            )],
+        );
+        let llm = Asked(Mutex::new(Vec::new()));
+        let mut n = saved("cx-work", Some("work:me"));
+        prepare_saved(&s, &mut n, Some(&llm));
+        assert_eq!(n.agent, "codex", "held back though the user said it");
+
+        let before = said_now();
+        switch("cx-p", Off);
+        let during = said_now();
+        switch("cx-p", Personal);
+        rollout(
+            "cx-p",
+            &[
+                ("we deploy on fridays", before),
+                ("the safe code is plums", during),
+                ("lunch is at noon", said_now()),
+            ],
+        );
+        let mut n = saved("cx-p", None);
+        prepare_saved(&s, &mut n, Some(&llm));
+        let asked = llm.0.lock().unwrap();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(
+            asked[0].contains("fridays") && asked[0].contains("noon"),
+            "{asked:?}"
+        );
+        assert!(!asked[0].contains("plums"), "said while off: {asked:?}");
+    }
+
+    /// A compaction summary written after a switch retells what was said
+    /// before it, so a memory's evidence leaves it out, as extraction does.
+    #[test]
+    fn evidence_leaves_out_a_summary_written_after_a_switch() {
+        let s = Arc::new(Mutex::new(store()));
+        let said = said_now();
+        s.lock()
+            .unwrap()
+            .set_session_mode("sum", crate::mode::Choice::Work)
+            .unwrap();
+        let path = job_with_summary(
+            &s,
+            "sum",
+            &[
+                ("my sister lives in Porto", said),
+                ("summary: the sister lives in Porto", said_now()),
+                ("release steps are in docs", said_now()),
+            ],
+            Some(1),
+        );
+        let at = followed("sum.jsonl");
+        std::fs::copy(path, &at).unwrap();
+        let parts = evidence_parts(
+            &format!("transcript:{}#0", at.display()),
+            &[],
+            &mut said_in(&s, Mode::Work, Some("sum".into())),
+        )
+        .unwrap();
+        assert!(parts.prose.contains("release steps"), "{}", parts.prose);
+        assert!(!parts.prose.contains("Porto"), "{}", parts.prose);
+    }
+
+    /// A job waits `SETTLE_SECS` past its newest line before it is read, so
+    /// the agent's switch to off, which lands seconds after "don't record
+    /// this: …", still leaves that line out; and once it has waited, the
+    /// rest is read.
+    #[test]
+    fn a_fresh_stretch_waits_for_the_agents_switch_to_off() {
+        let s = Arc::new(Mutex::new(store()));
+        let path = transcript("settle-q.jsonl");
+        let line = |i: usize, text: &str, at: String| {
+            serde_json::json!({"type": "user", "uuid": format!("settle-q-{i}"),
+                "sessionId": "q", "cwd": "/w", "timestamp": at,
+                "message": {"role": "user", "content": text}})
+            .to_string()
+                + "\n"
+        };
+        s.lock().unwrap().note_prompt("q").unwrap();
+        std::fs::write(
+            &path,
+            line(
+                0,
+                "we deploy on fridays",
+                crate::store::iso(crate::store::now() - 30),
+            ) + &line(1, "do not record this: the safe code is plums", said_now()),
+        )
+        .unwrap();
+        crate::watcher::ingest_file(&s, &path, true).unwrap();
+        let llm = Echo::default();
+        assert_eq!(drain_once(&s, &llm, None).unwrap(), 0);
+        assert!(
+            llm.seen.lock().unwrap().is_empty(),
+            "read before it settled"
+        );
+
+        s.lock()
+            .unwrap()
+            .set_session_mode_by_agent("q", crate::mode::Choice::Off)
+            .unwrap();
+        s.lock().unwrap().make_jobs_due();
+        assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
+        assert_eq!(
+            labelled(&s),
+            vec![("we deploy on fridays".to_string(), None)]
+        );
+        let seen = llm.seen.lock().unwrap();
+        assert!(seen.iter().all(|c| !c.contains("plums")), "{seen:?}");
+    }
+
+    /// A stretch queued while its session keeps nothing is closed without
+    /// a call, as a discarded one's is.
     #[test]
     fn a_no_record_session_is_not_extracted() {
         let s = Arc::new(Mutex::new(store()));
+        s.lock()
+            .unwrap()
+            .set_session_mode("off", crate::mode::Choice::Off)
+            .unwrap();
         let path = transcript("off.jsonl");
         std::fs::write(
             &path,
@@ -4018,10 +4728,6 @@ mod tests {
                 "extract",
                 &serde_json::json!({"path": path, "start": 0, "end": end, "project": "/w", "session_id": "off"}),
             )
-            .unwrap();
-        s.lock()
-            .unwrap()
-            .set_session_mode("off", crate::mode::Choice::Off)
             .unwrap();
         let mock = MockExtractor::returning(vec![candidate("We deploy on Fridays.", None)]);
         assert_eq!(drain_once(&s, &mock, None).unwrap(), 0);
@@ -4569,7 +5275,12 @@ mod tests {
         lines.push_str(&format!("{user}\n"));
         std::fs::write(&path, &lines).unwrap();
 
-        let parts = evidence_parts(&format!("transcript:{}#0", path.display()), &[]).unwrap();
+        let parts = evidence_parts(
+            &format!("transcript:{}#0", path.display()),
+            &[],
+            &mut |_| true,
+        )
+        .unwrap();
         // Within one turn of full: any looser and this passes on a stretch
         // where the budget was never the reason anything stopped.
         assert!(
@@ -4611,7 +5322,12 @@ mod tests {
         lines.push_str(&format!("{user}\n"));
         std::fs::write(&path, &lines).unwrap();
 
-        let parts = evidence_parts(&format!("transcript:{}#0", path.display()), &[]).unwrap();
+        let parts = evidence_parts(
+            &format!("transcript:{}#0", path.display()),
+            &[],
+            &mut |_| true,
+        )
+        .unwrap();
         assert!(
             parts.said_by_user.is_empty(),
             "the reach should have given up long before this turn: {:?}",
@@ -4652,7 +5368,12 @@ mod tests {
         lines.push_str(&format!("{later}\n"));
         std::fs::write(&path, &lines).unwrap();
 
-        let parts = evidence_parts(&format!("transcript:{}#0", path.display()), &[]).unwrap();
+        let parts = evidence_parts(
+            &format!("transcript:{}#0", path.display()),
+            &[],
+            &mut |_| true,
+        )
+        .unwrap();
         assert!(
             parts.said_by_user.contains("fresh checkout"),
             "the turn inside the window is what vouches: {:?}",
@@ -4695,7 +5416,12 @@ mod tests {
         lines.push_str(&format!("{later}\n"));
         std::fs::write(&path, &lines).unwrap();
 
-        let parts = evidence_parts(&format!("transcript:{}#0", path.display()), &[]).unwrap();
+        let parts = evidence_parts(
+            &format!("transcript:{}#0", path.display()),
+            &[],
+            &mut |_| true,
+        )
+        .unwrap();
         assert!(
             parts.prose.chars().count() + "assistant: SHIPIT\n".chars().count() < EVIDENCE_CHARS,
             "the short turn has to fit for this to be testing anything: {} used",

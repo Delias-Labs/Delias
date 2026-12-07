@@ -594,8 +594,23 @@ pub const AGENT_WRITES_AT_KEY: &str = "agent_writes_at";
 /// so each turn reads only what is new, and it restarts when this says yes:
 /// a portion is asked about once, whatever the agent then does.
 ///
+/// A portion never reaches back across a switch of `session`'s mode: it
+/// starts again past the last line said in any mode but the one the session
+/// is in now — while it kept nothing, or personal before a switch to work —
+/// and the count kept in the mark restarts when the mode it was counted in
+/// is not the mode now. So neither the request nor the stretch a save is
+/// weighed against (`record_agent_ask`), whose label is the mode now,
+/// reaches text said in another.
+///
+/// Known limit: up to a portion said just before a switch is never asked
+/// about, which without an extraction model means never saved.
+///
 /// Returns where the portion began, when it is due.
-pub fn agent_save_due(store: &Arc<Mutex<Store>>, path: &Path) -> anyhow::Result<Option<u64>> {
+pub fn agent_save_due(
+    store: &Arc<Mutex<Store>>,
+    path: &Path,
+    session: Option<&str>,
+) -> anyhow::Result<Option<u64>> {
     let path = canonical(path);
     let key = format!("{AGENT_MARK}{}", path.display());
     let (mark, window) = {
@@ -612,11 +627,17 @@ pub fn agent_save_due(store: &Arc<Mutex<Store>>, path: &Path) -> anyhow::Result<
     let mut file = std::fs::File::open(&path)?;
     let meta = file.metadata()?;
     let size = meta.len();
-    // "offset chars hidden start": where counting reached, what it has
-    // counted, whether a paused line is among it, and where this portion
-    // began.
+    let now = store.lock().unwrap().mode_of(&crate::mode::Who {
+        session: session.map(str::to_string),
+        ..Default::default()
+    })?;
+    // "offset chars hidden start mode": where counting reached, what it has
+    // counted, whether a paused line is among it, where this portion began,
+    // and the mode it was counted in. A mark from before the mode was
+    // written down was counted in a mode nobody knows, and starts again.
     let mark = mark.and_then(|m| {
-        let mut p = m.split(' ');
+        // Five at most: a mode without recording is stored as two words.
+        let mut p = m.splitn(5, ' ');
         let offset = p.next()?.parse::<u64>().ok()?;
         let chars = p.next()?.parse::<usize>().ok()?;
         let hidden = p.next()? == "1";
@@ -624,7 +645,11 @@ pub fn agent_save_due(store: &Arc<Mutex<Store>>, path: &Path) -> anyhow::Result<
             .next()
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(offset);
-        Some((offset, chars, hidden, start))
+        let counted_in = p.next().and_then(crate::mode::SessionMode::from_stored);
+        Some(match counted_in == Some(now) {
+            true => (offset, chars, hidden, start),
+            false => (offset, 0, hidden, offset),
+        })
     });
     let (from, mut chars, mut hidden, start) = match mark {
         Some((offset, chars, hidden, start)) if offset <= size && start <= offset => {
@@ -656,14 +681,40 @@ pub fn agent_save_due(store: &Arc<Mutex<Store>>, path: &Path) -> anyhow::Result<
             (end, 0, false, end)
         }
     };
-    let (more, reached, paused) = salient_since(&mut file, from, window.as_ref())?;
-    chars += more;
+    // Read once, not per line: the lock is everyone's.
+    let history = session.map(|s| store.lock().unwrap().mode_history(s).ok());
+    let elsewhere = |timestamp: Option<&str>| {
+        let at = timestamp.and_then(crate::extract::said_at_ms);
+        match (&history, at) {
+            (Some(h), Some(at)) => h
+                .as_ref()
+                .map(|h| h.at(at))
+                .is_none_or(|m| m != now || !m.record),
+            _ => false,
+        }
+    };
+    let (more, reached, paused, restart) =
+        salient_since(&mut file, from, window.as_ref(), &elsewhere)?;
+    let start = match restart {
+        Some(past) => {
+            chars = more;
+            past
+        }
+        None => {
+            chars += more;
+            start
+        }
+    };
     hidden |= paused;
     let due = chars >= agent_batch_chars();
     let mark = if due {
-        format!("{reached} 0 {} {reached}", hidden as u8)
+        format!("{reached} 0 {} {reached} {}", hidden as u8, now.stored())
     } else {
-        format!("{reached} {chars} {} {start}", hidden as u8)
+        format!(
+            "{reached} {chars} {} {start} {}",
+            hidden as u8,
+            now.stored()
+        )
     };
     store.lock().unwrap().meta_set(&key, &mark)?;
     // Once a paused line is in a session, its agent is not asked again. It
@@ -675,23 +726,30 @@ pub fn agent_save_due(store: &Arc<Mutex<Store>>, path: &Path) -> anyhow::Result<
 }
 
 /// Salient characters in whole lines from `from` on, read a window at a
-/// time; the offset they reach; and whether any line fell in the pause.
+/// time; the offset they reach; whether any line fell in the pause; and the
+/// offset past the last line `elsewhere` says was said in another mode than
+/// the session's now, the characters counted being only those after it.
 fn salient_since(
     file: &mut std::fs::File,
     from: u64,
     window: Option<&(String, Option<String>)>,
-) -> std::io::Result<(usize, u64, bool)> {
-    let (mut pos, mut chars, mut paused) = (from, 0, false);
+    elsewhere: &dyn Fn(Option<&str>) -> bool,
+) -> std::io::Result<(usize, u64, bool, Option<u64>)> {
+    let (mut pos, mut chars, mut paused, mut restart) = (from, 0, false, None);
     loop {
         file.seek(SeekFrom::Start(pos))?;
         let mut buf = Vec::new();
         (&mut *file).take(READ_CAP).read_to_end(&mut buf)?;
         let full = buf.len() as u64 == READ_CAP;
         let (consumed, entries) = parse_chunk(&buf);
-        for (_, e) in &entries {
+        for (past, e) in &entries {
             chars += e.text.chars().count();
             if let Some((from, until)) = window {
                 paused |= muted(e.timestamp.as_deref(), from, until.as_deref());
+            }
+            if elsewhere(e.timestamp.as_deref()) {
+                chars = 0;
+                restart = Some(pos + *past as u64);
             }
         }
         if consumed > 0 {
@@ -699,11 +757,11 @@ fn salient_since(
         } else if full {
             match past_line(file, pos + READ_CAP, u64::MAX)? {
                 Some(past) => pos = past,
-                None => return Ok((chars, pos, paused)),
+                None => return Ok((chars, pos, paused, restart)),
             }
         }
         if !full {
-            return Ok((chars, pos, paused));
+            return Ok((chars, pos, paused, restart));
         }
     }
 }
@@ -1650,11 +1708,12 @@ fn enqueue_batches(
         }
         let batch_end = start + *line_end as u64;
         let batch: Vec<&Entry> = entries[batch_from..=i].iter().map(|(_, e)| e).collect();
-        store.enqueue(
+        store.enqueue_after(
             "extract",
             &job_payload(
                 path_str, session, agent, cursor_at, batch_end, &batch, force,
             ),
+            settled_at(&batch),
         )?;
         queued += batch.len();
         cursor_at = batch_end;
@@ -1665,9 +1724,10 @@ fn enqueue_batches(
     let leftover: Vec<&Entry> = entries[batch_from..].iter().map(|(_, e)| e).collect();
     if !leftover.is_empty() {
         if force || end - cursor_at > MAX_PENDING_BYTES {
-            store.enqueue(
+            store.enqueue_after(
                 "extract",
                 &job_payload(path_str, session, agent, cursor_at, end, &leftover, true),
+                settled_at(&leftover),
             )?;
             queued += leftover.len();
             cursor_at = end;
@@ -1677,6 +1737,26 @@ fn enqueue_batches(
         cursor_at = end;
     }
     Ok((queued, cursor_at))
+}
+
+/// How long after its newest line an extraction job waits to be read. The
+/// user's "don't record this: …" is a line said before the agent's tool
+/// switches the session off and logs the switch from that prompt; a job reads
+/// the mode log when it runs, so a job that waits this long leaves the line
+/// out. Nothing waits on an extraction to the second: a flush on compaction
+/// or after five quiet minutes still queues the stretch, read a minute on.
+pub const SETTLE_SECS: i64 = 60;
+
+/// When a job over `entries` may be read: `SETTLE_SECS` past its newest
+/// line, a line dated ahead of the clock counted as said now, so no job
+/// waits longer than that from when it is queued. A job whose lines carry no
+/// time waits for nothing.
+fn settled_at(entries: &[&Entry]) -> Option<i64> {
+    let newest = entries
+        .iter()
+        .filter_map(|e| e.timestamp.as_deref().and_then(said_at))
+        .max()?;
+    Some(newest.min(crate::store::now()) + SETTLE_SECS)
 }
 
 /// A line's time, to the second: a correction made seconds after something
@@ -2055,6 +2135,24 @@ fn collect(touched: &mut HashSet<PathBuf>, event: notify::Event) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A job waits a minute past its newest line, and a line dated ahead of
+    /// the clock holds it no longer than a minute from now.
+    #[test]
+    fn a_job_waits_a_minute_past_its_newest_line_and_never_longer() {
+        let at = |secs: i64| -> Entry {
+            serde_json::from_value(serde_json::json!({"uuid": "", "session_id": "",
+                "role": "user", "text": "x", "timestamp": crate::store::iso(secs),
+                "cwd": null, "is_summary": false}))
+            .unwrap()
+        };
+        let now = crate::store::now();
+        assert_eq!(
+            settled_at(&[&at(now - 3600), &at(now - 10)]),
+            Some(now - 10 + SETTLE_SECS)
+        );
+        assert!(settled_at(&[&at(now + 86_400)]).unwrap() <= crate::store::now() + SETTLE_SECS);
+    }
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// Unique ids for entries within a test, not for paths — those come from
@@ -2542,7 +2640,7 @@ mod tests {
         // The agent is not asked about the copy: three thousand characters of
         // it would be a portion due, and the fork's own line is not.
         assert!(
-            agent_save_due(&f.store, &f.path).unwrap().is_none(),
+            agent_save_due(&f.store, &f.path, None).unwrap().is_none(),
             "the copied history counted towards a request"
         );
         f.ingest(true);
@@ -2631,7 +2729,7 @@ mod tests {
     #[test]
     fn the_agent_is_asked_to_save_once_per_portion() {
         let f = Fixture::new();
-        let due = |f: &Fixture| agent_save_due(&f.store, &f.path).unwrap().is_some();
+        let due = |f: &Fixture| agent_save_due(&f.store, &f.path, None).unwrap().is_some();
         f.store
             .lock()
             .unwrap()
@@ -2661,6 +2759,80 @@ mod tests {
         assert!(!due(&f), "never while paused");
     }
 
+    /// What was said while the session kept nothing never joins a portion:
+    /// once it records again, the count and the stretch a save is weighed
+    /// against start past the last such line.
+    #[test]
+    fn a_portion_never_reaches_back_into_a_no_record_stretch() {
+        let f = Fixture::new();
+        let line = |text: &str| {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            let ms = crate::store::now_ms();
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            let at = crate::store::iso(ms / 1000).replace('Z', &format!(".{:03}Z", ms % 1000));
+            let id = format!("o{}", N.fetch_add(1, Ordering::SeqCst));
+            f.append_raw(&said(&id, "s1", &at, text));
+        };
+        let due = || agent_save_due(&f.store, &f.path, Some("s1")).unwrap();
+        let switch = |c| {
+            f.store.lock().unwrap().set_session_mode("s1", c).unwrap();
+        };
+        line("hello");
+        assert_eq!(due(), None);
+        switch(crate::mode::Choice::Off);
+        for _ in 0..(AGENT_BATCH_CHARS / 1900 + 1) {
+            line(&"o".repeat(1900));
+        }
+        let past_off = f.size();
+        switch(crate::mode::Choice::Personal);
+        line("a short reply");
+        assert_eq!(due(), None, "the no-record stretch is not a portion");
+        for _ in 0..(AGENT_BATCH_CHARS / 1900 + 1) {
+            line(&"w".repeat(1900));
+        }
+        assert_eq!(due(), Some(past_off), "the portion starts past it");
+    }
+
+    /// A portion never reaches back across a switch between personal and
+    /// work: neither what was counted before the switch nor what was said
+    /// before it and read after joins the next request, whose saves are
+    /// labelled by the mode now.
+    #[test]
+    fn a_portion_never_reaches_back_across_a_switch() {
+        let f = Fixture::new();
+        let line = |text: &str| {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            let ms = crate::store::now_ms();
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            let at = crate::store::iso(ms / 1000).replace('Z', &format!(".{:03}Z", ms % 1000));
+            let id = format!("m{}", N.fetch_add(1, Ordering::SeqCst));
+            f.append_raw(&said(&id, "s1", &at, text));
+        };
+        let due = || agent_save_due(&f.store, &f.path, Some("s1")).unwrap();
+        let switch = |c| {
+            f.store.lock().unwrap().set_session_mode("s1", c).unwrap();
+        };
+        let most = AGENT_BATCH_CHARS * 3 / 4;
+        // Counted while personal, then the switch.
+        line(&"p".repeat(most));
+        assert_eq!(due(), None);
+        switch(crate::mode::Choice::Work);
+        let at_work = f.size();
+        line(&"w".repeat(most));
+        assert_eq!(due(), None, "the personal count does not carry over");
+        line(&"w".repeat(most));
+        assert_eq!(due(), Some(at_work), "the portion starts at the switch");
+        // Said while work and read only after the switch back.
+        line(&"w".repeat(most));
+        assert_eq!(due(), None);
+        line(&"w".repeat(most / 2));
+        switch(crate::mode::Choice::Personal);
+        let at_personal = f.size();
+        line(&"p".repeat(most));
+        line(&"p".repeat(most));
+        assert_eq!(due(), Some(at_personal), "nor does a stretch read late");
+    }
+
     /// A session older than the install, resumed afterwards: its agent is
     /// asked about what it says now, never about the months already in the
     /// file — the same consent history has.
@@ -2672,14 +2844,14 @@ mod tests {
         }
         let before = f.size();
         assert!(
-            agent_save_due(&f.store, &f.path).unwrap().is_none(),
+            agent_save_due(&f.store, &f.path, None).unwrap().is_none(),
             "what was there before is not a portion"
         );
         for _ in 0..(AGENT_BATCH_CHARS / 1900 + 1) {
             f.append(&"w".repeat(1900));
         }
         assert_eq!(
-            agent_save_due(&f.store, &f.path).unwrap(),
+            agent_save_due(&f.store, &f.path, None).unwrap(),
             Some(before),
             "the portion starts where the install found the file"
         );
@@ -2788,12 +2960,12 @@ mod tests {
         for _ in 0..(AGENT_BATCH_CHARS / 1900 + 1) {
             f.append_raw(&line("2026-09-19T10:05:00.000Z", &"w".repeat(1900)));
         }
-        assert!(agent_save_due(&f.store, &f.path).unwrap().is_none());
+        assert!(agent_save_due(&f.store, &f.path, None).unwrap().is_none());
         for _ in 0..(AGENT_BATCH_CHARS / 1900 + 1) {
             f.append_raw(&line("2026-09-19T10:06:00.000Z", &"w".repeat(1900)));
         }
         assert!(
-            agent_save_due(&f.store, &f.path).unwrap().is_none(),
+            agent_save_due(&f.store, &f.path, None).unwrap().is_none(),
             "nor any later one: the agent still has the paused line in view"
         );
     }

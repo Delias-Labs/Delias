@@ -253,6 +253,19 @@ fn via_editor(initial: &str) -> Result<String> {
     Ok(edited)
 }
 
+/// Move one memory to personal or work (`delias move`).
+pub fn move_label(config: &Config, id: &str, mode: &str) -> Result<()> {
+    let out = client(config)?.post(
+        &format!("/api/memories/{}/label", encode(id)),
+        &json!({ "mode": mode }),
+    )?;
+    println!(
+        "moved {id} to {mode} ({})",
+        out["scope"].as_str().unwrap_or("unlabelled")
+    );
+    Ok(())
+}
+
 pub fn forget(config: &Config, id: String, hard: bool) -> Result<()> {
     let q = if hard { "?hard=true" } else { "" };
     client(config)?.delete(&format!("/api/memories/{id}{q}"))?;
@@ -388,15 +401,7 @@ pub fn session(config: &Config, mode: &str, session: Option<String>) -> Result<(
         out["line"].as_str().unwrap_or_default(),
         out["session"].as_str().unwrap_or(&session)
     );
-    if out["relabelled"].as_u64().unwrap_or(0) > 0 {
-        println!("  {} memories it saved moved with it", out["relabelled"]);
-    }
-    if out["restored"].as_u64().unwrap_or(0) > 0 {
-        println!(
-            "  {} it had replaced are current again in work sessions",
-            out["restored"]
-        );
-    }
+    println!("  what it saved before keeps its label; `delias move <id> work|personal` moves one");
     Ok(())
 }
 

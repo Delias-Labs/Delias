@@ -3256,8 +3256,13 @@ fn a_compaction_or_a_discard_drops_a_late_brief() {
     assert!(context_of(&out).is_empty(), "after a compaction: {out}");
     let (out, _) = d.hook("tool-done", tool_done(gone, &gone_path));
     assert!(context_of(&out).is_empty(), "after a discard: {out}");
+    // Only the news of the switch, which the agent has not heard yet.
     let (out, _) = d.hook("tool-done", tool_done(switched, &switched_path));
-    assert!(context_of(&out).is_empty(), "after a switch: {out}");
+    let said = context_of(&out);
+    assert!(
+        said.starts_with("Delias: this is a work session.") && !said.contains('\n'),
+        "after a switch: {out}"
+    );
     let (out, _) = d.hook("tool-done", tool_done(over_http, &over_http_path));
     assert!(
         context_of(&out).is_empty(),
@@ -3871,6 +3876,227 @@ fn a_work_session_writes_work() {
     assert_eq!(labels["The user's cat is called Miso."], None);
 }
 
+/// A memory keeps the mode it was saved in: a session switched personal,
+/// work and back relabels nothing, its agent is told once on the switch to
+/// work to leave the personal stretch out of work memory, and only a person
+/// moves one memory, from the CLI or the dashboard's route; no MCP tool can.
+#[test]
+fn a_memory_keeps_the_mode_it_was_saved_in() {
+    let d = Daemon::start();
+    d.post("/api/mcp-ready", serde_json::json!({}));
+    let s = "0d0d0d0d-0000-4000-8000-000000000001";
+    let path = d.write_transcript(s, &["hello"]);
+    let say = |text: &str| {
+        let mut p = task(s, "/work/a", text);
+        p["transcript_path"] = serde_json::json!(path);
+        d.hook("prompt", p).0
+    };
+    let save = |content: &str| -> String {
+        let saved = d.post(
+            "/api/memories",
+            serde_json::json!({"content": content, "source": "mcp",
+                "session_id": s, "project": "/work/a"}),
+        );
+        saved["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{saved}"))
+            .to_string()
+    };
+    let label = |id: &str| d.get(&format!("/api/memories/{id}"))["memory"]["scope"].clone();
+
+    let personal = save("The user's sister lives in Porto.");
+    say("/delias:work");
+    // Told with the first message after the switch, however short: it is
+    // never later than the first request to save in work.
+    let told = say("go on");
+    assert!(told.contains("do not save it into work memory"), "{told}");
+    let again = say("and after that");
+    assert!(
+        !again.contains("do not save it into work memory"),
+        "once: {again}"
+    );
+    let work = save("Release steps are kept in docs/release.md.");
+    let back = d.post(
+        &format!("/api/sessions/{s}/mode"),
+        serde_json::json!({"mode": "personal"}),
+    );
+    assert_eq!(back["mode"], "personal", "{back}");
+    let later = save("Portuguese lessons start in March.");
+    assert_eq!(label(&personal), serde_json::Value::Null);
+    assert_eq!(label(&work), "work:me");
+    assert_eq!(label(&later), serde_json::Value::Null);
+
+    let (out, ok) = d.cli(&["move", &work, "personal"]);
+    assert!(ok, "{out}");
+    assert_eq!(label(&work), serde_json::Value::Null);
+    let moved = d.post(
+        &format!("/api/memories/{personal}/label"),
+        serde_json::json!({"mode": "work"}),
+    );
+    assert_eq!(moved["scope"], "work:me", "{moved}");
+    assert_eq!(label(&personal), "work:me");
+    let refused = d
+        .agent
+        .post(d.url(&format!("/api/memories/{personal}/label")))
+        .send_json(serde_json::json!({"mode": "off"}));
+    assert!(
+        matches!(refused, Err(ureq::Error::StatusCode(400))),
+        "{refused:?}"
+    );
+    let (_, ok) = d.cli(&["move", "no-such-memory", "work"]);
+    assert!(!ok);
+
+    // Work, then off and back to work: no personal stretch since the agent
+    // last heard, only one that kept nothing.
+    let switch = |mode: &str| {
+        d.post(
+            &format!("/api/sessions/{s}/mode"),
+            serde_json::json!({"mode": mode}),
+        )
+    };
+    let to_work = switch("work");
+    assert!(
+        to_work["cautions"].to_string().contains("work memory"),
+        "{to_work}"
+    );
+    say("what is next on the checklist");
+    switch("off");
+    let back_to_work = switch("work");
+    assert!(
+        !back_to_work["cautions"].to_string().contains("work memory"),
+        "{back_to_work}"
+    );
+    // A tool call in a turn already running hears it first.
+    let tool_done = serde_json::json!({"session_id": s, "transcript_path": path,
+        "hook_event_name": "PostToolUse", "tool_name": "Bash"});
+    let (told, _) = d.hook("tool-done", tool_done);
+    assert!(told.contains("not recording"), "{told}");
+    assert!(!told.contains("do not save it into work memory"), "{told}");
+    let again = say("what is next on the checklist now");
+    assert!(!again.contains("not recording"), "once: {again}");
+
+    let mut shim = Shim::start(&d, &[]);
+    let tools = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": 1,
+        "method": "tools/list", "params": {"_meta": modern_meta()}}));
+    let names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{tools}"))
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"remember"), "{names:?}");
+    assert!(
+        names
+            .iter()
+            .all(|n| !n.contains("move") && !n.contains("label")),
+        "{names:?}"
+    );
+}
+
+/// Unix ms `back` before now, as a transcript stamps a line.
+fn stamped(back_ms: u64) -> String {
+    std::thread::sleep(Duration::from_millis(3));
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        - back_ms;
+    std::thread::sleep(Duration::from_millis(3));
+    let (secs, ms) = ((ms / 1000) as i64, ms % 1000);
+    // Days to a civil date (Howard Hinnant's algorithm).
+    let z = secs.div_euclid(86400) + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let t = secs.rem_euclid(86400);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{ms:03}Z",
+        t / 3600,
+        t / 60 % 60,
+        t % 60
+    )
+}
+
+/// "Don't record this", said in words: the agent's `session_mode` tool is
+/// called after the line that asked, and the switch is logged from the
+/// prompt, so that line reads as said while not recording. And a memory's
+/// evidence holds only what was said while recording and in its own mode,
+/// though its stretch reaches back across every switch.
+#[test]
+fn evidence_keeps_to_its_memorys_mode_and_off_said_in_words_takes_its_line() {
+    let d = Daemon::start();
+    let s = "0e0e0e0e-0000-4000-8000-000000000001";
+    let dir = d.home.join(".claude/projects/-test-project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{s}.jsonl"));
+    let append = |at: String, text: &str| {
+        use std::io::Write;
+        let line = serde_json::json!({"type": "user", "uuid": format!("{s}-{at}"),
+            "sessionId": s, "cwd": "/test/project", "timestamp": at,
+            "message": {"role": "user", "content": text}});
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(f, "{line}").unwrap();
+    };
+    let switch = |body: serde_json::Value| {
+        d.post(&format!("/api/sessions/{s}/mode"), body);
+    };
+    append(stamped(60_000), "the retry budget is three attempts");
+    append(stamped(0), "do not record this: my PIN is 4471");
+    d.hook(
+        "prompt",
+        prompt(s, &path, "do not record this: my PIN is 4471"),
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    switch(serde_json::json!({"mode": "off", "told": true}));
+    switch(serde_json::json!({"mode": "personal"}));
+    append(stamped(0), "the cache lives in redis");
+    switch(serde_json::json!({"mode": "work"}));
+    append(stamped(0), "the deploy target is nomad");
+
+    let at_work = d.post(
+        "/api/memories",
+        serde_json::json!({"content": "the deploy target is nomad", "source": "extraction",
+            "session_id": s, "source_ref": format!("transcript:{}#0", path.display())}),
+    );
+    let id = at_work["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{at_work}"));
+    let evidence = |id: &str| {
+        d.get(&format!("/api/memories/{id}/evidence"))["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let text = evidence(id);
+    assert!(text.contains("nomad"), "{text}");
+    for said in ["retry budget", "4471", "redis"] {
+        assert!(!text.contains(said), "a work memory shows {said}: {text}");
+    }
+    let moved = d.post(
+        &format!("/api/memories/{id}/label"),
+        serde_json::json!({"mode": "personal"}),
+    );
+    assert!(moved["ok"].as_bool().unwrap_or(false), "{moved}");
+    let text = evidence(id);
+    assert!(
+        text.contains("retry budget") && text.contains("redis"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("4471"),
+        "the line that asked was kept: {text}"
+    );
+    assert!(!text.contains("nomad"), "{text}");
+}
+
 /// One subject, said in a personal session and in a work session: two
 /// memories, neither replacing the other, since each mode's sessions would
 /// otherwise lose a fact to a replacement they cannot see.
@@ -4172,6 +4398,38 @@ fn a_no_record_session_keeps_nothing_and_still_reads() {
     );
 }
 
+/// The news of a switch is taken only by a reply that reaches the hook: a
+/// request that fails on the way (its transcript not written yet) leaves it
+/// for the next one.
+#[test]
+fn a_failed_save_question_does_not_spend_the_news_of_a_switch() {
+    let d = Daemon::start();
+    d.post("/api/mcp-ready", serde_json::json!({}));
+    let session = "0e0e0e0e-0000-4000-8000-000000000001";
+    d.post(
+        &format!("/api/sessions/{session}/mode"),
+        serde_json::json!({"mode": "work"}),
+    );
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let dir = d.home.join(".claude/projects/-test-project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing = dir.canonicalize().unwrap().join("not-yet.jsonl");
+    let resp = agent
+        .post(d.url("/api/stop"))
+        .send_json(serde_json::json!({"path": missing, "cwd": "/work/a", "session_id": session}))
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 500);
+    let path = d.write_transcript(session, &["the deploy pipeline builds on every push"]);
+    let reply = d.post(
+        "/api/stop",
+        serde_json::json!({"path": path, "cwd": "/work/a", "session_id": session}),
+    );
+    assert!(reply["mode_line"].is_string(), "{reply}");
+}
+
 /// A mode is chosen from inside the session three ways. The whole message
 /// `/delias:work` is settled by the prompt hook, which stops the turn with
 /// the line saying so and spends neither the brief nor a portion; a message
@@ -4209,7 +4467,12 @@ fn the_mode_is_chosen_from_inside_the_session() {
     );
     let (out, _) = say(&typed, "how does the deploy pipeline work here");
     assert!(out.contains(NUDGE), "the brief was spent: {out}");
-    assert!(out.contains("`remember`"), "the portion was spent: {out}");
+    // What the transcript holds was said before the switch, while personal:
+    // never part of a request to save in work.
+    assert!(
+        !out.contains("`remember`"),
+        "a personal stretch was asked about in work: {out}"
+    );
 
     let (out, _) = say(&mentioned, "delias work is broken again");
     assert!(!out.contains("\"continue\""), "{out}");

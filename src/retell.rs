@@ -476,6 +476,14 @@ fn agent_before(source_ref: &str, pauses: &Pauses) -> Option<String> {
 /// Vectors for sentences, in order: the local model, or a stand-in in tests.
 pub type Embed<'a> = dyn Fn(&[String]) -> anyhow::Result<Vec<Vec<f32>>> + 'a;
 
+/// How old a line must be before a decision model is asked about it: the
+/// wait a job has (`watcher::SETTLE_SECS`), two seconds under test.
+const DECIDE_AFTER_SECS: i64 = if cfg!(test) {
+    2
+} else {
+    crate::watcher::SETTLE_SECS
+};
+
 /// Keep each sentence and pin the ones that repeat an earlier one.
 ///
 /// The store is locked only around its own work: embedding and asking the
@@ -487,18 +495,25 @@ pub fn observe(
     said: &[Said],
 ) -> anyhow::Result<Vec<Seen>> {
     let mut seen = Vec::with_capacity(said.len());
+    // Not from a discarded session, nor what was said while it kept nothing,
+    // though it records again now: a waiting stretch is read after the
+    // switch, either way. Times here are whole seconds, so a line said in
+    // the second of a switch counts as said on the side that keeps nothing.
+    let unkept = |st: &Store, s: &Said| -> rusqlite::Result<bool> {
+        let second = s.said_at * 1000;
+        Ok(st.session_discarded(&s.session)
+            || !st
+                .modes_between(&s.session, second, second + 999)?
+                .iter()
+                .all(|m| m.record))
+    };
     // Before embedding: a stretch whose batch is still waiting is offered
     // on every pass, and only its new lines are worth a vector.
     let said: Vec<&Said> = {
         let st = store.lock().unwrap();
         let mut fresh = Vec::new();
         for s in said {
-            let who = crate::mode::Who {
-                session: Some(s.session.clone()),
-                hint: None,
-                among: Vec::new(),
-            };
-            if !st.keeps(&who)? || st.has_sentence(&s.session, s.said_at, &s.text)? {
+            if unkept(&st, s)? || st.has_sentence(&s.session, s.said_at, &s.text)? {
                 seen.push(Seen::Again);
             } else {
                 fresh.push(s);
@@ -515,16 +530,32 @@ pub fn observe(
         .collect();
     let vectors = embed(&texts)?;
     for (s, vector) in said.into_iter().zip(vectors) {
+        // With a decision model, a line is kept and compared only once it is
+        // as old as a job must be before it is read: an agent's switch to
+        // off, asked for in that very line, lands first, and nothing of it
+        // is sent. Each line waits for its own time, so a burst waits once.
+        if decider.is_some() {
+            let wait = s.said_at + DECIDE_AFTER_SECS - crate::store::now();
+            if wait > 0 {
+                std::thread::sleep(std::time::Duration::from_secs(
+                    wait.min(DECIDE_AFTER_SECS) as u64
+                ));
+            }
+        }
         let (earlier, near, forgotten, pauses) = {
             let st = store.lock().unwrap();
-            if !st.add_sentence(
-                &s.project,
-                &s.session,
-                s.said_at,
-                &s.text,
-                &vector,
-                Some(&s.source_ref),
-            )? {
+            // Asked again under the lock that keeps it: a switch to off
+            // landing while it was embedded drops only what is already kept.
+            if unkept(&st, s)?
+                || !st.add_sentence(
+                    &s.project,
+                    &s.session,
+                    s.said_at,
+                    &s.text,
+                    &vector,
+                    Some(&s.source_ref),
+                )?
+            {
                 seen.push(Seen::Again);
                 continue;
             }
@@ -623,11 +654,16 @@ pub fn observe(
         let ids = |v: Vec<(String, String)>| v.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
         let (replaces, rewords) = (ids(replaces), ids(rewords));
         // The pins it re-words are kept with it, so approving it replaces
-        // them however far its own wording sits from theirs.
-        store
-            .lock()
-            .unwrap()
-            .pin(new, &vector, &replaces, &rewords)?;
+        // them however far its own wording sits from theirs. Not once a
+        // switch to off, landing while the model was asked, dropped the
+        // sentence.
+        let mut st = store.lock().unwrap();
+        if !st.has_sentence(&s.session, s.said_at, &s.text)? {
+            seen.push(Seen::Again);
+            continue;
+        }
+        st.pin(new, &vector, &replaces, &rewords)?;
+        drop(st);
         seen.push(Seen::Retold {
             asked,
             active,
@@ -1357,11 +1393,279 @@ mod tests {
             .unwrap()
             .set_session_mode("s1", crate::mode::Choice::Off)
             .unwrap();
+        let now = crate::store::now();
         assert_eq!(
-            b.say("always answer in Russian", "s1", 0, None),
+            b.say("always answer in Russian", "s1", now, None),
             Seen::Again
         );
-        assert_eq!(b.say("answer in Russian always", "s2", 10, None), Seen::New);
+        assert_eq!(
+            b.say("answer in Russian always", "s2", now + 10, None),
+            Seen::New
+        );
+    }
+
+    /// A switch to no-record decides only what comes after it: a line said
+    /// before it is kept, though the session keeps nothing now.
+    #[test]
+    fn a_line_said_before_a_switch_to_no_record_is_kept() {
+        let b = Bench::new(&[("always answer in Russian", at(0.0))]);
+        b.store
+            .lock()
+            .unwrap()
+            .set_session_mode("s1", crate::mode::Choice::Off)
+            .unwrap();
+        assert_eq!(
+            b.say(
+                "always answer in Russian",
+                "s1",
+                crate::store::now() - 60,
+                None
+            ),
+            Seen::New
+        );
+    }
+
+    /// Times here are whole seconds: a line said in the second of a switch
+    /// to no-record counts as said while it kept nothing.
+    #[test]
+    fn a_line_in_the_second_of_a_switch_to_no_record_is_not_kept() {
+        let b = Bench::new(&[("always answer in Russian", at(0.0))]);
+        let switch = |c| {
+            b.store.lock().unwrap().set_session_mode("s1", c).unwrap();
+        };
+        // Far enough from the second's end that the switch falls inside it.
+        if crate::store::now_ms() % 1000 > 900 {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let second = crate::store::now();
+        switch(crate::mode::Choice::Off);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        switch(crate::mode::Choice::Personal);
+        assert_eq!(
+            b.say("always answer in Russian", "s1", second, None),
+            Seen::Again
+        );
+    }
+
+    /// A line said while the session kept nothing is not kept once it
+    /// records again: a waiting stretch is read after the switch back.
+    #[test]
+    fn a_line_said_while_off_is_not_kept_once_recording_resumes() {
+        let b = Bench::new(&[
+            ("always answer in Russian", at(0.0)),
+            ("answer in Russian always", at(5.0)),
+        ]);
+        let switch = |c| {
+            b.store.lock().unwrap().set_session_mode("s1", c).unwrap();
+        };
+        switch(crate::mode::Choice::Off);
+        // Into the next whole second, as transcript times are read here.
+        let ms = crate::store::now_ms();
+        std::thread::sleep(std::time::Duration::from_millis(
+            (1000 - ms % 1000 + 5) as u64,
+        ));
+        let said_at = crate::store::now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        switch(crate::mode::Choice::Personal);
+        assert_eq!(
+            b.say("always answer in Russian", "s1", said_at, None),
+            Seen::Again
+        );
+        assert_eq!(
+            b.say("answer in Russian always", "s2", said_at + 10, None),
+            Seen::New,
+            "nothing kept to repeat"
+        );
+    }
+
+    /// "Don't record this: …" is read and kept before the agent's tool call
+    /// switches the session off. The switch, logged from the prompt, takes
+    /// back the sentence with its vector and the candidate written from it,
+    /// and what that candidate replaced is current again; a line said
+    /// before the prompt stays.
+    #[test]
+    fn the_agents_late_switch_to_off_takes_back_what_was_kept_from_its_line() {
+        let b = Bench::new(&[
+            ("always answer in Russian", at(0.0)),
+            ("answer in Russian always", at(5.0)),
+            ("keep the tests green", at(90.0)),
+        ]);
+        let now = crate::store::now();
+        b.say("always answer in Russian", "s2", now - 300, None);
+        b.say("answer in Russian always", "s3", now - 200, None);
+        let shelf = View::exactly(Some("/w".into()));
+        let rules = || b.store.lock().unwrap().rules(&shelf).unwrap();
+        let first = rules();
+        assert_eq!(first.len(), 1, "a candidate from s3");
+        assert_eq!(
+            b.say("keep the tests green", "s1", now - 60, None),
+            Seen::New
+        );
+        b.store.lock().unwrap().note_prompt("s1").unwrap();
+        assert!(matches!(
+            b.say("always answer in Russian", "s1", now, None),
+            Seen::Retold { merged: 1, .. }
+        ));
+        let off = rules();
+        assert_eq!(off.len(), 1);
+        assert_eq!(off[0].session_id.as_deref(), Some("s1"));
+
+        b.store
+            .lock()
+            .unwrap()
+            .set_session_mode_by_agent("s1", crate::mode::Choice::Off)
+            .unwrap();
+        let st = b.store.lock().unwrap();
+        assert!(
+            !st.has_sentence("s1", now, "always answer in Russian")
+                .unwrap()
+        );
+        assert!(
+            st.has_sentence("s1", now - 60, "keep the tests green")
+                .unwrap()
+        );
+        assert!(
+            st.get(&off[0].id).unwrap().is_none(),
+            "its candidate is kept"
+        );
+        let back = st.rules(&shelf).unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].id, first[0].id, "what it replaced is not back");
+    }
+
+    /// A switch to off landing while a line is embedded: it is not kept.
+    #[test]
+    fn a_switch_to_off_while_a_line_is_embedded_keeps_nothing() {
+        let b = Bench::new(&[("always answer in Russian", at(0.0))]);
+        // A second ahead, so the switch made during the call is never after it.
+        let now = crate::store::now() + 1;
+        let embed = |t: &[String]| {
+            b.store
+                .lock()
+                .unwrap()
+                .set_session_mode("s1", crate::mode::Choice::Off)
+                .unwrap();
+            Ok(t.iter().map(|t| b.vectors[t].clone()).collect())
+        };
+        let said = Said {
+            project: "/w".into(),
+            session: "s1".into(),
+            said_at: now,
+            text: "always answer in Russian".into(),
+            source_ref: format!("transcript:/s1#{now}"),
+        };
+        assert_eq!(
+            observe(&b.store, &embed, None, &[said]).unwrap(),
+            vec![Seen::Again]
+        );
+        assert!(
+            !b.store
+                .lock()
+                .unwrap()
+                .has_sentence("s1", now, "always answer in Russian")
+                .unwrap()
+        );
+    }
+
+    /// A switch to off landing while the decision model is asked about a
+    /// re-telling: nothing is pinned from it.
+    #[test]
+    fn a_switch_to_off_while_the_model_is_asked_pins_nothing() {
+        struct SwitchesOff<'a>(&'a Mutex<Store>);
+        impl Voucher for SwitchesOff<'_> {
+            fn vouches(&self, _: &str, _: &str, _: &str) -> anyhow::Result<Option<bool>> {
+                Ok(None)
+            }
+            fn standing_rule(&self, _: &str, _: &str, _: &str) -> anyhow::Result<Option<bool>> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .set_session_mode("s1", crate::mode::Choice::Off)
+                    .unwrap();
+                Ok(Some(true))
+            }
+            fn describe(&self) -> String {
+                "a stub".into()
+            }
+        }
+        let b = Bench::new(&[
+            ("always answer in Russian", at(0.0)),
+            ("answer in Russian always", at(5.0)),
+        ]);
+        // Ahead of the wait, so the switch made during the call is never after it.
+        let now = crate::store::now() + DECIDE_AFTER_SECS + 1;
+        b.say("always answer in Russian", "s2", now - 300, None);
+        let decider = SwitchesOff(&b.store);
+        assert_eq!(
+            b.say("answer in Russian always", "s1", now, Some(&decider)),
+            Seen::Again
+        );
+        let shelf = View::exactly(Some("/w".into()));
+        assert!(b.store.lock().unwrap().rules(&shelf).unwrap().is_empty());
+    }
+
+    /// "Don't record this: …" repeating an earlier sentence is not sent to the
+    /// decision model before the agent's switch to off lands.
+    #[test]
+    fn a_line_waits_for_a_switch_to_off_before_the_model_is_asked() {
+        struct Counts(std::sync::atomic::AtomicUsize);
+        impl Voucher for Counts {
+            fn vouches(&self, _: &str, _: &str, _: &str) -> anyhow::Result<Option<bool>> {
+                Ok(None)
+            }
+            fn standing_rule(&self, _: &str, _: &str, _: &str) -> anyhow::Result<Option<bool>> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(Some(true))
+            }
+            fn describe(&self) -> String {
+                "a stub".into()
+            }
+        }
+        let b = Bench::new(&[
+            ("always answer in Russian", at(0.0)),
+            ("answer in Russian always", at(5.0)),
+        ]);
+        let now = crate::store::now() + 1;
+        b.say("always answer in Russian", "s2", now - 300, None);
+        let decider = Counts(Default::default());
+        let seen = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                b.store
+                    .lock()
+                    .unwrap()
+                    .set_session_mode("s1", crate::mode::Choice::Off)
+                    .unwrap();
+            });
+            b.say("answer in Russian always", "s1", now, Some(&decider))
+        });
+        assert_eq!(seen, Seen::Again);
+        assert_eq!(decider.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// A sentence said while its session kept nothing is never repeated,
+    /// however it came to be kept.
+    #[test]
+    fn a_sentence_said_while_off_is_never_said_before() {
+        let b = Bench::new(&[]);
+        let mut st = b.store.lock().unwrap();
+        st.set_session_mode("s1", crate::mode::Choice::Off).unwrap();
+        let now = crate::store::now();
+        st.add_sentence(
+            "/w",
+            "s1",
+            now + 1,
+            "always answer in Russian",
+            &at(0.0),
+            None,
+        )
+        .unwrap();
+        assert!(
+            st.said_before("/w", "s2", now + 60, &at(0.0), 0.5, 30)
+                .unwrap()
+                .is_none()
+        );
     }
 
     // ---- the user's latest word wins
