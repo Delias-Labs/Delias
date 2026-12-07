@@ -430,12 +430,13 @@ cannot tell whether it comes from that one.
 
 **What you have to tell your agent twice stays in front of it.** While the local
 embedding model is what makes vectors, each sentence you type that could be a rule — four
-words or more, with a word like "always", "never", "only", "use" or "instead" in it, and
-not a plain question or a go-ahead — is kept in the store with its vector. When one means
-the same as a sentence you typed in another session of the same project, or two hours or
-more earlier, the newer of your two wordings becomes a rule, in your words. Every
-session start of that project — a compaction included — then opens with them, newest
-first, about 6000 characters at most, above the notes:
+words or more, not code, not ending in a question mark, and reading to the local model more
+like a set of example rules than like examples of go-aheads, questions and remarks on the
+work — is kept in the store with its vector. No word list is involved, so this is not tied
+to one language. When one means the same as a sentence you typed in another session of the
+same project, or two hours or more earlier, the newer of your two wordings becomes a rule,
+in your words. Every session start of that project — a compaction included — then opens
+with them, newest first, about 6000 characters at most, above the notes:
 
 ```
 ## Delias rules
@@ -473,8 +474,9 @@ delias rules forget <id>     # remove one
 Without a key nothing is sent anywhere for this; `<private>` spans and paused stretches
 are never kept, `delias discard` takes a session's sentences with it, and with no local
 model nothing is kept at all — the thresholds are that model's, and another one's scores
-would mean something else. The cue words were settled on Russian and English; in another
-language only the English ones match.
+would mean something else. The thresholds were set on one person's Russian and English;
+other languages were checked only on a small hand-written set of rules and remarks in German,
+Spanish, Chinese, Japanese and Arabic (bench/README.md, "Re-told rules in any language").
 
 **A page your agent read is not a decision you made.** Your agent reads files, pages and
 tool output all day and then tells you what it found — and distillation reads what it

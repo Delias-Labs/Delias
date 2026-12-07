@@ -1182,6 +1182,65 @@ these runs fell near 20 because each began just after a pass. Save latency staye
 20–34 ms (the vector is still made off the save path), search at about 25 ms. A provider
 embedder was not timed: after a save its wait is that provider's response time.
 
+## Re-told rules in any language (2026-12-07)
+
+The re-told-rule detector kept a typed sentence only if it held one of about fifty Russian or
+English cue words ("всегда", "never", "use", ...) and was not made of go-ahead words. A
+Chinese sentence counted as one word and was never kept; German, Spanish or Arabic had no cue.
+Now no word list is involved. The text stage keeps four words or more (a run of Chinese or
+Japanese counts a word per two characters), drops code and logs, and drops anything ending in a
+question mark in any script. Then the local model decides: a sentence is kept when its vector
+lies toward the mean of twelve English example rules and away from the mean of fourteen
+examples of go-aheads, unmarked questions, remarks on the work and one-off tasks
+(`retell::Gate`, `RULE_FLOOR` = -0.008).
+
+Method: both filters through the product's own path (tests/retell_replay.rs, keyless, so every
+re-telling is a candidate), over the user's own transcripts up to one cutoff, in the order the
+lines were typed. Tuned on the first half of the timeline, reported on the second (5.7 weeks).
+Every final pin was labelled rule / info / junk by Claude Haiku, about ten per call: 90 calls,
+~1,690 tokens in and ~990 out per call. A simulation of the keyless detector used for tuning
+reproduced both product replays pin for pin (312 of 312, 380 of 380).
+
+| report half | word lists | language-free |
+|---|---|---|
+| sentences considered (whole timeline) | 747 | 2,502, of which 1,023 kept |
+| final pins | 217 | 269 |
+| precision (rule or info) | 35.9% | 35.3% |
+| distinct real rules, clustered at cosine 0.88 (pre-registered) | 13 of 22 | 15 of 22 |
+| real pins, distinct at 0.92 (post hoc) | 78 of 130 | 95 of 130 |
+| junk pins per week | 24.3 | 30.5 |
+| characters pinned | 14,752 | 18,797 |
+
+The pre-registered bar was coverage at least the old one's minus one, precision within five
+points, junk per week at most 1.25 times the old, and a multilingual set passing. Junk per week
+missed: 30.47 against a limit of 30.43, one pin over. The new filter finds more real rules at
+the same precision and pins about a quarter more of everything. The single-link count at 0.88
+is a weak instrument: it chains about 170 real pins of both arms into some 22 clusters, and
+the old filter's own count moved by one between runs depending on which new pins bridged its
+clusters. At 0.92, the threshold at which each arm already merges its own pins, the count is
+nearly the number of real pins: 78 and 95 make 173, and 130 once pins of the two arms within
+0.92 of each other count once.
+
+A second threshold, the next one the first-half ranking offered (-0.004), was then tried once:
+precision 43.4% and 18.0 junk a week, but 12 distinct rules against 14 and Japanese failing the
+held-out set. It was not kept.
+
+The multilingual set: sixteen hand-written sentences (eight standing rules; two go-aheads, two
+questions, three remarks on the work, one one-off task) in English, Russian, German, Spanish,
+Chinese, Japanese and Arabic, each put through the whole filter alone. The first set failed the
+nearest-example version of the gate (Chinese and Arabic kept four of eight rules), became the
+development set, and a second set was written before any change and held out. Rules kept /
+others dropped, of eight each:
+
+| | en | ru | de | es | zh | ja | ar |
+|---|---|---|---|---|---|---|---|
+| word lists, set 1 | 6 / 8 | 7 / 6 | 0 / 8 | 0 / 8 | 0 / 8 | 0 / 8 | 0 / 8 |
+| language-free, set 1 (development) | 8 / 7 | 8 / 8 | 8 / 6 | 8 / 7 | 7 / 8 | 7 / 8 | 8 / 7 |
+| language-free, set 2 (held out) | 8 / 7 | 8 / 7 | 8 / 7 | 8 / 7 | 8 / 7 | 6 / 8 | 8 / 7 |
+
+Sixteen sentences a language is a small check, written by one person, not a corpus of real
+users in those languages.
+
 ## Running it
 
 ```sh

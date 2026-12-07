@@ -6,16 +6,26 @@
 //! for the filtered arm, a decision-model key:
 //!
 //! ```text
-//! RM1_TRANSCRIPTS=<dir of *.jsonl> RM1_OUT=<dir> [RM1_SESSIONSTARTS=<scan.json>] \
-//!   [RM1_KEY_FILE=<.env holding TYPESAFE_API_KEY>] \
+//! RM1_TRANSCRIPTS=<dir of *.jsonl>[:<another dir>...] RM1_OUT=<dir> \
+//!   [RM1_SESSIONSTARTS=<scan.json>] [RM1_KEY_FILE=<.env holding TYPESAFE_API_KEY>] \
+//!   [RM1_UNTIL=<unix seconds>] [RM1_EMBED_CACHE=<file>] [RM1_DUMP=1] [RM1_PROBE=<file>] \
 //!   cargo test --release --test retell_replay -- --ignored --nocapture
 //! ```
+//!
+//! `RM1_UNTIL` drops lines typed after it, so two runs read the same corpus
+//! while the transcripts grow. `RM1_EMBED_CACHE` keeps vectors between runs.
+//! `RM1_DUMP` writes every offered sentence with its vector to `said.jsonl`
+//! and stops before the replay. `RM1_PROBE` names a file of lines, each put
+//! through the filter as a lone sentence; the answers go to `probe.jsonl`.
+//! The final pins, each with the earlier sentence it repeated, go to
+//! `<mode>.pins.jsonl`.
 
 use delias::llm::{AnyEmbedder, Voucher};
 use delias::retell::{Said, Seen};
 use delias::store::{RETOLD, RETOLD_CANDIDATE, Store};
-use std::collections::HashSet;
-use std::io::BufRead;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, Read, Write};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -59,6 +69,72 @@ fn unix(ts: &str) -> f64 {
     (days * 86_400 + n(11, 13) * 3600 + n(14, 16) * 60) as f64 + secs
 }
 
+/// Vectors by text, kept in a file between runs: `u32` length, the text, then
+/// the vector as little-endian `f32`s.
+struct Cache {
+    file: Option<std::fs::File>,
+    known: HashMap<String, Vec<f32>>,
+}
+
+impl Cache {
+    fn open(path: Option<String>) -> Self {
+        let mut known = HashMap::new();
+        let Some(path) = path else {
+            return Self { file: None, known };
+        };
+        if let Ok(mut f) = std::fs::File::open(&path) {
+            let mut buf = Vec::new();
+            f.read_to_end(&mut buf).unwrap();
+            let mut at = 0;
+            while at + 4 <= buf.len() {
+                let n = u32::from_le_bytes(buf[at..at + 4].try_into().unwrap()) as usize;
+                let text = String::from_utf8(buf[at + 4..at + 4 + n].to_vec()).unwrap();
+                at += 4 + n;
+                let dims = u32::from_le_bytes(buf[at..at + 4].try_into().unwrap()) as usize;
+                at += 4;
+                let v = buf[at..at + 4 * dims]
+                    .chunks(4)
+                    .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                    .collect();
+                at += 4 * dims;
+                known.insert(text, v);
+            }
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        Self {
+            file: Some(file),
+            known,
+        }
+    }
+
+    fn embed(&mut self, embedder: &AnyEmbedder, texts: &[String]) -> Vec<Vec<f32>> {
+        let missing: Vec<String> = texts
+            .iter()
+            .filter(|t| !self.known.contains_key(*t))
+            .cloned()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        for chunk in missing.chunks(64) {
+            for (t, v) in chunk.iter().zip(embedder.embed(chunk).unwrap()) {
+                if let Some(f) = self.file.as_mut() {
+                    let mut rec = (t.len() as u32).to_le_bytes().to_vec();
+                    rec.extend(t.as_bytes());
+                    rec.extend((v.len() as u32).to_le_bytes());
+                    v.iter().for_each(|x| rec.extend(x.to_le_bytes()));
+                    f.write_all(&rec).unwrap();
+                }
+                self.known.insert(t.clone(), v);
+            }
+        }
+        texts.iter().map(|t| self.known[t].clone()).collect()
+    }
+}
+
 fn shown(store: &Mutex<Store>, agent: &str) -> (usize, usize) {
     let rules = store.lock().unwrap().rules(&Default::default()).unwrap();
     let pins: Vec<_> = rules.iter().filter(|m| m.agent == agent).collect();
@@ -71,19 +147,21 @@ fn shown(store: &Mutex<Store>, agent: &str) -> (usize, usize) {
 #[test]
 #[ignore]
 fn replay_transcripts() {
-    let dir = std::path::PathBuf::from(std::env::var("RM1_TRANSCRIPTS").expect("RM1_TRANSCRIPTS"));
+    let dirs = std::env::var("RM1_TRANSCRIPTS").expect("RM1_TRANSCRIPTS");
     let out = std::path::PathBuf::from(std::env::var("RM1_OUT").expect("RM1_OUT"));
     std::fs::create_dir_all(&out).unwrap();
     let t0 = std::time::Instant::now();
 
     // Every typed sentence, in the order it was typed. A fork's copy of its
     // parent's history is read once, as the watcher steps over it.
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
+    let mut files: Vec<_> = dirs
+        .split(':')
+        .flat_map(|d| std::fs::read_dir(d).unwrap())
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
         .collect();
     files.sort();
+    let until: i64 = std::env::var("RM1_UNTIL").map_or(i64::MAX, |u| u.parse().unwrap());
     let (mut said, mut uuids, mut typed): (Vec<(i64, usize, Said)>, HashSet<String>, usize) =
         (Vec::new(), HashSet::new(), 0);
     for path in &files {
@@ -101,7 +179,7 @@ fn replay_transcripts() {
             {
                 let s = delias::retell::said_in(&e, &path.to_string_lossy(), at);
                 typed += usize::from(e.role == delias::transcript::Role::User && !s.is_empty());
-                for x in s {
+                for x in s.into_iter().filter(|x| x.said_at <= until) {
                     said.push((x.said_at, said.len(), x));
                 }
             }
@@ -117,6 +195,41 @@ fn replay_transcripts() {
     let embedder = AnyEmbedder::Local(Box::new(
         delias::local_embed::LocalEmbedder::load(&home).expect("the local model"),
     ));
+    let cache = RefCell::new(Cache::open(std::env::var("RM1_EMBED_CACHE").ok()));
+    // The vector observe embeds: the sentence cut where it cuts it.
+    let cut = |t: &str| t.chars().take(1900).collect::<String>();
+    let vectors = |t: &[String]| cache.borrow_mut().embed(&embedder, t);
+    let line = |v: serde_json::Value| format!("{v}\n");
+    let embed = |t: &[String]| Ok(vectors(t));
+    let gate = delias::retell::Gate::new(&embed).unwrap();
+
+    if let Ok(probe) = std::env::var("RM1_PROBE") {
+        let mut out_file = std::fs::File::create(out.join("probe.jsonl")).unwrap();
+        for text in std::fs::read_to_string(probe).unwrap().lines() {
+            let v = vectors(&[cut(text)]).remove(0);
+            let kept = !delias::retell::sentences(text).is_empty() && gate.admits(&v);
+            out_file
+                .write_all(line(serde_json::json!({"text": text, "kept": kept, "v": v})).as_bytes())
+                .unwrap();
+        }
+        return;
+    }
+    if std::env::var("RM1_DUMP").is_ok() {
+        let texts: Vec<String> = said.iter().map(|x| cut(&x.2.text)).collect();
+        let vs = vectors(&texts);
+        let mut out_file = std::fs::File::create(out.join("said.jsonl")).unwrap();
+        for ((_, _, x), v) in said.iter().zip(vs) {
+            let row = serde_json::json!({"project": x.project, "session": x.session,
+                "said_at": x.said_at, "text": x.text, "source_ref": x.source_ref, "v": v});
+            out_file.write_all(line(row).as_bytes()).unwrap();
+        }
+        println!(
+            "dumped {} sentences in {:.0} s",
+            said.len(),
+            t0.elapsed().as_secs_f64()
+        );
+        return;
+    }
     let decider = std::env::var("RM1_KEY_FILE").ok().map(|f| {
         let key = std::fs::read_to_string(f)
             .unwrap()
@@ -168,7 +281,6 @@ fn replay_transcripts() {
     // The key in a file beside the store: a replay never reaches the Keychain.
     let key = delias::encrypt::Place::File(out.join(format!("{mode}.key")));
     let store = Mutex::new(Store::open_keyed(&db, &key).unwrap());
-    let embed = |t: &[String]| embedder.embed(t);
     let (mut seen, mut sizes, mut next) = (Vec::new(), Vec::new(), 0usize);
     let mut k = 0;
     while k < said.len() {
@@ -188,6 +300,7 @@ fn replay_transcripts() {
             delias::retell::observe(
                 &store,
                 &embed,
+                &gate,
                 decider.as_ref().map(|d| d as &dyn Voucher),
                 &batch,
             )
@@ -235,6 +348,7 @@ fn replay_transcripts() {
         "sentences_offered": said.len(),
         "kept": seen.iter().filter(|s| **s == Seen::New).count() + retold.len(),
         "again": seen.iter().filter(|s| **s == Seen::Again).count(),
+        "not_a_rule": seen.iter().filter(|s| **s == Seen::NotARule).count(),
         "retold": retold.len(),
         "asked": retold.iter().filter(|r| r.0).count(),
         "admitted": retold.iter().filter(|r| r.1).count(),
@@ -252,6 +366,21 @@ fn replay_transcripts() {
         })),
         "seconds": {"read": read_s, "total": t0.elapsed().as_secs_f64()},
     });
+    // Every final pin, with the earlier sentence it repeated.
+    let mut pins_file = std::fs::File::create(out.join(format!("{mode}.pins.jsonl"))).unwrap();
+    let st = store.lock().unwrap();
+    for m in st.rules(&Default::default()).unwrap() {
+        let v = vectors(&[cut(&m.content)]).remove(0);
+        let (project, session) = (m.project.clone().unwrap(), m.session_id.clone().unwrap());
+        let earlier = st
+            .said_before(&project, &session, m.said_at.unwrap(), &v, 0.88, 2 * 3600)
+            .unwrap();
+        let row = serde_json::json!({"id": m.id, "agent": m.agent, "text": m.content,
+            "said_at": m.said_at, "session": session, "project": project,
+            "source_ref": m.source_ref, "match": earlier.map(|e| e.text)});
+        pins_file.write_all(line(row).as_bytes()).unwrap();
+    }
+    drop(st);
     let text = serde_json::to_string_pretty(&report).unwrap();
     std::fs::write(out.join(format!("{mode}.json")), &text).unwrap();
     println!("{text}");

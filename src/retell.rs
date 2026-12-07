@@ -5,8 +5,8 @@
 //! should have kept. That sentence becomes a pin: a memory holding the user's
 //! own wording, shown in a block of its own at every session start, after a
 //! compaction too. Nothing here asks a model to write anything — the
-//! detector is the local embedding model and a handful of word rules, and
-//! the pin is what the user typed.
+//! detector is the local embedding model and a few rules about length, code
+//! and question marks, and the pin is what the user typed.
 //!
 //! Most re-tellings are not rules: questions, complaints about the state of
 //! the work, one-off tasks. With a key for the decision model each one is
@@ -17,14 +17,16 @@
 //! of it, the reverse of it too, waits beside it, and approving that takes
 //! the pin's place.
 //!
-//! The rules, cue words and thresholds are ported from an offline run over
-//! the owner's own transcripts and its filter rounds, not tuned here.
-//! Known limit: the cue words and both thresholds were set on one owner's
-//! Russian and English; other languages are matched by the English cues alone.
+//! No word lists: whether a sentence reads like a rule is asked of the same
+//! cross-lingual model, against a few English examples (`Gate`), so nothing
+//! is tied to one language's words. Known limit: both re-telling thresholds
+//! and `RULE_FLOOR` were set on one owner's Russian and English, and other
+//! languages were checked on hand-written sentences only.
 
 use crate::llm::{AnyEmbedder, Voucher};
 use crate::store::{NewMemory, RETOLD, RETOLD_CANDIDATE, Store, View};
 use crate::transcript::{Entry, Role};
+use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
@@ -77,6 +79,8 @@ pub enum Seen {
     },
     /// A re-telling of a rule the user forgot: not stored again.
     Forgotten,
+    /// Not kept: it reads like a go-ahead, a question or a remark, not a rule.
+    NotARule,
 }
 
 // ---------------------------------------------------------------- the words
@@ -91,7 +95,7 @@ pub fn sentences(text: &str) -> Vec<String> {
 }
 
 fn keep(s: &str) -> bool {
-    words(s).len() >= MIN_WORDS && !junk(s) && has_cue(s)
+    words(s) >= MIN_WORDS && !junk(s)
 }
 
 /// The user's own words: no shell command typed in bash mode, no paste, no
@@ -169,7 +173,7 @@ fn strip_urls(text: &str) -> String {
 }
 
 /// One sentence per line, list item, `;`-clause, or sentence-ending
-/// punctuation followed by a space.
+/// punctuation: followed by a space, or a full-width stop.
 fn split(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut push = |part: &str| {
@@ -184,12 +188,17 @@ fn split(text: &str) -> Vec<String> {
         let chars: Vec<char> = items_to_lines(line).chars().collect();
         let mut part = String::new();
         for (i, &c) in chars.iter().enumerate() {
-            let after_stop = i > 0 && ".!?…".contains(chars[i - 1]);
-            if c == '\n' || c == ';' || (c.is_whitespace() && after_stop) {
+            let after_stop = i > 0 && ".!?…؟".contains(chars[i - 1]);
+            if "\n;；؛".contains(c) || (c.is_whitespace() && after_stop) {
                 push(&part);
                 part.clear();
             } else {
                 part.push(c);
+                // Chinese and Japanese end a sentence with no space after it.
+                if "。！？".contains(c) {
+                    push(&part);
+                    part.clear();
+                }
             }
         }
         push(&part);
@@ -226,142 +235,32 @@ fn items_to_lines(line: &str) -> String {
     out
 }
 
-/// Runs of letters, lowercased.
-fn words(t: &str) -> Vec<String> {
+/// How many words: runs of letters, where a run in a script written without
+/// spaces counts a word for every two of its characters.
+fn words(t: &str) -> usize {
     t.split(|c: char| !c.is_alphabetic())
         .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect()
-}
-
-fn word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-/// Words that mark a line as possibly a rule: (text, whether it is a stem
-/// that may run on into a longer word).
-const CUES: &[(&str, bool)] = &[
-    ("всегда", false),
-    ("никогда", false),
-    ("только", false),
-    ("не надо", false),
-    ("не нужно", false),
-    ("нельзя", false),
-    ("используй", true),
-    ("используем", false),
-    ("должн", true),
-    ("обязательно", false),
-    ("запрещ", true),
-    ("не делай", false),
-    ("не пиши", false),
-    ("пиши", false),
-    ("сначала", false),
-    ("перед", false),
-    ("без", false),
-    ("вместо", false),
-    ("по умолчанию", false),
-    ("правил", true),
-    ("напомин", true),
-    ("я же", false),
-    ("опять", false),
-    ("снова", false),
-    ("еще раз", false),
-    ("ещё раз", false),
-    ("каждый раз", false),
-    ("у тебя есть", false),
-    ("лежат", false),
-    ("лежит", false),
-    ("у нас", false),
-    ("не трогай", false),
-    ("не пушь", false),
-    ("не деплой", true),
-    ("always", false),
-    ("never", false),
-    ("only", false),
-    ("don't", false),
-    ("dont", false),
-    ("do not", false),
-    ("use", false),
-    ("must", false),
-    ("should", false),
-    ("instead", false),
-    ("before", false),
-    ("without", false),
-    ("every time", false),
-    ("remember", false),
-    ("rule", false),
-    ("default", false),
-];
-
-fn has_cue(t: &str) -> bool {
-    let lower = t.to_lowercase();
-    CUES.iter().any(|(cue, stem)| {
-        lower.match_indices(cue).any(|(at, _)| {
-            let before = lower[..at].chars().next_back();
-            let after = lower[at + cue.len()..].chars().next();
-            !before.is_some_and(word_char) && (*stem || !after.is_some_and(word_char))
+        .map(|w| {
+            let unspaced = w.chars().filter(|c| unspaced(*c)).count();
+            usize::from(unspaced < w.chars().count()) + unspaced.div_ceil(2)
         })
-    })
+        .sum()
 }
 
-/// A line made of nothing but these is a go-ahead, not a rule.
-const COMMANDS: &[&str] = &[
-    "делай",
-    "го",
-    "давай",
-    "продолжай",
-    "ок",
-    "окей",
-    "да",
-    "нет",
-    "дальше",
-    "далее",
-    "пуш",
-    "пушь",
-    "деплой",
-    "сделай",
-    "запусти",
-    "проверь",
-    "continue",
-    "go",
-    "yes",
-    "ok",
-    "next",
-    "push",
-    "deploy",
-    "commit",
-    "review",
-    "ревью",
-    "ревьюй",
-    "погнали",
-    "поехали",
-    "хорошо",
-    "отлично",
-    "супер",
-    "все",
-    "всё",
-    "теперь",
-    "сейчас",
-    "это",
-    "и",
-    "а",
-    "на",
-    "в",
-    "стейдж",
-    "дев",
-    "релиз",
-    "staging",
-    "dev",
-];
+/// Han, kana, and the scripts of South-East Asia written without spaces.
+/// Known limit: two characters a word was checked on Chinese and Japanese only.
+fn unspaced(c: char) -> bool {
+    matches!(c as u32,
+        0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF | 0x3040..=0x30FF
+        | 0x31F0..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
+        | 0x20000..=0x2FA1F)
+}
 
-/// A go-ahead, code or a log, or a plain question.
+/// Code or a log, or a question.
 fn junk(t: &str) -> bool {
-    if words(t).iter().all(|w| COMMANDS.contains(&w.as_str())) {
-        return true;
-    }
     let chars: Vec<char> = t.chars().filter(|c| !c.is_whitespace()).collect();
     let letters = chars.iter().filter(|c| c.is_alphabetic()).count();
-    if chars.is_empty()
+    chars.is_empty()
         || (letters as f64) / (chars.len() as f64) < 0.65
         || [
             "```",
@@ -375,31 +274,14 @@ fn junk(t: &str) -> bool {
         ]
         .iter()
         .any(|k| t.contains(k))
-    {
-        return true;
-    }
-    t.trim_end().ends_with('?') && !has_cue(t)
+        || is_question(t)
 }
 
-/// A question, cue or not: never asked about, never pinned unasked.
+/// A question by its mark (`?`, `？`, `؟`, a leading `¿`): never kept, never
+/// asked about, never pinned unasked.
 pub fn is_question(t: &str) -> bool {
-    let t = t.trim().to_lowercase();
-    if t.ends_with('?') {
-        return true;
-    }
-    let starts_how = |s: &str| {
-        s.strip_prefix("как")
-            .is_some_and(|r| !r.chars().next().is_some_and(word_char))
-    };
-    starts_how(&t)
-        || ["а", "ну", "и", "так", "слушай", "ок", "ok"]
-            .iter()
-            .any(|f| {
-                t.strip_prefix(f).is_some_and(|r| {
-                    let rest = r.trim_start_matches(|c: char| c == ',' || c.is_whitespace());
-                    rest.len() < r.len() && starts_how(rest)
-                })
-            })
+    let t = t.trim();
+    t.ends_with(['?', '？', '؟']) || t.starts_with('¿')
 }
 
 // ---------------------------------------------------------------- the turns
@@ -476,6 +358,95 @@ fn agent_before(source_ref: &str, pauses: &Pauses) -> Option<String> {
 /// Vectors for sentences, in order: the local model, or a stand-in in tests.
 pub type Embed<'a> = dyn Fn(&[String]) -> anyhow::Result<Vec<Vec<f32>>> + 'a;
 
+/// What standing rules sound like. English only, for a cross-lingual model:
+/// how that holds in six other languages is in bench/README.md.
+const RULE_LIKE: &[&str] = &[
+    "Always reply to me in Russian.",
+    "Use pnpm instead of npm for every install.",
+    "Never deploy to production on Fridays.",
+    "Do not touch the files under the vendor directory.",
+    "The API keys live in the .env file at the project root.",
+    "Ask me before you delete anything.",
+    "Keep every function under fifty lines.",
+    "We store all timestamps in UTC.",
+    "Do not add new dependencies without my approval.",
+    "Every change goes through staging before it reaches users.",
+    "Prefer plain SQL over an ORM in this project.",
+    "Stop writing long summaries at the end of your answers.",
+];
+
+/// What a user types again that is not a rule: a go-ahead, a question with
+/// no mark, a word on how the work stands, a one-off task.
+const NOT_RULES: &[&str] = &[
+    "Ok, do it.",
+    "Sure, sounds good, let's go.",
+    "Great, move on to the next one.",
+    "Yes please, push and deploy.",
+    "how does the cache work here",
+    "where did you put the new handler",
+    "Can you explain why it is slow",
+    "The build is red after your last commit.",
+    "Hmm, the button still looks wrong on mobile.",
+    "I tried it and nothing happens.",
+    "Looks great now.",
+    "Rename the variable in that function.",
+    "Add a loading spinner to the dashboard page.",
+    "Look at the error in the console and fix it.",
+];
+
+/// How far along `Gate::toward_rules` a sentence must lie to be kept. Set on
+/// the first half of the owner's transcripts: bench/README.md, "Re-told rules
+/// in any language".
+const RULE_FLOOR: f32 = -0.008;
+
+/// Which way is "a rule" for the local model: the mean of the rule-like
+/// sentences above minus the mean of the rest. Empty, it keeps everything: a
+/// test's stand-in vectors mean nothing beside it.
+#[derive(Default)]
+pub struct Gate {
+    toward_rules: Vec<f32>,
+    /// What it turned away: a stretch read again while its batch waits is
+    /// offered again, and these are not worth a vector twice.
+    turned_away: Mutex<HashSet<(String, i64, String)>>,
+}
+
+fn said_key(s: &Said) -> (String, i64, String) {
+    (s.session.clone(), s.said_at, s.text.clone())
+}
+
+impl Gate {
+    pub fn new(embed: &Embed<'_>) -> anyhow::Result<Self> {
+        let all: Vec<String> = RULE_LIKE
+            .iter()
+            .chain(NOT_RULES)
+            .map(|s| s.to_string())
+            .collect();
+        let vectors = embed(&all)?;
+        let (rules, others) = vectors.split_at(RULE_LIKE.len());
+        let mean =
+            |set: &[Vec<f32>], i: usize| set.iter().map(|v| v[i]).sum::<f32>() / set.len() as f32;
+        let dims = vectors.first().map_or(0, Vec::len);
+        Ok(Self {
+            toward_rules: (0..dims)
+                .map(|i| mean(rules, i) - mean(others, i))
+                .collect(),
+            ..Self::default()
+        })
+    }
+
+    /// Does a sentence with this vector read like a rule?
+    pub fn admits(&self, vector: &[f32]) -> bool {
+        self.toward_rules.is_empty()
+            || self
+                .toward_rules
+                .iter()
+                .zip(vector)
+                .map(|(a, b)| a * b)
+                .sum::<f32>()
+                >= RULE_FLOOR
+    }
+}
+
 /// How old a line must be before a decision model is asked about it: the
 /// wait a job has (`watcher::SETTLE_SECS`), two seconds under test.
 const DECIDE_AFTER_SECS: i64 = if cfg!(test) {
@@ -491,6 +462,7 @@ const DECIDE_AFTER_SECS: i64 = if cfg!(test) {
 pub fn observe(
     store: &Mutex<Store>,
     embed: &Embed<'_>,
+    gate: &Gate,
     decider: Option<&dyn Voucher>,
     said: &[Said],
 ) -> anyhow::Result<Vec<Seen>> {
@@ -515,6 +487,8 @@ pub fn observe(
         for s in said {
             if unkept(&st, s)? || st.has_sentence(&s.session, s.said_at, &s.text)? {
                 seen.push(Seen::Again);
+            } else if gate.turned_away.lock().unwrap().contains(&said_key(s)) {
+                seen.push(Seen::NotARule);
             } else {
                 fresh.push(s);
             }
@@ -530,6 +504,17 @@ pub fn observe(
         .collect();
     let vectors = embed(&texts)?;
     for (s, vector) in said.into_iter().zip(vectors) {
+        if !gate.admits(&vector) {
+            let mut away = gate.turned_away.lock().unwrap();
+            // Known limit: past this many lines it forgets them all, and
+            // embeds a waiting stretch's lines once more.
+            if away.len() >= 10_000 {
+                away.clear();
+            }
+            away.insert(said_key(s));
+            seen.push(Seen::NotARule);
+            continue;
+        }
         // With a decision model, a line is kept and compared only once it is
         // as old as a job must be before it is read: an agent's switch to
         // off, asked for in that very line, lands first, and nothing of it
@@ -736,11 +721,21 @@ pub fn spawn(
         return;
     }
     std::thread::spawn(move || {
+        let mut gate = None;
         for said in rx {
             let Some(e @ AnyEmbedder::Local(_)) = embedder.get() else {
                 continue;
             };
-            if let Err(err) = observe(&store, &|t| e.embed(t), decider.as_deref(), &said) {
+            let embed = |t: &[String]| e.embed(t);
+            if gate.is_none() {
+                gate = Gate::new(&embed)
+                    .inspect_err(|err| {
+                        tracing::warn!("could not embed what rules sound like: {err}")
+                    })
+                    .ok();
+            }
+            let Some(gate) = &gate else { continue };
+            if let Err(err) = observe(&store, &embed, gate, decider.as_deref(), &said) {
                 tracing::warn!("could not compare what was typed: {err}");
             }
         }
@@ -794,46 +789,121 @@ mod tests {
     }
 
     #[test]
-    fn only_a_line_that_could_be_a_rule_is_kept() {
+    fn a_line_long_enough_and_not_code_or_a_question_is_kept_in_any_language() {
         assert!(keep("всегда отвечай мне по-русски"));
         assert!(keep("Never push straight to main."));
-        assert!(!keep("отвечай мне по-русски пожалуйста"), "no cue word");
+        assert!(
+            keep("отвечай мне по-русски пожалуйста"),
+            "no word marks a rule any more: the gate reads the meaning"
+        );
+        assert!(keep("Antworte mir immer in kurzen Absätzen."));
+        assert!(keep("Nunca hagas commit directamente en la rama main."));
+        assert!(keep("لا تستخدم مكتبات خارجية لتحليل التواريخ."));
+        assert!(
+            keep("永远不要直接提交到 main 分支。"),
+            "Chinese has no spaces"
+        );
+        assert!(keep("日付の解析に外部ライブラリを使わないでください。"));
         assert!(!keep("всегда по-русски"), "three words");
-        assert!(
-            !keep("ок давай пуш деплой"),
-            "a go-ahead, though `deploy` is no cue"
-        );
+        assert!(!keep("好的继续"), "two words, in characters");
+        assert!(!keep("はい、続けて"), "three words, in characters");
         assert!(!keep("use foo() => bar(); always"), "code");
+        assert!(!keep("why did the build break again today?"), "a question");
         assert!(
-            !keep("why did the build break again today?"),
-            "a plain question"
+            !keep("should we always run the tests first?"),
+            "a question, whatever its words"
         );
-        assert!(
-            keep("should we always run the tests first?"),
-            "a question with a cue"
-        );
+        assert!(!keep("为什么测试又失败了？"));
+        assert!(!keep("لماذا يفشل الاختبار مرة أخرى؟"));
     }
 
     #[test]
-    fn a_cue_is_a_whole_word_or_a_stem_at_a_word_start() {
-        assert!(has_cue("we use pnpm"));
-        assert!(!has_cue("the user said so"));
-        assert!(!has_cue("reuse it"));
-        assert!(has_cue("Используйте bun"));
-        assert!(has_cue("это правило важно"));
-        assert!(!has_cue("исправил это"), "the stem must start the word");
-        assert!(has_cue("I don't want that"));
-        assert!(has_cue("ещё раз проверь"));
-    }
-
-    #[test]
-    fn a_question_is_known_by_its_mark_or_its_first_word() {
+    fn a_question_is_known_by_its_mark_in_any_script() {
         assert!(is_question("always use pnpm?"));
-        assert!(is_question("Как будто ты не слышал"));
-        assert!(is_question("ну, как ты это сделал"));
-        assert!(!is_question("какой-то текст всегда"));
-        assert!(!is_question("такой как раньше"));
+        assert!(is_question("为什么测试又失败了？"));
+        assert!(is_question("هل انتهى الاستيراد؟"));
+        assert!(is_question("¿Por qué vuelve a fallar el test"));
         assert!(!is_question("always use pnpm"));
+        // Without a mark it is the gate's to judge, in Russian as anywhere.
+        assert!(!is_question("Как будто ты не слышал"));
+    }
+
+    #[test]
+    fn chinese_and_japanese_sentences_end_without_a_space() {
+        assert_eq!(
+            split("总是用中文回答。不要推送到主分支！好吗？"),
+            vec!["总是用中文回答。", "不要推送到主分支！", "好吗？"]
+        );
+        assert_eq!(
+            split("هل انتهى؟ نعم، تابع؛ 不要；好"),
+            vec!["هل انتهى؟", "نعم، تابع", "不要", "好"]
+        );
+    }
+
+    #[test]
+    fn the_gate_keeps_what_lies_toward_the_rules() {
+        let gate = Gate::new(&|t: &[String]| {
+            Ok(t.iter()
+                .map(|t| match RULE_LIKE.contains(&t.as_str()) {
+                    true => vec![1.0, 0.0, 0.0],
+                    false => vec![0.0, 1.0, 0.0],
+                })
+                .collect())
+        })
+        .unwrap();
+        assert!(gate.admits(&[1.0, 0.0, 0.0]));
+        assert!(!gate.admits(&[0.0, 1.0, 0.0]));
+        assert!(gate.admits(&[0.0, 0.0, 1.0]), "neither way: kept");
+        assert!(Gate::default().admits(&[0.0, 1.0, 0.0]), "empty: keeps all");
+    }
+
+    #[test]
+    fn a_line_the_gate_turns_away_is_not_kept_nor_embedded_again() {
+        let run = |gate: &Gate| {
+            let b = Bench::new(&[
+                ("ok go on with it", at(0.0)),
+                ("ok go on with that", at(deg(0.95))),
+            ]);
+            let (mut seen, embedded) = (Vec::new(), AtomicUsize::new(0));
+            for (text, session, said_at) in [
+                ("ok go on with it", "s1", 1000),
+                ("ok go on with that", "s2", 2000),
+            ] {
+                let said = Said {
+                    project: "/w".into(),
+                    session: session.into(),
+                    said_at,
+                    text: text.into(),
+                    source_ref: format!("transcript:/{session}#{said_at}"),
+                };
+                let embed = |t: &[String]| {
+                    embedded.fetch_add(t.len(), Ordering::SeqCst);
+                    Ok(t.iter().map(|t| b.vectors[t].clone()).collect())
+                };
+                // Offered twice, as a stretch whose batch still waits is.
+                for _ in 0..2 {
+                    seen.extend(
+                        observe(&b.store, &embed, gate, None, std::slice::from_ref(&said)).unwrap(),
+                    );
+                }
+            }
+            (seen, embedded.into_inner(), b.rules().len())
+        };
+        // Both lines lie against the gate's way.
+        let gate = Gate {
+            toward_rules: vec![-1.0, 0.0, 0.0],
+            ..Gate::default()
+        };
+        assert_eq!(run(&gate), (vec![Seen::NotARule; 4], 2, 0));
+        assert_eq!(
+            run(&Gate::default()),
+            (
+                vec![Seen::New, Seen::Again, retold(false, 0), Seen::Again],
+                2,
+                1
+            ),
+            "without the gate the second is a re-telling"
+        );
     }
 
     fn user_line(text: &str, session: &str, at: &str, cwd: &str) -> String {
@@ -1035,7 +1105,7 @@ mod tests {
                 source_ref: format!("transcript:/{session}#{said_at}"),
             };
             let embed = |t: &[String]| Ok(t.iter().map(|t| self.vectors[t].clone()).collect());
-            observe(&self.store, &embed, decider, &[said])
+            observe(&self.store, &embed, &Gate::default(), decider, &[said])
                 .unwrap()
                 .remove(0)
         }
@@ -1553,7 +1623,7 @@ mod tests {
             source_ref: format!("transcript:/s1#{now}"),
         };
         assert_eq!(
-            observe(&b.store, &embed, None, &[said]).unwrap(),
+            observe(&b.store, &embed, &Gate::default(), None, &[said]).unwrap(),
             vec![Seen::Again]
         );
         assert!(
