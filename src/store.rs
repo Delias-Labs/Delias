@@ -3542,13 +3542,19 @@ pub fn iso(secs: i64) -> String {
     format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
-/// A scratch directory for one test, and a sweep of what earlier runs left.
+/// A scratch directory for one test, removed when the test ends, and a sweep
+/// of what earlier runs left.
 ///
-/// Tests cannot be relied on to clean up after themselves — one that panics
-/// never reaches its own removal — so each process takes out whatever is more
-/// than a day old on its way in. Nothing running can be that old. The name is
-/// a uuid: two runs can never pick the same one, which is what stopped a test
-/// from opening another run's database.
+/// The directory belongs to the thread that asked for it, and every test runs
+/// on a thread of its own, so it goes when the test's thread does: after the
+/// test returns or panics, and after everything the test held is dropped. A
+/// helper thread the test starts must be handed a path, not ask for one. The
+/// name is a uuid: two runs can never pick the same one, which is what stopped
+/// a test from opening another run's database.
+///
+/// Each process also takes out whatever is more than a day old on its way in,
+/// for a run killed before its threads finished. Nothing running can be that
+/// old.
 ///
 /// Known limit: a directory's own time does not move when a file inside it is
 /// written, so anything long-lived parked under `$TMPDIR/delias-…` — a daemon
@@ -3556,6 +3562,19 @@ pub fn iso(secs: i64) -> String {
 /// next test run. Keep a store you care about somewhere else.
 #[cfg(test)]
 pub(crate) fn scratch(prefix: &str) -> std::path::PathBuf {
+    struct Owned(Vec<std::path::PathBuf>);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            for dir in &self.0 {
+                std::fs::remove_dir_all(dir).ok();
+                // Where a unit test keeps the key of a store opened here.
+                std::fs::remove_file(crate::encrypt::with_suffix(dir, ".key")).ok();
+            }
+        }
+    }
+    thread_local!(static OWNED: std::cell::RefCell<Owned> = const {
+        std::cell::RefCell::new(Owned(Vec::new()))
+    });
     static SWEEP: std::sync::Once = std::sync::Once::new();
     SWEEP.call_once(|| {
         let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
@@ -3582,6 +3601,7 @@ pub(crate) fn scratch(prefix: &str) -> std::path::PathBuf {
     });
     let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::now_v7().simple()));
     std::fs::create_dir_all(&dir).unwrap();
+    OWNED.with(|o| o.borrow_mut().0.push(dir.clone()));
     dir
 }
 
@@ -4789,7 +4809,6 @@ mod tests {
         assert_eq!(s.counts().unwrap()["memories"]["total"], 0);
         drop(s);
         Store::open(&path).unwrap();
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Built at run time, so this file carries nothing a scanner would flag.
@@ -4969,8 +4988,6 @@ mod tests {
             .map(Result::unwrap)
             .collect();
         assert_eq!(kept, vec!["always use pnpm".to_string()]);
-        drop(s);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn seed(s: &mut Store, content: &str, kind: &str, project: Option<&str>, conf: f64) -> Memory {

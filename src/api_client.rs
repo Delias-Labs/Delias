@@ -306,6 +306,5 @@ mod tests {
             LOG_ROTATE_AT + 1,
             "and the old one kept once"
         );
-        std::fs::remove_dir_all(dir).ok();
     }
 }

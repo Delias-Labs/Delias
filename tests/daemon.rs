@@ -9,10 +9,14 @@ use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-/// One key for every store this test process makes, in a file: the e2e
-/// tests never reach the login Keychain. Every spawned process is given it.
+mod common;
+use common::scratch;
+
+/// One key for every store these tests make, in a file under the target
+/// directory rather than `$TMPDIR`, which a run leaves empty: the e2e tests
+/// never reach the login Keychain. Every spawned process is given it.
 fn key_file() -> PathBuf {
-    std::env::temp_dir().join(format!("delias-e2e-{}.key", std::process::id()))
+    std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("e2e.key")
 }
 
 /// A store the daemon under test also opens, with the same key.
@@ -52,9 +56,7 @@ impl Daemon {
     /// `prepare` gets the empty home before the daemon starts in it.
     fn start_in(extra: &[(&str, &str)], prepare: impl FnOnce(&std::path::Path)) -> Self {
         let port = free_port();
-        let home = std::env::temp_dir().join(format!("delias-it-{}-{port}", std::process::id()));
-        std::fs::remove_dir_all(&home).ok();
-        std::fs::create_dir_all(&home).unwrap();
+        let home = scratch("delias-it");
         prepare(&home);
 
         let child = Command::new(env!("CARGO_BIN_EXE_delias"))
@@ -200,7 +202,6 @@ impl Drop for Daemon {
             .ok();
         self.child.kill().ok();
         self.child.wait().ok();
-        std::fs::remove_dir_all(&self.home).ok();
     }
 }
 
@@ -993,8 +994,7 @@ fn ingest_refuses_paths_outside_the_transcript_tree() {
 #[test]
 fn memory_survives_a_daemon_restart() {
     let port = free_port();
-    let home = std::env::temp_dir().join(format!("delias-restart-{}-{port}", std::process::id()));
-    std::fs::remove_dir_all(&home).ok();
+    let home = scratch("delias-restart");
 
     let spawn = || {
         Command::new(env!("CARGO_BIN_EXE_delias"))
@@ -1027,7 +1027,9 @@ fn memory_survives_a_daemon_restart() {
     );
     first.child.kill().unwrap();
     first.child.wait().unwrap();
-    std::mem::forget(first); // keep the home dir for the second daemon
+    // Its Drop would post a shutdown to the port after `second` let it go,
+    // where another test's daemon may have started by then.
+    std::mem::forget(first);
 
     let second = Daemon {
         child: spawn(),
@@ -2251,8 +2253,7 @@ fn a_daemon_that_loses_the_port_starts_no_download() {
 fn the_daemon_outlives_the_terminal_that_started_it() {
     use std::os::unix::process::CommandExt;
     let port = free_port();
-    let home = std::env::temp_dir().join(format!("delias-hup-{}-{port}", std::process::id()));
-    std::fs::remove_dir_all(&home).ok();
+    let home = scratch("delias-hup");
     let cli = Command::new(env!("CARGO_BIN_EXE_delias"))
         .arg("list")
         .env("DELIAS_HOME", &home)
@@ -2460,8 +2461,7 @@ fn a_shim_greets_once_whatever_it_is_asked() {
             );
         }
     });
-    let home = std::env::temp_dir().join(format!("delias-it-{}-{port}", std::process::id()));
-    std::fs::remove_dir_all(&home).ok();
+    let home = scratch("delias-it");
     // The agent's process file, so a hello is sent at once rather than after
     // a wait for it, and a second one would land inside the wait below.
     let sessions = home.join(".claude/sessions");
@@ -2486,7 +2486,6 @@ fn a_shim_greets_once_whatever_it_is_asked() {
     assert!(init["result"].is_object(), "{init}");
     std::thread::sleep(Duration::from_millis(1500));
     drop(shim);
-    std::fs::remove_dir_all(&home).ok();
     assert_eq!(greetings.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 

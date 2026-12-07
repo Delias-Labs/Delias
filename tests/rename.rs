@@ -14,11 +14,10 @@ fn free_port() -> u16 {
     l.local_addr().unwrap().port()
 }
 
+mod common;
+
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("delias-rename-{name}-{}", std::process::id()));
-    std::fs::remove_dir_all(&dir).ok();
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    common::scratch(&format!("delias-rename-{name}"))
 }
 
 /// The binary with nothing from the developer's shell but what is given:
@@ -89,9 +88,10 @@ fn post(port: u16, path: &str) {
         .ok();
 }
 
-/// One key for every store these tests make, never the login Keychain.
+/// One key for every store these tests make, never the login Keychain, and
+/// under the target directory rather than `$TMPDIR`, which a run leaves empty.
 fn key_file() -> PathBuf {
-    std::env::temp_dir().join(format!("delias-rename-{}.key", std::process::id()))
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("rename.key")
 }
 
 /// The ids in a store: the old one and the backup in plaintext as they were
@@ -196,7 +196,6 @@ fn an_old_home_moves_at_the_first_start_and_never_again() {
         "the second start wrote the backup again"
     );
     assert_eq!(std::fs::read_link(&old).unwrap(), new);
-    std::fs::remove_dir_all(&home).ok();
 }
 
 /// A home the user named is used where it is: its store is renamed inside
@@ -233,7 +232,6 @@ fn a_home_named_by_the_user_stays_where_it_is() {
         std::fs::symlink_metadata(&dir).unwrap().is_dir(),
         "moved it"
     );
-    std::fs::remove_dir_all(&home).ok();
 }
 
 fn doctor(home: &Path, port: u16) -> String {
@@ -270,7 +268,6 @@ fn an_old_home_that_is_a_link_moves_too() {
         "{said}"
     );
     assert!(!said.contains("never read"), "{said}");
-    std::fs::remove_dir_all(&home).ok();
 }
 
 /// A `~/.delias` made before any daemon moved `~/.noesis` leaves the old
@@ -287,7 +284,6 @@ fn doctor_names_an_old_store_that_is_never_read() {
         home.join(".noesis/noesis.db").exists(),
         "touched the old store"
     );
-    std::fs::remove_dir_all(&home).ok();
 }
 
 /// `NOESIS_PORT` alone still picks the port; `DELIAS_PORT` beside it wins.
@@ -309,7 +305,6 @@ fn the_old_port_setting_works_and_the_new_one_wins() {
         );
         assert!(get(old, "/api/health").is_none(), "the old name won");
     }
-    std::fs::remove_dir_all(&home).ok();
 }
 
 /// A daemon that cannot take the port, because one of the old name still
@@ -335,7 +330,6 @@ fn a_daemon_that_cannot_take_the_port_moves_nothing() {
     );
     assert!(old.join("noesis.db").exists(), "renamed the store");
     assert!(!home.join(".delias").exists());
-    std::fs::remove_dir_all(&home).ok();
 }
 
 const EVENTS: [(&str, &str); 6] = [
@@ -485,7 +479,6 @@ fn install_moves_every_old_registration_to_the_new_name() {
         Path::new("delias")
     );
     assert!(!String::from_utf8_lossy(&out.stderr).contains("is now `delias`"));
-    std::fs::remove_dir_all(&home).ok();
 }
 
 /// A new binary still called `noesis` is renamed `delias` by its install,
@@ -528,7 +521,6 @@ fn a_binary_installed_under_the_old_name_takes_the_new_one() {
     assert!(hook.status.success());
     let said = String::from_utf8_lossy(&hook.stderr);
     assert!(!said.contains("is now `delias`"), "{said}");
-    std::fs::remove_dir_all(&home).ok();
 }
 
 /// The installer as a binary from before the rename runs it to update
@@ -596,7 +588,6 @@ fn the_installer_run_by_an_old_binary_places_delias_and_links_the_old_name() {
         String::from_utf8_lossy(&version.stdout).trim(),
         concat!("delias ", env!("CARGO_PKG_VERSION"))
     );
-    std::fs::remove_dir_all(&home).ok();
 }
 
 /// A "don't ask again" given to a tool of the old server, in either of
@@ -687,5 +678,4 @@ fn permission_rules_for_the_old_tools_follow_the_rename() {
     assert!(said.contains("· permissions    2 rule(s)"), "{said}");
     assert_eq!(read_json(&local), renamed);
     assert_eq!(read_json(&project_local), renamed);
-    std::fs::remove_dir_all(&home).ok();
 }

@@ -931,8 +931,7 @@ mod tests {
 
     #[test]
     fn the_agents_last_words_before_a_line_are_its_context() {
-        let dir = std::env::temp_dir().join(format!("delias-retell-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::store::scratch("delias-retell");
         let path = dir.join("t.jsonl");
         let earlier = agent_line("an older reply that is not the one");
         let last = agent_line(&format!("{} and the end of it", "x".repeat(500)));
@@ -943,7 +942,6 @@ mod tests {
         let got = agent_before(&at, &[]).unwrap();
         assert!(got.ends_with("and the end of it"), "{got}");
         assert_eq!(got.chars().count(), CONTEXT_CHARS);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -966,7 +964,6 @@ mod tests {
         );
         let lasting = [("2026-11-01T08:00:00Z".to_string(), None)];
         assert_eq!(agent_before(&at, &lasting), None);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     // ---- detection, with vectors chosen by hand

@@ -2236,18 +2236,6 @@ mod tests {
         path: PathBuf,
     }
 
-    impl Drop for Fixture {
-        /// Tests used to leave their scratch directory behind — thousands of
-        /// them, each with a populated store. That was harmless until a name
-        /// was handed out twice, and then a run opened someone else's
-        /// database and failed in a way that never reproduced.
-        fn drop(&mut self) {
-            if let Some(dir) = self.path.parent() {
-                std::fs::remove_dir_all(dir).ok();
-            }
-        }
-    }
-
     impl Fixture {
         fn new() -> Self {
             let dir = crate::store::scratch("delias-watch");
@@ -2905,8 +2893,6 @@ mod tests {
             )),
             "March was lost when May came"
         );
-        drop(s);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Capture only ever needs the last pause: it reads forward and never
@@ -3324,7 +3310,6 @@ mod tests {
             !follow_claude_dir(dir.clone()),
             "reported twice, followed once"
         );
-        std::fs::remove_dir_all(dir).ok();
     }
 
     /// A re-told sentence points at its own line, which is where the
@@ -3407,7 +3392,6 @@ mod tests {
         // Read to the end now, so the next pass does not flush it again.
         Chores::new(Some(vec![(root.clone(), 2)]), Duration::ZERO).run_due(&store);
         assert_eq!(queued(&store), 1);
-        std::fs::remove_dir_all(root).ok();
     }
 
     const CODEX_META: &str = r#"{"timestamp":"2026-09-15T10:00:00.000Z","type":"session_meta","payload":{"id":"019e-codex","cwd":"/tmp/codex-project","originator":"codex-tui","source":"cli"}}"#;
@@ -3561,7 +3545,6 @@ mod tests {
                 "codex/2026/09/15/rollout-1.jsonl"
             ]
         );
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]

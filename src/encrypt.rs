@@ -75,12 +75,11 @@ impl Place {
             return Ok(Self::File(file.into()));
         }
         let dir = store_dir(db);
-        // Unit tests never reach the Keychain or the user's config directory.
+        // Unit tests never reach the Keychain or the user's config directory:
+        // the key sits beside the store's directory, and `store::scratch`
+        // removes it with that directory.
         if cfg!(test) {
-            return Ok(Self::File(keys_in(
-                &std::env::temp_dir().join("delias-test-keys"),
-                &dir,
-            )));
+            return Ok(Self::File(with_suffix(&dir, ".key")));
         }
         if cfg!(target_os = "macos") {
             return Ok(Self::Keychain(dir.to_string_lossy().into_owned()));
@@ -218,7 +217,7 @@ fn write_private(path: &Path, key: &Key) -> Result<PathBuf> {
     Ok(tmp)
 }
 
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(suffix);
     PathBuf::from(s)

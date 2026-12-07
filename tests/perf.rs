@@ -44,13 +44,12 @@ const WORDS: [&str; 16] = [
     "cursor",
 ];
 
-/// One database per test: these run in parallel threads, and sharing a file
-/// means one of them deleting it while the other holds it open.
+mod common;
+
+/// One database per test, in a directory of its own that goes with the test.
 fn seeded(name: &str) -> Store {
-    let dir = std::env::temp_dir().join(format!("delias-perf-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = common::scratch("delias-perf");
     let path = dir.join(format!("{name}.db"));
-    std::fs::remove_file(&path).ok();
     // Encrypted as a real store is, its key in a file rather than the Keychain.
     let key = delias::encrypt::Place::File(dir.join(format!("{name}.key")));
     let mut store = Store::open_keyed(&path, &key).unwrap();
