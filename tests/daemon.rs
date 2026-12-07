@@ -5951,3 +5951,139 @@ fn codex_s_footer_shows_delias_unless_declined() {
     );
     assert!(!read().contains("status_line_provider"), "{}", read());
 }
+
+/// A stand-in for a provider's embeddings endpoint: a text's vector counts
+/// its words, so two texts are as close as the words they share.
+fn serve_word_vectors() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let vector = |text: &str| {
+        let mut v = vec![0.0f32; 384];
+        for word in text.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
+            if !word.is_empty() {
+                let h = word
+                    .bytes()
+                    .fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
+                v[h as usize % 384] += 1.0;
+            }
+        }
+        v
+    };
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            let body = loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                req.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&req).into_owned();
+                let Some(end) = text.find("\r\n\r\n") else {
+                    if n == 0 {
+                        break String::new();
+                    }
+                    continue;
+                };
+                let len = text[..end]
+                    .lines()
+                    .find_map(|l| {
+                        let l = l.to_lowercase();
+                        l.strip_prefix("content-length:")?
+                            .trim()
+                            .parse::<usize>()
+                            .ok()
+                    })
+                    .unwrap_or(0);
+                if req.len() >= end + 4 + len || n == 0 {
+                    break text[end + 4..].to_string();
+                }
+            };
+            let (status, reply) = match serde_json::from_str::<serde_json::Value>(&body) {
+                Ok(b) if b["input"].is_array() => {
+                    let data: Vec<_> = b["input"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|t| serde_json::json!({ "embedding": vector(t.as_str().unwrap_or_default()) }))
+                        .collect();
+                    ("200 OK", serde_json::json!({ "data": data }).to_string())
+                }
+                _ => (
+                    "404 Not Found",
+                    r#"{"error":{"message":"not here"}}"#.to_string(),
+                ),
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+        }
+    });
+    url
+}
+
+/// A memory an agent just saved is found by meaning as well as by keyword
+/// straight away, not once the background pass happens to look again: until
+/// it has a vector, every older memory both halves of a search find ranks
+/// above it.
+#[test]
+fn a_memory_just_saved_ranks_where_it_will_a_minute_later() {
+    let url = serve_word_vectors();
+    let d = Daemon::start_seeded(
+        &[
+            ("DELIAS_EXTRACT_BASE_URL", &url),
+            ("DELIAS_EMBED_MODEL", "words"),
+        ],
+        |store| {
+            // Each shares part of the question, in its words and so in its vector.
+            for c in [
+                "Mirage swims in the sea",
+                "The walk on Sunday was long",
+                "Mirage rests on Sunday by the fire",
+                "A sea walk by the pier",
+            ] {
+                store
+                    .insert(delias::store::NewMemory::new(c.to_string()))
+                    .unwrap();
+            }
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while d.get("/api/status")["memories"]["embedded"] != 4 {
+        assert!(
+            Instant::now() < deadline,
+            "the seeded memories got no vectors"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let probe = "Mirage will walk by the sea on Sunday";
+    let mut saved = d.post(
+        "/api/memories",
+        serde_json::json!({"content": probe, "source": "mcp"}),
+    );
+    // Close enough to a neighbour to be asked about, as an agent would be.
+    if saved["outcome"] == "ask" {
+        saved = d.post(
+            "/api/memories",
+            serde_json::json!({"content": probe, "source": "mcp", "relation": "other",
+                               "relates_to": saved["neighbours"][0]["id"]}),
+        );
+    }
+    assert_eq!(saved["outcome"], "created", "{saved}");
+    let id = saved["id"].as_str().unwrap();
+    // Well inside the background pass's idle interval of twenty seconds.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let hits = d.get("/api/search?q=Mirage%20walk%20by%20the%20sea%20Sunday&limit=3");
+        if hits["memories"][0]["id"] == id {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the new memory is not first: {hits}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

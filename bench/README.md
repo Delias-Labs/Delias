@@ -1161,6 +1161,27 @@ So pages are encrypted and not authenticated: a copy cannot be read, and a page 
 on disk is not detected. A recall costs about 5 ms more than before, an MCP call 6–7,
 the daemon 2.5 MB more memory, the binary 3.2 MiB more (12.2 MiB against 9.0).
 
+## A memory just saved, found by meaning (2026-12-07)
+
+Seen on a real store: a memory saved through MCP missed a recall at limit 3 made right after,
+and came first under a minute later. Cause: with nothing to embed, the embedding loop slept a
+flat 20 s, so a row saved during that sleep had no vector and was found by keyword alone, below
+older rows both halves of the search found. Now a row becoming searchable wakes the loop.
+
+Method: a throwaway daemon with the local e5 model, 20 seeded memories, a memory saved the way
+the MCP tool saves it, then `/api/search` "Mirage walk by the sea Sunday" every 200 ms, logging
+the new row's rank and when its vector appeared.
+
+| | before | after |
+|---|---|---|
+| worker warm (5 runs) | 15.9–20.0 s without a vector; rank 9 of 30 | vector by the first search, 20–30 ms after the save; rank 1 (5 of 5) |
+| worker cold, fresh daemon (2 / 3 runs) | 19.9 and 20.1 s | 0.14–0.20 s |
+
+Before the fix the wait was anywhere in 0–20 s, depending on where the save fell in the sleep;
+these runs fell near 20 because each began just after a pass. Save latency stayed at about
+20–34 ms (the vector is still made off the save path), search at about 25 ms. A provider
+embedder was not timed: after a save its wait is that provider's response time.
+
 ## Running it
 
 ```sh

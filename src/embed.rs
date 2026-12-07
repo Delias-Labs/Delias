@@ -7,7 +7,7 @@
 
 use crate::llm::AnyEmbedder;
 use crate::store::Store;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 /// One request per batch, sized so a backlog drains in tens of calls rather
@@ -17,8 +17,27 @@ const BATCH: i64 = 64;
 /// Which model wrote the vectors currently in the store.
 const MODEL_KEY: &str = "embed_model";
 
-/// Nothing to do most of the time; this is the interval between looks.
+/// Nothing to do most of the time; this is the interval between looks when
+/// no write has said otherwise (see `wake`).
 const IDLE: Duration = Duration::from_secs(20);
+
+/// Set by `wake`, cleared by the loop when it looks.
+static WOKEN: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// A row became searchable: look now rather than at the next idle tick.
+/// Until its vector exists a memory is found by keyword alone and ranks
+/// below every row both halves of a search find, so a memory just saved
+/// lost to older ones for up to the whole idle interval.
+pub fn wake() {
+    *WOKEN.0.lock().unwrap() = true;
+    WOKEN.1.notify_one();
+}
+
+fn idle() {
+    let woken = WOKEN.0.lock().unwrap();
+    let (mut woken, _) = WOKEN.1.wait_timeout_while(woken, IDLE, |w| !*w).unwrap();
+    *woken = false;
+}
 
 /// How often a loop with no embedder yet looks for one: the local model
 /// may finish downloading at any moment after startup.
@@ -52,7 +71,7 @@ pub fn spawn(store: Arc<Mutex<Store>>, shared: Arc<OnceLock<AnyEmbedder>>) {
                 Ok(0) => {
                     // Nothing to embed: a good moment to let a cold model go.
                     embedder.unload_if_cold();
-                    std::thread::sleep(IDLE)
+                    idle()
                 }
                 Ok(n) => tracing::debug!("embedded {n} memories"),
                 Err(e) => {

@@ -3326,6 +3326,10 @@ fn fts_add(
         "INSERT INTO memories_fts(rowid, content, subject) VALUES (?1, ?2, ?3)",
         params![rowid, content, subject],
     )?;
+    // Searchable by keyword now, so by meaning as soon as it can be. Woken
+    // before the commit, which is safe only because the daemon holds one
+    // connection: the woken pass waits for this one's lock.
+    crate::embed::wake();
     Ok(())
 }
 
