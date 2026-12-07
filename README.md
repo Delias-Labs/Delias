@@ -202,9 +202,10 @@ personal without it.
 
 **Choosing a session's mode.** In Claude Code type `/delias:work`, `/delias:personal` or
 `/delias:off`; in Codex send `delias work`, `delias personal` or `delias off` as the whole
-message. Delias sets the mode before the message reaches the model, so it costs nothing.
-`delias install` writes those three Claude Code commands, which sessions started after it
-offer. You can also just tell your agent ("this is a work session"), run `delias session work`
+message. Delias sets the mode before the message reaches the model, so no model is called;
+its one-line answer stays in the conversation, so the agent knows the mode from then on.
+`delias install` writes those Claude Code commands, and the others under "By hand", which
+sessions started after it offer. You can also just tell your agent ("this is a work session"), run `delias session work`
 in a terminal (it picks the newest session in that folder and says which), or start the agent
 with `DELIAS_MODE=work`. A switch decides only what comes after it: what is extracted from the
 session is labelled by the mode it was said in, even when the extraction runs after a later
@@ -736,6 +737,19 @@ delias key show          # the store's key, to keep in a password manager
 delias key restore       # paste a key back, e.g. on a new machine
 delias pause             # stop remembering;  delias resume  starts again
 ```
+
+Some of these work from inside a session too, settled before the message reaches the model,
+so no model is called: in Claude Code `/delias:rules`, `/delias:pin <id>`, `/delias:forget <id>`,
+`/delias:pause`, `/delias:resume` and `/delias:doctor`; in Codex the same words as the whole
+message (`delias rules`, `delias pin <id>`, …). Unlike a mode's line, the answer stays out of
+the conversation: Claude Code shows it to you and the agent never reads it, so a work session
+is not handed the candidates waiting from personal sessions or other projects' rules (a pinned
+rule is shown at every session start of its project, in any mode); the agent cannot invoke
+these commands on its own; Codex ends the turn the same way and writes
+neither the message nor the answer to its session log. `forget` there takes only an id from
+the rules list, as `delias rules forget` does; any other memory is forgotten from a terminal.
+`doctor` there only reports: it repairs nothing, not even a search index out of step, and
+does not say where the store's key is, so run `delias doctor` in a terminal to repair.
 
 `discard` is for a branch that went nowhere — a fork that tried an idea you dropped, a
 brainstorm that settled nothing. A fork shares one memory with the session it came from,

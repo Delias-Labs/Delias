@@ -2709,6 +2709,126 @@ fn rules_you_retold_open_every_session_and_the_cli_manages_them() {
     );
 }
 
+/// The rules, pause and doctor commands typed as a whole message are settled
+/// by the prompt hook: the prompt is blocked with what the command says as
+/// the reason, which the agent never reads (unlike a mode choice's
+/// `continue: false`), naming the next command as the user spells them there.
+/// `forget` takes only a rule, doctor repairs and writes nothing from inside
+/// a session, not even a drifted search index, and does not say where the
+/// key is, a sentence that mentions a command goes through, and a Codex
+/// subagent's thread settles none.
+#[test]
+fn delias_commands_typed_in_the_chat_are_settled_by_the_prompt_hook() {
+    let d = Daemon::start();
+    let id = |v: serde_json::Value| v["id"].as_str().unwrap().to_string();
+    let save = |content: &str, agent: &str| {
+        id(d.post(
+            "/api/memories",
+            serde_json::json!({"content": content, "type": "procedural", "agent": agent,
+                               "project": "/work/demo"}),
+        ))
+    };
+    let pin = save("never push to main without asking", "retold");
+    let waiting = save("use the shared fixtures in every test", "retold-candidate");
+    let note = save("the deploy pipeline runs on GitHub Actions", "claude-code");
+    let session = "0d0d0d0d-0000-4000-8000-000000000001";
+    let say = |text: &str| d.hook("prompt", task(session, "/work/demo", text));
+    let stopped = |text: &str| -> String {
+        let (out, ok) = say(text);
+        assert!(ok);
+        let reply: serde_json::Value = serde_json::from_str(out.trim())
+            .unwrap_or_else(|e| panic!("{text}: not the hook's JSON ({e}): {out}"));
+        assert_eq!(reply["decision"], "block", "{reply}");
+        assert!(reply.get("continue").is_none(), "{reply}");
+        reply["reason"].as_str().unwrap().to_string()
+    };
+    let status = |id: &str| d.get(&format!("/api/memories/{id}"))["memory"].clone();
+
+    let listed = stopped("/delias:rules");
+    assert!(
+        listed.contains(&pin) && listed.contains(&waiting) && !listed.contains(&note),
+        "{listed}"
+    );
+    assert!(listed.contains("`/delias:pin <id>`"), "{listed}");
+    assert!(stopped("delias rules").contains("`delias pin <id>`"));
+
+    let refused = stopped(&format!("/delias:pin {note}"));
+    assert!(refused.contains("not a current rule"), "{refused}");
+    assert_eq!(status(&note)["agent"], "claude-code");
+    let pinned = stopped(&format!("/delias:pin {waiting}"));
+    assert!(pinned.starts_with("pinned"), "{pinned}");
+    assert_eq!(status(&waiting)["agent"], "retold");
+
+    let refused = stopped(&format!("delias forget {note}"));
+    assert!(refused.contains("not a current rule"), "{refused}");
+    assert_eq!(status(&note)["status"], "active");
+    let forgotten = stopped(&format!("delias forget {pin}"));
+    assert!(forgotten.starts_with("forgotten"), "{forgotten}");
+    assert_ne!(status(&pin)["status"], "active");
+    let (out, _) = say("delias forget it");
+    assert!(!out.contains("\"decision\""), "{out}");
+    assert_eq!(
+        stopped("/delias:pin"),
+        "Usage: `/delias:pin <id>`, with an id from `/delias:rules`."
+    );
+    assert!(stopped("delias forget").starts_with("Usage: `delias forget <id>`"));
+
+    let paused = stopped("/delias:pause");
+    assert!(paused.contains("Resume with: /delias:resume"), "{paused}");
+    assert_eq!(d.get("/api/status")["capture_paused"], true);
+    assert!(stopped("delias resume").contains("capture resumed"));
+    assert_eq!(d.get("/api/status")["capture_paused"], false);
+
+    // Drift the search index the way a bug at its choke point would.
+    let store = open_store(&d.home.join("delias.db"));
+    store
+        .conn
+        .execute(
+            "INSERT INTO memories_fts(memories_fts) VALUES ('delete-all')",
+            [],
+        )
+        .unwrap();
+    let drifted = store.fts_drift().unwrap();
+    assert_eq!(drifted.1, 0);
+    let report = stopped("/delias:doctor");
+    assert!(
+        report.contains("· search index   out of step (0 indexed for 2 memories)"),
+        "{report}"
+    );
+    assert_eq!(store.fts_drift().unwrap(), drifted, "reported, not rebuilt");
+    assert!(report.contains("· daemon         running"), "{report}");
+    assert!(report.contains("· encryption     on\n"), "{report}");
+    assert!(report.contains("· rules          "), "{report}");
+    assert!(
+        !report.contains(&key_file().display().to_string()) && !report.contains("Keychain"),
+        "the key's place is not said in a session: {report}"
+    );
+    for written in [".claude/settings.json", ".claude.json", ".claude/commands"] {
+        assert!(!d.home.join(written).exists(), "doctor wrote {written}");
+    }
+
+    // A Codex subagent's thread: the message is its agent's.
+    let thread = d.home.join("rollout-thread.jsonl");
+    std::fs::write(
+        &thread,
+        serde_json::json!({"type": "session_meta", "payload": {"id": "thread",
+            "source": {"subagent": {}}}})
+        .to_string()
+            + "\n",
+    )
+    .unwrap();
+    let mut p = task(session, "/work/demo", "delias pause");
+    p["transcript_path"] = serde_json::json!(thread);
+    let (out, _) = d.hook("prompt", p);
+    assert!(!out.contains("\"decision\""), "{out}");
+    assert_eq!(d.get("/api/status")["capture_paused"], false);
+
+    // Doctor in a terminal still rebuilds it.
+    let index = &d.post("/api/doctor", serde_json::json!({}))["index"];
+    assert_eq!(index["repaired"], 2, "{index}");
+    assert_eq!(store.fts_drift().unwrap(), (2, 2));
+}
+
 /// A chat-completions provider that answers every request with `content`
 /// after `delay`, one thread per connection, and keeps what was asked. Its
 /// embeddings endpoint takes as long and then fails.
@@ -4797,9 +4917,9 @@ fn in_codex_the_agent_s_own_tools_follow_the_session_its_hooks_named() {
     assert_eq!(lifts, 0);
 }
 
-/// `install` writes the three commands Claude Code shows as `/delias:work`,
-/// `/delias:personal` and `/delias:off`, and nothing else among the user's
-/// commands; `doctor` writes back one that was deleted. Both keep the names
+/// `install` writes the commands Claude Code shows as `/delias:work`,
+/// `/delias:personal`, `/delias:off`, `/delias:rules` and the rest, and nothing
+/// else among the user's commands; `doctor` writes back one that was deleted. Both keep the names
 /// the user hands Codex's server in `env_vars`, beside `DELIAS_MODE`.
 #[test]
 fn install_writes_the_mode_commands_and_doctor_repairs_them() {
@@ -4817,7 +4937,14 @@ fn install_writes_the_mode_commands_and_doctor_repairs_them() {
     )
     .unwrap();
     let theirs = r#"env_vars = ["DELIAS_HOME","HTTPS_PROXY","DELIAS_MODE"]"#;
-    d.install(&[]);
+    let out = d.install(&[]);
+    assert!(
+        out.contains(
+            "· wrote /delias:work, :personal, :off, :rules, :pin, :forget, :pause, :resume, \
+             :doctor (new sessions)"
+        ),
+        "{out}"
+    );
     let toml = std::fs::read_to_string(&codex).unwrap();
     assert!(toml.contains(theirs), "{toml}");
     for mode in ["work", "personal", "off"] {
@@ -4827,6 +4954,19 @@ fn install_writes_the_mode_commands_and_doctor_repairs_them() {
             body.contains(&format!("`session_mode` tool with mode {mode}")),
             "{body}"
         );
+    }
+    // The rest, for when the hook cannot settle them, run the CLI.
+    for (name, run) in [
+        ("rules", "`delias rules`"),
+        ("pin", "`delias rules --pin $ARGUMENTS`"),
+        ("forget", "`delias rules forget $ARGUMENTS`"),
+        ("pause", "`delias pause`"),
+        ("resume", "`delias resume`"),
+        ("doctor", "`delias doctor --report`"),
+    ] {
+        let body = std::fs::read_to_string(commands.join(format!("delias/{name}.md"))).unwrap();
+        assert!(body.starts_with("---\ndescription: "), "{body}");
+        assert!(body.contains(run), "{body}");
     }
     assert_eq!(
         std::fs::read_to_string(commands.join("mine.md")).unwrap(),
@@ -4853,7 +4993,10 @@ fn install_writes_the_mode_commands_and_doctor_repairs_them() {
     std::fs::remove_file(commands.join("delias/off.md")).unwrap();
     std::fs::write(&module, "stale").unwrap();
     let (out, _) = d.cli(&["doctor"]);
-    assert!(out.contains("commands       1 of"), "{out}");
+    assert!(
+        out.contains("commands       /delias:off needed repair"),
+        "names the one rewritten: {out}"
+    );
     assert!(out.contains("indicator      was missing or stale"), "{out}");
     assert!(commands.join("delias/off.md").exists());
     assert_eq!(std::fs::read_to_string(&module).unwrap(), source);

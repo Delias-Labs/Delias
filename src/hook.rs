@@ -277,12 +277,12 @@ fn on_prompt(config: &Config) -> anyhow::Result<()> {
     if !client.healthy() {
         anyhow::bail!("daemon not running");
     }
-    // A message that is only a mode choice is settled here and goes no
+    // A message that is only a Delias command is settled here and goes no
     // further: no model reads it, and it spends neither the brief nor a
-    // portion. Should this fail, the message reaches the agent, and Claude
-    // Code's command file asks it to call the `session_mode` tool instead.
-    if let Some(choice) = payload["prompt"].as_str().and_then(crate::mode::chosen_in) {
-        return choose(&client, &payload, choice);
+    // portion. With no daemon or no session of its own the message reaches
+    // the agent, and Claude Code's command file says what to do instead.
+    if let Some(typed) = payload["prompt"].as_str().and_then(Typed::parse) {
+        return settle(&client, &payload, typed);
     }
     // Independent of each other: a one-word "go on" has nothing to recall
     // against and may still close a portion, or collect a late brief.
@@ -307,26 +307,147 @@ fn on_prompt(config: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Put this session in the mode the user chose, and stop the turn with the
-/// line that says which: `continue: false` ends it before the model is
-/// called, and both Claude Code and Codex show the reason.
-fn choose(
-    client: &ApiClient,
-    payload: &serde_json::Value,
-    choice: crate::mode::Choice,
-) -> anyhow::Result<()> {
+/// A Delias command typed as a whole message: `/delias:<name> [id]` in Claude
+/// Code (the files `delias install` writes), `delias <name> [id]` in Codex.
+#[derive(Debug, PartialEq)]
+pub enum Typed {
+    Mode(crate::mode::Choice),
+    /// `delias rules`: the pins and the candidates waiting, with ids.
+    Rules,
+    /// `delias rules --pin <id>`.
+    Pin(String),
+    /// `delias rules forget <id>`: a rule or a candidate, never any other
+    /// memory, so an id copied from the rules list is the only thing it takes.
+    Forget(String),
+    Pause,
+    Resume,
+    /// Doctor's report, repairing nothing (`delias doctor --report`).
+    Doctor,
+    /// `pin` or `forget` with no id: answered with how to give one.
+    Usage(&'static str),
+}
+
+impl Typed {
+    /// The command a whole message is, in any case, with spaces around. A
+    /// message that only mentions one, "delias work is broken", is none, and
+    /// in Codex's spelling `pin`/`forget` take only a memory id, so "delias
+    /// forget it" stays a sentence for the agent.
+    pub fn parse(message: &str) -> Option<Typed> {
+        let words: Vec<&str> = message.split_whitespace().collect();
+        let (slash, name, args) = match words.as_slice() {
+            [first, args @ ..]
+                if first
+                    .get(..8)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("/delias:")) =>
+            {
+                (true, &first[8..], args)
+            }
+            [first, name, args @ ..] if first.eq_ignore_ascii_case("delias") => {
+                (false, *name, args)
+            }
+            _ => return None,
+        };
+        let id = |id: &str| (slash || uuid::Uuid::parse_str(id).is_ok()).then(|| id.to_string());
+        match (name.to_ascii_lowercase().as_str(), args) {
+            ("rules", []) => Some(Typed::Rules),
+            ("pin", [one]) => id(one).map(Typed::Pin),
+            ("forget", [one]) => id(one).map(Typed::Forget),
+            ("pin", []) => Some(Typed::Usage("pin")),
+            ("forget", []) => Some(Typed::Usage("forget")),
+            ("pause", []) => Some(Typed::Pause),
+            ("resume", []) => Some(Typed::Resume),
+            ("doctor", []) => Some(Typed::Doctor),
+            (mode, []) => crate::mode::Choice::parse(mode).map(Typed::Mode),
+            _ => None,
+        }
+    }
+}
+
+/// Carry out what the user typed and end the turn before the model is called,
+/// showing the user what the command says.
+fn settle(client: &ApiClient, payload: &serde_json::Value, typed: Typed) -> anyhow::Result<()> {
     // Not from a subagent's thread: its messages are the agent's, not the user's.
-    let session = own_session(payload)
-        .ok_or_else(|| anyhow::anyhow!("no session of its own to choose for"))?;
-    let body = client.post(
-        &format!("/api/sessions/{}/mode", encode(session)),
-        &serde_json::json!({ "mode": choice.as_str() }),
-    )?;
-    println!(
-        "{}",
-        serde_json::json!({ "continue": false, "stopReason": body["line"] })
-    );
+    let session =
+        own_session(payload).ok_or_else(|| anyhow::anyhow!("no session of its own to act for"))?;
+    // The lines naming another command name it as the user just typed one.
+    let chat = match payload["prompt"].as_str().map(str::trim_start) {
+        Some(p) if p.starts_with('/') => "/delias:",
+        _ => "delias ",
+    };
+    let mode = matches!(typed, Typed::Mode(_));
+    let said = match typed {
+        Typed::Mode(choice) => client
+            .post(
+                &format!("/api/sessions/{}/mode", encode(session)),
+                &serde_json::json!({ "mode": choice.as_str() }),
+            )
+            .map(|body| body["line"].as_str().unwrap_or_default().to_string()),
+        Typed::Rules => crate::cli::rules_report(client, None, None, Some(chat)),
+        Typed::Pin(id) => crate::cli::rules_report(client, Some(id), None, Some(chat)),
+        Typed::Forget(id) => crate::cli::rules_report(client, None, Some(id), Some(chat)),
+        Typed::Pause => crate::cli::capture_report(client, true, Some(chat)),
+        Typed::Resume => crate::cli::capture_report(client, false, Some(chat)),
+        Typed::Doctor => doctor_report(),
+        Typed::Usage(name) => Ok(format!(
+            "Usage: `{chat}{name} <id>`, with an id from `{chat}rules`."
+        )),
+    };
+    // An id that is not a rule is an answer too; passed on, the agent would
+    // only ask the same daemon.
+    let line = said.unwrap_or_else(|e| format!("Delias: {e:#}"));
+    let line = line.trim_end();
+    // Claude Code keeps a `continue: false` reason in the conversation, where
+    // the agent reads it next turn; a blocked prompt's reason is shown to the
+    // user only, and the prompt is dropped. A mode's one line may stay; the
+    // rules list spans every mode and project, so a work session must not
+    // read it. Codex 0.172 ends the turn before the model on either, and
+    // writes neither reason to its rollout.
+    let reply = match mode {
+        true => serde_json::json!({ "continue": false, "stopReason": line }),
+        false => serde_json::json!({ "decision": "block", "reason": line }),
+    };
+    println!("{reply}");
     Ok(())
+}
+
+/// How long `/delias:doctor` waits for the report: its requests time out at
+/// 5 s each, and Claude Code gives a prompt hook 30 s in all.
+const DOCTOR_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// What `delias doctor --report` prints. Its own process, because doctor
+/// writes to stdout line by line; report-only, because the repairs rewrite
+/// files Claude Code and Codex hold open (`~/.claude.json`, their settings)
+/// and may run `claude mcp add` from inside the agent they belong to.
+/// Given up on past `DOCTOR_WAIT`, well inside the agent's limit for the hook.
+fn doctor_report() -> anyhow::Result<String> {
+    use std::process::Stdio;
+    let mut child = std::process::Command::new(std::env::current_exe()?)
+        .args(["doctor", "--report"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let deadline = std::time::Instant::now() + DOCTOR_WAIT;
+    // The report is a few kilobytes, far under a pipe's buffer, so it never
+    // waits on us reading.
+    while child.try_wait()?.is_none() {
+        if std::time::Instant::now() > deadline {
+            child.kill().ok();
+            child.wait().ok();
+            anyhow::bail!(
+                "doctor did not finish within {} s; run `delias doctor` in a terminal",
+                DOCTOR_WAIT.as_secs()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = child.wait_with_output()?;
+    anyhow::ensure!(
+        out.status.success(),
+        "doctor failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// A tool call has finished: if a portion has gathered since the agent was
@@ -733,5 +854,64 @@ mod tests {
         let hits: Vec<Hit> = (0..6).map(|_| hit(2.0 / 61.0)).collect();
         assert_eq!(agreed(&hits).len(), RECALL_SPEAK);
         assert_eq!(render_recall(&[]), "");
+    }
+
+    #[test]
+    fn only_a_whole_message_is_a_command() {
+        use crate::mode::Choice;
+        let id = "0190b2c4-1d2e-7f00-8000-000000000001";
+        assert_eq!(
+            Typed::parse("/delias:work"),
+            Some(Typed::Mode(Choice::Work))
+        );
+        assert_eq!(
+            Typed::parse("  /Delias:OFF \n"),
+            Some(Typed::Mode(Choice::Off))
+        );
+        assert_eq!(
+            Typed::parse("delias personal"),
+            Some(Typed::Mode(Choice::Personal))
+        );
+        assert_eq!(
+            Typed::parse(" DELIAS  work "),
+            Some(Typed::Mode(Choice::Work))
+        );
+        assert_eq!(Typed::parse("/delias:rules"), Some(Typed::Rules));
+        assert_eq!(Typed::parse("delias Rules"), Some(Typed::Rules));
+        assert_eq!(Typed::parse("/delias:pause"), Some(Typed::Pause));
+        assert_eq!(Typed::parse("delias resume"), Some(Typed::Resume));
+        assert_eq!(Typed::parse("/delias:doctor"), Some(Typed::Doctor));
+        // The id keeps its case; any word after the slash form, which is
+        // never a sentence, so a mistyped id is answered rather than passed on.
+        assert_eq!(
+            Typed::parse(&format!("/delias:pin {id}")),
+            Some(Typed::Pin(id.into()))
+        );
+        assert_eq!(
+            Typed::parse("/delias:forget AbC"),
+            Some(Typed::Forget("AbC".into()))
+        );
+        assert_eq!(
+            Typed::parse(&format!("delias forget {id}")),
+            Some(Typed::Forget(id.into()))
+        );
+        assert_eq!(
+            Typed::parse(&format!("delias pin {id}")),
+            Some(Typed::Pin(id.into()))
+        );
+
+        assert_eq!(Typed::parse("delias forget it"), None);
+        assert_eq!(Typed::parse("delias work is broken"), None);
+        assert_eq!(Typed::parse("please run /delias:rules"), None);
+        assert_eq!(Typed::parse("delias rules are great"), None);
+        assert_eq!(Typed::parse("/delias:pin"), Some(Typed::Usage("pin")));
+        assert_eq!(Typed::parse("delias forget"), Some(Typed::Usage("forget")));
+        assert_eq!(Typed::parse(&format!("/delias:pin {id} {id}")), None);
+        assert_eq!(Typed::parse("/delias:rules now"), None);
+        assert_eq!(Typed::parse("/delias:weekend"), None);
+        assert_eq!(Typed::parse("/delias:"), None);
+        assert_eq!(Typed::parse("/deliaś:rules"), None);
+        assert_eq!(Typed::parse("delias"), None);
+        assert_eq!(Typed::parse("rules"), None);
     }
 }

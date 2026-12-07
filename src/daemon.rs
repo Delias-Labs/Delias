@@ -473,14 +473,25 @@ struct IngestBody {
     reason: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct DoctorBody {
+    /// False from `delias doctor --report`, which runs inside the prompt hook:
+    /// a rebuild there would hold the store for the length of a reindex.
+    #[serde(default = "yes")]
+    repair: bool,
+}
+
 /// Everything the daemon can check about itself, and repair where it can.
 /// The environment checks — MCP registration, hooks — belong to the CLI,
 /// which is the side that can see the user's Claude Code config.
-async fn doctor(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
+async fn doctor(
+    State(state): State<AppState>,
+    Json(body): Json<DoctorBody>,
+) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.clone();
     let report = tokio::task::spawn_blocking(move || -> rusqlite::Result<serde_json::Value> {
         let (active, indexed) = store.lock().unwrap().fts_drift()?;
-        let repaired = if active != indexed {
+        let repaired = if active != indexed && body.repair {
             Some(store.lock().unwrap().fts_repair()?)
         } else {
             None

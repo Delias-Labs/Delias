@@ -130,7 +130,11 @@ enum Command {
         event: String,
     },
     /// Check everything and repair what can be repaired
-    Doctor,
+    Doctor {
+        /// Check only: repair, start and write nothing (what /delias:doctor shows)
+        #[arg(long, hide = true)]
+        report: bool,
+    },
     /// Stop remembering anything until resumed
     Pause,
     /// Start remembering again
@@ -395,7 +399,7 @@ fn main() -> anyhow::Result<()> {
             steering_model,
         ),
         Command::History { forward } => cli::history(&config, forward),
-        Command::Doctor => cli::doctor(&config),
+        Command::Doctor { report } => cli::doctor(&config, report),
         Command::Pause => cli::capture(&config, true),
         Command::Resume => cli::capture(&config, false),
         Command::Mcp { no_project } => mcp::serve_stdio(&config, no_project),

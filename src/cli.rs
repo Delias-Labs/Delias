@@ -277,7 +277,24 @@ pub fn forget(config: &Config, id: String, hard: bool) -> Result<()> {
 /// shows, and the candidates waiting for a yes. `pin` approves one, `forget`
 /// removes one.
 pub fn rules(config: &Config, pin: Option<String>, forget: Option<String>) -> Result<()> {
-    let client = client(config)?;
+    print!("{}", rules_report(&client(config)?, pin, forget, None)?);
+    Ok(())
+}
+
+/// What `delias rules` prints. `chat`: the prefix the user types commands
+/// with in an agent's chat (`/delias:` or `delias `), so the lines naming the
+/// next command name it that way; `None` in a terminal.
+pub fn rules_report(
+    client: &ApiClient,
+    pin: Option<String>,
+    forget: Option<String>,
+    chat: Option<&str>,
+) -> Result<String> {
+    use std::fmt::Write;
+    let say = |chat_form: &str, cli_form: &str| match chat {
+        Some(prefix) => format!("{prefix}{chat_form}"),
+        None => cli_form.to_string(),
+    };
     let rule = |id: &str| -> Result<Memory> {
         let m: Memory = serde_json::from_value(
             client.get(&format!("/api/memories/{}", encode(id)))?["memory"].clone(),
@@ -286,43 +303,50 @@ pub fn rules(config: &Config, pin: Option<String>, forget: Option<String>) -> Re
             m.status == "active"
                 && [crate::store::RETOLD, crate::store::RETOLD_CANDIDATE]
                     .contains(&m.agent.as_str()),
-            "{id} is not a current rule or candidate — `delias rules` lists them"
+            "{id} is not a current rule or candidate — `{}` lists them",
+            say("rules", "delias rules")
         );
         Ok(m)
     };
+    let mut out = String::new();
     if let Some(id) = pin {
         let m = rule(&id)?;
         if m.agent == crate::store::RETOLD {
-            println!("already pinned: {}", m.content);
-            return Ok(());
+            writeln!(out, "already pinned: {}", m.content)?;
+            return Ok(out);
         }
         client.post(
             &format!("/api/memories/{}/release", encode(&id)),
             &json!({}),
         )?;
-        println!(
+        writeln!(
+            out,
             "pinned — shown from the next session on, in place of any pin it re-words: {}",
             m.content
-        );
-        return Ok(());
+        )?;
+        return Ok(out);
     }
     if let Some(id) = forget {
         let m = rule(&id)?;
         client.delete(&format!("/api/memories/{}", encode(&id)))?;
-        println!("forgotten: {}", m.content);
-        println!(
+        writeln!(out, "forgotten: {}", m.content)?;
+        writeln!(
+            out,
             "it does not come back however often you say it; `delias forget {id} --hard` \
              deletes it, after which it can be noticed anew"
-        );
-        return Ok(());
+        )?;
+        return Ok(out);
     }
 
     let all = parse_list(&client.get("/api/rules")?["rules"])?;
     let (pins, waiting): (Vec<_>, Vec<_>) =
         all.iter().partition(|m| m.agent == crate::store::RETOLD);
     if all.is_empty() {
-        println!("no rules yet: one appears when you tell your agent the same thing twice");
-        return Ok(());
+        writeln!(
+            out,
+            "no rules yet: one appears when you tell your agent the same thing twice"
+        )?;
+        return Ok(out);
     }
     let now = crate::store::now();
     let line = |m: &Memory| {
@@ -337,22 +361,28 @@ pub fn rules(config: &Config, pin: Option<String>, forget: Option<String>) -> Re
             .as_deref()
             .and_then(|p| p.rsplit('/').next())
             .unwrap_or("—");
-        println!("  {}  {age:>4}  {project}  {}", m.id, m.content);
+        format!("  {}  {age:>4}  {project}  {}\n", m.id, m.content)
     };
     if !pins.is_empty() {
-        println!("Pinned — shown at every session start of their project:");
-        pins.iter().for_each(|m| line(m));
+        writeln!(
+            out,
+            "Pinned — shown at every session start of their project:"
+        )?;
+        pins.iter().for_each(|m| out.push_str(&line(m)));
     }
     if !waiting.is_empty() {
         if !pins.is_empty() {
-            println!();
+            writeln!(out)?;
         }
-        println!(
-            "Waiting for you — `delias rules --pin <id>` shows one, `delias rules forget <id>` drops it:"
-        );
-        waiting.iter().for_each(|m| line(m));
+        writeln!(
+            out,
+            "Waiting for you — `{}` shows one, `{}` drops it:",
+            say("pin <id>", "delias rules --pin <id>"),
+            say("forget <id>", "delias rules forget <id>")
+        )?;
+        waiting.iter().for_each(|m| out.push_str(&line(m)));
     }
-    Ok(())
+    Ok(out)
 }
 
 pub fn discard(config: &Config, session: &str) -> Result<()> {
@@ -437,11 +467,12 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
         0 => println!("· hooks already registered"),
         n => println!("· registered {n} hooks in {}", hooks.display()),
     }
-    match install_commands(&Config::claude_dir())? {
-        0 => println!("· /delias:work, /delias:personal, /delias:off already there"),
-        n => println!(
-            "· wrote {n} commands: /delias:work, /delias:personal, /delias:off (new sessions)"
+    match install_commands(&Config::claude_dir())?.as_slice() {
+        [] => println!(
+            "· {} already there",
+            command_names(&COMMANDS.map(|(name, ..)| name))
         ),
+        written => println!("· wrote {} (new sessions)", command_names(written)),
     }
     let indicator = (!config.claude_indicator_off())
         .then(|| install_indicator(&Config::claude_dir(), &config.base_url()))
@@ -731,7 +762,9 @@ const ENCRYPTION_TOLD: &str = "encryption_told";
 /// Doctor's lines on encryption: whether the store is, where its key is
 /// (with how to keep a copy, the first time), and every unencrypted copy of
 /// a store left in the data directory. Returns the problems found.
-fn encryption(config: &Config) -> usize {
+/// `check_only`: whether, not where the key is: finding out means reaching
+/// for the key, and the line lands in an agent's transcript.
+fn encryption(config: &Config, check_only: bool) -> usize {
     let db = config.db_path();
     let mut problems = 0;
     if crate::encrypt::is_plaintext(&db) {
@@ -741,6 +774,8 @@ fn encryption(config: &Config) -> usize {
              with nothing else holding it open, and its log says why if it could not",
             db.display()
         );
+    } else if db.exists() && check_only {
+        println!("· encryption     on");
     } else if db.exists() {
         let opened = crate::encrypt::Place::for_store(&db)
             .and_then(|place| Ok((crate::store::Store::open_keyed(&db, &place)?, place)));
@@ -789,7 +824,11 @@ fn encryption(config: &Config) -> usize {
 /// pointing at a binary that moved, a search index that drifted. Each of those
 /// looks the same from the outside — memory that stopped working — and each is
 /// a support thread that this command replaces.
-pub fn doctor(config: &Config) -> Result<()> {
+///
+/// `check_only`: check without repairing or starting anything, and without
+/// opening the store, so nothing reaches for its key; what `/delias:doctor`
+/// shows from inside a session (`hook::doctor_report`).
+pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
     let mut problems = 0;
     let mut fixed = 0;
 
@@ -808,6 +847,10 @@ pub fn doctor(config: &Config) -> Result<()> {
     let client = ApiClient::new(config);
     match client.healthy() {
         true => println!("· daemon         running on {}", config.base_url()),
+        false if check_only => {
+            problems += 1;
+            println!("· daemon         not running");
+        }
         false => {
             problems += 1;
             match client.ensure_daemon() {
@@ -829,7 +872,7 @@ pub fn doctor(config: &Config) -> Result<()> {
             backup.display()
         );
     }
-    problems += encryption(config);
+    problems += encryption(config, check_only);
     let base = crate::config::var_os("DELIAS_HOME")
         .is_none()
         .then(dirs::home_dir)
@@ -844,73 +887,88 @@ pub fn doctor(config: &Config) -> Result<()> {
         );
     }
 
-    let mcp = Config::claude_json_path();
-    if registered_with(&mcp, &exe).unwrap_or(false) {
-        println!("· mcp server     registered");
+    if check_only {
+        println!(
+            "· setup          not checked from inside a session: `delias doctor` in a \
+             terminal checks and repairs the MCP entry, hooks and commands"
+        );
     } else {
-        problems += 1;
-        let listed = has_mcp_entry(&mcp).unwrap_or(false);
-        if (!listed && register_via_cli(&exe)) || register_via_json(&mcp, &exe).is_ok() {
-            fixed += 1;
-            println!("· mcp server     was missing or stale — re-registered");
+        let mcp = Config::claude_json_path();
+        if registered_with(&mcp, &exe).unwrap_or(false) {
+            println!("· mcp server     registered");
         } else {
-            println!(
-                "· mcp server     could not be registered in {}",
-                mcp.display()
-            );
+            problems += 1;
+            let listed = has_mcp_entry(&mcp).unwrap_or(false);
+            if (!listed && register_via_cli(&exe)) || register_via_json(&mcp, &exe).is_ok() {
+                fixed += 1;
+                println!("· mcp server     was missing or stale — re-registered");
+            } else {
+                println!(
+                    "· mcp server     could not be registered in {}",
+                    mcp.display()
+                );
+            }
         }
-    }
 
-    if let Some(desktop) = desktop_config_path() {
-        match register_desktop(&desktop, &exe) {
-            Ok(false) => println!("· desktop chat   registered"),
-            Ok(true) => {
+        if let Some(desktop) = desktop_config_path() {
+            match register_desktop(&desktop, &exe) {
+                Ok(false) => println!("· desktop chat   registered"),
+                Ok(true) => {
+                    problems += 1;
+                    fixed += 1;
+                    println!(
+                        "· desktop chat   was missing or stale — re-registered; reopen the app"
+                    );
+                }
+                Err(e) => {
+                    problems += 1;
+                    println!("· desktop chat   could not be registered: {e:#}");
+                }
+            }
+        }
+
+        let hooks_path = Config::claude_settings_path();
+        match install_hooks(&hooks_path, &exe)? {
+            0 => println!("· hooks          registered"),
+            n => {
                 problems += 1;
                 fixed += 1;
-                println!("· desktop chat   was missing or stale — re-registered; reopen the app");
+                println!("· hooks          {n} needed repair — fixed");
             }
-            Err(e) => {
+        }
+        match install_commands(&Config::claude_dir())?.as_slice() {
+            [] => println!(
+                "· commands       {}",
+                command_names(&COMMANDS.map(|(name, ..)| name))
+            ),
+            written => {
                 problems += 1;
-                println!("· desktop chat   could not be registered: {e:#}");
+                fixed += 1;
+                println!(
+                    "· commands       {} needed repair — fixed",
+                    command_names(written)
+                );
             }
         }
-    }
-
-    let hooks_path = Config::claude_settings_path();
-    match install_hooks(&hooks_path, &exe)? {
-        0 => println!("· hooks          registered"),
-        n => {
+        let indicator = (!config.claude_indicator_off())
+            .then(|| install_indicator(&Config::claude_dir(), &config.base_url()))
+            .transpose()?;
+        match indicator {
+            None => println!(
+                "· indicator      off, as you chose — delias setup --claude-indicator true puts it back"
+            ),
+            Some(0) => println!("· indicator      in Claude Code's status line"),
+            _ => {
+                problems += 1;
+                fixed += 1;
+                println!("· indicator      was missing or stale — rewritten (new sessions)");
+            }
+        }
+        if let n @ 1.. = rename_permission_rules() {
             problems += 1;
             fixed += 1;
-            println!("· hooks          {n} needed repair — fixed");
+            println!("· permissions    {n} rule(s) for the old tools renamed to mcp__delias");
         }
-    }
-    match install_commands(&Config::claude_dir())? {
-        0 => println!("· commands       /delias:work, /delias:personal, /delias:off"),
-        n => {
-            problems += 1;
-            fixed += 1;
-            println!("· commands       {n} of /delias:work, :personal, :off needed repair — fixed");
-        }
-    }
-    let indicator = (!config.claude_indicator_off())
-        .then(|| install_indicator(&Config::claude_dir(), &config.base_url()))
-        .transpose()?;
-    match indicator {
-        None => println!(
-            "· indicator      off, as you chose — delias setup --claude-indicator true puts it back"
-        ),
-        Some(0) => println!("· indicator      in Claude Code's status line"),
-        _ => {
-            problems += 1;
-            fixed += 1;
-            println!("· indicator      was missing or stale — rewritten (new sessions)");
-        }
-    }
-    if let n @ 1.. = rename_permission_rules() {
-        problems += 1;
-        fixed += 1;
-        println!("· permissions    {n} rule(s) for the old tools renamed to mcp__delias");
     }
     // Reported, not only acted on: the mode spends the agent's own tokens,
     // and it is what decides whether Codex's remember asks before saving.
@@ -937,7 +995,7 @@ pub fn doctor(config: &Config) -> Result<()> {
         Some(false) => println!("· agent writes   off — only extraction makes memories"),
         None => {}
     }
-    if codex.is_dir() {
+    if codex.is_dir() && !check_only {
         let repaired = register_codex_mcp(&codex.join("config.toml"), &exe, writes)?
             | (install_hooks(&codex.join("hooks.json"), &exe)? > 0);
         if repaired {
@@ -1040,7 +1098,7 @@ pub fn doctor(config: &Config) -> Result<()> {
     }
 
     // Everything below needs the store, which belongs to the daemon.
-    let Ok(report) = client.post("/api/doctor", &json!({})) else {
+    let Ok(report) = client.post("/api/doctor", &json!({ "repair": !check_only })) else {
         println!("\nCould not reach the daemon for the rest of the checks.");
         return Ok(());
     };
@@ -1054,6 +1112,15 @@ pub fn doctor(config: &Config) -> Result<()> {
             println!(
                 "· search index   {} of {} memories were missing — rebuilt ({n} indexed)",
                 active.unwrap_or(0) - indexed.unwrap_or(0),
+                active.unwrap_or(0)
+            );
+        }
+        None if active != indexed => {
+            problems += 1;
+            println!(
+                "· search index   out of step ({} indexed for {} memories) — `delias doctor` \
+                 in a terminal rebuilds it",
+                indexed.unwrap_or(0),
                 active.unwrap_or(0)
             );
         }
@@ -1193,6 +1260,9 @@ pub fn doctor(config: &Config) -> Result<()> {
     println!();
     match (problems, fixed) {
         (0, _) => println!("Everything checks out."),
+        (p, _) if check_only => println!(
+            "{p} problem(s), listed above; `delias doctor` in a terminal repairs what it can."
+        ),
         (p, f) if p == f => println!("Fixed {f} problem(s). Nothing left to do."),
         (p, f) => println!("Fixed {f} of {p} problem(s); the rest are listed above."),
     }
@@ -1315,15 +1385,22 @@ fn offer_local_embeddings(client: &ApiClient) -> Result<()> {
 pub fn capture(config: &Config, paused: bool) -> Result<()> {
     let client = ApiClient::new(config);
     client.ensure_daemon()?;
-    client.post("/api/capture", &json!({ "paused": paused }))?;
-    if paused {
-        println!("· capture paused — nothing said from here on is remembered");
-        println!("  Anything written while paused is skipped, not deferred.");
-        println!("  Resume with: delias resume");
-    } else {
-        println!("· capture resumed");
-    }
+    print!("{}", capture_report(&client, paused, None)?);
     Ok(())
+}
+
+/// Pause or resume, and what `delias pause` / `resume` print; `chat` as in
+/// `rules_report`.
+pub fn capture_report(client: &ApiClient, paused: bool, chat: Option<&str>) -> Result<String> {
+    client.post("/api/capture", &json!({ "paused": paused }))?;
+    Ok(match paused {
+        true => format!(
+            "· capture paused — nothing said from here on is remembered\n  \
+             Anything written while paused is skipped, not deferred.\n  Resume with: {}\n",
+            chat.map_or("delias resume".to_string(), |p| format!("{p}resume"))
+        ),
+        false => "· capture resumed\n".to_string(),
+    })
 }
 
 /// A yes/no question with "no" as the answer to a bare Enter.
@@ -1346,37 +1423,102 @@ fn confirm_yes(question: &str) -> Result<bool> {
     Ok(!matches!(line.trim(), "n" | "N" | "no"))
 }
 
-/// The three commands that choose a session's mode in Claude Code, as
-/// `commands/delias/<mode>.md`. The prompt hook settles the message before a
-/// model sees it; the body is for when the hook could not (no daemon), and
-/// asks the agent to use the tool instead.
-const COMMANDS: [(&str, &str); 3] = [
-    ("work", "Make this a work session in Delias"),
-    ("personal", "Make this a personal session in Delias"),
+/// The commands Claude Code offers as `/delias:<name>`, from
+/// `commands/delias/<name>.md`: name, description, the argument it takes, and
+/// the body. The prompt hook settles the message before a model sees it
+/// (`hook::Typed`); the body is for when the hook could not (no daemon), and
+/// asks the agent to do the same another way.
+const COMMANDS: [(&str, &str, &str, &str); 9] = [
+    (
+        "work",
+        "Make this a work session in Delias",
+        "",
+        "Call the delias `session_mode` tool with mode work and say the line it returns.",
+    ),
+    (
+        "personal",
+        "Make this a personal session in Delias",
+        "",
+        "Call the delias `session_mode` tool with mode personal and say the line it returns.",
+    ),
     (
         "off",
         "Make this a no-record session in Delias (reads memory, keeps nothing)",
+        "",
+        "Call the delias `session_mode` tool with mode off and say the line it returns.",
+    ),
+    (
+        "rules",
+        "Show Delias's rules, those pinned and those waiting for you, with ids",
+        "",
+        // Never the list itself: what the agent runs, it reads, and the list
+        // holds candidates waiting from every mode and every project.
+        "Delias could not answer this here. Tell the user to send `/delias:rules` on its own, \
+         or to run `delias rules` in a terminal; do not run it yourself.",
+    ),
+    (
+        "pin",
+        "Pin a waiting Delias rule, by the id /delias:rules shows",
+        "<id>",
+        "Run `delias rules --pin $ARGUMENTS` in a shell and show its output as it is.",
+    ),
+    (
+        "forget",
+        "Drop a pinned or waiting Delias rule, by the id /delias:rules shows",
+        "<id>",
+        "Run `delias rules forget $ARGUMENTS` in a shell and show its output as it is.",
+    ),
+    (
+        "pause",
+        "Pause Delias, so nothing said from here on is remembered until you resume",
+        "",
+        "Run `delias pause` in a shell and show its output as it is.",
+    ),
+    (
+        "resume",
+        "Resume Delias remembering after a pause",
+        "",
+        "Run `delias resume` in a shell and show its output as it is.",
+    ),
+    (
+        "doctor",
+        "Check Delias and say what is wrong (repairs only from a terminal)",
+        "",
+        "Run `delias doctor --report` in a shell and show its output as it is.",
     ),
 ];
 
-/// Write the mode commands under `claude_dir`, each only where it is missing
-/// or not ours as written; nothing else in `commands/` is touched. Claude
-/// Code reads them when a session starts. Returns how many were written.
-fn install_commands(claude_dir: &std::path::Path) -> Result<usize> {
+/// Commands as the lines install and doctor print name them.
+fn command_names(names: &[&str]) -> String {
+    format!("/delias:{}", names.join(", :"))
+}
+
+/// Write the commands under `claude_dir`, each only where it is missing or
+/// not ours as written; nothing else in `commands/` is touched. Claude Code
+/// reads them when a session starts. Returns the names of those written.
+fn install_commands(claude_dir: &std::path::Path) -> Result<Vec<&'static str>> {
     let dir = claude_dir.join("commands").join("delias");
-    let mut written = 0;
-    for (mode, description) in COMMANDS {
-        let path = dir.join(format!("{mode}.md"));
-        let body = format!(
-            "---\ndescription: {description}\n---\nCall the delias `session_mode` tool with mode \
-             {mode} and say the line it returns.\n"
-        );
+    let mut written = Vec::new();
+    for (name, description, argument, body) in COMMANDS {
+        let path = dir.join(format!("{name}.md"));
+        let hint = match argument {
+            "" => String::new(),
+            a => format!("argument-hint: {a}\n"),
+        };
+        // Only the user runs these: the agent pausing every session, or
+        // pinning a rule nobody approved, would go round the hook. A mode it
+        // may choose when told to.
+        let user_only = match crate::mode::Choice::parse(name) {
+            Some(_) => "",
+            None => "disable-model-invocation: true\n",
+        };
+        let body = format!("---\ndescription: {description}\n{hint}{user_only}---\n{body}\n");
         if std::fs::read_to_string(&path).is_ok_and(|b| b == body) {
             continue;
         }
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
-        written += 1;
+        written.push(name);
     }
     Ok(written)
 }
@@ -2936,6 +3078,32 @@ pub fn import(config: &Config, file: std::path::PathBuf) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every command file Claude Code offers is one the prompt hook settles,
+    /// typed as Claude Code sends it, with an id where the file asks for one.
+    #[test]
+    fn every_command_file_is_a_command_the_hook_settles() {
+        for (name, _, argument, _) in COMMANDS {
+            let id = if argument.is_empty() { "" } else { " 0190b2c4" };
+            assert!(
+                crate::hook::Typed::parse(&format!("/delias:{name}{id}")).is_some(),
+                "/delias:{name} is offered but not settled"
+            );
+        }
+        // When the hook cannot settle it, the agent reads what the body has it
+        // run: the rules list, every mode's, must not be among that.
+        let (.., rules) = COMMANDS.iter().find(|c| c.0 == "rules").unwrap();
+        assert!(rules.contains("do not run it yourself"), "{rules}");
+        // The agent may choose a mode when told to; the rest are the user's.
+        let dir = crate::store::scratch("delias-cmds");
+        install_commands(&dir).unwrap();
+        for (name, ..) in COMMANDS {
+            let file = std::fs::read_to_string(dir.join(format!("commands/delias/{name}.md")));
+            let user_only = file.unwrap().contains("\ndisable-model-invocation: true\n");
+            let mode = crate::mode::Choice::parse(name).is_some();
+            assert_eq!(user_only, !mode, "/delias:{name}");
+        }
+    }
 
     /// Codex's footer is turned on in the tables already there, keeps every
     /// other line, never replaces a provider of the user's own, and off takes

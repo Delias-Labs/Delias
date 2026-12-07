@@ -306,18 +306,6 @@ impl Choice {
     }
 }
 
-/// The mode a whole message chooses: `/delias:work` (Claude Code's command)
-/// or `delias work` (said in Codex), in any case, with spaces at either end.
-/// A message that only mentions them, "delias work is broken", chooses none.
-pub fn chosen_in(message: &str) -> Option<Choice> {
-    let message = message.to_ascii_lowercase();
-    match message.split_whitespace().collect::<Vec<_>>().as_slice() {
-        [command] => command.strip_prefix("/delias:").and_then(Choice::parse),
-        ["delias", word] => Choice::parse(word),
-        _ => None,
-    }
-}
-
 impl Who {
     /// From a request's headers; `session` named in the request itself wins
     /// over the header. A hook names its session and its agent process, and
@@ -424,19 +412,6 @@ mod tests {
         );
         h.insert(MODE_HEADER, "weekend".parse().unwrap());
         assert_eq!(Who::from_headers(&h, None, &store).unwrap().hint, None);
-    }
-
-    #[test]
-    fn only_a_whole_message_chooses_a_mode() {
-        assert_eq!(chosen_in("/delias:work"), Some(Choice::Work));
-        assert_eq!(chosen_in("  /Delias:OFF \n"), Some(Choice::Off));
-        assert_eq!(chosen_in("delias personal"), Some(Choice::Personal));
-        assert_eq!(chosen_in(" DELIAS  work "), Some(Choice::Work));
-        assert_eq!(chosen_in("delias work is broken"), None);
-        assert_eq!(chosen_in("please run /delias:work"), None);
-        assert_eq!(chosen_in("/delias:weekend"), None);
-        assert_eq!(chosen_in("delias"), None);
-        assert_eq!(chosen_in("work"), None);
     }
 
     #[test]
