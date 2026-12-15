@@ -275,11 +275,14 @@ pub fn forget(config: &Config, id: String, hard: bool) -> Result<()> {
 
 /// What the user had to tell an agent twice: the pins every session start
 /// shows, and the candidates waiting for a yes. `pin` approves one, `forget`
-/// removes one.
+/// removes one, or with `WAITING` every candidate.
 pub fn rules(config: &Config, pin: Option<String>, forget: Option<String>) -> Result<()> {
     print!("{}", rules_report(&client(config)?, pin, forget, None)?);
     Ok(())
 }
+
+/// In place of an id, `forget` takes this for every candidate waiting.
+pub const WAITING: &str = "waiting";
 
 /// What `delias rules` prints. `chat`: the prefix the user types commands
 /// with in an agent's chat (`/delias:` or `delias `), so the lines naming the
@@ -326,6 +329,25 @@ pub fn rules_report(
         )?;
         return Ok(out);
     }
+    let listed = || parse_list(&client.get("/api/rules")?["rules"]);
+    if forget.as_deref() == Some(WAITING) {
+        let mut dropped = 0;
+        for m in listed()? {
+            if m.agent == crate::store::RETOLD_CANDIDATE {
+                client.delete(&format!("/api/memories/{}", encode(&m.id)))?;
+                dropped += 1;
+            }
+        }
+        match dropped {
+            0 => writeln!(out, "nothing is waiting")?,
+            n => writeln!(
+                out,
+                "forgotten: {n} waiting, in every project; what is pinned stays\n\
+                 none of them comes back however often you say it"
+            )?,
+        }
+        return Ok(out);
+    }
     if let Some(id) = forget {
         let m = rule(&id)?;
         client.delete(&format!("/api/memories/{}", encode(&id)))?;
@@ -338,7 +360,7 @@ pub fn rules_report(
         return Ok(out);
     }
 
-    let all = parse_list(&client.get("/api/rules")?["rules"])?;
+    let all = listed()?;
     let (pins, waiting): (Vec<_>, Vec<_>) =
         all.iter().partition(|m| m.agent == crate::store::RETOLD);
     if all.is_empty() {
@@ -376,9 +398,10 @@ pub fn rules_report(
         }
         writeln!(
             out,
-            "Waiting for you — `{}` shows one, `{}` drops it:",
+            "Waiting for you — `{}` shows one, `{}` drops it, `{}` drops them all:",
             say("pin <id>", "delias rules --pin <id>"),
-            say("forget <id>", "delias rules forget <id>")
+            say("forget <id>", "delias rules forget <id>"),
+            say("forget waiting", "delias rules forget waiting")
         )?;
         waiting.iter().for_each(|m| out.push_str(&line(m)));
     }
@@ -1464,8 +1487,8 @@ const COMMANDS: [(&str, &str, &str, &str); 9] = [
     ),
     (
         "forget",
-        "Drop a pinned or waiting Delias rule, by the id /delias:rules shows",
-        "<id>",
+        "Drop a pinned or waiting Delias rule, by the id /delias:rules shows, or all waiting",
+        "<id>|waiting",
         "Run `delias rules forget $ARGUMENTS` in a shell and show its output as it is.",
     ),
     (

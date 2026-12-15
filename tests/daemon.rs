@@ -2707,13 +2707,34 @@ fn rules_you_retold_open_every_session_and_the_cli_manages_them() {
         !other.contains("Rules you set"),
         "a project's rules stay in it"
     );
+
+    // Everything waiting at once, and nothing else.
+    let junk = [
+        save("is the build green yet", "retold-candidate", 1_700_300_000),
+        save("the page looks broken", "retold-candidate", 1_700_400_000),
+    ];
+    let (out, ok) = d.cli(&["rules", "forget", "waiting"]);
+    assert!(ok && out.contains("forgotten: 2 waiting"), "{out}");
+    let (list, _) = d.cli(&["rules"]);
+    assert!(!list.contains("Waiting"), "{list}");
+    assert!(
+        list.contains(&newer) && list.contains(&waiting),
+        "pins stay: {list}"
+    );
+    assert!(junk.iter().all(|j| !list.contains(j)), "{list}");
+    assert_eq!(
+        d.get(&format!("/api/memories/{note}"))["memory"]["status"],
+        "active"
+    );
+    let (out, ok) = d.cli(&["rules", "forget", "waiting"]);
+    assert!(ok && out.contains("nothing is waiting"), "{out}");
 }
 
 /// The rules, pause and doctor commands typed as a whole message are settled
 /// by the prompt hook: the prompt is blocked with what the command says as
 /// the reason, which the agent never reads (unlike a mode choice's
 /// `continue: false`), naming the next command as the user spells them there.
-/// `forget` takes only a rule, doctor repairs and writes nothing from inside
+/// `forget` takes only a rule or all that wait, doctor repairs and writes nothing from inside
 /// a session, not even a drifted search index, and does not say where the
 /// key is, a sentence that mentions a command goes through, and a Codex
 /// subagent's thread settles none.
@@ -2772,6 +2793,13 @@ fn delias_commands_typed_in_the_chat_are_settled_by_the_prompt_hook() {
         "Usage: `/delias:pin <id>`, with an id from `/delias:rules`."
     );
     assert!(stopped("delias forget").starts_with("Usage: `delias forget <id>`"));
+    let junk = save("is the build green yet", "retold-candidate");
+    assert!(stopped("/delias:rules").contains("`/delias:forget waiting` drops them all"));
+    let dropped = stopped("/delias:forget waiting");
+    assert!(dropped.starts_with("forgotten: 1 waiting"), "{dropped}");
+    assert_ne!(status(&junk)["status"], "active");
+    assert_eq!(status(&waiting)["status"], "active", "a pin stays");
+    assert_eq!(stopped("delias forget waiting"), "nothing is waiting");
 
     let paused = stopped("/delias:pause");
     assert!(paused.contains("Resume with: /delias:resume"), "{paused}");

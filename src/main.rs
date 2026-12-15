@@ -274,8 +274,11 @@ enum KeyAction {
 
 #[derive(Subcommand)]
 enum RulesAction {
-    /// Remove a pin or a candidate
-    Forget { id: String },
+    /// Remove a pin or a candidate, or with `waiting` every candidate
+    Forget {
+        #[arg(value_name = "ID|waiting")]
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]

@@ -448,27 +448,31 @@ Rules you set, in your words:
 - always run the linter before pushing
 ```
 
-Most of what people say twice is not a rule — a question, a complaint about the state of
-the work, a one-off task — so a re-telling is shown only once something says it is one.
-With a decision-model key (below) the model does, for each one it reads as a standing
-rule. Everything else — every question, everything without a key — waits as a candidate:
-listed, searchable, never shown to a session until you pin it. Said again, a candidate
-takes your newest wording, with its time and where you said it, rather than piling up.
-With the key a shown rule does too — even when the new sentence says the opposite, since
-the local model scores "never push to main directly" and "always push to main directly"
-as the same rule, so what is shown is your latest word. Without the key nothing you type
-changes a shown rule: the newer wording, the opposite one included, waits beside it, and
-pinning it replaces the rule rather than adding a second one. A rule stays as it was when
-the newer sentence is a question, or, with the key, when the model does not read it as a
-standing rule (a one-off, a complaint) or does not answer.
+Most of what people say twice is not a rule — a question, a complaint about the state of the
+work, a one-off task — so a re-telling is shown only once something says it is one. With a
+decision-model key (below) the model does, for each one it reads as a standing rule, and
+what it turns down is not listed; it can be wrong, and the same thing said again is asked
+about again. Without a key every re-telling waits as a candidate, as does one the model did
+not answer about unless a shown rule already says it: listed, searchable, never shown to a
+session until you pin it. Said again without a key, a candidate takes your newest wording,
+with its time and where you said it, rather than piling up. With the key a shown rule does
+too — even when the new sentence says the opposite, since the local model scores "never push
+to main directly" and "always push to main directly" as the same rule, so what is shown is
+your latest word. Without the key nothing you type changes a shown rule: the newer wording,
+the opposite one included, waits beside it, and pinning it replaces the rule rather than
+adding a second one. A rule stays as it was when the newer sentence is a question, or, with
+the key, when the model does not read it as a standing rule (a one-off, a complaint) or does
+not answer.
 Typed means typed: a `claude -p` or Agent SDK prompt and a suggestion you accepted with a
-key are never kept. A rule you forget does not come back, however often you say it again;
+key are never kept. A rule you forget does not come back, however often you say it again,
+and neither does one worded much like it, even one that would have changed a shown rule;
 `delias forget <id> --hard` deletes it, after which it can be noticed anew.
 
 ```sh
 delias rules                 # what is shown, and what waits, with ids and age
 delias rules --pin <id>      # show a waiting one from the next session on, in place of a pin it re-words
 delias rules forget <id>     # remove one
+delias rules forget waiting  # remove everything that waits, in every project; shown rules stay
 ```
 
 `delias doctor` says how many there are and whether the decision model is checking them.
@@ -557,8 +561,9 @@ sentence, your other wording of it, and the last 400 characters of the agent's m
 were answering, one short request per re-telling. Those 400 characters are whatever the
 agent printed there, read through the same parser, so a credential of a known shape it
 echoed back is redacted (above) but any other secret would be sent with them; nothing said
-while capture was paused is. Only a line read as a standing rule is pinned; the rest, and
-every question, wait as candidates the way they do without a key.
+while capture was paused is. Only a line read as a standing rule is pinned; the rest is not
+listed, and one the model did not answer about waits as a candidate unless a shown rule
+already says it.
 Without the key nothing is sent and every re-telling waits for you.
 
 **Fully local is a first-class option.** Point Delias at Ollama and — unless you set a
@@ -746,8 +751,9 @@ the conversation: Claude Code shows it to you and the agent never reads it, so a
 is not handed the candidates waiting from personal sessions or other projects' rules (a pinned
 rule is shown at every session start of its project, in any mode); the agent cannot invoke
 these commands on its own; Codex ends the turn the same way and writes
-neither the message nor the answer to its session log. `forget` there takes only an id from
-the rules list, as `delias rules forget` does; any other memory is forgotten from a terminal.
+neither the message nor the answer to its session log. `forget` there takes an id from
+the rules list, or `waiting` for everything that waits, as `delias rules forget` does; any
+other memory is forgotten from a terminal.
 `doctor` there only reports: it repairs nothing, not even a search index out of step, and
 does not say where the store's key is, so run `delias doctor` in a terminal to repair.
 

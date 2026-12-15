@@ -11,8 +11,9 @@
 //! Most re-tellings are not rules: questions, complaints about the state of
 //! the work, one-off tasks. With a key for the decision model each one is
 //! asked about, with the end of the agent's message the user was answering,
-//! and only a standing rule is pinned; the rest — and everything, without a
-//! key — waits as a candidate the user approves with `delias rules --pin`.
+//! and only a standing rule is pinned; what it turns down is not listed at
+//! all, and what it did not answer about — like everything, without a key —
+//! waits as a candidate the user approves with `delias rules --pin`.
 //! Without a key a shown pin is never changed by what is typed: a re-telling
 //! of it, the reverse of it too, waits beside it, and approving that takes
 //! the pin's place.
@@ -68,9 +69,10 @@ pub enum Seen {
     Again,
     /// A re-telling. `asked`: whether the decision model was asked about it;
     /// `active`: pinned (shown), else a candidate; `merged`: earlier pins and
-    /// candidates it replaced; `covered`: not stored, because a pin stands
-    /// that this line does not change — a question about it, or a line the
-    /// decision model turned down or did not answer about.
+    /// candidates it replaced; `covered`: not stored — with a decision
+    /// model, it turned the line down or the line is a question; or a pin
+    /// stands that the line does not change: a question about it, or a line
+    /// the model did not answer about.
     Retold {
         asked: bool,
         active: bool,
@@ -592,36 +594,28 @@ pub fn observe(
         // wording was, longer or shorter, the same rule or its reverse.
         let (asked, ruled) = decide(decider, &s.text, &earlier.text, &s.source_ref, &pauses);
         let active = match ruled {
-            Some(rule) if rule || !pinned => rule,
-            // Turned down beside a pin: the newest line is not a standing
-            // rule — a one-off ("push it to main this once"), a complaint —
-            // so the last rule the user did state is still the pin. Left as
-            // it was, not re-asserted with this line's time.
-            Some(_) => {
-                seen.push(Seen::Retold {
-                    asked,
-                    active: false,
-                    merged: 0,
-                    covered: true,
-                });
-                continue;
-            }
-            // Nobody judged it. With a key that means the model did not
-            // answer, and no answer is not a no: a pin stays as it was.
-            None if decider.is_some() && pinned => {
-                seen.push(Seen::Retold {
-                    asked,
-                    active: false,
-                    merged: 0,
-                    covered: true,
-                });
-                continue;
-            }
+            Some(true) => true,
             // Without a key nothing reaches a session unapproved, and the
             // newest wording waits; a pin it re-words stays shown until the
             // user approves it, and then it takes the pin's place
-            // (`Store::release`).
-            None => false,
+            // (`Store::release`). With a key this is the model not answering,
+            // and no answer is not a no: the line waits too.
+            None if decider.is_none() || !pinned => false,
+            // Turned down: not a standing rule — a one-off ("push it to main
+            // this once"), a complaint. Not left waiting for the user, who
+            // would be handed everything the model already sifted out; its
+            // sentence is kept, so said again it is asked about again. A pin
+            // or a candidate it resembles is the last rule stated and stays
+            // as it was, as a pin does when the model did not answer.
+            Some(false) | None => {
+                seen.push(Seen::Retold {
+                    asked,
+                    active: false,
+                    merged: 0,
+                    covered: true,
+                });
+                continue;
+            }
         };
         let mut new = NewMemory::new(s.text.clone());
         new.kind = "procedural".into();
@@ -1287,7 +1281,7 @@ mod tests {
     }
 
     #[test]
-    fn the_decision_model_pins_a_rule_and_leaves_the_rest_waiting() {
+    fn the_decision_model_pins_a_rule_and_a_question_is_not_kept_waiting() {
         let b = Bench::new(&[
             ("always deploy to staging first", at(0.0)),
             ("deploy to staging first, always", at(5.0)),
@@ -1310,22 +1304,27 @@ mod tests {
         assert_eq!(rules[0].agent, RETOLD);
         assert!(!crate::store::never_pushed(&rules[0].agent));
 
-        // A question is never asked about: it waits for the user.
+        // A question is never asked about, and is no rule: nothing waits.
         let no = says(Some(true));
         b.say("why is staging always broken?", "s1", 20, Some(&no));
         let seen = b.say("staging is always broken again?", "s2", 30, Some(&no));
-        assert_eq!(seen, retold(false, 0));
+        assert!(
+            matches!(seen, Seen::Retold { covered: true, .. }),
+            "{seen:?}"
+        );
         assert_eq!(no.asked.load(Ordering::SeqCst), 0);
+        assert_eq!(b.rules().len(), 1);
     }
 
     #[test]
-    fn a_line_the_model_turns_down_waits_unless_a_pin_already_says_it() {
+    fn a_line_the_model_turns_down_is_not_kept_waiting_and_is_asked_about_when_said_again() {
         let b = Bench::new(&[
             ("use pnpm for every install", at(0.0)),
             ("use pnpm for all installs", at(5.0)),
             ("pnpm only, use it for installs", at(7.0)),
             ("only use the shared fixtures in tests", at(60.0)),
             ("use only the shared fixtures in tests", at(64.0)),
+            ("in tests use the shared fixtures only", at(62.0)),
         ]);
         let yes = says(Some(true));
         let no = says(Some(false));
@@ -1344,22 +1343,59 @@ mod tests {
             (pin.content.as_str(), pin.said_at),
             ("use pnpm for all installs", Some(10))
         );
-        // Turned down, and nothing says it: a candidate.
+        // Turned down, and nothing says it: not left for the user to clear.
         b.say("only use the shared fixtures in tests", "s1", 30, Some(&no));
         let seen = b.say("use only the shared fixtures in tests", "s2", 40, Some(&no));
-        assert!(matches!(
+        assert_eq!(
             seen,
             Seen::Retold {
                 asked: true,
                 active: false,
-                covered: false,
-                ..
+                merged: 0,
+                covered: true
             }
-        ));
-        let agents: Vec<String> = b.rules().into_iter().map(|m| m.agent).collect();
+        );
+        assert_eq!(b.rules().len(), 1);
+        // Said once more it is asked about again, and this time it is a rule.
+        b.say(
+            "in tests use the shared fixtures only",
+            "s3",
+            50,
+            Some(&yes),
+        );
+        let rules = b.rules();
         assert_eq!(
-            agents,
-            vec![RETOLD_CANDIDATE.to_string(), RETOLD.to_string()]
+            (rules[0].content.as_str(), rules[0].agent.as_str()),
+            ("in tests use the shared fixtures only", RETOLD)
+        );
+    }
+
+    #[test]
+    fn a_line_the_model_does_not_answer_about_waits_and_a_no_leaves_it_waiting() {
+        let b = Bench::new(&[
+            ("only use the shared fixtures in tests", at(0.0)),
+            ("use only the shared fixtures in tests", at(4.0)),
+            ("in tests use the shared fixtures only", at(2.0)),
+        ]);
+        let (silent, no) = (says(None), says(Some(false)));
+        b.say(
+            "only use the shared fixtures in tests",
+            "s1",
+            0,
+            Some(&silent),
+        );
+        b.say(
+            "use only the shared fixtures in tests",
+            "s2",
+            10,
+            Some(&silent),
+        );
+        b.say("in tests use the shared fixtures only", "s3", 20, Some(&no));
+        let rules = b.rules();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(
+            (rules[0].content.as_str(), rules[0].agent.as_str()),
+            ("use only the shared fixtures in tests", RETOLD_CANDIDATE)
         );
     }
 

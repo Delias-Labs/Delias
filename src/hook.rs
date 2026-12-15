@@ -317,7 +317,7 @@ pub enum Typed {
     /// `delias rules --pin <id>`.
     Pin(String),
     /// `delias rules forget <id>`: a rule or a candidate, never any other
-    /// memory, so an id copied from the rules list is the only thing it takes.
+    /// memory, so it takes an id copied from the rules list, or `WAITING`.
     Forget(String),
     Pause,
     Resume,
@@ -330,8 +330,8 @@ pub enum Typed {
 impl Typed {
     /// The command a whole message is, in any case, with spaces around. A
     /// message that only mentions one, "delias work is broken", is none, and
-    /// in Codex's spelling `pin`/`forget` take only a memory id, so "delias
-    /// forget it" stays a sentence for the agent.
+    /// in Codex's spelling `pin`/`forget` take only a memory id (`forget` also
+    /// `WAITING`), so "delias forget it" stays a sentence for the agent.
     pub fn parse(message: &str) -> Option<Typed> {
         let words: Vec<&str> = message.split_whitespace().collect();
         let (slash, name, args) = match words.as_slice() {
@@ -351,6 +351,9 @@ impl Typed {
         match (name.to_ascii_lowercase().as_str(), args) {
             ("rules", []) => Some(Typed::Rules),
             ("pin", [one]) => id(one).map(Typed::Pin),
+            ("forget", [all]) if all.eq_ignore_ascii_case(crate::cli::WAITING) => {
+                Some(Typed::Forget(crate::cli::WAITING.into()))
+            }
             ("forget", [one]) => id(one).map(Typed::Forget),
             ("pin", []) => Some(Typed::Usage("pin")),
             ("forget", []) => Some(Typed::Usage("forget")),
@@ -389,7 +392,14 @@ fn settle(client: &ApiClient, payload: &serde_json::Value, typed: Typed) -> anyh
         Typed::Resume => crate::cli::capture_report(client, false, Some(chat)),
         Typed::Doctor => doctor_report(),
         Typed::Usage(name) => Ok(format!(
-            "Usage: `{chat}{name} <id>`, with an id from `{chat}rules`."
+            "Usage: `{chat}{name} <id>`, with an id from `{chat}rules`{}.",
+            match name {
+                "forget" => format!(
+                    ", or `{chat}forget {}` for all that wait",
+                    crate::cli::WAITING
+                ),
+                _ => String::new(),
+            }
         )),
     };
     // An id that is not a rule is an answer too; passed on, the agent would
@@ -900,6 +910,10 @@ mod tests {
             Some(Typed::Pin(id.into()))
         );
 
+        for all in ["/delias:forget waiting", "delias forget Waiting"] {
+            assert_eq!(Typed::parse(all), Some(Typed::Forget("waiting".into())));
+        }
+        assert_eq!(Typed::parse("delias pin waiting"), None);
         assert_eq!(Typed::parse("delias forget it"), None);
         assert_eq!(Typed::parse("delias work is broken"), None);
         assert_eq!(Typed::parse("please run /delias:rules"), None);
