@@ -120,7 +120,10 @@ impl Place {
                 let linked = std::fs::hard_link(&tmp, path);
                 std::fs::remove_file(&tmp).ok();
                 match linked {
-                    Ok(()) => Ok(key),
+                    Ok(()) => {
+                        flush_dir(dir_of(path));
+                        Ok(key)
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => self
                         .load()?
                         .with_context(|| format!("{} vanished", path.display())),
@@ -143,6 +146,7 @@ impl Place {
                 let tmp = write_private(path, key)?;
                 std::fs::rename(&tmp, path)
                     .with_context(|| format!("writing {}", path.display()))?;
+                flush_dir(dir_of(path));
             }
             Self::Keychain(account) => keychain::set(account, &key.hex())?,
         }
@@ -174,11 +178,24 @@ impl std::fmt::Display for Place {
 /// Known limit: a data directory moved or restored to another path finds no
 /// key there until `delias key restore` puts it back.
 fn store_dir(db: &Path) -> PathBuf {
-    let dir = match db.parent() {
+    let dir = dir_of(db);
+    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
+}
+
+/// The directory `path` is in, `.` for a bare name.
+fn dir_of(path: &Path) -> &Path {
+    match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
-    };
-    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
+    }
+}
+
+/// Make a name just put into `dir` survive a power cut. Some file systems
+/// refuse this for a directory; what was written is there all the same.
+fn flush_dir(dir: &Path) {
+    if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+        tracing::warn!("could not flush {}: {e}", dir.display());
+    }
 }
 
 /// `<base>/keys/<hash of dir>`: one file per store.
@@ -196,7 +213,8 @@ fn keys_in(base: &Path, dir: &Path) -> PathBuf {
 
 /// The key in a new owner-only file beside `path`, in owner-only directories.
 fn write_private(path: &Path, key: &Key) -> Result<PathBuf> {
-    let dir = path.parent().unwrap_or(Path::new("."));
+    let dir = dir_of(path);
+    let made: Vec<&Path> = dir.ancestors().take_while(|d| !d.exists()).collect();
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -204,6 +222,9 @@ fn write_private(path: &Path, key: &Key) -> Result<PathBuf> {
     builder
         .create(dir)
         .with_context(|| format!("creating {}", dir.display()))?;
+    for d in made {
+        flush_dir(dir_of(d));
+    }
     let tmp = with_suffix(path, &format!(".tmp-{}", std::process::id()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -238,11 +259,8 @@ pub fn is_plaintext(path: &Path) -> bool {
 /// has the file open or the copy did not check out, it is opened as it is and
 /// encryption is tried again at the next open.
 pub fn connect(path: &Path, place: &Place) -> Result<Connection> {
-    // A store still under the old name is moved by the daemon first
-    // (`rename::migrate`), which reads it as it is; it is encrypted after.
-    let old_name = path.file_name().map(|n| n.to_string_lossy().into_owned())
-        == Some(format!("{}.db", crate::rename::OLD));
-    if path == Path::new(":memory:") || old_name {
+    cipher_ready();
+    if path == Path::new(":memory:") || under_old_name(path) {
         return Ok(Connection::open(path)?);
     }
     let fresh = std::fs::metadata(path).map_or(true, |m| m.len() == 0);
@@ -278,6 +296,13 @@ pub fn connect(path: &Path, place: &Place) -> Result<Connection> {
     open_with(path, &key, place)
 }
 
+/// A store still under the old name is moved by the daemon first
+/// (`rename::migrate`), which reads it as it is; it is encrypted after.
+fn under_old_name(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n == format!("{}.db", crate::rename::OLD).as_str())
+}
+
 /// The store directory's lock, held while it lives, and the store's key,
 /// made now if there is none. Making a key and encrypting a store happen
 /// once, by one process: a daemon and a command started together would
@@ -294,8 +319,12 @@ fn locked_key(path: &Path, place: &Place) -> Result<(std::fs::File, Key)> {
 
 /// Encrypt the plaintext store at `path` now, saying why not when it cannot
 /// be: `Ok(false)` when another process has it open, an error when the copy
-/// could not be made or did not check out.
+/// could not be made or did not check out, or the store is still under the
+/// old name, where everything reads it as plaintext.
 pub fn encrypt_now(path: &Path, place: &Place) -> Result<bool> {
+    if under_old_name(path) {
+        bail!("it is from before the rename to Delias; run `delias daemon start`, which moves it");
+    }
     let (_lock, key) = locked_key(path, place)?;
     if !is_plaintext(path) {
         return Ok(true);
@@ -319,7 +348,18 @@ fn open_with(path: &Path, key: &Key, place: &Place) -> Result<Connection> {
     }
 }
 
+/// The first use of SQLite in a process, made once and finished before any
+/// store is opened. SQLite reports itself ready before the cipher has set
+/// itself up, so a thread that opened a store while another was the first to
+/// use SQLite could have its key refused: on a loaded Linux machine in 35 of
+/// 24,000 processes of three threads, and with this in none of as many.
+fn cipher_ready() {
+    static READY: std::sync::Once = std::sync::Once::new();
+    READY.call_once(|| drop(Connection::open_in_memory()));
+}
+
 fn keyed(path: &Path, key: &Key) -> Result<Connection> {
+    cipher_ready();
     let conn = Connection::open(path)?;
     conn.execute_batch(&format!("PRAGMA key = \"{}\"; {}", key.sql(), cipher("")))?;
     Ok(conn)
@@ -333,11 +373,18 @@ fn keyed(path: &Path, key: &Key) -> Result<Connection> {
 /// 31 unencrypted (bench/README.md, "The store encrypted"). Larger pages are
 /// worse, not better: each row read decrypts a whole page.
 ///
+/// The version is named because the file does not say which one sealed it: a
+/// build with a later cipher library would try its own defaults and find no
+/// store readable. `tests/fixtures/encrypted.db` holds later builds to it.
+///
 /// Known limit: someone who can write the file can alter pages or put back
 /// older copies of them, page by page, undetected. What this is for is that
 /// a copy cannot be read.
 fn cipher(schema: &str) -> String {
-    format!("PRAGMA {schema}cipher_use_hmac = OFF;")
+    format!(
+        "PRAGMA {schema}cipher_compatibility = 4; \
+         PRAGMA {schema}cipher_use_hmac = OFF;"
+    )
 }
 
 /// Whether `key` opens the encrypted store at `path`.
@@ -363,16 +410,30 @@ pub fn opens(path: &Path, key: &Key) -> bool {
 /// daemon before anything of the new version opens the store.
 fn encrypt_in_place(path: &Path, key: &Key) -> Result<bool> {
     let tmp = with_suffix(path, ".encrypting");
+    // Cleared before, because a run that was killed leaves its copy, which is
+    // never resumed; and after a failure, because on a full disk what is left
+    // of the copy would keep it full.
+    let clear = || {
+        for suffix in ["", "-journal", "-wal", "-shm"] {
+            std::fs::remove_file(with_suffix(&tmp, suffix)).ok();
+        }
+    };
+    clear();
+    let done = replace_with_copy(path, &tmp, key);
+    if done.is_err() {
+        clear();
+    }
+    done
+}
+
+/// `encrypt_in_place`, the copy made at `tmp`.
+fn replace_with_copy(path: &Path, tmp: &Path, key: &Key) -> Result<bool> {
     // ATTACH takes a path as text. A name that is not UTF-8 would reach it
     // altered, naming another, empty database, and the copy of nothing
     // would then replace the store.
     let Some(tmp_name) = tmp.to_str() else {
         bail!("{} is not a UTF-8 path", path.display());
     };
-    // A copy left by a run that stopped short: never resumed, only redone.
-    for suffix in ["", "-journal", "-wal", "-shm"] {
-        std::fs::remove_file(with_suffix(&tmp, suffix)).ok();
-    }
     let plain = Connection::open(path)?;
     // Leaving the write-ahead log is allowed only to the one connection that
     // has the file open, and folds the log into the file: both are wanted.
@@ -396,19 +457,15 @@ fn encrypt_in_place(path: &Path, key: &Key) -> Result<bool> {
     plain.pragma_update(Some("enc"), "user_version", version)?;
     plain.execute("DETACH DATABASE enc", [])?;
     drop(plain);
-    check_copy(path, &tmp, key).context("the encrypted copy does not match")?;
-    std::fs::File::open(&tmp)?.sync_all()?;
+    check_copy(path, tmp, key).context("the encrypted copy does not match")?;
+    std::fs::File::open(tmp)?.sync_all()?;
     // Emptied when the log was left; a stale one would be replayed onto the
     // encrypted file.
     for suffix in ["-wal", "-shm"] {
         std::fs::remove_file(with_suffix(path, suffix)).ok();
     }
-    std::fs::rename(&tmp, path)?;
-    // From here the file is encrypted whatever happens, so this is no reason
-    // to fall back to opening it as plaintext.
-    if let Err(e) = std::fs::File::open(store_dir(path)).and_then(|d| d.sync_all()) {
-        tracing::warn!("could not flush the rename of {}: {e}", path.display());
-    }
+    std::fs::rename(tmp, path)?;
+    flush_dir(dir_of(path));
     Ok(true)
 }
 
@@ -880,6 +937,78 @@ mod tests {
             .unwrap();
         assert_eq!(n as usize, active.len());
         assert!(!with_suffix(&db, ".encrypting").exists());
+    }
+
+    /// On a full disk a copy left behind would keep the disk full.
+    #[test]
+    fn a_copy_that_could_not_be_finished_is_removed() {
+        let db = dir("failed").join("delias.db");
+        plaintext_store(&db);
+        // Something only the check at the end refuses: a store without its
+        // memories table.
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch("ALTER TABLE memories RENAME TO m;")
+            .unwrap();
+        let err = encrypt_in_place(&db, &Key::random().unwrap()).unwrap_err();
+        assert!(format!("{err:#}").contains("no memories table"), "{err:#}");
+        assert!(is_plaintext(&db));
+        for suffix in ["", "-journal", "-wal", "-shm"] {
+            let left = with_suffix(&db, &format!(".encrypting{suffix}"));
+            assert!(!left.exists(), "{} left behind", left.display());
+        }
+    }
+
+    /// `delias key show` asks for this on whatever store there is; one still
+    /// under the old name is read as plaintext by everything, so encrypting
+    /// it there would leave it unreadable.
+    #[test]
+    fn a_store_under_the_old_name_is_not_encrypted_before_it_is_moved() {
+        let home = dir("old-name");
+        let db = home.join(format!("{}.db", crate::rename::OLD));
+        plaintext_store(&db);
+        let place = Place::File(home.join("key"));
+        let err = encrypt_now(&db, &place).unwrap_err().to_string();
+        assert!(err.contains("delias daemon start"), "{err}");
+        assert!(is_plaintext(&db));
+    }
+
+    /// A store sealed by the first version that encrypted stores (SQLCipher
+    /// 4.14), opened by this build. Never make the file again: a newer build
+    /// would then be compared with itself.
+    #[test]
+    fn a_store_sealed_by_an_earlier_version_opens_whatever_the_cipher_defaults_are() {
+        let home = dir("golden");
+        let db = home.join("delias.db");
+        let sealed = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/encrypted.db");
+        std::fs::copy(sealed, &db).unwrap();
+        let hex: String = (0..32).map(|b| format!("{b:02x}")).collect();
+        let place = Place::File(home.join("key"));
+        place.replace(&Key::parse(&hex).unwrap()).unwrap();
+        let read =
+            || -> Result<String> {
+                Ok(connect(&db, &place)?
+                    .query_row("SELECT content FROM memories", [], |r| r.get(0))?)
+            };
+        assert_eq!(read().unwrap(), "Readable by every later version.");
+        // A library whose defaults moved on, stood in for by one whose
+        // defaults are an older version's. The default is the whole process's,
+        // and every store the other tests open names its version too.
+        let set = |version: u8| {
+            Connection::open_in_memory()
+                .unwrap()
+                .execute_batch(&format!("PRAGMA cipher_default_compatibility = {version};"))
+                .unwrap();
+        };
+        set(3);
+        let (old, new) = (read(), {
+            let db = home.join("new.db");
+            plaintext_store(&db);
+            encrypt_in_place(&db, &Key::parse(&hex).unwrap()).map(|_| db)
+        });
+        set(4);
+        assert_eq!(old.unwrap(), "Readable by every later version.");
+        assert!(opens(&new.unwrap(), &Key::parse(&hex).unwrap()));
     }
 
     #[test]

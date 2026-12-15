@@ -1182,7 +1182,8 @@ the table's size in daemon memory, which the idle budget does not allow.
 
 So pages are encrypted and not authenticated: a copy cannot be read, and a page altered
 on disk is not detected. A recall costs about 5 ms more than before, an MCP call 6–7,
-the daemon 2.5 MB more memory, the binary 3.2 MiB more (12.2 MiB against 9.0).
+the daemon 2.5 MB more memory, the binary 3.2 MiB more (12.2 MiB against 9.0, both without credential redaction, which
+landed the same day and adds another 1.1).
 
 ## A memory just saved, found by meaning (2026-12-07)
 
