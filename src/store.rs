@@ -234,6 +234,14 @@ const MIGRATIONS: &[&str] = &[
      INSERT INTO memories_fts(memories_fts) VALUES ('delete-all');
      INSERT INTO memories_fts(rowid, content, subject)
        SELECT rowid, content, subject FROM memories WHERE status = 'active';",
+    // v18: the user's pinned rules, which a work session reads beside its own
+    // label (`Scopes::Work`). A few rows in any store, found without reading
+    // the rest of the project's, and newest first as a list wants them.
+    // Named in the query: with no statistics SQLite ties it with
+    // `idx_mem_project_recent` for a list, takes that, and reads the
+    // project's rows looking for pins.
+    "CREATE INDEX idx_mem_pins ON memories(status, project, updated_at DESC, scope)
+       WHERE agent = 'retold';",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
@@ -405,10 +413,10 @@ impl Scope {
 
 /// Which scopes a reader sees.
 ///
-/// Three cases rather than two flags, because reading and writing ask
-/// different questions and the type keeps them apart: a reader names the
-/// labels it may see, and reconcile compares within exactly one scope, the
-/// unlabelled one included.
+/// Cases rather than flags, because reading and writing ask different
+/// questions and the type keeps them apart: a reader names the labels it may
+/// see, a work session's follow from its mode, and reconcile compares within
+/// exactly one scope, the unlabelled one included.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum Scopes {
     /// No condition at all: every reader today.
@@ -416,6 +424,10 @@ pub enum Scopes {
     All,
     /// Any of these labels; an empty list sees nothing.
     AnyOf(Vec<String>),
+    /// A work session: this label, and the user's pinned rules (`RETOLD`)
+    /// whatever theirs. They are how the user wants to be worked with, shown
+    /// at every session's start in any mode. Never the waiting ones.
+    Work(String),
     /// Exactly this scope, `None` being no label.
     Is(Option<String>),
 }
@@ -663,6 +675,9 @@ impl View {
     /// it: a newer version of the global memory is shown beside the
     /// project's, since nothing judged the project's memory against it. One
     /// uncorrelated subquery, run once per query on `idx_mem_shadows`.
+    ///
+    /// A work session's pins are branches of their own, for the reason its
+    /// shelves are: an OR would read every row of the project to find them.
     pub fn select(&self, cols: &str, base: &str, base_args: &[Value]) -> (String, Vec<Value>) {
         // Each branch: its shelf, if it has one. `Some(None)` is the global one.
         let branches: Vec<Option<Option<&String>>> = match (self.shelf, &self.project) {
@@ -671,10 +686,37 @@ impl View {
             (Shelf::Own, Some(p)) => vec![Some(Some(p))],
             (Shelf::WithGlobal, Some(p)) => vec![Some(Some(p)), Some(None)],
         };
-        let mut sql = Vec::with_capacity(branches.len());
+        // What each shelf is narrowed to, one branch each, and the index to
+        // find it on where SQLite is not left to choose.
+        let label = |l: &String| Value::Text(l.clone());
+        let scopes: Vec<(&str, String, Vec<Value>)> = match &self.scopes {
+            Scopes::All => vec![("", String::new(), vec![])],
+            Scopes::AnyOf(labels) => {
+                let holes = vec!["?"; labels.len()].join(",");
+                let labels = labels.iter().map(label).collect();
+                vec![("", format!(" AND scope IN ({holes})"), labels)]
+            }
+            Scopes::Work(work) => vec![
+                ("", " AND scope = ?".into(), vec![label(work)]),
+                (
+                    " INDEXED BY idx_mem_pins",
+                    format!(" AND agent = '{RETOLD}' AND scope IS NOT ?"),
+                    vec![label(work)],
+                ),
+            ],
+            Scopes::Is(one) => vec![(
+                "",
+                " AND scope IS ?".into(),
+                vec![one.as_ref().map_or(Value::Null, label)],
+            )],
+        };
+        let mut sql = Vec::with_capacity(branches.len() * scopes.len());
         let mut args = Vec::new();
-        for shelf in branches {
-            let mut branch = format!("SELECT {cols} FROM memories WHERE ({base})");
+        for (shelf, (index, narrowed, labels)) in branches
+            .into_iter()
+            .flat_map(|shelf| scopes.iter().map(move |s| (shelf, s)))
+        {
+            let mut branch = format!("SELECT {cols} FROM memories{index} WHERE ({base})");
             args.extend_from_slice(base_args);
             match shelf {
                 Some(Some(p)) => {
@@ -684,18 +726,8 @@ impl View {
                 Some(None) => branch.push_str(" AND project IS NULL"),
                 None => {}
             }
-            match &self.scopes {
-                Scopes::All => {}
-                Scopes::AnyOf(labels) => {
-                    let holes = vec!["?"; labels.len()].join(",");
-                    branch.push_str(&format!(" AND scope IN ({holes})"));
-                    args.extend(labels.iter().map(|l| Value::Text(l.clone())));
-                }
-                Scopes::Is(label) => {
-                    branch.push_str(" AND scope IS ?");
-                    args.push(label.clone().map_or(Value::Null, Value::Text));
-                }
-            }
+            branch.push_str(narrowed);
+            args.extend_from_slice(labels);
             if shelf == Some(None)
                 && self.shelf == Shelf::WithGlobal
                 && let Some(project) = &self.project
@@ -1222,12 +1254,12 @@ impl Store {
     }
 
     /// The scopes a session in `who`'s mode is shown: every label for
-    /// personal, as before; only the work label for work, so nothing from a
-    /// personal session reaches a work one.
+    /// personal, as before; for work the work label and the pinned rules, so
+    /// no other memory of a personal session reaches a work one.
     pub fn view_of(&self, who: &Who) -> rusqlite::Result<Scopes> {
         Ok(match self.mode_of(who)?.mode {
             Mode::Personal => Scopes::All,
-            Mode::Work => Scopes::AnyOf(vec![self.work_label()?]),
+            Mode::Work => Scopes::Work(self.work_label()?),
         })
     }
 
@@ -1610,8 +1642,8 @@ impl Store {
         self.explain(&sql, args)
     }
 
-    pub fn explain_nearest(&self, project: &str) -> rusqlite::Result<String> {
-        let (sql, args) = nearest_sql(&View::in_project(project));
+    pub fn explain_nearest(&self, view: &View) -> rusqlite::Result<String> {
+        let (sql, args) = nearest_sql(view);
         self.explain(&sql, args)
     }
 
@@ -3824,6 +3856,72 @@ mod tests {
         }
     }
 
+    /// A work session reads what is work and the user's pinned rules,
+    /// whatever label those carry — once each, on the shelves it reads — and
+    /// no rule still waiting or forgotten.
+    #[test]
+    fn a_work_view_is_its_label_and_the_pinned_rules() {
+        let mut s = store();
+        let mut ids = std::collections::HashMap::new();
+        for (content, project, agent, scope) in [
+            ("work note", Some("/a"), "claude-code", Some("work:me")),
+            ("work note of b", Some("/b"), "claude-code", Some("work:me")),
+            ("global work note", None, "claude-code", Some("work:me")),
+            ("personal note", Some("/a"), "claude-code", None),
+            ("team note", Some("/a"), "claude-code", Some("team:a")),
+            ("pin", Some("/a"), RETOLD, None),
+            ("pin of b", Some("/b"), RETOLD, None),
+            ("team pin", Some("/a"), RETOLD, Some("team:a")),
+            ("work pin", Some("/a"), RETOLD, Some("work:me")),
+            ("global pin", None, RETOLD, None),
+            ("waiting", Some("/a"), RETOLD_CANDIDATE, None),
+            ("old pin", Some("/a"), RETOLD, None),
+        ] {
+            let mut n = NewMemory::new(content);
+            n.project = project.map(str::to_string);
+            n.agent = agent.into();
+            n.scope = scope.map(str::to_string);
+            ids.insert(content, s.insert(n).unwrap().id);
+        }
+        s.forget(&ids["old pin"], false).unwrap();
+        let seen = |project: Option<&str>, shelf: Shelf| {
+            let filter = ListFilter {
+                view: View {
+                    project: project.map(str::to_string),
+                    shelf,
+                    scopes: Scopes::Work("work:me".into()),
+                },
+                ..Default::default()
+            };
+            let mut got: Vec<String> = s
+                .list(&filter)
+                .unwrap()
+                .into_iter()
+                .map(|m| m.content)
+                .collect();
+            got.sort();
+            got
+        };
+        let own = ["pin", "team pin", "work note", "work pin"];
+        assert_eq!(seen(Some("/a"), Shelf::Own), own);
+        assert_eq!(
+            seen(Some("/a"), Shelf::WithGlobal),
+            [
+                "global pin",
+                "global work note",
+                "pin",
+                "team pin",
+                "work note",
+                "work pin"
+            ]
+        );
+        assert_eq!(
+            seen(None, Shelf::Global),
+            ["global pin", "global work note"]
+        );
+        assert_eq!(seen(None, Shelf::WithGlobal).len(), 8, "every project's");
+    }
+
     #[test]
     fn a_scope_label_is_checked_where_it_comes_in() {
         for good in ["person:ana", "team:core", "role-2:a:b", "person:Ана Ш."] {
@@ -4958,6 +5056,7 @@ mod tests {
                     )
                     .unwrap();
             }
+            s.conn.execute("DROP INDEX idx_mem_pins", []).unwrap();
             s.conn.execute("PRAGMA user_version = 16", []).unwrap();
             (current.id, first.id)
         };

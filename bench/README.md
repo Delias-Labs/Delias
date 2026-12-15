@@ -942,6 +942,29 @@ ranking as costly as the last. The window now starts at what the view's share of
 needs, so a work session's recall is one ranking. Answers do not change: the window decides
 how far the ranking reads, not what comes first (the v14 golden still matches).
 
+### The pinned rules in a work session (2026-12-16)
+
+A work session's recall and list now find the rules pinned for its user too, whatever
+their label. The store's own queries, timed in Rust on 50,000 synthetic rows in an encrypted
+store, a fifth of them labelled `work:me`, 20 pinned rules in the project read. Each figure
+is the range of three rounds' medians, 50 runs a round after 10 to warm up, the three
+variants in turn within a round, the machine in use (load average 3 to 4). Not the whole
+recall: no embedding of the query and no HTTP.
+
+| view | keyword | keyword, one type | by meaning | list, project and global | session start |
+|---|---|---|---|---|---|
+| work label only, as before | 5.70–5.77 ms | 7.67–7.77 ms | 2.87–2.99 ms | 1.12–1.51 ms | 2.53–2.54 ms |
+| with the rules, index left to SQLite | 5.68–5.79 ms | 17.71–18.81 ms | 2.88–2.98 ms | 1.28–1.30 ms | 2.61–2.63 ms |
+| with the rules, index named, as committed | 5.66–5.70 ms | 7.66–7.72 ms | 2.88–3.39 ms | 1.20–1.25 ms | 2.61–2.90 ms |
+
+SQLite has no statistics here, and left to choose it read the rest of the project looking
+for rules wherever `idx_mem_pins` tied with another index; so the query names the index, and
+the perf gate checks that plan for every shelf, type and status. With no project given the
+list took 0.05–0.06 ms with the label only, 1.18–1.21 with the index left to SQLite and 0.08
+as committed. Where nothing in the project is work yet, a keyword recall now takes
+6.31–6.79 ms, where before there was nothing to rank, and the list 9.43–9.99 ms against
+9.28–10.59.
+
 ## Does the agent read memory on its own? (2026-11-20)
 
 Across this machine's recent sessions Claude Code called `remember` 116 times and

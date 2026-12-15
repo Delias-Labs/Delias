@@ -1044,8 +1044,9 @@ fn filter_query(f: &ListFilter) -> String {
     if f.view.project.is_some() || f.view.shelf == Shelf::Global {
         q.push_str(&format!("&shelf={}", f.view.shelf.as_str()));
     }
-    // Known limit: `Scopes::Is` has no spelling here. Only reconcile builds
-    // it, inside the daemon, so no remote read ever needs one.
+    // Known limit: `Scopes::Is` and `Scopes::Work` have no spelling here.
+    // Reconcile builds the one and `Store::view_of` the other, both where the
+    // store is, so no remote read ever needs one.
     if let Scopes::AnyOf(labels) = &f.view.scopes {
         q.push_str(&format!("&view={}", encode(&labels.join(","))));
     }

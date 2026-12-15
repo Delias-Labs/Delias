@@ -6,7 +6,7 @@ A session is personal (the default), work, or no-record. Until a mode is chosen 
 
 - `mode-none` no choice: `hook session-start` prints the plain markdown; `meta` has no `session_mode:`, `mode_news:` or `modes_used`.
 - `mode-choose` `/delias:work` as the whole prompt stops the turn (`continue:false`) and an MCP `remember` from that session is labelled `work:me`; a neighbouring session in the same project still writes no label.
-- `mode-view` a work session's start shows the pinned rules and no personal memory; a personal one shows both.
+- `mode-view` a work session's start shows the pinned rules and no personal memory; a personal one shows both. A work session's recall, list and per-message search do the same: a `retold` memory is found whatever its label, a `retold-candidate` is not.
 - `mode-off` `DELIAS_MODE=off` at start: `remember` is refused, `/api/stop` answers `save:false`.
 - `mode-switch` `delias session personal <s>` relabels nothing: what the session saved while work stays `work:me`, what it saves after is personal, and a work memory it had replaced stays replaced. Extraction labels each stretch by the mode it was said in, drops what was said while off (a switch to off keeps what came before it), and reads a compaction summary only from a session that never switched before it.
 - `mode-resume` after any switch (off and back, personal to work), `/api/stop` asks to save only what was said after it, and the next prompt or tool call says not to save what was said while not recording (or, into work, while personal).

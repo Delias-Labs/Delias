@@ -166,7 +166,9 @@ fn the_hot_queries_never_sort_the_whole_table() {
 
     // Every recall by meaning reads these rows; an OR here once put it on
     // the status index and read the whole store to keep one project's share.
-    let plan = store.explain_nearest("/home/dev/project-3").unwrap();
+    let plan = store
+        .explain_nearest(&View::in_project("/home/dev/project-3"))
+        .unwrap();
     assert!(
         plan.lines()
             .filter(|l| l.starts_with("SEARCH memories") && l.contains("project=?"))
@@ -232,6 +234,54 @@ fn the_hot_queries_never_sort_the_whole_table() {
             == 2,
         "a work session reads rows to check their labels:\n{at_work}"
     );
+    assert!(
+        at_work
+            .lines()
+            .filter(|l| l.contains("COVERING INDEX idx_mem_pins"))
+            .count()
+            == 2,
+        "a work session reads rows to find the pinned rules:\n{at_work}"
+    );
+    // Every way a work session reads, with a project or without: the rules
+    // come off their own index, never out of the rest of the store.
+    use delias::store::Shelf;
+    for (project, shelf) in [
+        (Some("/home/dev/project-3"), Shelf::WithGlobal),
+        (Some("/home/dev/project-3"), Shelf::Own),
+        (None, Shelf::WithGlobal),
+        (None, Shelf::Global),
+    ] {
+        let view = View {
+            project: project.map(str::to_string),
+            shelf,
+            scopes: work.view.scopes.clone(),
+        };
+        let mut plans = vec![store.explain_nearest(&view).unwrap()];
+        for kind in [None, Some("procedural".to_string())] {
+            for status in [None, Some("all".to_string()), Some("superseded".into())] {
+                let filter = ListFilter {
+                    view: view.clone(),
+                    kind: kind.clone(),
+                    status,
+                    ..Default::default()
+                };
+                plans.push(store.explain_list(&filter).unwrap());
+                plans.push(store.explain_allowed(&filter).unwrap());
+            }
+        }
+        let shelves = match (project, shelf) {
+            (Some(_), Shelf::WithGlobal) => 2,
+            _ => 1,
+        };
+        for plan in plans {
+            assert_eq!(
+                plan.matches("idx_mem_pins").count(),
+                shelves,
+                "{project:?} {shelf:?}: a work session reads other rows looking for the pinned \
+                 rules:\n{plan}"
+            );
+        }
+    }
 
     // The indicator asks this about a session every second or so.
     let saved = store.explain_saved_in().unwrap();

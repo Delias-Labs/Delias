@@ -4287,8 +4287,9 @@ fn a_personal_and_a_work_memory_on_one_subject_never_replace_each_other() {
 
 /// A work session is shown work memories and the user's pinned rules, and
 /// nothing from a personal session, on every path an agent reads by: the
-/// opening context, the per-message search and the brief a model chooses
-/// from it, and MCP `recall` and `list`. A personal session, and the
+/// opening context, the per-message search and MCP `recall` and `list`; the
+/// brief a model chooses from that search leaves the rules out, as anyone's
+/// does. A rule still waiting is not shown. A personal session, and the
 /// dashboard, see both; a reader naming scopes gets those.
 #[test]
 fn a_work_session_never_sees_personal_memories() {
@@ -4307,10 +4308,12 @@ fn a_work_session_never_sees_personal_memories() {
     const MINE: &str = "Deploys of the user's bike shop site happen on Sundays.";
     const WORK: &str = "Deploys of the billing service happen on Tuesdays.";
     const PIN: &str = "Answer deploy questions in English.";
+    const WAITS: &str = "Deploys could wait until the evening.";
     for (content, session, agent) in [
         (MINE, personal.as_str(), "claude-code"),
         (WORK, work.as_str(), "claude-code"),
         (PIN, personal.as_str(), "retold"),
+        (WAITS, personal.as_str(), "retold-candidate"),
     ] {
         d.post(
             "/api/memories",
@@ -4394,7 +4397,9 @@ fn a_work_session_never_sees_personal_memories() {
             .collect()
     };
     let q = "/api/search?q=deploys&project=%2Fwork%2Fa";
-    assert!(!found(&format!("{q}&session={work}")).contains(&MINE.to_string()));
+    let mut at_work = found(&format!("{q}&session={work}"));
+    at_work.sort();
+    assert_eq!(at_work, [PIN, WORK]);
     assert!(found(&format!("{q}&session={personal}")).contains(&MINE.to_string()));
     assert!(
         found(q).contains(&MINE.to_string()),
@@ -4425,8 +4430,11 @@ fn a_work_session_never_sees_personal_memories() {
             "method": "tools/call", "params": {"name": tool, "arguments": args,
             "_meta": modern_meta()}}));
         let text = answer["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains(WORK), "{tool}: {text}");
-        assert!(!text.contains("bike shop"), "{tool}: {text}");
+        assert!(text.contains(WORK) && text.contains(PIN), "{tool}: {text}");
+        assert!(
+            !text.contains("bike shop") && !text.contains(WAITS),
+            "{tool}: {text}"
+        );
     }
 }
 

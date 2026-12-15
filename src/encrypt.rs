@@ -848,6 +848,7 @@ mod tests {
                     [format!("ci reads {key}"), id.clone()],
                 )
                 .unwrap();
+            plain.execute("DROP INDEX idx_mem_pins", []).unwrap();
             plain.execute("PRAGMA user_version = 16", []).unwrap();
             let other = busy.then_some(plain);
             let store = crate::store::Store::open(&db).unwrap();
