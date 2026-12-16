@@ -71,15 +71,23 @@ pub enum Place {
 impl Place {
     /// Where the key of the store at `db` lives.
     pub fn for_store(db: &Path) -> Result<Self> {
-        if let Some(file) = crate::config::var_os("DELIAS_KEY_FILE") {
-            return Ok(Self::File(file.into()));
-        }
         let dir = store_dir(db);
         // Unit tests never reach the Keychain or the user's config directory:
         // the key sits beside the store's directory, and `store::scratch`
-        // removes it with that directory.
+        // removes it with that directory. First, because they replace and
+        // delete keys, and a key file the shell names is the developer's own.
         if cfg!(test) {
             return Ok(Self::File(with_suffix(&dir, ".key")));
+        }
+        if let Some(file) = crate::config::var_os("DELIAS_KEY_FILE").map(PathBuf::from) {
+            if !file.is_absolute() {
+                bail!(
+                    "DELIAS_KEY_FILE is {file:?}, which is not a full path: it would name \
+                     another file in every directory Delias starts in, and the store's key \
+                     would be lost from the next one. Give the full path of the key file"
+                );
+            }
+            return Ok(Self::File(file));
         }
         if cfg!(target_os = "macos") {
             return Ok(Self::Keychain(dir.to_string_lossy().into_owned()));
@@ -130,7 +138,7 @@ impl Place {
                     Err(e) => Err(e).with_context(|| format!("writing {}", path.display())),
                 }
             }
-            // Only ever called under the store directory's lock, so nothing
+            // Only ever called under the lock `locked_key` takes, so nothing
             // else of ours writes this item meanwhile.
             Self::Keychain(_) => {
                 self.replace(&key)?;
@@ -307,8 +315,10 @@ fn under_old_name(path: &Path) -> bool {
 /// made now if there is none. Making a key and encrypting a store happen
 /// once, by one process: a daemon and a command started together would
 /// otherwise each make their own key, and only one of them can be kept.
+/// The directory is the real file's, so every link to a store takes one lock.
 fn locked_key(path: &Path, place: &Place) -> Result<(std::fs::File, Key)> {
-    let dir = std::fs::File::open(store_dir(path))?;
+    let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let dir = std::fs::File::open(store_dir(&real))?;
     dir.lock()?;
     let key = match place.load()? {
         Some(key) => key,
@@ -409,6 +419,9 @@ pub fn opens(path: &Path, key: &Key) -> bool {
 /// plaintext file that is then replaced. `install` and `update` stop the old
 /// daemon before anything of the new version opens the store.
 fn encrypt_in_place(path: &Path, key: &Key) -> Result<bool> {
+    // Renamed over a link, the copy would replace the link and leave the
+    // plaintext file it names.
+    let path = &path.canonicalize()?;
     let tmp = with_suffix(path, ".encrypting");
     // Cleared before, because a run that was killed leaves its copy, which is
     // never resumed; and after a failure, because on a full disk what is left
@@ -888,6 +901,66 @@ mod tests {
             bare.query_row("SELECT count(*) FROM memories", [], |_| Ok(()))
                 .is_err()
         );
+    }
+
+    /// The plaintext to get rid of is in the file a link names, not in the link.
+    #[test]
+    fn a_plaintext_store_behind_a_link_is_encrypted_where_it_is() {
+        let (home, elsewhere) = (dir("link"), dir("link-target"));
+        let (link, real) = (home.join("delias.db"), elsewhere.join("real.db"));
+        let active = plaintext_store(&real);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        for _ in 0..2 {
+            let store = crate::store::Store::open(&link).unwrap();
+            assert!(!is_plaintext(&real), "the file it names is still plaintext");
+            assert_eq!(std::fs::read_link(&link).unwrap(), real);
+            assert_eq!(found(&store, "replica").len(), active.len());
+        }
+        for suffix in ["-wal", "-shm", "-journal", ".encrypting"] {
+            for db in [&link, &real] {
+                let left = with_suffix(db, suffix);
+                assert!(!left.exists(), "{} left behind", left.display());
+            }
+        }
+    }
+
+    /// Two copies made at once would each replace the file the other process
+    /// goes on writing to, and what it saves there is lost.
+    #[test]
+    fn a_plaintext_store_behind_two_links_is_encrypted_by_one_of_them_at_a_time() {
+        let shared = dir("two-links-target");
+        let real = shared.join("real.db");
+        let active = plaintext_store(&real);
+        let place = Place::File(shared.join("key"));
+        let [a, b] = ["two-links-a", "two-links-b"].map(|name| {
+            let link = dir(name).join("delias.db");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            link
+        });
+        let open = |link: &Path| crate::store::Store::open_keyed(link, &place).unwrap();
+        let before = std::fs::read(&real).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut through_b = std::thread::scope(|s| {
+            let (lock, _) = locked_key(&a, &place).unwrap();
+            let opening = s.spawn(|| {
+                let store = open(&b);
+                tx.send(()).unwrap();
+                store
+            });
+            let early = rx.recv_timeout(std::time::Duration::from_millis(500));
+            assert!(early.is_err(), "opened while the other link held the lock");
+            assert!(std::fs::read(&real).unwrap() == before, "file was touched");
+            drop(lock);
+            opening.join().unwrap()
+        });
+        assert!(!is_plaintext(&real));
+        let mut through_a = open(&a);
+        let note = |n: &str| crate::store::NewMemory::new(format!("postgres replica {n}"));
+        through_a.insert(note("seen from a")).unwrap();
+        through_b.insert(note("seen from b")).unwrap();
+        for store in [&through_a, &through_b] {
+            assert_eq!(found(store, "replica").len(), active.len() + 2);
+        }
     }
 
     /// A store from before keys were redacted, still in plaintext, is

@@ -17,7 +17,7 @@ tell us when it gets something wrong.
   roll them back to older copies, page by page, undetected. The key is not in
   the data directory: it is in the login Keychain on macOS (service `delias`, account the store's directory),
   in an owner-only file under `~/.config/delias/keys/` elsewhere, or where
-  `DELIAS_KEY_FILE` points. This protects a backup, a synced folder or a disk
+  `DELIAS_KEY_FILE` points (an absolute path). This protects a backup, a synced folder or a disk
   image holding the data directory without the key. It does not protect
   against a process running as you, which can ask for the key the way Delias
   does, nor, on Linux, against a copy of your whole home directory, which

@@ -3709,6 +3709,35 @@ fn a_v14_store_answers_as_it_did_before_scopes() {
     assert!(!delias::encrypt::is_plaintext(&d.home.join("delias.db")));
 }
 
+/// A key file named by a relative path would be a different file in every
+/// directory Delias starts in, so no key and no store is made with one.
+#[test]
+fn a_key_file_that_is_not_a_full_path_is_refused_before_anything_is_made() {
+    let (home, cwd) = (scratch("delias-relkey"), scratch("delias-relkey-cwd"));
+    for value in ["store.key", ""] {
+        // `export` opens the store itself and never starts a daemon.
+        let out = Command::new(env!("CARGO_BIN_EXE_delias"))
+            .arg("export")
+            .current_dir(&cwd)
+            .env("DELIAS_HOME", &home)
+            .env("DELIAS_KEY_FILE", value)
+            .env("DELIAS_PORT", free_port().to_string())
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{value:?} was taken");
+        assert!(
+            err.contains(&format!("DELIAS_KEY_FILE is {value:?}")),
+            "{err}"
+        );
+        assert!(err.contains("full path"), "{err}");
+        for dir in [&home, &cwd] {
+            assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0, "{value:?}");
+        }
+    }
+}
+
 /// A store an older version left in plaintext is encrypted by the daemon's
 /// first start; export still reads it with the daemon stopped; the key comes
 /// out with `key show` and goes back with `key restore`, which refuses a key

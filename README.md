@@ -807,14 +807,15 @@ page, without it being detected; what they cannot do is read them. With a MAC on
 48–58 ms on 50,000 memories, without one 36 (`bench/README.md`, "The store encrypted").
 The key is kept apart from the data: on macOS in your login Keychain (a password named `delias`, its account the store's
 directory), elsewhere in an owner-only file under `~/.config/delias/keys/` (or
-`$XDG_CONFIG_HOME`), or wherever `DELIAS_KEY_FILE` points. So the memory store in a copy
+`$XDG_CONFIG_HOME`), or wherever `DELIAS_KEY_FILE` points (an absolute path). So the memory store in a copy
 of `~/.delias` on its own (a backup, a synced folder, a disk image) reads as noise; the
 extraction provider's API key in `~/.delias/config.json` beside it does not, it is stored
 as you entered it. It does not protect against
 anything running as you: any program you run can ask for the key the way Delias does.
 On Linux, a backup of your whole home directory carries the key file with the data, and
 protects nothing. A store made by an earlier version is encrypted the first time the new
-one opens it, and its plaintext file is deleted. Copies made before — the
+one opens it (where it really is, if `delias.db` is a link), and its plaintext file is
+deleted. Copies made before — the
 `backup-before-rename.db` the rename left, a copy you made by hand — are left alone, and
 `delias doctor` names each one it finds in `~/.delias` itself. Deleting a file does not overwrite the disk under it, and
 a snapshot or backup taken before the upgrade still holds the plaintext.

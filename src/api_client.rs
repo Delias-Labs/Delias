@@ -248,7 +248,11 @@ impl ApiClient {
                 return Ok(());
             }
         }
-        anyhow::bail!("daemon did not come up on {}", self.base)
+        anyhow::bail!(
+            "daemon did not come up on {}; see {}",
+            self.base,
+            self.log.display()
+        )
     }
 }
 
