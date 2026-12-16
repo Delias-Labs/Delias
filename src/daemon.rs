@@ -190,6 +190,7 @@ async fn serve(
         .route("/api/memories/{id}/release", post(release))
         .route("/api/memories/{id}/shelf", post(shelf))
         .route("/api/memories/{id}/label", post(label))
+        .route("/api/memories/{id}/share", post(share).delete(unshare))
         .route("/api/sessions/{id}", get(session).delete(discard_session))
         .route("/api/sessions/{id}/mode", post(session_mode))
         .route("/api/sessions/latest", get(latest_session))
@@ -376,19 +377,33 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
     Ok(Json(counts))
 }
 
+/// The scopes a request for one memory reads as; unset, all of them.
+#[derive(Deserialize)]
+struct ViewQuery {
+    view: Option<String>,
+}
+
 /// The conversation a memory was drawn from.
 ///
 /// Extraction is lossy by design, so a memory doubles as an index back into
 /// the transcript it came from — for the questions whose answer was in the
 /// detail that got compressed away.
+///
+/// It stays with the scope the memory is in: a reader naming others in `view`
+/// is not given it, even for a memory shared with them. Only a `view` spelled
+/// out counts here and in `show`: both answer about one memory a person names
+/// (`delias show`), which the mode of the session around it does not change.
 async fn evidence(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<ViewQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    let seen = scopes(q.view.as_deref())?;
     let memory = {
         let store = state.store.lock().unwrap();
         store.get(&id).map_err(db)?
     }
+    .filter(|m| seen.holds(m.scope.as_deref()))
     .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such memory"))?;
 
     let source_ref = memory
@@ -1074,7 +1089,10 @@ async fn context(
         // A late one too: it was for the task the compaction summed up.
         state.late_briefs.lock().unwrap().remove(session);
     }
-    let memories = store.context_for(&view, budget).map_err(db)?;
+    let mut memories = store.context_for(&view, budget).map_err(db)?;
+    for m in &mut memories {
+        view.scopes.hide_source(m);
+    }
     // Once a mode was chosen in this store, every session says which it is
     // in: a line to the user; the agent hears of any mode but the default.
     let mode = store.mode_of(&who).map_err(db)?;
@@ -1087,10 +1105,11 @@ async fn context(
         false => String::new(),
     };
     // What the user had to say twice, in their words, ahead of the notes:
-    // their own rules, in every mode.
+    // their own rules, in every mode. A reader that names its scopes may be
+    // somebody else, and is shown only the rules of those.
     let pins: Vec<Memory> = store
         .rules(&View {
-            scopes: Scopes::All,
+            scopes: scopes(q.view.as_deref())?,
             ..view
         })
         .map_err(db)?
@@ -1171,7 +1190,11 @@ async fn list(
         limit: q.limit,
         offset: q.offset,
     };
-    Ok(Json(store.list(&filter).map_err(db)?))
+    let mut memories = store.list(&filter).map_err(db)?;
+    for m in &mut memories {
+        filter.view.scopes.hide_source(m);
+    }
+    Ok(Json(memories))
 }
 
 /// Why nothing from `who`'s session is kept, as the agent that tried to
@@ -1302,19 +1325,38 @@ async fn create(
     Ok((StatusCode::CREATED, Json(body)))
 }
 
+/// One memory and its versions: those the reader's scopes hold, and only the
+/// memory itself where it was shared with them, since its history was not.
 async fn show(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<ViewQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    let view = View {
+        scopes: scopes(q.view.as_deref())?,
+        ..Default::default()
+    };
+    let seen = &view.scopes;
     let store = state.store.lock().unwrap();
-    let memory = store
-        .get(&id)
+    let mut memory = store
+        .get_in(&view, &id)
         .map_err(db)?
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such memory"))?;
-    let chain = store.chain(&id).map_err(db)?;
-    Ok(Json(
-        serde_json::json!({ "memory": memory, "chain": chain }),
-    ))
+    let mut chain = store.chain(&id).map_err(db)?;
+    chain.retain(|m| m.id == id || seen.holds(m.scope.as_deref()));
+    for m in chain.iter_mut().chain([&mut memory]) {
+        seen.hide_source(m);
+    }
+    let audience = match seen.holds(memory.scope.as_deref()) {
+        true => store.audience(&id).map_err(db)?,
+        false => Vec::new(),
+    };
+    let mut out = serde_json::json!({ "memory": memory, "chain": chain });
+    // Absent until it is shared: the answer stays as it always was.
+    if !audience.is_empty() {
+        out["audience"] = serde_json::json!(audience);
+    }
+    Ok(Json(out))
 }
 
 #[derive(Deserialize)]
@@ -1362,8 +1404,13 @@ async fn forget(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(q): Query<ForgetQuery>,
+    headers: HeaderMap,
 ) -> ApiResult<Json<serde_json::Value>> {
     let mut store = state.store.lock().unwrap();
+    let who = Who::from_headers(&headers, None, &store).map_err(db)?;
+    if store.is_anothers(&who, &id).map_err(db)? {
+        return Err(err(StatusCode::CONFLICT, ANOTHERS));
+    }
     if store.forget(&id, q.hard).map_err(db)? {
         Ok(Json(serde_json::json!({"ok": true, "hard": q.hard})))
     } else {
@@ -1616,6 +1663,51 @@ async fn label(
             "no such current memory, or it is one of your rules",
         )),
     }
+}
+
+/// Why a session cannot forget a memory of another scope.
+pub const ANOTHERS: &str = "that memory belongs to another scope, and this session may not \
+     forget it";
+
+#[derive(Deserialize)]
+struct ShareBody {
+    /// The label whose readers are shown it, as `view=` spells one.
+    scope: String,
+}
+
+/// Show a memory to another scope without copying it. Its owner's call, like
+/// `label`; no MCP tool reaches it. See `Store::share`.
+async fn share(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ShareBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let with =
+        crate::store::Scope::parse(&body.scope).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    let shared = state.store.lock().unwrap().share(&id, &with).map_err(db)?;
+    let audience = shared.map_err(|why| {
+        let code = match why {
+            crate::store::NotShared::Gone => StatusCode::NOT_FOUND,
+            _ => StatusCode::CONFLICT,
+        };
+        err(code, why)
+    })?;
+    Ok(Json(serde_json::json!({ "audience": audience })))
+}
+
+/// Stop showing it there. See `Store::unshare`.
+async fn unshare(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<ShareBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let with = crate::store::Scope::parse(&q.scope).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    let mut store = state.store.lock().unwrap();
+    if !store.unshare(&id, &with).map_err(db)? {
+        return Err(err(StatusCode::NOT_FOUND, "no such memory"));
+    }
+    let audience = store.audience(&id).map_err(db)?;
+    Ok(Json(serde_json::json!({ "audience": audience })))
 }
 
 /// Let a held-back memory — by the steering check, or as a status note — be
@@ -2118,6 +2210,9 @@ async fn search(
         false => None,
     };
     hits.truncate(limit.unwrap_or(30).clamp(1, 200) as usize);
+    for h in &mut hits {
+        filter.view.scopes.hide_source(&mut h.memory);
+    }
     // A session named in the query is the prompt hook's search for the
     // user's latest message: count what it will put in front of the agent.
     if let Some(s) = sq.session.as_deref() {

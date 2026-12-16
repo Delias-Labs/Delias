@@ -5128,6 +5128,28 @@ impl Daemon {
         self.cli(&["import", file.to_str().unwrap()])
     }
 
+    /// The status and the body, whichever way the request went.
+    fn answer(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> (u16, serde_json::Value) {
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(self.url(path))
+            .header("content-type", "application/json")
+            .body(body.map(|b| b.to_string()).unwrap_or_default())
+            .unwrap();
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let mut r = agent.run(request).unwrap();
+        let body = r.body_mut().read_json().unwrap_or_default();
+        (r.status().as_u16(), body)
+    }
+
     fn status_of(&self, path: &str) -> u16 {
         match self.agent.get(self.url(path)).call() {
             Ok(r) => r.status().as_u16(),
@@ -5226,7 +5248,7 @@ fn a_view_returns_only_its_scopes() {
         "{md}"
     );
     assert!(
-        !md.contains("fridays") && !md.contains("tests first"),
+        !md.contains("fridays") && !md.contains("tests first") && !md.contains("in english"),
         "{md}"
     );
     for bad in ["project%3Ax", "", "team%3Aa%2C", "Team%3Aa"] {
@@ -5361,6 +5383,346 @@ fn reconcile_never_crosses_scopes() {
         d.get(&format!("/api/memories/{id}"))["memory"]["status"],
         "active"
     );
+}
+
+/// A memory shared with another scope is found there on every path a session
+/// reads by, with no second row stored; the conversation behind it and its
+/// earlier versions stay with its owner; what the other scope saves on the
+/// subject leaves it as it was; and taken back, it is gone from there.
+#[test]
+fn a_shared_memory_is_read_by_another_scope_and_stays_its_owners() {
+    let d = Daemon::start();
+    let transcript = d.write_transcript(
+        "sess-core",
+        &["we moved the deploy day to tuesday because mondays are for planning"],
+    );
+    let mut old = exported(
+        1,
+        "the deploy day is monday",
+        Some("/p"),
+        "claude-code",
+        Some("team:core"),
+    );
+    let mut now = exported(
+        2,
+        "the deploy day is tuesday",
+        Some("/p"),
+        "claude-code",
+        Some("team:core"),
+    );
+    old["status"] = serde_json::json!("superseded");
+    old["superseded_by"] = now["id"].clone();
+    for m in [&mut old, &mut now] {
+        m["type"] = serde_json::json!("semantic");
+        m["subject"] = serde_json::json!("deploy day");
+        m["session_id"] = serde_json::json!("sess-core");
+        m["source_ref"] = serde_json::json!(format!("transcript:{}#0", transcript.display()));
+    }
+    let (id, old_id) = (
+        now["id"].as_str().unwrap().to_string(),
+        old["id"].as_str().unwrap().to_string(),
+    );
+    let held = exported(
+        3,
+        "deploys are held",
+        Some("/p"),
+        "unvouched",
+        Some("team:core"),
+    );
+    let pin = exported(
+        4,
+        "say deploy, not ship",
+        Some("/p"),
+        "retold",
+        Some("team:core"),
+    );
+    let personal = exported(
+        5,
+        "the deploy day is my day off",
+        Some("/p"),
+        "claude-code",
+        None,
+    );
+    let refused: Vec<String> = [&held, &pin, &personal]
+        .map(|m| m["id"].as_str().unwrap().to_string())
+        .to_vec();
+    let (out, ok) = d.import(&[old, now, held, pin, personal]);
+    assert!(ok, "{out}");
+
+    // What each path gives a reader of `view`.
+    let read = |view: &str| -> Vec<serde_json::Value> {
+        [
+            d.get(&format!("/api/search?q=deploy&project=%2Fp&view={view}"))["memories"].clone(),
+            d.get(&format!("/api/memories?project=%2Fp&view={view}")),
+            d.get(&format!("/api/context?project=%2Fp&view={view}"))["memories"].clone(),
+        ]
+        .into_iter()
+        .map(|v| {
+            let rows = v.as_array().unwrap();
+            let of_ours: Vec<_> = rows.iter().filter(|m| m["id"] == id.as_str()).collect();
+            assert!(of_ours.len() <= 1, "twice: {v}");
+            of_ours
+                .first()
+                .map_or(serde_json::Value::Null, |m| (*m).clone())
+        })
+        .collect()
+    };
+    let one = format!("/api/memories/{id}");
+    let share = format!("{one}/share");
+    let stored = d.get("/api/status")["memories"]["total"].clone();
+    assert!(read("team:web").iter().all(|m| m.is_null()));
+    assert_eq!(d.status_of(&format!("{one}?view=team:web")), 404);
+    assert!(d.get(&one).get("audience").is_none(), "nobody yet");
+
+    let (status, body) = d.answer(
+        "POST",
+        &share,
+        Some(serde_json::json!({"scope": "team:web"})),
+    );
+    assert_eq!(
+        (status, body["audience"][0]["scope"].as_str()),
+        (200, Some("team:web")),
+        "{body}"
+    );
+    assert_eq!(body["audience"][0]["granted_by"], "person:me", "{body}");
+    assert_eq!(
+        d.get("/api/status")["memories"]["total"],
+        stored,
+        "a copy was stored"
+    );
+    for m in read("team:web") {
+        assert_eq!(m["content"], "the deploy day is tuesday", "{m}");
+        assert!(
+            m["source_ref"].is_null() && m["session_id"].is_null(),
+            "{m}"
+        );
+    }
+    for m in read("team:core") {
+        assert_eq!(m["session_id"], "sess-core", "{m}");
+        assert!(m["source_ref"].is_string(), "{m}");
+    }
+
+    let shown = d.get(&format!("{one}?view=team:web"));
+    assert_eq!(shown["chain"].as_array().unwrap().len(), 1, "{shown}");
+    for m in [&shown["memory"], &shown["chain"][0]] {
+        assert_eq!(m["id"], id.as_str(), "{shown}");
+        assert!(
+            m["source_ref"].is_null() && m["session_id"].is_null(),
+            "{shown}"
+        );
+    }
+    assert!(shown.get("audience").is_none(), "{shown}");
+    assert_eq!(
+        d.status_of(&format!("/api/memories/{old_id}?view=team:web")),
+        404
+    );
+    for owner in [format!("{one}?view=team:core"), one.clone()] {
+        let own = d.get(&owner);
+        assert_eq!(own["chain"].as_array().unwrap().len(), 2, "{own}");
+        assert_eq!(own["memory"]["session_id"], "sess-core", "{own}");
+        assert_eq!(own["audience"][0]["scope"], "team:web", "{own}");
+    }
+    assert_eq!(d.status_of(&format!("{one}/evidence?view=team:web")), 404);
+    for owner in ["?view=team:core", ""] {
+        let text = d.get(&format!("{one}/evidence{owner}"))["text"].to_string();
+        assert!(text.contains("mondays are for planning"), "{text}");
+    }
+
+    // An agent's save in a scope it is shown to, in the same words and then
+    // with another value: neither confirms it, replaces it nor is asked about
+    // it.
+    let session = "0c0c0c0c-0000-4000-8000-000000000001";
+    d.post(
+        &format!("/api/sessions/{session}/mode"),
+        serde_json::json!({"mode": "work"}),
+    );
+    d.post(&share, serde_json::json!({"scope": "work:me"}));
+    for content in ["the deploy day is tuesday", "the deploy day is thursday"] {
+        let saved = d.post(
+            "/api/memories",
+            serde_json::json!({"content": content, "type": "semantic", "subject": "deploy day",
+                "project": "/p", "source": "mcp",
+                "session_id": session}),
+        );
+        assert!(!saved.to_string().contains(&id), "{saved}");
+    }
+    let after = d.get(&one);
+    assert_eq!(after["memory"]["status"], "active", "{after}");
+    assert_eq!(after["memory"]["corroborations"], 0, "{after}");
+    assert_eq!(
+        after["chain"].as_array().unwrap().len(),
+        2,
+        "nothing was filed under it: {after}"
+    );
+    let left = d.delete(&format!("{share}?scope=work%3Ame"));
+    assert_eq!(left["audience"].as_array().unwrap().len(), 1, "{left}");
+
+    for (path, scope, want) in [
+        (share.clone(), "team:core", 409),
+        (share.clone(), "Team:web", 400),
+        (share.clone(), "project:/p", 400),
+        ("/api/memories/no-such-id/share".into(), "team:web", 404),
+        (format!("/api/memories/{old_id}/share"), "team:web", 404),
+    ]
+    .into_iter()
+    .chain(
+        refused
+            .iter()
+            .map(|id| (format!("/api/memories/{id}/share"), "team:web", 409)),
+    ) {
+        let (status, body) = d.answer("POST", &path, Some(serde_json::json!({"scope": scope})));
+        assert_eq!(status, want, "{path} {scope}: {body}");
+        assert!(body["error"].is_string(), "{body}");
+    }
+    assert_eq!(
+        d.get("/api/memories?view=team:web")
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "a refused share was made"
+    );
+
+    for (path, want) in [
+        (format!("{share}?scope=web"), 400),
+        (
+            "/api/memories/no-such-id/share?scope=team%3Aweb".into(),
+            404,
+        ),
+        (format!("{share}?scope=team%3Aweb"), 200),
+        (format!("{share}?scope=team%3Aweb"), 200),
+    ] {
+        let (status, body) = d.answer("DELETE", &path, None);
+        assert_eq!(status, want, "{path}: {body}");
+        if status == 200 {
+            assert_eq!(body, serde_json::json!({"audience": []}));
+        }
+    }
+    assert!(read("team:web").iter().all(|m| m.is_null()));
+    assert!(read("team:core").iter().all(|m| m.is_object()));
+}
+
+/// One memory asked for under a view is shown with those of its versions the
+/// view holds: one made work brings no personal version along. Nor does a
+/// work session's list say which conversation a personal rule came from.
+#[test]
+fn a_view_is_not_told_where_what_it_does_not_hold_came_from() {
+    let d = Daemon::start();
+    let session = "0e0e0e0e-0000-4000-8000-000000000001";
+    let save = |body: serde_json::Value| d.post("/api/memories", body)["id"].clone();
+    let first = save(serde_json::json!({"content": "the editor is vim"}));
+    let newer = d.post(
+        &format!("/api/memories/{}/supersede", first.as_str().unwrap()),
+        serde_json::json!({"content": "the editor is helix"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    d.post(
+        &format!("/api/memories/{newer}/label"),
+        serde_json::json!({"mode": "work"}),
+    );
+    let at_work = d.get(&format!("/api/memories/{newer}?view=work:me"));
+    assert_eq!(at_work["chain"].as_array().unwrap().len(), 1, "{at_work}");
+    let all = d.get(&format!("/api/memories/{newer}"));
+    assert_eq!(all["chain"].as_array().unwrap().len(), 2, "{all}");
+
+    save(
+        serde_json::json!({"content": "answer in english", "agent": "retold",
+        "session_id": "personal-one", "source_ref": "transcript:/x#0"}),
+    );
+    d.post(
+        &format!("/api/sessions/{session}/mode"),
+        serde_json::json!({"mode": "work"}),
+    );
+    let listed: serde_json::Value = d
+        .agent
+        .get(d.url("/api/memories"))
+        .header("x-delias-session", session)
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    let pin = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["agent"] == "retold")
+        .unwrap_or_else(|| panic!("{listed}"));
+    assert!(
+        pin["session_id"].is_null() && pin["source_ref"].is_null(),
+        "{pin}"
+    );
+}
+
+/// A work session's agent recalls what another scope shared with work, and
+/// its `forget` is refused: being shown a memory is no say over it.
+#[test]
+fn a_work_session_recalls_what_was_shared_with_it_and_cannot_forget_it() {
+    let d = Daemon::start();
+    let session = "0f0f0f0f-0000-4000-8000-000000000001";
+    let sessions = d.home.join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join(format!("{}.json", std::process::id())),
+        serde_json::json!({"pid": 1, "sessionId": session, "startedAt": 1}).to_string(),
+    )
+    .unwrap();
+    d.post(
+        &format!("/api/sessions/{session}/mode"),
+        serde_json::json!({"mode": "work"}),
+    );
+    let theirs = exported(
+        1,
+        "the staging cluster is heron",
+        Some("/p"),
+        "claude-code",
+        Some("team:core"),
+    );
+    let id = theirs["id"].as_str().unwrap().to_string();
+    let (out, ok) = d.import(&[theirs]);
+    assert!(ok, "{out}");
+    d.post(
+        &format!("/api/memories/{id}/share"),
+        serde_json::json!({"scope": "work:me"}),
+    );
+    let mut shim = Shim::start_as(&d.home, d.port, &[], &[("CLAUDE_CODE_SESSION_ID", session)]);
+    let mut call = |tool: &str, args: serde_json::Value| {
+        shim.ask(
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": tool, "arguments": args, "_meta": modern_meta()}}),
+        )["result"]
+            .to_string()
+    };
+    let recalled = call(
+        "recall",
+        serde_json::json!({"query": "staging cluster", "project": "/p"}),
+    );
+    assert!(
+        recalled.contains("heron") && recalled.contains(&id),
+        "{recalled}"
+    );
+    let forgot = call("forget", serde_json::json!({ "id": id }));
+    assert!(forgot.contains("belongs to another scope"), "{forgot}");
+    // Nor once it is shared no more: the agent still has the id.
+    d.delete(&format!("/api/memories/{id}/share?scope=work%3Ame"));
+    let forgot = call("forget", serde_json::json!({ "id": id }));
+    assert!(forgot.contains("belongs to another scope"), "{forgot}");
+    assert_eq!(
+        d.get(&format!("/api/memories/{id}"))["memory"]["status"],
+        "active"
+    );
+    // Its own it forgets, and so does a personal session, which sees every
+    // label as its own.
+    let own = d.post(
+        "/api/memories",
+        serde_json::json!({"content": "the build host is wren", "session_id": session}),
+    )["id"]
+        .clone();
+    let forgot = call("forget", serde_json::json!({ "id": own }));
+    assert!(forgot.contains("Forgotten"), "{forgot}");
+    d.delete(&format!("/api/memories/{id}"));
 }
 
 /// Inside a project, a memory the agent says replaces a global one is shown

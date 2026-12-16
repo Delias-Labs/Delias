@@ -242,44 +242,69 @@ fn the_hot_queries_never_sort_the_whole_table() {
             == 2,
         "a work session reads rows to find the pinned rules:\n{at_work}"
     );
-    // Every way a work session reads, with a project or without: the rules
-    // come off their own index, never out of the rest of the store.
+    // Every way a reader of named scopes reads, with a project or without:
+    // what was shared with it is found from the grants and each memory by its
+    // id, and a work session's rules come off their own index. Never out of
+    // the rest of the store.
     use delias::store::Shelf;
-    for (project, shelf) in [
-        (Some("/home/dev/project-3"), Shelf::WithGlobal),
-        (Some("/home/dev/project-3"), Shelf::Own),
-        (None, Shelf::WithGlobal),
-        (None, Shelf::Global),
-    ] {
-        let view = View {
-            project: project.map(str::to_string),
-            shelf,
-            scopes: work.view.scopes.clone(),
-        };
-        let mut plans = vec![store.explain_nearest(&view).unwrap()];
-        for kind in [None, Some("procedural".to_string())] {
-            for status in [None, Some("all".to_string()), Some("superseded".into())] {
-                let filter = ListFilter {
-                    view: view.clone(),
-                    kind: kind.clone(),
-                    status,
-                    ..Default::default()
-                };
-                plans.push(store.explain_list(&filter).unwrap());
-                plans.push(store.explain_allowed(&filter).unwrap());
+    for scopes in [&work.view.scopes, &named.view.scopes] {
+        for (project, shelf) in [
+            (Some("/home/dev/project-3"), Shelf::WithGlobal),
+            (Some("/home/dev/project-3"), Shelf::Own),
+            (None, Shelf::WithGlobal),
+            (None, Shelf::Global),
+        ] {
+            let view = View {
+                project: project.map(str::to_string),
+                shelf,
+                scopes: scopes.clone(),
+            };
+            let mut plans = vec![store.explain_nearest(&view).unwrap()];
+            for kind in [None, Some("procedural".to_string())] {
+                for status in [None, Some("all".to_string()), Some("superseded".into())] {
+                    let filter = ListFilter {
+                        view: view.clone(),
+                        kind: kind.clone(),
+                        status,
+                        ..Default::default()
+                    };
+                    plans.push(store.explain_list(&filter).unwrap());
+                    plans.push(store.explain_allowed(&filter).unwrap());
+                }
             }
-        }
-        let shelves = match (project, shelf) {
-            (Some(_), Shelf::WithGlobal) => 2,
-            _ => 1,
-        };
-        for plan in plans {
-            assert_eq!(
-                plan.matches("idx_mem_pins").count(),
-                shelves,
-                "{project:?} {shelf:?}: a work session reads other rows looking for the pinned \
-                 rules:\n{plan}"
-            );
+            let shelves = match (project, shelf) {
+                (Some(_), Shelf::WithGlobal) => 2,
+                _ => 1,
+            };
+            let rules = match scopes {
+                Scopes::Work(_) => shelves,
+                _ => 0,
+            };
+            for plan in plans {
+                let what = format!("{scopes:?} {project:?} {shelf:?}");
+                assert_eq!(
+                    plan.matches("idx_mem_pins").count(),
+                    rules,
+                    "{what}: other rows are read looking for the pinned rules:\n{plan}"
+                );
+                assert_eq!(
+                    plan.matches("SEARCH memories USING INDEX sqlite_autoindex_memories_1 (id=?)")
+                        .count(),
+                    shelves,
+                    "{what}: other rows are read looking for the shared ones:\n{plan}"
+                );
+                // Once more where a project's memories may hide a global one.
+                assert_eq!(
+                    plan.matches("SEARCH memory_audience USING PRIMARY KEY (scope=?")
+                        .count(),
+                    shelves + shelves / 2,
+                    "{what}: the grants are not found by scope:\n{plan}"
+                );
+                assert!(
+                    !plan.contains("SCAN memory_audience"),
+                    "{what}: every grant is read:\n{plan}"
+                );
+            }
         }
     }
 

@@ -15,7 +15,8 @@ use crate::store::Store;
 pub enum Mode {
     /// Sees every memory; saves under the store's own label, as always.
     Personal,
-    /// Sees only work memories and the pinned rules; saves `work:<name>`.
+    /// Sees only work memories, what was shared with them and the pinned
+    /// rules; saves `work:<name>`.
     Work,
 }
 

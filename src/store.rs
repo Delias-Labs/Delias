@@ -242,6 +242,18 @@ const MIGRATIONS: &[&str] = &[
     // project's rows looking for pins.
     "CREATE INDEX idx_mem_pins ON memories(status, project, updated_at DESC, scope)
        WHERE agent = 'retold';",
+    // v19: the scopes one memory is shown to beside its own (`Store::share`).
+    // Keyed by the scope first, since every read asks what was shared with
+    // its own labels; the index is for the other way round, which deleting a
+    // memory asks too.
+    "CREATE TABLE memory_audience (
+       memory_id  TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+       scope      TEXT NOT NULL,
+       granted_by TEXT NOT NULL,
+       granted_at INTEGER NOT NULL,
+       PRIMARY KEY (scope, memory_id)
+     ) WITHOUT ROWID;
+     CREATE INDEX idx_audience_memory ON memory_audience(memory_id);",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
@@ -411,6 +423,63 @@ impl Scope {
     }
 }
 
+/// One scope a memory is shown to beside its own, and who showed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Grant {
+    pub scope: String,
+    /// The store's own `person:<name>`, or `person:me` in one nobody named.
+    pub granted_by: String,
+    pub granted_at: i64,
+}
+
+/// Why a memory was not shared (`Store::share`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotShared {
+    /// No such memory, or it is not current.
+    Gone,
+    Personal,
+    /// Held back from sessions (`never_pushed`).
+    Held,
+    /// One of the user's pinned rules.
+    Rule,
+    /// In that scope already.
+    Own,
+}
+
+impl std::fmt::Display for NotShared {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Gone => "no such current memory",
+            Self::Personal => {
+                "a personal memory is never shown to another scope; move it to work first \
+                 (`delias move <id> work`)"
+            }
+            Self::Held => {
+                "that memory is held back from sessions, and is not shown to another scope"
+            }
+            Self::Rule => "that is one of your own rules, and is not shown to another scope",
+            Self::Own => "that memory is in this scope already",
+        })
+    }
+}
+
+/// Why a memory like this is shown to no scope but its own, if so. Asked when
+/// one is shared and when a new version would inherit that, so neither is a
+/// way round the other.
+///
+/// Not `Mode::of_label`, which calls every label but `work:` personal.
+fn never_shared(agent: &str, scope: Option<&str>) -> Option<NotShared> {
+    if scope.is_none_or(|s| s.starts_with("person:")) {
+        Some(NotShared::Personal)
+    } else if never_pushed(agent) {
+        Some(NotShared::Held)
+    } else if agent == RETOLD {
+        Some(NotShared::Rule)
+    } else {
+        None
+    }
+}
+
 /// Which scopes a reader sees.
 ///
 /// Cases rather than flags, because reading and writing ask different
@@ -422,13 +491,17 @@ pub enum Scopes {
     /// No condition at all: every reader today.
     #[default]
     All,
-    /// Any of these labels; an empty list sees nothing.
+    /// Any of these labels, and what was shared with one of them
+    /// (`Store::share`); an empty list sees nothing.
     AnyOf(Vec<String>),
-    /// A work session: this label, and the user's pinned rules (`RETOLD`)
-    /// whatever theirs. They are how the user wants to be worked with, shown
-    /// at every session's start in any mode. Never the waiting ones.
+    /// A work session: this label, what was shared with it, and the user's
+    /// pinned rules (`RETOLD`) whatever theirs. They are how the user wants
+    /// to be worked with, shown at every session's start in any mode. Never
+    /// the waiting ones.
     Work(String),
-    /// Exactly this scope, `None` being no label.
+    /// Exactly this scope, `None` being no label. Never what was shared with
+    /// it: this is what reconcile compares within, and being shown a memory
+    /// does not let a scope confirm or replace it.
     Is(Option<String>),
 }
 
@@ -440,6 +513,38 @@ impl Scopes {
             .collect::<Result<_, _>>()
             .map(Scopes::AnyOf)
     }
+
+    /// Is a memory with this label the reader's own, rather than one it is
+    /// only shown?
+    pub fn holds(&self, scope: Option<&str>) -> bool {
+        match self {
+            Scopes::All => true,
+            Scopes::AnyOf(labels) => scope.is_some_and(|s| labels.iter().any(|l| l == s)),
+            Scopes::Work(label) => scope == Some(label),
+            Scopes::Is(one) => scope == one.as_deref(),
+        }
+    }
+
+    /// Take out of a memory this reader is only shown what leads back to the
+    /// conversation it came from, which stays with the scope that had it.
+    pub fn hide_source(&self, m: &mut Memory) {
+        if !self.holds(m.scope.as_deref()) {
+            m.source_ref = None;
+            m.session_id = None;
+        }
+    }
+}
+
+/// What a branch of `View::select` narrows its shelf to.
+#[derive(Default)]
+struct Narrowed {
+    /// The index to find it on, where SQLite is not left to choose.
+    index: &'static str,
+    sql: String,
+    args: Vec<Value>,
+    /// What else a project memory `p` must be to hide a global one here.
+    hidden_by: String,
+    hidden_by_args: Vec<Value>,
 }
 
 impl Memory {
@@ -678,6 +783,11 @@ impl View {
     ///
     /// A work session's pins are branches of their own, for the reason its
     /// shelves are: an OR would read every row of the project to find them.
+    /// So is what was shared with a reader's labels (`Store::share`), found
+    /// from the grants, which are few: known limit, a read costs more the more
+    /// is shared with its labels, in any project (bench/README.md, "Sharing"). There a global memory is hidden only by
+    /// a project memory that was shared with the reader too: by one it is not
+    /// shown, it would lose the fact altogether.
     pub fn select(&self, cols: &str, base: &str, base_args: &[Value]) -> (String, Vec<Value>) {
         // Each branch: its shelf, if it has one. `Some(None)` is the global one.
         let branches: Vec<Option<Option<&String>>> = match (self.shelf, &self.project) {
@@ -686,36 +796,69 @@ impl View {
             (Shelf::Own, Some(p)) => vec![Some(Some(p))],
             (Shelf::WithGlobal, Some(p)) => vec![Some(Some(p)), Some(None)],
         };
-        // What each shelf is narrowed to, one branch each, and the index to
-        // find it on where SQLite is not left to choose.
-        let label = |l: &String| Value::Text(l.clone());
-        let scopes: Vec<(&str, String, Vec<Value>)> = match &self.scopes {
-            Scopes::All => vec![("", String::new(), vec![])],
-            Scopes::AnyOf(labels) => {
-                let holes = vec!["?"; labels.len()].join(",");
-                let labels = labels.iter().map(label).collect();
-                vec![("", format!(" AND scope IN ({holes})"), labels)]
-            }
-            Scopes::Work(work) => vec![
-                ("", " AND scope = ?".into(), vec![label(work)]),
-                (
-                    " INDEXED BY idx_mem_pins",
-                    format!(" AND agent = '{RETOLD}' AND scope IS NOT ?"),
-                    vec![label(work)],
+        // What each shelf is narrowed to, one branch each.
+        let text =
+            |labels: &[String]| -> Vec<Value> { labels.iter().cloned().map(Value::Text).collect() };
+        let holes = |labels: &[String]| vec!["?"; labels.len()].join(",");
+        let shared = |labels: &[String]| {
+            let holes = holes(labels);
+            let with = format!("(SELECT memory_id FROM memory_audience WHERE scope IN ({holes}))");
+            Narrowed {
+                index: " INDEXED BY sqlite_autoindex_memories_1",
+                // Not the reader's own, which the branch before returns. A
+                // row without a label fails this too: it is personal. And
+                // `never_shared` again, for a store an older version has
+                // written to since: it knows of no grants to take away.
+                sql: format!(
+                    " AND id IN {with} AND status = 'active' AND scope NOT IN ({holes}) \
+                     AND scope NOT LIKE 'person:%' AND agent NOT IN ({}, '{RETOLD}')",
+                    never_pushed_sql()
                 ),
+                args: [text(labels), text(labels)].concat(),
+                hidden_by: format!(" AND p.id IN {with}"),
+                hidden_by_args: text(labels),
+            }
+        };
+        let scopes: Vec<Narrowed> = match &self.scopes {
+            Scopes::All => vec![Narrowed::default()],
+            Scopes::AnyOf(labels) => vec![
+                Narrowed {
+                    sql: format!(" AND scope IN ({})", holes(labels)),
+                    args: text(labels),
+                    ..Default::default()
+                },
+                shared(labels),
             ],
-            Scopes::Is(one) => vec![(
-                "",
-                " AND scope IS ?".into(),
-                vec![one.as_ref().map_or(Value::Null, label)],
-            )],
+            Scopes::Work(work) => {
+                let work = std::slice::from_ref(work);
+                vec![
+                    Narrowed {
+                        sql: " AND scope = ?".into(),
+                        args: text(work),
+                        ..Default::default()
+                    },
+                    Narrowed {
+                        index: " INDEXED BY idx_mem_pins",
+                        sql: format!(" AND agent = '{RETOLD}' AND scope IS NOT ?"),
+                        args: text(work),
+                        ..Default::default()
+                    },
+                    shared(work),
+                ]
+            }
+            Scopes::Is(one) => vec![Narrowed {
+                sql: " AND scope IS ?".into(),
+                args: vec![one.clone().map_or(Value::Null, Value::Text)],
+                ..Default::default()
+            }],
         };
         let mut sql = Vec::with_capacity(branches.len() * scopes.len());
         let mut args = Vec::new();
-        for (shelf, (index, narrowed, labels)) in branches
+        for (shelf, narrowed) in branches
             .into_iter()
             .flat_map(|shelf| scopes.iter().map(move |s| (shelf, s)))
         {
+            let index = narrowed.index;
             let mut branch = format!("SELECT {cols} FROM memories{index} WHERE ({base})");
             args.extend_from_slice(base_args);
             match shelf {
@@ -726,8 +869,8 @@ impl View {
                 Some(None) => branch.push_str(" AND project IS NULL"),
                 None => {}
             }
-            branch.push_str(narrowed);
-            args.extend_from_slice(labels);
+            branch.push_str(&narrowed.sql);
+            args.extend_from_slice(&narrowed.args);
             if shelf == Some(None)
                 && self.shelf == Shelf::WithGlobal
                 && let Some(project) = &self.project
@@ -736,10 +879,12 @@ impl View {
                     " AND rowid NOT IN (SELECT g.rowid FROM memories p JOIN memories g \
                        ON g.id = p.shadows AND g.scope IS p.scope \
                      WHERE p.project = ? AND p.status = 'active' AND p.shadows IS NOT NULL \
-                       AND p.agent NOT IN ({}))",
-                    never_pushed_sql()
+                       AND p.agent NOT IN ({}){})",
+                    never_pushed_sql(),
+                    narrowed.hidden_by
                 ));
                 args.push(Value::Text(project.clone()));
+                args.extend_from_slice(&narrowed.hidden_by_args);
             }
             sql.push(branch);
         }
@@ -893,6 +1038,17 @@ impl Store {
              WHERE id = ?1 AND shadows IS NULL",
             params![m.id, old_id],
         )?;
+        // And is shown to whoever the older version was, unless it is of a
+        // kind that is shown to nobody. The older one keeps its own grants,
+        // so a discard that brings it back brings back who saw it.
+        if never_shared(&m.agent, m.scope.as_deref()).is_none() {
+            tx.execute(
+                "INSERT INTO memory_audience (memory_id, scope, granted_by, granted_at) \
+                 SELECT ?1, scope, granted_by, granted_at FROM memory_audience \
+                 WHERE memory_id = ?2",
+                params![m.id, old_id],
+            )?;
+        }
         tx.execute(
             "UPDATE memories SET status='superseded', superseded_by=?1, updated_at=?2 WHERE id=?3",
             params![m.id, now(), old_id],
@@ -945,6 +1101,90 @@ impl Store {
             status: "superseded".into(),
             superseded_by: Some(by.to_string()),
             ..m
+        }))
+    }
+
+    /// Show one current memory to the readers of another scope, which is
+    /// already a label `Scope::parse` let in. It stays in its own scope and
+    /// is not copied: they find it in what they read (`View::select`), and
+    /// cannot confirm, replace or forget it, nor read the conversation behind
+    /// it. Never a personal one, one held back or one of the user's rules.
+    /// Sharing it again keeps the first grant. Returns everyone it is shown
+    /// to, as `audience` does.
+    pub fn share(
+        &mut self,
+        id: &str,
+        with: &str,
+    ) -> rusqlite::Result<Result<Vec<Grant>, NotShared>> {
+        let by = self.default_scope()?.unwrap_or_else(|| "person:me".into());
+        let tx = self.conn.transaction()?;
+        let row: Option<(String, Option<String>)> = tx
+            .query_row(
+                "SELECT agent, scope FROM memories WHERE id=?1 AND status='active'",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((agent, scope)) = row else {
+            return Ok(Err(NotShared::Gone));
+        };
+        if let Some(why) = never_shared(&agent, scope.as_deref()) {
+            return Ok(Err(why));
+        }
+        if scope.as_deref() == Some(with) {
+            return Ok(Err(NotShared::Own));
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO memory_audience (memory_id, scope, granted_by, granted_at) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![id, with, by, now()],
+        )?;
+        tx.commit()?;
+        self.audience(id).map(Ok)
+    }
+
+    /// Stop showing a memory to a scope: every version of it, so a discard
+    /// that brings an earlier one back does not show it there again. Nothing
+    /// to undo where it was not shown. False when there is no such memory.
+    pub fn unshare(&mut self, id: &str, with: &str) -> rusqlite::Result<bool> {
+        let tx = self.conn.transaction()?;
+        let chain = chain_rows(&tx, id)?;
+        for r in &chain {
+            tx.execute(
+                "DELETE FROM memory_audience WHERE scope=?1 AND memory_id=?2",
+                params![with, r.id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(!chain.is_empty())
+    }
+
+    /// The scopes a memory is shown to beside its own, by label.
+    pub fn audience(&self, id: &str) -> rusqlite::Result<Vec<Grant>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT scope, granted_by, granted_at FROM memory_audience \
+             WHERE memory_id=?1 ORDER BY scope",
+        )?;
+        stmt.query_map([id], |r| {
+            Ok(Grant {
+                scope: r.get(0)?,
+                granted_by: r.get(1)?,
+                granted_at: r.get(2)?,
+            })
+        })?
+        .collect()
+    }
+
+    /// Is this memory another scope's, of a kind it can share? Then `who`'s
+    /// session may be shown it, and forgetting it is not its to do. Asked of
+    /// the memory and not of its grants: the agent still has the id of one
+    /// that is shared with it no more. The user's personal memories and rules
+    /// are not another's, and are forgotten from any session.
+    pub fn is_anothers(&self, who: &Who, id: &str) -> rusqlite::Result<bool> {
+        let seen = self.view_of(who)?;
+        Ok(self.get(id)?.is_some_and(|m| {
+            let scope = m.scope.as_deref();
+            !seen.holds(scope) && never_shared(&m.agent, scope).is_none()
         }))
     }
 
@@ -1481,8 +1721,9 @@ impl Store {
     /// the same two texts. Moved out of work, it gives work sessions back
     /// the work memory it replaced, which they would otherwise lose to a
     /// replacement they cannot see; moved into work it gives nothing back,
-    /// since a personal session sees work memories. False when there is no
-    /// such current memory.
+    /// since a personal session sees work memories. Made personal, it is
+    /// shown to no other scope any more (`share`), nor is the version it
+    /// gives back. False when there is no such current memory.
     ///
     /// Known limit: moved back into work, it does not replace again what it
     /// gave back; both stay current until reconcile or a person settles it.
@@ -1513,6 +1754,11 @@ impl Store {
             "UPDATE memories SET scope=?2 WHERE id=?1",
             params![id, label],
         )?;
+        if mode == Mode::Personal {
+            for r in chain_rows(&tx, id)? {
+                tx.execute("DELETE FROM memory_audience WHERE memory_id=?1", [r.id])?;
+            }
+        }
         if had.as_deref() == Some(&work) && label.as_deref() != Some(&work) {
             let replaced: Vec<String> = {
                 let mut stmt = tx.prepare(
@@ -1600,6 +1846,14 @@ impl Store {
 
     pub fn get(&self, id: &str) -> rusqlite::Result<Option<Memory>> {
         get_tx(&self.conn, id)
+    }
+
+    /// The memory with this id, any version of it, if `view` sees it.
+    pub fn get_in(&self, view: &View, id: &str) -> rusqlite::Result<Option<Memory>> {
+        let (sql, args) = view.select(COLS, "id = ?", &[Value::Text(id.into())]);
+        self.conn
+            .query_row(&sql, params_from_iter(args.iter()), Memory::from_row)
+            .optional()
     }
 
     /// Full supersede chain, oldest version first.
@@ -1950,6 +2204,8 @@ impl Store {
 
     /// Every row, every status, oldest first. Vectors are not included: they
     /// belong to one embedding model, and the importing side re-embeds.
+    /// Known limit: nor is who a memory is shared with (`share`), so in a
+    /// restored store each is shown only to its own scope again.
     pub fn export_all(&self) -> rusqlite::Result<Vec<Memory>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT {COLS} FROM memories ORDER BY created_at, id"
@@ -2173,15 +2429,27 @@ impl Store {
             "UPDATE memories SET scope = ?1 WHERE scope = 'work:me' AND ?1 != 'work:me'",
             [&work],
         )?;
-        if let Some(before) = before.filter(|b| b != name) {
+        let before = before.filter(|b| b != name);
+        if let Some(before) = &before {
             n += tx.execute(
                 "UPDATE memories SET scope = ?1 WHERE scope = ?2",
-                [label, format!("person:{before}")],
+                [&label, &format!("person:{before}")],
             )?;
             n += tx.execute(
                 "UPDATE memories SET scope = ?1 WHERE scope = ?2",
-                [work, format!("work:{before}")],
+                [&work, &format!("work:{before}")],
             )?;
+        }
+        // Who memories were shared with, and by whom, follow the same names.
+        // `OR REPLACE`: one may be shared with the new name already.
+        let shown = "UPDATE OR REPLACE memory_audience SET scope = ?1 WHERE scope = ?2";
+        let by = "UPDATE memory_audience SET granted_by = ?1 WHERE granted_by = ?2";
+        tx.execute(shown, [&work, "work:me"])?;
+        tx.execute(by, [&label, "person:me"])?;
+        if let Some(before) = &before {
+            tx.execute(shown, [&label, &format!("person:{before}")])?;
+            tx.execute(shown, [&work, &format!("work:{before}")])?;
+            tx.execute(by, [&label, &format!("person:{before}")])?;
         }
         tx.commit()?;
         Ok(n)
@@ -3962,6 +4230,405 @@ mod tests {
         n
     }
 
+    /// What `view` lists, by content.
+    fn listed(s: &Store, view: View) -> Vec<String> {
+        let mut got: Vec<String> = s
+            .list(&ListFilter {
+                view,
+                ..Default::default()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|m| m.content)
+            .collect();
+        got.sort();
+        got
+    }
+
+    fn any_of(labels: &[&str]) -> Scopes {
+        Scopes::AnyOf(labels.iter().map(|l| l.to_string()).collect())
+    }
+
+    /// Put in a memory of `scope`, in `project` or on the global shelf.
+    fn put(s: &mut Store, content: &str, project: Option<&str>, scope: Option<&str>) -> Memory {
+        let mut n = NewMemory::new(content);
+        n.project = project.map(str::to_string);
+        n.scope = scope.map(str::to_string);
+        s.insert(n).unwrap()
+    }
+
+    /// A shared memory is read by the scope it was shared with as well as its
+    /// own, once, on the shelf it is on, by every kind of reader — and by
+    /// nobody else, the readers reconcile compares within among them.
+    #[test]
+    fn a_shared_memory_is_seen_by_the_scope_it_was_shared_with() {
+        let mut s = store();
+        let a = put(&mut s, "a note", Some("/a"), Some("team:a"));
+        let global = put(&mut s, "a global note", None, Some("team:a"));
+        put(&mut s, "a secret", Some("/a"), Some("team:a"));
+        put(&mut s, "b note", Some("/a"), Some("team:b"));
+        put(&mut s, "work note", Some("/a"), Some("work:me"));
+        put(&mut s, "mine", Some("/a"), None);
+        let mut pin = NewMemory::new("pin");
+        pin.project = Some("/a".into());
+        pin.agent = RETOLD.into();
+        s.insert(pin).unwrap();
+        for with in ["team:b", "work:me"] {
+            s.share(&a.id, with).unwrap().unwrap();
+            s.share(&global.id, with).unwrap().unwrap();
+        }
+        let (a, b) = (Some("/a"), Some("/b"));
+        use Shelf::*;
+        let cases: [(Option<&str>, Shelf, Scopes, &[&str]); 12] = [
+            (
+                a,
+                WithGlobal,
+                any_of(&["team:b"]),
+                &["a global note", "a note", "b note"],
+            ),
+            (a, Own, any_of(&["team:b"]), &["a note", "b note"]),
+            (a, Global, any_of(&["team:b"]), &["a global note"]),
+            (b, WithGlobal, any_of(&["team:b"]), &["a global note"]),
+            (
+                None,
+                WithGlobal,
+                any_of(&["team:b"]),
+                &["a global note", "a note", "b note"],
+            ),
+            // Its own and shared with it at once: still one row.
+            (
+                a,
+                WithGlobal,
+                any_of(&["team:a", "team:b"]),
+                &["a global note", "a note", "a secret", "b note"],
+            ),
+            (a, WithGlobal, any_of(&["team:c"]), &[]),
+            (a, WithGlobal, any_of(&[]), &[]),
+            (
+                a,
+                WithGlobal,
+                Scopes::Work("work:me".into()),
+                &["a global note", "a note", "pin", "work note"],
+            ),
+            (
+                a,
+                Own,
+                Scopes::Work("work:me".into()),
+                &["a note", "pin", "work note"],
+            ),
+            (
+                a,
+                WithGlobal,
+                Scopes::Is(Some("team:b".into())),
+                &["b note"],
+            ),
+            (
+                a,
+                WithGlobal,
+                Scopes::All,
+                &[
+                    "a global note",
+                    "a note",
+                    "a secret",
+                    "b note",
+                    "mine",
+                    "pin",
+                    "work note",
+                ],
+            ),
+        ];
+        for (project, shelf, scopes, want) in cases {
+            let view = View {
+                project: project.map(str::to_string),
+                shelf,
+                scopes,
+            };
+            assert_eq!(listed(&s, view.clone()), want, "{view:?}");
+        }
+        // And found, not only listed; a type asked for still narrows it.
+        let found = |kind: &str| {
+            s.search(
+                "note",
+                &ListFilter {
+                    view: View {
+                        scopes: any_of(&["team:b"]),
+                        ..View::in_project("/a")
+                    },
+                    kind: Some(kind.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .len()
+        };
+        assert_eq!((found("semantic"), found("episodic")), (3, 0));
+    }
+
+    /// A global memory shared with a scope is hidden from it inside a project
+    /// only by a project memory it is shown too. Its own scope has it hidden
+    /// either way.
+    #[test]
+    fn a_shared_global_memory_is_hidden_only_by_what_the_reader_also_sees() {
+        let mut s = store();
+        let global = put(&mut s, "answers in english", None, Some("team:a"));
+        let mut n = NewMemory::new("answers in russian");
+        n.project = Some("/a".into());
+        n.scope = Some("team:a".into());
+        n.shadows = Some(global.id.clone());
+        let local = s.insert(n).unwrap();
+        let seen = |s: &Store, scopes: Scopes| {
+            listed(
+                s,
+                View {
+                    scopes,
+                    ..View::in_project("/a")
+                },
+            )
+        };
+        let readers = [any_of(&["team:b"]), Scopes::Work("work:me".into())];
+        for with in ["team:b", "work:me"] {
+            s.share(&global.id, with).unwrap().unwrap();
+        }
+        for r in &readers {
+            assert_eq!(seen(&s, r.clone()), ["answers in english"], "{r:?}");
+        }
+        assert_eq!(seen(&s, any_of(&["team:a"])), ["answers in russian"]);
+        for with in ["team:b", "work:me"] {
+            s.share(&local.id, with).unwrap().unwrap();
+        }
+        for r in &readers {
+            assert_eq!(seen(&s, r.clone()), ["answers in russian"], "{r:?}");
+        }
+    }
+
+    /// Nothing personal, held back, pinned or gone is shared, nor a memory
+    /// with its own scope; and the grant says who made it and is made once.
+    #[test]
+    fn only_a_current_memory_of_a_scope_that_is_not_personal_is_shared() {
+        let mut s = store();
+        let held: Vec<(Memory, NotShared)> = NEVER_PUSHED
+            .iter()
+            .map(|agent| (*agent, NotShared::Held))
+            .chain([(RETOLD, NotShared::Rule)])
+            .map(|(agent, why)| {
+                let mut n = team(agent);
+                n.agent = agent.into();
+                (s.insert(n).unwrap(), why)
+            })
+            .collect();
+        let forgotten = s.insert(team("forgotten")).unwrap();
+        s.forget(&forgotten.id, false).unwrap();
+        let unlabelled = put(&mut s, "unlabelled", None, None);
+        let bob = put(&mut s, "bob's", None, Some("person:bob"));
+        let core = s.insert(team("deploys on fridays")).unwrap();
+        let cases = [
+            (&unlabelled, NotShared::Personal),
+            (&bob, NotShared::Personal),
+            (&forgotten, NotShared::Gone),
+        ];
+        for (m, why) in cases.into_iter().chain(held.iter().map(|(m, w)| (m, *w))) {
+            assert_eq!(s.share(&m.id, "team:b").unwrap(), Err(why), "{m:?}");
+            assert_eq!(s.audience(&m.id).unwrap(), []);
+        }
+        assert_eq!(
+            s.share("no-such-id", "team:b").unwrap(),
+            Err(NotShared::Gone)
+        );
+        assert_eq!(s.share(&core.id, "team:core").unwrap(), Err(NotShared::Own));
+
+        let first = s.share(&core.id, "team:b").unwrap().unwrap();
+        assert_eq!(first[0].granted_by, "person:me");
+        s.set_person("ana").unwrap();
+        s.conn
+            .execute("UPDATE memory_audience SET granted_at = 7", [])
+            .unwrap();
+        let again = s.share(&core.id, "team:b").unwrap().unwrap();
+        assert_eq!((again.len(), again[0].granted_at), (1, 7), "{again:?}");
+        let both = s.share(&core.id, "team:c").unwrap().unwrap();
+        assert_eq!(both[1].granted_by, "person:ana");
+    }
+
+    /// A newer version is shown to whoever the older one was, unless it is
+    /// held back or a rule of the user's; a discard gives back the older one
+    /// as it was shown, and unsharing reaches every version.
+    #[test]
+    fn a_newer_version_is_shared_as_the_older_was() {
+        let mut s = store();
+        let seen_by_b = |s: &Store| {
+            listed(
+                s,
+                View {
+                    scopes: any_of(&["team:b"]),
+                    ..Default::default()
+                },
+            )
+        };
+        let from = |content: &str, agent: &str| {
+            let mut n = team(content);
+            n.session_id = Some("branch".into());
+            n.agent = agent.into();
+            n
+        };
+        let v1 = s.insert(team("the queue is rabbitmq")).unwrap();
+        s.share(&v1.id, "team:b").unwrap().unwrap();
+        let v2 = s
+            .supersede(&v1.id, from("the queue is kafka", "claude-code"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(seen_by_b(&s), ["the queue is kafka"]);
+        assert_eq!(s.audience(&v2.id).unwrap(), s.audience(&v1.id).unwrap());
+        s.forget_session("branch").unwrap();
+        assert_eq!(seen_by_b(&s), ["the queue is rabbitmq"]);
+
+        // Unshared by its newest version, the older one is not shown either
+        // once a discard brings it back. Doing it twice is fine.
+        let v3 = s
+            .supersede(&v1.id, from("the queue is nats", "claude-code"))
+            .unwrap()
+            .unwrap();
+        assert!(s.unshare(&v3.id, "team:b").unwrap());
+        assert!(s.unshare(&v3.id, "team:b").unwrap());
+        assert!(!s.unshare("no-such-id", "team:b").unwrap());
+        s.forget_session("branch").unwrap();
+        assert_eq!(s.get(&v1.id).unwrap().unwrap().status, "active");
+        assert_eq!(seen_by_b(&s), [""; 0]);
+
+        for agent in NEVER_PUSHED.into_iter().chain([RETOLD]) {
+            let old = s.insert(team("the cache is redis")).unwrap();
+            s.share(&old.id, "team:b").unwrap().unwrap();
+            let new = s
+                .supersede(&old.id, from("the cache is valkey", agent))
+                .unwrap()
+                .unwrap();
+            assert_eq!(s.audience(&new.id).unwrap(), [], "{agent}");
+            assert_eq!(seen_by_b(&s), [""; 0], "{agent}");
+        }
+    }
+
+    /// Made personal, a memory is shown to nobody else; made work again it
+    /// stays so. A hard forget leaves no grant of any version behind.
+    #[test]
+    fn what_becomes_personal_or_is_deleted_is_shared_no_more() {
+        let mut s = store();
+        let grants = |s: &Store| -> i64 {
+            s.conn
+                .query_row("SELECT count(*) FROM memory_audience", [], |r| r.get(0))
+                .unwrap()
+        };
+        let m = put(&mut s, "the target is k8s", None, Some("work:me"));
+        s.share(&m.id, "team:b").unwrap().unwrap();
+        assert!(s.set_label(&m.id, Mode::Work).unwrap());
+        assert_eq!(grants(&s), 1, "already work: nothing changes");
+        assert!(s.set_label(&m.id, Mode::Personal).unwrap());
+        assert_eq!(grants(&s), 0);
+        assert!(s.set_label(&m.id, Mode::Work).unwrap());
+        assert_eq!(s.audience(&m.id).unwrap(), []);
+
+        s.share(&m.id, "team:b").unwrap().unwrap();
+        let mut n = NewMemory::new("the target is nomad");
+        n.scope = Some("work:me".into());
+        let newer = s.supersede(&m.id, n).unwrap().unwrap();
+        assert_eq!(grants(&s), 2);
+        assert!(s.set_label(&newer.id, Mode::Personal).unwrap());
+        let back = s.get(&m.id).unwrap().unwrap();
+        assert_eq!(
+            (back.status.as_str(), grants(&s)),
+            ("active", 0),
+            "the version given back is shown to nobody either"
+        );
+
+        s.share(&m.id, "team:b").unwrap().unwrap();
+        assert!(s.forget(&m.id, true).unwrap());
+        assert_eq!(grants(&s), 0);
+    }
+
+    /// Naming the person, and naming them again, carries the labels memories
+    /// were shared with and who shared them along, also where a memory was
+    /// shared with both the old label and the new.
+    #[test]
+    fn naming_the_person_renames_who_a_memory_is_shared_with() {
+        let mut s = store();
+        let m = s.insert(team("deploys on fridays")).unwrap();
+        let shown = |s: &Store| -> Vec<(String, String)> {
+            s.audience(&m.id)
+                .unwrap()
+                .into_iter()
+                .map(|g| (g.scope, g.granted_by))
+                .collect()
+        };
+        let by = |scopes: &[&str], who: &str| -> Vec<(String, String)> {
+            scopes
+                .iter()
+                .map(|s| (s.to_string(), who.to_string()))
+                .collect()
+        };
+        for with in ["work:me", "work:ana", "team:b"] {
+            s.share(&m.id, with).unwrap().unwrap();
+        }
+        s.set_person("ana").unwrap();
+        assert_eq!(shown(&s), by(&["team:b", "work:ana"], "person:ana"));
+        for with in ["person:ana", "person:bea", "work:bea"] {
+            s.share(&m.id, with).unwrap().unwrap();
+        }
+        s.set_person("bea").unwrap();
+        assert_eq!(
+            shown(&s),
+            by(&["person:bea", "team:b", "work:bea"], "person:bea")
+        );
+    }
+
+    /// A grant alone opens nothing: a memory an older version, which knows of
+    /// no grants, has since made personal or held back is not read by one.
+    #[test]
+    fn a_grant_does_not_open_what_became_personal_without_it() {
+        for changed in ["scope='person:ana'", "scope=NULL", "agent='unvouched'"] {
+            let mut s = store();
+            let m = s.insert(team("deploys on fridays")).unwrap();
+            s.share(&m.id, "work:me").unwrap().unwrap();
+            let view = View {
+                scopes: Scopes::Work("work:me".into()),
+                ..Default::default()
+            };
+            assert!(s.get_in(&view, &m.id).unwrap().is_some());
+            s.conn
+                .execute(&format!("UPDATE memories SET {changed}"), [])
+                .unwrap();
+            assert!(s.get_in(&view, &m.id).unwrap().is_none(), "{changed}");
+        }
+    }
+
+    /// One memory by its id, as a view sees it: its own scope's, any version;
+    /// another's only while shared, and only the current one.
+    #[test]
+    fn one_memory_is_read_as_the_view_sees_it() {
+        let mut s = store();
+        let v1 = s.insert(team("deploys on fridays")).unwrap();
+        let v2 = s
+            .supersede(&v1.id, team("deploys on mondays"))
+            .unwrap()
+            .unwrap();
+        let sees = |s: &Store, scopes: Scopes, id: &str| {
+            let view = View {
+                scopes,
+                ..Default::default()
+            };
+            s.get_in(&view, id).unwrap().is_some()
+        };
+        assert!(sees(&s, Scopes::All, &v1.id));
+        assert!(sees(&s, any_of(&["team:core"]), &v1.id));
+        assert!(!sees(&s, any_of(&["team:b"]), &v2.id));
+        s.share(&v2.id, "team:b").unwrap().unwrap();
+        assert!(sees(&s, any_of(&["team:b"]), &v2.id));
+        // Replaced in its turn, it keeps its grant and is history.
+        let v3 = s
+            .supersede(&v2.id, team("deploys on tuesdays"))
+            .unwrap()
+            .unwrap();
+        assert!(sees(&s, any_of(&["team:b"]), &v3.id));
+        assert!(!sees(&s, any_of(&["team:b"]), &v2.id));
+        assert!(!sees(&s, Scopes::All, "no-such-id"));
+    }
+
     /// Replacing, and filing into history, stay inside a scope however the
     /// call arrives: these are the store's own checks, not reconcile's.
     #[test]
@@ -5057,6 +5724,7 @@ mod tests {
                     .unwrap();
             }
             s.conn.execute("DROP INDEX idx_mem_pins", []).unwrap();
+            s.conn.execute("DROP TABLE memory_audience", []).unwrap();
             s.conn.execute("PRAGMA user_version = 16", []).unwrap();
             (current.id, first.id)
         };

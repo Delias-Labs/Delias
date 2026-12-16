@@ -2870,6 +2870,7 @@ mod tests {
                 .execute("ALTER TABLE memories DROP COLUMN held_agent", [])
                 .unwrap();
             s.conn.execute("DROP TABLE user_sentences", []).unwrap();
+            s.conn.execute("DROP TABLE memory_audience", []).unwrap();
             s.conn.execute("DROP INDEX idx_mem_session", []).unwrap();
             s.conn.execute("DROP INDEX idx_mem_pins", []).unwrap();
             s.conn.execute("DROP INDEX idx_mem_shadows", []).unwrap();

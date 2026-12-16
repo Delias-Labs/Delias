@@ -320,7 +320,7 @@ function facets(m) {
   if (m.agent === "transient") f.append(el("span", "state", "status note"));
   if (m.agent === "retold") f.append(el("span", "state", "rule you set"));
   if (m.agent === "retold-candidate") f.append(el("span", "state", "waiting rule"));
-  // Shown only to work sessions, which see nothing else saved but the rules.
+  // Work sessions are shown these, the rules and what was shared with them.
   if (m.scope && m.scope.startsWith("work:")) f.append(el("span", "state", "work"));
   f.append(el("span", "tag", m.type));
   // "conf 0.91" is a number the extractor invented; "confirmed 4 times" is a
@@ -446,7 +446,7 @@ function card(m, reload) {
   const isWork = !!(m.scope && m.scope.startsWith("work:"));
   const labelButton = el("button", "act", isWork ? "Make personal" : "Make work");
   labelButton.title = isWork
-    ? "Work sessions stop being shown it; personal sessions still are."
+    ? "Work sessions stop being shown it, and so does anyone it was shared with; personal sessions still are."
     : "Work sessions are shown it too; personal sessions still are.";
   labelButton.onclick = async () => {
     try {
@@ -527,7 +527,7 @@ function sessionActions(id, reload) {
     // What it saved before keeps its label; Make work / Make personal on a
     // memory moves one.
     const mode = el("select");
-    mode.title = "personal sees every memory; work sees only work memories and your rules; " +
+    mode.title = "personal sees every memory; work sees only work memories, what was shared with them and your rules; " +
       "no-record reads memory and keeps nothing";
     for (const [value, label] of [["personal", "personal session"], ["work", "work session"],
       ["off", "no-record session"]]) {

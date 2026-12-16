@@ -223,8 +223,8 @@ enum Command {
         session: String,
     },
     /// Make one session personal, work or no-record from now on. A work
-    /// session sees only work memories and your pinned rules, and what it
-    /// saves is work; a no-record session keeps nothing. What it saved
+    /// session sees only work memories, what was shared with them and your
+    /// pinned rules, and what it saves is work; a no-record session keeps nothing. What it saved
     /// before keeps its label
     Session {
         /// personal | work | off

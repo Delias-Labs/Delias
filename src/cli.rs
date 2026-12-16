@@ -2736,8 +2736,8 @@ pub fn person(config: &Config, name: &str) -> Result<()> {
     );
     println!(
         "  The label travels with each memory through export and import. A work session sees\n  \
-         only work memories and your pinned rules, a personal one every label, and a label\n  \
-         does not protect the store file."
+         only work memories, what was shared with them and your pinned rules, a personal one\n  \
+         every label, and a label does not protect the store file."
     );
     Ok(())
 }

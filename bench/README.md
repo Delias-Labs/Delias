@@ -965,6 +965,29 @@ as committed. Where nothing in the project is work yet, a keyword recall now tak
 6.31–6.79 ms, where before there was nothing to rank, and the list 9.43–9.99 ms against
 9.28–10.59.
 
+### Sharing (2026-12-16)
+
+A reader that names its labels, and a work session, also find the memories shared with them,
+from the grants and then each memory by its id. Timed in Rust like the table above: 50,000
+synthetic rows with vectors in an encrypted store, two fifths labelled `work:me`, and up to
+10,000 rows of another label shared with it. Read as a work session from a project whose own
+rows are all of that other label; 01af71c (before sharing) and this version twice each, in
+turn, each figure the range of six medians of 50 runs, load average 4 to 7:
+
+| shared with the label | keyword | by meaning | list | session start |
+|---|---|---|---|---|
+| before sharing existed | 3.82–3.90 ms | 11.43–12.50 ms | 4.31–4.94 ms | 5.13–5.70 ms |
+| nothing | 3.82–3.91 ms | 11.46–13.88 ms | 4.52–5.61 ms | 5.31–5.87 ms |
+| 20 | 3.88–4.16 ms | 11.62–12.88 ms | 4.59–5.29 ms | 5.43–6.26 ms |
+| 1,000 | 8.25–9.90 ms | 16.34–17.91 ms | 8.88–9.42 ms | 9.97–10.64 ms |
+| 10,000 | 51.69–53.74 ms | 60.88–63.39 ms | 52.17–74.66 ms | 56.19–61.45 ms |
+
+A personal session, which sees every label, reads as it did whatever is shared. The cost
+follows how much is shared with the label in all projects together, because every grant is
+looked up and only then kept or dropped by its project. Sharing is one call for one memory,
+so thousands are far off; before something shares by the thousand, the grants need the
+memory's project beside them.
+
 ## Does the agent read memory on its own? (2026-11-20)
 
 Across this machine's recent sessions Claude Code called `remember` 116 times and

@@ -168,10 +168,16 @@ impl Backend {
         }
     }
 
-    pub fn forget(&self, id: &str) -> Result<serde_json::Value> {
+    /// Not a memory of another scope than `who`'s session reads as its own:
+    /// the daemon refuses it, as it does here in its own transport.
+    pub fn forget(&self, id: &str, who: &Who) -> Result<serde_json::Value> {
         match self {
             Self::Direct(store, _) => {
-                let found = store.lock().unwrap().forget(id, false)?;
+                let mut store = store.lock().unwrap();
+                if store.is_anothers(who, id)? {
+                    anyhow::bail!(crate::daemon::ANOTHERS);
+                }
+                let found = store.forget(id, false)?;
                 if !found {
                     anyhow::bail!("no such memory: {id}");
                 }
@@ -179,7 +185,11 @@ impl Backend {
             }
             // Encoded: an id of "x?hard=true" must not turn a forget into a
             // hard delete of the whole history.
-            Self::Remote(api) => api.delete(&format!("/api/memories/{}", encode(id))),
+            Self::Remote(api) => api
+                .as_ref()
+                .clone()
+                .for_session(who.session.clone())
+                .delete(&format!("/api/memories/{}", encode(id))),
         }
     }
 
@@ -560,7 +570,8 @@ impl DeliasMcp {
 
     #[tool(
         description = "Put this session in the mode the user asks for: \"work\" (it is shown \
-                       only work memories and the user's rules, and what is saved is work), \
+                       only work memories, what was shared with them and the user's rules, \
+                       and what is saved is work), \
                        \"personal\" (it sees every memory; the default), or \"off\" (nothing \
                        said from then on is kept; memory is still read). Call it only when the \
                        user says which, as in \"this is a work session\", and tell them the line \
@@ -612,10 +623,12 @@ impl DeliasMcp {
     async fn forget(
         &self,
         Parameters(p): Parameters<ForgetParams>,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let backend = self.backend.clone();
+        let who = who_of(&context, self.signed().await, &backend)?;
         let id = p.id;
-        let done = tokio::task::spawn_blocking(move || backend.forget(&id))
+        let done = tokio::task::spawn_blocking(move || backend.forget(&id, &who))
             .await
             .map_err(joined)?;
         Ok(match done {
@@ -1421,8 +1434,34 @@ mod tests {
     #[test]
     fn forget_reports_a_missing_id() {
         let backend = Backend::Direct(store(), Arc::new(None));
-        let err = backend.forget("nope").unwrap_err().to_string();
+        let err = backend
+            .forget("nope", &Who::default())
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("no such memory"), "got: {err}");
+    }
+
+    /// Over the daemon's own transport too, a session cannot forget what
+    /// another scope only shared with it.
+    #[test]
+    fn a_session_does_not_forget_what_it_is_only_shown() {
+        let store = store();
+        let mut theirs = NewMemory::new("the cluster is heron");
+        theirs.scope = Some("team:core".into());
+        let id = store.lock().unwrap().insert(theirs).unwrap().id;
+        {
+            let mut s = store.lock().unwrap();
+            s.share(&id, "work:me").unwrap().unwrap();
+            s.set_session_mode("w", Choice::Work).unwrap();
+        }
+        let backend = Backend::Direct(store, Arc::new(None));
+        let who = |session: &str| Who {
+            session: Some(session.into()),
+            ..Default::default()
+        };
+        let err = backend.forget(&id, &who("w")).unwrap_err().to_string();
+        assert!(err.contains("belongs to another scope"), "{err}");
+        assert!(backend.forget(&id, &who("personal")).is_ok());
     }
 
     #[test]

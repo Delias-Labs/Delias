@@ -601,7 +601,8 @@ pub fn evidence_for(
 /// extraction reads one (`conversation_runs`).
 ///
 /// Known limit: a pinned rule is shown in every mode but carries no work
-/// label, so its evidence is the personal stretch around it, whoever asks.
+/// label, so its evidence is the personal stretch around it, to anyone who
+/// asks without naming a view.
 pub fn said_in(
     store: &Arc<Mutex<Store>>,
     mode: Mode,
