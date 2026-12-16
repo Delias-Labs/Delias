@@ -4956,7 +4956,7 @@ fn in_codex_the_agent_s_own_tools_follow_the_session_its_hooks_named() {
 /// `install` writes the commands Claude Code shows as `/delias:work`,
 /// `/delias:personal`, `/delias:off`, `/delias:rules` and the rest, and nothing
 /// else among the user's commands; `doctor` writes back one that was deleted. Both keep the names
-/// the user hands Codex's server in `env_vars`, beside `DELIAS_MODE`.
+/// the user hands Codex's server in `env_vars`, beside Delias's own.
 #[test]
 fn install_writes_the_mode_commands_and_doctor_repairs_them() {
     let d = Daemon::start();
@@ -4972,7 +4972,7 @@ fn install_writes_the_mode_commands_and_doctor_repairs_them() {
         "[mcp_servers.delias]\ncommand = \"/old/delias\"\nenv_vars = [\"DELIAS_HOME\", \"HTTPS_PROXY\"]\n",
     )
     .unwrap();
-    let theirs = r#"env_vars = ["DELIAS_HOME","HTTPS_PROXY","DELIAS_MODE"]"#;
+    let theirs = r#"env_vars = ["DELIAS_HOME","HTTPS_PROXY","DELIAS_MODE","DELIAS_PORT","DELIAS_KEY_FILE","CODEX_HOME","CLAUDE_CONFIG_DIR","XDG_CONFIG_HOME"]"#;
     let out = d.install(&[]);
     assert!(
         out.contains(

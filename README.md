@@ -598,14 +598,14 @@ plainly `delias`.
 `install` records wherever the binary sits when you run it, so putting it somewhere
 permanent first saves every hook breaking the day you move or clean the clone.
 
-Then restart Claude Code or Codex, and your agent gains four tools: `recall`,
-`remember`, `forget`, `list`. Both agents share one memory: what you settled in one is
-known in the other. Ask it to remember something, start a fresh session, and ask it to
-recall. Sessions already open when you installed do not get these tools, so restart those
-too. Each such session says so, once, in one line, when it stops, and is not asked to save
-meanwhile — in Claude Code however many other sessions have connected since; in Codex,
-which does not tell its tools which session they serve, only until any agent's tools
-have first connected.
+Then restart Claude Code or Codex, and your agent gains five tools: `recall`, `remember`,
+`forget`, `list`, and `session_mode`, which makes the session a work, personal or no-record
+one when you ask for it. Both agents share one memory: what you settled in one is known in
+the other. Ask it to remember something, start a fresh session, and ask it to recall.
+Sessions already open when you installed do not get these tools, so restart those too. Each
+such session says so, once, in one line, when it stops, and is not asked to save meanwhile —
+in Claude Code however many other sessions have connected since; in Codex, which does not
+tell its tools which session they serve, only until any agent's tools have first connected.
 
 On a Mac with the Claude desktop app, its chat gets `recall` and `remember` too (quit and
 reopen the app once): ask there what was decided in your coding sessions, and it searches
@@ -630,7 +630,9 @@ curl -fsSL https://raw.githubusercontent.com/lexaisnotdead/Delias/main/install.s
 or, inside Claude Code, the plugin — `/plugin marketplace add lexaisnotdead/Delias` then
 `/plugin install delias@delias`; in Codex, `codex plugin marketplace add
 lexaisnotdead/Delias` then `codex plugin add delias@delias`, and at Codex's next start
-choose Review hooks or Trust all and continue for its hook.
+choose Review hooks or Trust all and continue for its hook. That hook installs Delias during
+the first session; the start after it asks the same once more, for the six hooks Delias has
+then added, and memory works from there on.
 
 Memory is written from both sides. Extraction reads your transcripts with a model of its
 own, and your agent is asked — once per portion of a session, with your next message or
@@ -765,10 +767,10 @@ so what it saves is known there at once; if what it tried turns out wrong, disca
 fork takes it back out, and whatever it had replaced from the other session is current
 again. Memories extracted from that session go with it, and once discarded, nothing more
 from it is kept — not what is still queued, not what its agent saves later. There is no
-undo. The dashboard
-shows a memory's session, marks a fork, and has the same button. It works on what carries
-a session: everything extracted, and what your agent saves in Claude Code — not yet what
-it saves in Codex, whose MCP servers are not told their session.
+undo. The dashboard shows a memory's session, marks a fork, and has the same button. It
+works on what carries a session: everything extracted, what your agent saves in Claude Code,
+and what it saves in a Codex process that has run only that one session — not what it saves
+in one that has run several, which is tied to none.
 
 Data lives in `~/.delias/delias.db` (override with `DELIAS_HOME`). The daemon binds
 `127.0.0.1:5757` only (`DELIAS_PORT`), rejects non-localhost `Host` headers, and starts

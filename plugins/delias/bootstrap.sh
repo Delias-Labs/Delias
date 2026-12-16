@@ -50,7 +50,7 @@ if [ -z "$DELIAS" ]; then
     say "curl is needed to fetch the binary — see $INSTALLER"
     exit 0
   fi
-  say "fetching the binary (about 4 MB, once)"
+  say "fetching the binary (about 7 MB, once)"
   tmp=$(mktemp) || exit 0
   # Downloaded to a file and checked, rather than piped straight into sh: a
   # failed download otherwise becomes an empty script that "succeeds".
