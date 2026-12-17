@@ -539,7 +539,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
         ),
         Some(0) => println!("· status line indicator already there"),
         _ => println!(
-            "· added a status line row in Claude Code, `◆ delias personal · 2 for this message · 4 saved this session` \
+            "· added a status line row in Claude Code, `◆ delias personal · 2 found now · 4 saved this session` \
              (❖ work, ◇ off, ◌ down) (new sessions)"
         ),
     }

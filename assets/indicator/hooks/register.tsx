@@ -26,7 +26,7 @@ export const register: Register = on => {
         if (r.ok) {
           const s = JSON.parse(r.text)
           const mark = s.mode === 'work' ? '❖' : s.mode === 'off' ? '◇' : '◆'
-          said = `${mark} delias ${s.mode} · ${s.found} for this message · ${s.saved} saved this session`
+          said = `${mark} delias ${s.mode} · ${s.found} found now · ${s.saved} saved this session`
         }
       } catch {}
       if (said !== line) {

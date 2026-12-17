@@ -30,7 +30,7 @@ pub(super) fn install_codex(
     }
     match codex_footer_default(config, &home)? {
         Footer::Shown => println!(
-            "· Codex's footer shows `◆ delias personal · 2 for this message · 4 saved this session` \
+            "· Codex's footer shows `◆ delias personal · 2 found now · 4 saved this session` \
              (❖ work, ◇ off, ◌ down) after the items you chose \
              for it (new Codex sessions); to give Codex its own back: \
              delias setup --codex-statusline false"
@@ -444,7 +444,7 @@ pub fn codex_statusline(config: &Config, on: bool) -> Result<()> {
     config.save_codex_statusline(on)?;
     match on {
         true => println!(
-            "· Codex's footer shows `◆ delias personal · 2 for this message · 4 saved this session` \
+            "· Codex's footer shows `◆ delias personal · 2 found now · 4 saved this session` \
              (❖ work, ◇ off, ◌ down) after the items you \
              chose for it, from the next Codex session; to give Codex its own back: \
              delias setup --codex-statusline false"

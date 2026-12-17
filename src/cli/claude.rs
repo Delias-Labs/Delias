@@ -106,9 +106,9 @@ pub(super) fn install_commands(claude_dir: &std::path::Path) -> Result<Vec<&'sta
     Ok(written)
 }
 
-/// The line Claude Code keeps under the prompt (`❖ delias work · 2 for
-/// this message · 4 saved this session`, or `◌ delias down`): a mod that asks
-/// the daemon every two seconds and adds a row under the user's own status
+/// The line Claude Code keeps under the prompt (`❖ delias work · 2 found
+/// now · 4 saved this session`, or `◌ delias down`): a mod that asks the
+/// daemon every two seconds and adds a row under the user's own status
 /// line. Claude Code loads a folder under `skills/` that holds a plugin
 /// manifest as a mod, with no settings to edit, when a session starts.
 const INDICATOR: [(&str, &str); 3] = [

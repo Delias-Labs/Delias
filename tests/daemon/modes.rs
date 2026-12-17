@@ -1451,7 +1451,7 @@ fn codex_s_footer_shows_delias_unless_declined() {
     let tree: serde_json::Value = serde_json::from_str(content["text"].as_str().unwrap()).unwrap();
     assert_eq!(
         tree,
-        "gpt-x high · fix the build · ❖ delias work · 0 for this message · 0 saved this session"
+        "gpt-x high · fix the build · ❖ delias work · 0 found now · 0 saved this session"
     );
     drop(shim);
 

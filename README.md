@@ -317,7 +317,7 @@ counts work and no-record sessions; the dashboard marks work memories, moves one
 personal and work, and switches a session's mode.
 
 **Seeing it.** Claude Code keeps one row under the prompt, below your own status line:
-`❖ delias work · 2 for this message · 4 saved this session` — the session's mode, how many
+`❖ delias work · 2 found now · 4 saved this session` — the session's mode, how many
 memories Delias put in front of your agent for your latest message, and how many this session
 holds now — or `◌ delias down` when the daemon does not answer. The mark says the mode at a
 glance: `◆` personal, `❖` work, `◇` no-record, `◌` down. `delias install` writes it to
