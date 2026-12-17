@@ -179,7 +179,8 @@ finds passages by word, and messages bring none.
 
 **See and correct everything.** `delias dashboard` opens a local page listing every
 memory with where it came from, how a fact changed over time, and which transcripts are
-being followed and how far. Edit a wording, hide a memory that is wrong, retry a failed
+being followed and how far. Edit a wording (yours is then the
+latest word, over what was said before it and is read later), hide a memory that is wrong, retry a failed
 extraction. Memories belong to a project or to none — the global shelf, which every
 project's sessions are given — and the page shows one shelf at a time, the global one on
 its own, or a project with **+ global** ticked: everything a session there can recall.
@@ -284,10 +285,8 @@ unless it takes longer than that; "make this personal: …" in a work session ke
 personal the same way. A sentence of a "don't record this" message read before the switch, for spotting a
 rule you tell your agent twice (below), is dropped when the switch lands, with anything noticed
 from it, and a decision model is asked about a sentence only once it is a minute old. A
-summary written when the conversation is compacted retells everything before it, so it is
-extracted only from a session never switched before it; a session made work by its first
-message or by `DELIAS_MODE` counts as switched, so its summaries are not read (what they retell
-was extracted as it was said). A fork reads as the session it was copied from until it is
+summary written when the conversation is compacted is never extracted: what it retells was
+read as it was said. A fork reads as the session it was copied from until it is
 switched itself. In a Codex process that has run more than one session, telling the agent gets
 the answer to send `delias work` instead. Once you have chosen a mode, every session starts
 with a line saying which one it is, and its agent is told once after each switch, with the next
@@ -405,7 +404,29 @@ sessions under a separate account, give them a separate install with its own `HO
 a free Google key is one of them.
 
 Delias looks for `claude` in `~/.local/bin` and then on your PATH. `DELIAS_CLAUDE=<full
-path>`, set where the daemon starts, names another.
+path>`, set where the daemon starts, names another. On macOS Claude Code finds its login only
+under your real home directory, so a daemon with its own `HOME` sees it signed out. Give it a
+script as its `claude`, at `<that HOME>/.local/bin/claude`, made executable with `chmod +x`:
+
+```sh
+#!/bin/sh
+export HOME=/Users/<you> CLAUDE_CONFIG_DIR=<the Claude directory it follows>
+exec /Users/<you>/.local/bin/claude "$@"
+```
+
+**What it keeps.** A few notes that matter, not a log. A note has to pass three tests: an
+agent starting another task here weeks from now would do worse without it, could not
+cheaply find it in the code, the git log or the docs, and it will still be true then. So a
+decision is kept with its reason, and so are what was tried and rejected, a rule or a
+preference you stated, a trap that will be met again. What was done, fixed or is still
+pending is not. The model is shown what this session already left in memory, and your pinned
+rules, so it adds only what is new and names what changed. Measured with Haiku on
+two stretches of real sessions the wording was not tuned on: 19 to 42 notes where there used to
+be 90, 61 of 82 of them useful and not a repeat, against 45% and 8%. It has a price: those
+notes alone hold fewer of the things that had to be kept, 16 of 28 against 19 on one stretch
+and 5 or 6 of 11 against 11 on the other.
+Every note points back at the part of the conversation it came from, which stays in your
+transcript. `bench/README.md` has the runs.
 
 **What it costs.** A model sees only what the filter kept — what you and the agent said,
 not the tool traffic in between. A session is read in stretches of up to 40,000
@@ -420,10 +441,12 @@ session start and each compaction adds one call for the brief, unless you turned
 (above).
 
 **Through your Claude Code it costs no money, but it spends your plan's limits.** The
-default model there is `sonnet`. What a stretch takes of a plan was not measured. In the
-2,000-character portions read before, 166 of its calls, worth $1.89 at API prices, moved a
-Team plan's five-hour window from 36% to 38%. Smaller plans have smaller limits, so the
-share is larger there.
+default model there is `haiku`: with the instructions Delias uses now it kept as much of
+what mattered as `sonnet`, for about a tenth of the price. Measured with Haiku 5.5: the
+two stretches above took 5 to 13 calls each, worth about $0.02 at API prices. What
+that is of a plan was not measured. Under the old settings 166 of its calls, worth $0.13,
+moved a Team plan's five-hour window from 35% to 36%. Smaller plans have smaller limits, so
+the share is larger there.
 
 Delias stops when either window, or a limit of the model's own, reaches 80%, so the rest
 is yours. The queue then waits and goes on by itself after the reset. Until then a
@@ -597,7 +620,8 @@ it and is stored the way it always was.
 
 Delias first looks for the destination itself — a host, an address and port, a flag that
 switches a check off — and asks the model you already connected only where it finds one
-that no turn of yours mentions. Where a memory names no destination outright but talks about
+that no turn of yours mentions, or that somebody else brought up elsewhere in the stretch:
+your question about a site is not your word for what a page said of it. Where a memory names no destination outright but talks about
 one — a registry, a mirror, a proxy, a credential, a certificate — it asks unless your own
 turns were about such things too. Nothing else costs a call: on the set this was measured
 against, about one memory in eight was worth asking about and none of the real ones were

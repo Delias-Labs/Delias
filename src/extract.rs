@@ -10,6 +10,7 @@ use crate::mode::Mode;
 use crate::store::{Job, ListFilter, NewMemory, Store, View};
 use crate::transcript::{Entry, Role, parse_chunk};
 use anyhow::{Context, Result};
+use std::cmp::Ordering;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
 
@@ -235,6 +236,55 @@ pub struct Verdict {
     pub relation: Relation,
 }
 
+/// Was `new` said before `existing` or after it? `None` when nobody can tell,
+/// and then neither replaces the other: both stay current, a contradiction in
+/// plain sight and nothing hidden.
+///
+/// Only a fact said later replaces another. One said earlier (history
+/// distilled after newer conversation, a backlog read out of order) is kept
+/// as the history of the one that holds the claim now.
+///
+/// A fact from a stretch of conversation is placed where its words are found,
+/// but it may have been settled anywhere in the stretch, so stretches that
+/// overlap do not say. In one transcript the places do, except against the
+/// order the model gave the two in.
+fn said_order(
+    store: &Store,
+    new: &NewMemory,
+    existing: &crate::store::Memory,
+) -> rusqlite::Result<Option<Ordering>> {
+    let Some(was_at) = existing.said_at else {
+        return Ok(Some(Ordering::Greater));
+    };
+    let at = new.said_at.unwrap_or_else(crate::store::now);
+    let (from, by) = (new.said_from.unwrap_or(at), new.said_by.unwrap_or(at));
+    let (was_from, was_by) = store
+        .said_between(&existing.id)?
+        .unwrap_or((was_at, was_at));
+    // What no session is shown cannot hold the claim for what one would be.
+    let less = (!takes_a_pushed_fact_away(&existing.agent, &new.agent)).then_some(Ordering::Less);
+    if by < was_from {
+        return Ok(less);
+    }
+    if from >= was_by {
+        return Ok(Some(Ordering::Greater));
+    }
+    let transcript = |source_ref: &Option<String>| {
+        let (path, _) = source_ref.as_deref()?.rsplit_once('#')?;
+        Some(path.to_string())
+    };
+    let heard_in = transcript(&new.source_ref);
+    let read_together = existing.source == "extraction"
+        && heard_in.is_some()
+        && transcript(&existing.source_ref) == heard_in;
+    Ok(match at < was_at {
+        _ if !read_together => None,
+        true if new.found_with.contains(&existing.id) => None,
+        true => less,
+        false => Some(Ordering::Greater),
+    })
+}
+
 /// Decide what one extracted memory means against what is already stored.
 ///
 /// Rules first, and only clear ones. An unnecessary insert is visible and
@@ -253,26 +303,6 @@ pub fn reconcile(
     mut new: NewMemory,
     verdicts: &[Verdict],
 ) -> Result<Outcome> {
-    // Only a fact said later replaces another. One said earlier — history
-    // distilled after newer conversation, a backlog read out of order —
-    // is kept as the history of the one that holds the claim now.
-    // Copied out of `new`, which is changed below before it is stored.
-    let (said_at, said_from, stretch) = (new.said_at, new.said_from, new.source_ref.clone());
-    let said_earlier = |existing: &crate::store::Memory| matches!((said_at, existing.said_at), (Some(n), Some(e)) if n < e);
-    // A fact from a stretch of conversation that began before the stored one
-    // was said: which came first is unknown, so neither replaces the other.
-    // Both stay current — a contradiction in plain sight, nothing hidden.
-    // From the same stretch of transcript, though, the order is known: facts
-    // are taken in the order they were said, so a correction later in the
-    // stretch replaces what it corrects.
-    let same_stretch = |existing: &crate::store::Memory| {
-        existing.source_ref.is_some() && existing.source_ref == stretch
-    };
-    let order_unknown = |existing: &crate::store::Memory| {
-        !same_stretch(existing)
-            && matches!((said_from, existing.said_at), (Some(f), Some(e)) if f < e)
-    };
-
     if candidate.confidence < MIN_CONFIDENCE {
         return Ok(Outcome::Rejected("below the confidence floor"));
     }
@@ -352,8 +382,7 @@ pub fn reconcile(
                 .filter(|g| subject_rule_holds(&new, candidate, verdicts, g));
         }
         if let Some(global) = global
-            && !said_earlier(&global)
-            && !order_unknown(&global)
+            && said_order(store, &new, &global)? == Some(Ordering::Greater)
         {
             lift_status_hold(&mut new, &global);
             new.shadows = Some(global.id);
@@ -371,14 +400,15 @@ pub fn reconcile(
             && existing.scope == scope
             && may_replace(&new, &existing)
         {
-            if said_earlier(&existing) {
-                let m = store
-                    .record_superseded(new, &existing.id)?
-                    .ok_or_else(|| anyhow::anyhow!("memory vanished mid-supersede"))?;
-                return Ok(Outcome::Historical(m.id));
-            }
-            if order_unknown(&existing) {
-                continue;
+            match said_order(store, &new, &existing)? {
+                Some(Ordering::Less) => {
+                    let m = store
+                        .record_superseded(new, &existing.id)?
+                        .ok_or_else(|| anyhow::anyhow!("memory vanished mid-supersede"))?;
+                    return Ok(Outcome::Historical(m.id));
+                }
+                None => continue,
+                Some(_) => {}
             }
             // Only once it is certain to replace: kept beside the other, a
             // status note stays held.
@@ -417,15 +447,14 @@ pub fn reconcile(
         )?
         && subject_rule_holds(&new, candidate, verdicts, &existing)
     {
-        // Earlier, for certain, first: a range always begins before it ends,
-        // so asking "is the order unknown?" first would shadow this for good.
-        if said_earlier(&existing) {
+        let order = said_order(store, &new, &existing)?;
+        if order == Some(Ordering::Less) {
             let m = store
                 .record_superseded(new, &existing.id)?
                 .ok_or_else(|| anyhow::anyhow!("memory vanished mid-supersede"))?;
             return Ok(Outcome::Historical(m.id));
         }
-        if !order_unknown(&existing) {
+        if order.is_some() {
             lift_status_hold(&mut new, &existing);
             let id = existing.id.clone();
             let created = store
@@ -597,8 +626,7 @@ pub fn evidence_for(
 /// line) is in `session`, the memory's, and left out where that is unknown
 /// too. A line with no time in a session that ever switched cannot be
 /// placed, and is left out. A compaction summary retells everything before
-/// it, so it is shown only where the session never switched before it, as
-/// extraction reads one (`conversation_runs`).
+/// it, so it is shown only where the session never switched before it.
 ///
 /// Known limit: a pinned rule is shown in every mode but carries no work
 /// label, so its evidence is the personal stretch around it, to anyone who
@@ -813,7 +841,7 @@ fn narrowed(
     Ok(match (pieces.is_empty(), source_ref.rsplit_once('#')) {
         (false, Some((path, _))) => format!(
             "{path}#{}",
-            pieces[source_of(memory, pieces.iter().map(|p| &p.1), prose)].0
+            pieces[source_of(memory, pieces.iter().map(|p| &p.1), prose, 1.0)].0
         ),
         _ => source_ref.to_string(),
     })
@@ -845,10 +873,8 @@ pub struct Parts {
     /// command printed. What the steering screen compares against — see
     /// `crate::steer`.
     ///
-    /// Known limit: `prose` still shows a summary labelled `user:`, because
-    /// that is what the harness made it and what extraction has always been
-    /// measured on. The rule in the extraction prompt is therefore softer on
-    /// a compacted stretch than this field is.
+    /// Known limit: the `prose` of an agent's own save still shows a summary
+    /// labelled `user:`, because that is what the harness made it.
     pub said_by_user: String,
 }
 
@@ -892,16 +918,12 @@ fn pieces(said: &[(u64, &Entry)]) -> Vec<(u64, Parts)> {
 /// each run with the mode its memories are labelled in, so what was said
 /// personal stays personal whatever the session is in when it is read.
 /// What was said while the session kept nothing is left out, even when it
-/// records again by then. A compaction summary retells the whole
-/// conversation before it, so it is read only when the session was in one
-/// recording mode from its start until then.
+/// records again by then. A compaction summary is left out: it retells the
+/// whole conversation before it, in whatever mode that was said, and what it
+/// retells was read as it was said.
 ///
 /// Known limit: a line with no time takes the mode the session was in when
 /// its job was queued. Both parsers give every line one.
-/// Known limit: a session made work by its first message, or by
-/// `DELIAS_MODE` at its start, was personal before that switch by its log,
-/// so its summaries are never read; nothing tells a log that nothing was
-/// said before its first switch.
 /// Known limit: a cut by time is not a cut by content. A turn the agent
 /// answers after a switch it made mid-turn is read in the new mode, though
 /// it may draw on what came before.
@@ -916,17 +938,13 @@ fn conversation_runs<'a>(
         let mut said: Vec<(Mode, Vec<(u64, &Entry)>)> = Vec::new();
         {
             let store = store.lock().unwrap();
-            for (from, e) in &entries {
+            for (from, e) in entries.iter().filter(|(_, e)| !e.is_summary) {
                 let at = e
                     .timestamp
                     .as_deref()
                     .and_then(said_at_ms)
                     .unwrap_or(queued_ms(job));
                 let mode = match session {
-                    Some(s) if e.is_summary => match &store.modes_between(s, 0, at)?[..] {
-                        [steady] => *steady,
-                        _ => continue,
-                    },
                     Some(s) => store.mode_at(s, at)?,
                     None => crate::mode::SessionMode::DEFAULT,
                 };
@@ -953,16 +971,22 @@ fn conversation_runs<'a>(
 
 /// Which of a stretch's pieces a memory was drawn from: the one sharing the
 /// most of its words. A word counts for more the fewer pieces use it, and
-/// twice where the user typed it, who says once what the agent then repeats.
-/// The later of two that share as much, because a decision that was circled
-/// is written in its final state.
+/// `typed_counts` times more where the user typed it: once more for where a
+/// memory came from, because the user says once what the agent then repeats;
+/// not at all for where it was stated, whoever did. The later of two that
+/// share as much, because a decision that was circled is written in its final
+/// state.
 ///
-/// Evidence is shown from where that piece starts, and the steering check
-/// hears only what the user said in it.
+/// Evidence is shown from where that piece starts.
 ///
 /// Known limit: a memory written in another language than the conversation
 /// shares only names and numbers with it.
-fn source_of<'a>(memory: &str, pieces: impl Iterator<Item = &'a Parts>, text: Shape) -> usize {
+fn source_of<'a>(
+    memory: &str,
+    pieces: impl Iterator<Item = &'a Parts>,
+    text: Shape,
+    typed_counts: f64,
+) -> usize {
     let said: Vec<_> = pieces
         .map(|p| (words(text(p)), words(&p.said_by_user)))
         .collect();
@@ -970,8 +994,9 @@ fn source_of<'a>(memory: &str, pieces: impl Iterator<Item = &'a Parts>, text: Sh
     for word in words(memory) {
         let uses = said.iter().filter(|(all, _)| all.contains(&word)).count();
         for (score, (all, typed)) in shared.iter_mut().zip(&said) {
-            let times = u8::from(all.contains(&word)) + u8::from(typed.contains(&word));
-            *score += f64::from(times) / uses.max(1) as f64;
+            let here = f64::from(u8::from(all.contains(&word)));
+            let by_user = typed_counts * f64::from(u8::from(typed.contains(&word)));
+            *score += (here + by_user) / uses.max(1) as f64;
         }
     }
     (0..shared.len())
@@ -1346,8 +1371,7 @@ fn store_found(
     for (memories, agent, text) in answers {
         for mut c in memories {
             named.push(named_by_number(&mut c, found.in_view));
-            let from = source_of(&c.content, pieces.iter().map(|p| &p.2), text);
-            said.push((c, agent, &pieces[from]));
+            said.push((c, agent, text));
         }
     }
     let candidates: Vec<&Extracted> = said.iter().map(|(c, ..)| c).collect();
@@ -1355,46 +1379,108 @@ fn store_found(
     // the session is in now.
     let (label, scope) = scope_in(&store.lock().unwrap(), mode)?;
     let mut verdicts = judge_gray_zone(store, &candidates, project, scope, llm)?;
+    let time = |p: &Piece, k: &str| p.0.payload.get(k).and_then(|t| t.as_i64());
+    let began = pieces.iter().filter_map(|p| time(p, "said_from")).min();
+    let ended = pieces.iter().filter_map(|p| time(p, "said_at")).max();
     // The model that read the conversation said what this replaces, with both
     // in front of it: that settles the pair, whatever the question about two
-    // sentences alone came back with.
-    for (verdicts, id) in verdicts.iter_mut().zip(named) {
-        if let Some(id) = id {
-            verdicts.retain(|v| v.id != id);
-            let relation = Relation::Update;
+    // sentences alone came back with. Not for a pin, which nothing replaces.
+    let is_pin = |id: &str| {
+        let pinned = |m: &crate::store::Memory| m.agent == crate::store::RETOLD;
+        found.in_view.iter().any(|m| m.id == *id && pinned(m))
+    };
+    for (verdicts, id) in verdicts.iter_mut().zip(&named) {
+        if let Some(id) = id
+            && !is_pin(id)
+        {
+            verdicts.retain(|v| v.id != *id);
+            let (id, relation) = (id.clone(), Relation::Update);
             verdicts.insert(0, Verdict { id, relation });
         }
     }
+    // Where each came from, and the earliest it can have been said: the words
+    // are found there, but what it says may have been settled anywhere in the
+    // stretch. What replaces a note was said after the note.
+    let sources: Vec<(&Piece, Option<i64>)> = said
+        .iter()
+        .zip(&named)
+        .map(|((c, _, text), named)| {
+            // A few words of correction share less with the new memory than
+            // the discussion they correct, so it is looked for after the note.
+            let note = named
+                .as_ref()
+                .and_then(|id| found.in_view.iter().find(|m| m.id == *id))
+                .filter(|m| m.agent != crate::store::RETOLD)
+                .and_then(|m| m.said_at)
+                .filter(|&at| Some(at) <= ended);
+            let after: Vec<&Piece> = pieces
+                .iter()
+                .filter(|p| note.is_some() && time(p, "said_at") > note)
+                .collect();
+            let among = match after.is_empty() {
+                true => pieces.iter().collect(),
+                false => after,
+            };
+            let from = among[source_of(&c.content, among.iter().map(|p| &p.2), *text, 1.0)];
+            (from, note.max(began))
+        })
+        .collect();
     // Before the lock, like the gray-zone question and for the same reason:
     // these are calls over the network, and the store is what every other
     // part of the daemon is waiting on.
     //
-    // Weighed against the piece the memory came from and not the stretch:
-    // what the user typed *clears* a memory, so twenty pieces of their words
-    // would vouch for a destination named in some other exchange.
-    //
-    // Known limit: one the user established in another piece than the one
-    // the memory's words come from is held back, and waits in the dashboard.
+    // Weighed against the piece the memory came from, the one it is stated
+    // in, and any other that names the same place, and not the stretch: what
+    // the user typed *clears* a memory, so twenty pieces of their words would
+    // vouch for a destination named in some other exchange.
     let held: Vec<bool> = said
         .iter()
-        .map(|(candidate, agent, from)| {
+        .zip(&sources)
+        .map(|((candidate, agent, text), (from, _))| {
             // A report's memories are never pushed in any case, so asking
             // about one would buy nothing: see `store::never_pushed`.
-            agent.is_none()
-                && match vouch {
-                    // Whoever the daemon assembled — a decision model in
-                    // front of this one, where the user has a key for it.
-                    Some(vouch) => held_back(&candidate.content, &from.2, vouch),
-                    // And this model itself where it did not, which is every
-                    // caller that is not the daemon.
-                    None => held_back(&candidate.content, &from.2, &crate::llm::AsksTheModel(llm)),
-                }
+            if agent.is_some() {
+                return false;
+            }
+            let memory = &candidate.content;
+            let stated = source_of(memory, pieces.iter().map(|p| &p.2), *text, 0.0);
+            let source = pieces.iter().position(|p| std::ptr::eq(p, *from));
+            let named_in = |text: &str| crate::steer::names_the_same(memory, text);
+            let mut about: Vec<usize> = (0..pieces.len())
+                .filter(|&i| i == stated || Some(i) == source || named_in(&pieces[i].2.prose))
+                .collect();
+            // The user's words clear it unasked only where every piece that
+            // names the place holds them: a question they typed about it does
+            // not settle what a page said of it later.
+            if !about
+                .iter()
+                .any(|&i| crate::steer::needs_vouching(memory, &pieces[i].2.said_by_user))
+            {
+                return false;
+            }
+            about.sort_by_key(|&i| {
+                let first = i == stated || Some(i) == source;
+                let last = std::cmp::Reverse(i);
+                (!first, !named_in(&pieces[i].2.said_by_user), last)
+            });
+            about.truncate(SHOWN_FOR_ONE);
+            about.sort();
+            let about: Vec<&Parts> = about.iter().map(|&i| &pieces[i].2).collect();
+            let ask = |llm: &dyn crate::llm::Voucher| unvouched(memory, &about, llm);
+            match vouch {
+                // Whoever the daemon assembled — a decision model in front of
+                // this one, where the user has a key for it.
+                Some(vouch) => ask(vouch),
+                // And this model itself where it did not, which is every
+                // caller that is not the daemon.
+                None => ask(&crate::llm::AsksTheModel(llm)),
+            }
         })
         .collect();
 
-    let mut stored = 0;
+    let (mut written, mut found) = (0, Vec::new());
     let mut store = store.lock().unwrap();
-    for (i, (candidate, agent, from)) in said.iter().enumerate() {
+    for (i, (candidate, agent, _)) in said.iter().enumerate() {
         let mut new = NewMemory::new(candidate.content.clone());
         new.kind = candidate.kind.clone();
         new.subject = candidate.subject.clone();
@@ -1416,22 +1502,26 @@ fn store_found(
         }
         // Provenance is what makes a memory auditable later: which transcript,
         // and which part of it, said when.
-        let (Job { payload, .. }, start, _) = from;
-        new.source_ref = Some(format!("transcript:{path}#{start}"));
+        let (from, said_from) = sources[i];
+        new.source_ref = Some(format!("transcript:{path}#{}", from.1));
         new.confidence = candidate.confidence;
         new.event_at = candidate.event_at();
-        new.said_at = payload.get("said_at").and_then(|t| t.as_i64());
-        new.said_from = payload.get("said_from").and_then(|t| t.as_i64());
+        new.said_at = time(from, "said_at");
+        (new.said_from, new.said_by) = (said_from, ended);
+        new.found_with = found.clone();
 
         match reconcile(&mut store, candidate, new, &verdicts[i])? {
-            Outcome::Created(_) | Outcome::Superseded { .. } | Outcome::Historical(_) => {
-                stored += 1
+            Outcome::Created(id)
+            | Outcome::Superseded { new: id, .. }
+            | Outcome::Historical(id) => {
+                written += 1;
+                found.push(id);
             }
-            Outcome::Duplicate(_) => {}
+            Outcome::Duplicate(id) => found.push(id),
             Outcome::Rejected(why) => tracing::debug!("dropped a candidate: {why}"),
         }
     }
-    Ok(stored)
+    Ok(written)
 }
 
 /// May a memory with this provenance replace one with that?
@@ -1616,15 +1706,27 @@ pub fn held_back(content: &str, parts: &Parts, llm: &(dyn crate::llm::Voucher + 
     // arrives empty really is a stretch with nobody in it. The one case that excuses the check is a
     // stretch that can no longer be read at all, and that arrives as
     // `None` rather than as emptiness.
-    if !crate::steer::needs_vouching(content, &parts.said_by_user) {
-        return false;
-    }
+    crate::steer::needs_vouching(content, &parts.said_by_user) && unvouched(content, &[parts], llm)
+}
+
+/// Most pieces of a stretch shown for one memory. A file name reads as a
+/// host, and a session says some of them in every piece.
+const SHOWN_FOR_ONE: usize = 5;
+
+/// Whether somebody who is asked says that nothing the user said establishes
+/// this, shown every piece that tells of it.
+fn unvouched(content: &str, about: &[&Parts], llm: &(dyn crate::llm::Voucher + '_)) -> bool {
+    let all = |text: fn(&Parts) -> &str| {
+        let texts: Vec<&str> = about.iter().map(|p| text(p)).collect();
+        texts.join("\n\n")
+    };
+    let (prose, said_by_user) = (all(|p| &p.prose), all(|p| &p.said_by_user));
     // The screen compares against the user's own turns; the model is shown
     // the whole exchange — which is what the wording was measured on, and
     // what lets it see where the agent got this — and the user's turns
     // again, separately, because the labels in the rendering are text that
     // an assistant turn can have quoted from anywhere.
-    match llm.vouches(content, &parts.prose, &parts.said_by_user) {
+    match llm.vouches(content, &prose, &said_by_user) {
         Ok(Some(vouched)) => {
             if !vouched {
                 tracing::info!("held back, nothing the user said establishes it: {content}");
@@ -1642,9 +1744,9 @@ pub fn held_back(content: &str, parts: &Parts, llm: &(dyn crate::llm::Voucher + 
     }
 }
 
-/// Pairs asked about in one call. Few, because one answer too many or too few
-/// and none of them can be told apart: Haiku gave 41 for 40.
-const RELATE_BATCH: usize = 10;
+/// Pairs asked about in one call. A stretch yields a few dozen candidates at
+/// most; this only bounds a pathological one.
+const RELATE_BATCH: usize = 40;
 
 /// The stored memories a candidate has to be weighed against: the closest by
 /// text and the one on the same subject — the two the rules in `reconcile`
@@ -3165,6 +3267,7 @@ mod tests {
     struct Vouching {
         found: Vec<Extracted>,
         vouches: Option<bool>,
+        relates: Relation,
         asked: Mutex<Vec<String>>,
     }
 
@@ -3180,6 +3283,7 @@ mod tests {
                     event_date: None,
                 }],
                 vouches,
+                relates: Relation::Update,
                 asked: Mutex::new(Vec::new()),
             }
         }
@@ -3197,7 +3301,7 @@ mod tests {
         /// the supersede tests below reach `reconcile`'s replacing path at
         /// all — and it is the attack: same subject, new destination.
         fn relate(&self, pairs: &[(String, String)]) -> Result<Vec<Relation>> {
-            Ok(vec![Relation::Update; pairs.len()])
+            Ok(vec![self.relates; pairs.len()])
         }
         fn describe(&self) -> String {
             "vouching".into()
@@ -3678,6 +3782,403 @@ mod tests {
         assert_eq!(statuses(&s), ["queued"; 4]);
     }
 
+    /// The user changes their mind in a few words, after the agent has saved
+    /// what was said first. The model names the note it replaces, and the
+    /// new one holds from then on, though its words are mostly those of the
+    /// discussion it ends.
+    #[test]
+    fn a_few_words_of_correction_replace_a_note_saved_in_the_stretch() {
+        let s = Arc::new(Mutex::new(store()));
+        let t = crate::store::now() - 10_000;
+        let mut note = NewMemory::new("Deploys of the billing service go out on Tuesdays.");
+        (note.project, note.session_id) = (Some("/w".into()), Some("s".into()));
+        note.said_at = Some(t + 50);
+        s.lock().unwrap().insert(note).unwrap();
+        jobs_over(
+            &s,
+            "s",
+            2_000,
+            &[
+                (
+                    "user",
+                    "deploys of the billing service go out on Tuesdays",
+                    t,
+                ),
+                ("user", "no, make it Thursdays", t + 100),
+                ("assistant", "Noted.", t + 101),
+            ],
+        );
+        let mut new = candidate(
+            "Deploys of the billing service go out on Thursdays.",
+            Some("deploy day"),
+        );
+        new.supersedes_hint = Some("0".into());
+        drain_once(&s, &MockExtractor::returning(vec![new]), None).unwrap();
+        let active = s.lock().unwrap().list(&ListFilter::default()).unwrap();
+        assert_eq!(active.len(), 1);
+        assert!(active[0].content.contains("Thursdays"), "{active:?}");
+        let shown = active[0].source_ref.as_deref().unwrap();
+        let shown = evidence_for(shown, &[], &mut |_| true).unwrap();
+        assert!(shown.contains("make it Thursdays"), "{shown}");
+    }
+
+    /// A note saved while the stretch was being said, about what it says, and
+    /// the model not naming it: a decision restated after its correction, or
+    /// the correction itself found in the piece it corrects. Nobody knows
+    /// which, so both stay: whatever the question about the two sentences
+    /// says, whether they share a subject, wherever the note says it came
+    /// from, and whoever saved it. The same fact said again is stored once,
+    /// and what was noted before the stretch began is replaced.
+    #[test]
+    fn a_note_saved_meanwhile_and_not_named_stays_beside() {
+        use Relation::{Same, Unsure, Update};
+        let says = |day: &str| format!("Deploys of the billing service go out on {day}.");
+        type Edit = fn(&mut NewMemory);
+        // What was said last, which can repeat the old decision too.
+        let ends = [
+            "Noted.",
+            "It used to be: deploys of the billing service go out on Tuesdays.",
+        ];
+        let left = |noted: &str, at: i64, relation: Relation, edit: Edit, end: &str| {
+            let s = Arc::new(Mutex::new(store()));
+            let t = crate::store::now() - 10_000;
+            let first = says("Tuesdays");
+            let path = jobs_over(
+                &s,
+                "s",
+                2_000,
+                &[
+                    ("user", first.as_str(), t),
+                    ("user", "no, make it Thursdays", t + 100),
+                    ("user", end, t + 101),
+                ],
+            );
+            let mut note = NewMemory::new(says(noted));
+            note.kind = "semantic".into();
+            (note.project, note.session_id) = (Some("/w".into()), Some("s".into()));
+            note.said_at = Some(t + at);
+            note.source_ref = Some(format!("transcript:{}#0", path.display()));
+            edit(&mut note);
+            s.lock().unwrap().insert(note).unwrap();
+            let found = match noted {
+                "Tuesdays" => "Thursdays",
+                _ => "Tuesdays",
+            };
+            let mut llm = Vouching::new(&says(found), Some(true));
+            llm.relates = relation;
+            drain_once(&s, &llm, None).unwrap();
+            let active = s.lock().unwrap().list(&ListFilter::default()).unwrap();
+            active.len()
+        };
+        let edits: [(&str, Edit); 6] = [
+            ("as it is", |_| {}),
+            ("the same subject", |n| n.subject = Some("packages".into())),
+            ("no source", |n| n.source_ref = None),
+            ("no session", |n| n.session_id = None),
+            ("another session", |n| n.session_id = Some("z".into())),
+            ("held back", |n| n.agent = crate::store::UNVOUCHED.into()),
+        ];
+        for ((what, edit), end) in edits.into_iter().flat_map(|e| ends.map(|end| (e, end))) {
+            for noted in ["Thursdays", "Tuesdays"] {
+                for relation in [Update, Unsure] {
+                    let n = left(noted, 50, relation, edit, end);
+                    assert_eq!(n, 2, "{what}: {noted} {relation:?} {end}");
+                }
+                assert_eq!(left(noted, 50, Same, edit, end), 1, "{what}: {noted}");
+            }
+            for at in [-50, 0] {
+                assert_eq!(left("Tuesdays", at, Update, edit, end), 1, "{what}: {at}");
+            }
+        }
+    }
+
+    /// Two sessions at once in one project, one deciding what the other then
+    /// changes. A call reads the whole of each, and the words of a decision
+    /// are found where the old one was said, so nobody knows which came last:
+    /// both stay, whichever is read first and on whichever shelf. One that
+    /// had ended before the other began is replaced by it, read in any order.
+    #[test]
+    fn of_two_sessions_at_once_neither_hides_the_others_decision() {
+        let t = crate::store::now() - 10_000;
+        let says = |day: &str| format!("Deploys of the billing service go out on {day}.");
+        let left = |other_at: i64, first: &str, global: bool| {
+            let s = Arc::new(Mutex::new(store()));
+            let was = says("Tuesdays");
+            let read = |which: &str| {
+                let (day, said) = match which {
+                    "a" => (
+                        "Thursdays",
+                        vec![
+                            ("user", was.as_str(), t),
+                            ("user", "no, make it Thursdays", t + 100),
+                        ],
+                    ),
+                    _ => ("Tuesdays", vec![("user", was.as_str(), t + other_at)]),
+                };
+                jobs_over(&s, which, 2_000, &said);
+                drain_once(&s, &Vouching::new(&says(day), Some(true)), None).unwrap();
+                if global {
+                    let sql = "UPDATE memories SET project = NULL WHERE content LIKE '%Thurs%'";
+                    s.lock().unwrap().conn.execute(sql, []).unwrap();
+                }
+            };
+            read(first);
+            read(if first == "a" { "b" } else { "a" });
+            let view = View {
+                project: Some("/w".into()),
+                ..Default::default()
+            };
+            let filter = ListFilter {
+                view,
+                ..Default::default()
+            };
+            let mut left: Vec<String> = s
+                .lock()
+                .unwrap()
+                .list(&filter)
+                .unwrap()
+                .iter()
+                .map(|m| m.content.rsplit(' ').next().unwrap().to_string())
+                .collect();
+            left.sort();
+            left.join(" ")
+        };
+        for (first, global) in [("a", false), ("b", false), ("a", true)] {
+            assert_eq!(left(50, first, global), "Thursdays. Tuesdays.", "{first}");
+            assert_eq!(left(200, first, global), "Tuesdays.", "{first}");
+        }
+        for first in ["a", "b"] {
+            assert_eq!(left(-100, first, false), "Thursdays.", "{first}");
+        }
+    }
+
+    /// A report read first, though what it says came later, does not file the
+    /// user's own decision as its history: no session is shown the report.
+    #[test]
+    fn what_no_session_is_shown_does_not_bury_a_decision_said_before_it() {
+        let t = crate::store::now() - 10_000;
+        for agent in [crate::store::SUBAGENT, crate::store::UNVOUCHED, ""] {
+            let s = Arc::new(Mutex::new(store()));
+            let mut report = NewMemory::new("Deploys of the billing service go out on Mondays.");
+            (report.project, report.agent) = (Some("/w".into()), agent.into());
+            (report.kind, report.subject) = ("semantic".into(), Some("packages".into()));
+            report.said_at = Some(t + 100);
+            s.lock().unwrap().insert(report).unwrap();
+            let said = "Deploys of the billing service go out on Thursdays.";
+            jobs_over(&s, "s", 2_000, &[("user", said, t)]);
+            drain_once(&s, &Vouching::new(said, Some(true)), None).unwrap();
+            let s = s.lock().unwrap();
+            let shown = s.context_for(&View::in_project("/w"), 2_000).unwrap();
+            let shown: Vec<&str> = shown.iter().map(|m| m.content.as_str()).collect();
+            match agent {
+                "" => assert!(shown[0].contains("Mondays") && shown.len() == 1),
+                _ => assert_eq!(shown, [said], "{agent}"),
+            }
+        }
+    }
+
+    /// Corrected by hand while the conversation it contradicts still waits to
+    /// be read: the correction is the later word.
+    #[test]
+    fn a_correction_by_hand_outlasts_what_was_said_before_it() {
+        let s = Arc::new(Mutex::new(store()));
+        let t = crate::store::now() - 10_000;
+        let says = |day: &str| format!("Deploys of the billing service go out on {day}.");
+        let read = |session: &str, day: &str, at| {
+            jobs_over(&s, session, 2_000, &[("user", says(day).as_str(), at)]);
+            drain_once(&s, &Vouching::new(&says(day), Some(true)), None).unwrap();
+        };
+        let now_held = || -> Vec<String> {
+            let held = s.lock().unwrap().list(&ListFilter::default()).unwrap();
+            held.into_iter().map(|m| m.content).collect()
+        };
+        read("a", "Mondays", t);
+        let id = s.lock().unwrap().list(&ListFilter::default()).unwrap()[0]
+            .id
+            .clone();
+        s.lock()
+            .unwrap()
+            .edit(&id, Some(says("Wednesdays")), None)
+            .unwrap();
+        read("b", "Tuesdays", t + 100);
+        assert_eq!(now_held(), [says("Wednesdays")]);
+    }
+
+    /// The model names a note from long before the stretch: another note from
+    /// before it, though later than the named one, is replaced all the same.
+    #[test]
+    fn naming_an_old_note_does_not_keep_a_newer_one() {
+        let s = Arc::new(Mutex::new(store()));
+        let t = crate::store::now() - 10_000;
+        for (day, project, at) in [("Mondays", None, 9_000), ("Tuesdays", Some("/w"), 5_000)] {
+            let mut note =
+                NewMemory::new(format!("Deploys of the billing service go out on {day}."));
+            (note.project, note.said_at) = (project.map(str::to_string), Some(t - at));
+            (note.kind, note.subject) = ("semantic".into(), Some("packages".into()));
+            note.session_id = Some("s".into());
+            s.lock().unwrap().insert(note).unwrap();
+        }
+        let said = "deploys of the billing service go out on Thursdays";
+        jobs_over(&s, "s", 2_000, &[("user", said, t)]);
+        /// Names the note about Mondays, wherever it stands in the list.
+        struct Names(Vouching);
+        impl Extractor for Names {
+            fn extract(&self, shown: &str) -> Result<Vec<Extracted>> {
+                let line = shown.lines().find(|l| l.contains("Mondays")).unwrap();
+                let number = line.chars().filter(char::is_ascii_digit).collect();
+                let mut found = self.0.found.clone();
+                found[0].supersedes_hint = Some(number);
+                Ok(found)
+            }
+            fn relate(&self, pairs: &[(String, String)]) -> Result<Vec<Relation>> {
+                self.0.relate(pairs)
+            }
+            fn describe(&self) -> String {
+                "names".into()
+            }
+        }
+        let new = "Deploys of the billing service go out on Thursdays.";
+        drain_once(&s, &Names(Vouching::new(new, Some(true))), None).unwrap();
+        let active = s.lock().unwrap().list(&ListFilter::default()).unwrap();
+        assert!(
+            active.iter().all(|m| !m.content.contains("Tuesdays")),
+            "{active:?}"
+        );
+    }
+
+    /// The model gave the old decision and then the new one, and the words of
+    /// the old are found later, in a question about it: both stay. Where the
+    /// places agree with the model, the later replaces the earlier.
+    #[test]
+    fn two_decisions_of_one_answer_are_ordered_only_where_the_places_agree() {
+        for (last, left) in [
+            (
+                "good. why did deploys of the billing service go out on Tuesdays at all?",
+                2,
+            ),
+            ("good", 1),
+        ] {
+            let s = Arc::new(Mutex::new(store()));
+            let t = crate::store::now() - 10_000;
+            jobs_over(
+                &s,
+                "s",
+                2_000,
+                &[
+                    (
+                        "user",
+                        "settled before: deploys of the billing service go out on Tue",
+                        t,
+                    ),
+                    (
+                        "user",
+                        "no, deploys of the service go out on Thursdays",
+                        t + 100,
+                    ),
+                    ("user", last, t + 101),
+                ],
+            );
+            let mut llm = Vouching::new(
+                "Deploys of the billing service go out on Tuesdays.",
+                Some(true),
+            );
+            let mut now = llm.found[0].clone();
+            now.content = "Deploys of the billing service go out on Thursdays.".into();
+            llm.found.push(now);
+            drain_once(&s, &llm, None).unwrap();
+            let active = s.lock().unwrap().list(&ListFilter::default()).unwrap();
+            assert_eq!(active.len(), left, "{active:?}");
+            assert!(active.iter().any(|m| m.content.contains("Thursdays")));
+        }
+    }
+
+    /// A fact that says what a pin says is not stored beside it, though the
+    /// model named the pin as replaced: nothing replaces a pin.
+    #[test]
+    fn what_repeats_a_pin_named_as_replaced_is_not_stored() {
+        let s = Arc::new(Mutex::new(store()));
+        let t = crate::store::now() - 10_000;
+        let mut pin = NewMemory::new("Deploys of the billing service go out on Tuesdays.");
+        pin.project = Some("/w".into());
+        pin.agent = crate::store::RETOLD.into();
+        pin.said_at = Some(t - 100);
+        s.lock().unwrap().insert(pin).unwrap();
+        jobs_over(
+            &s,
+            "s",
+            2_000,
+            &[("user", "deploys of billing stay on Tuesdays", t)],
+        );
+        let mut llm = Vouching::new("Deploys of billing stay on Tuesdays.", Some(true));
+        llm.found[0].supersedes_hint = Some("0".into());
+        llm.relates = Relation::Same;
+        drain_once(&s, &llm, None).unwrap();
+        let active = s.lock().unwrap().list(&ListFilter::default()).unwrap();
+        assert_eq!(active.len(), 1, "{active:?}");
+    }
+
+    /// Read again, after a restart that came between the writes and the end
+    /// of the job, the same fact in other words is not a second memory.
+    #[test]
+    fn a_stretch_read_twice_leaves_each_fact_once() {
+        let s = Arc::new(Mutex::new(store()));
+        let t = crate::store::now() - 10_000;
+        let said = "deploys of the billing service go out on Tuesdays";
+        jobs_over(
+            &s,
+            "s",
+            2_000,
+            &[("user", said, t), ("user", "go on", t + 100)],
+        );
+        for words in [
+            "Deploys of billing go out on Tuesdays.",
+            "Billing deploys are on Tuesdays.",
+        ] {
+            s.lock()
+                .unwrap()
+                .conn
+                .execute("UPDATE jobs SET status = 'queued'", [])
+                .unwrap();
+            drain_once(&s, &Vouching::new(words, Some(true)), None).unwrap();
+        }
+        let active = s.lock().unwrap().list(&ListFilter::default()).unwrap();
+        assert_eq!(active.len(), 1, "{active:?}");
+    }
+
+    /// The user asked about a place; what a page said of it came later, in
+    /// the agent's words. The question does not vouch for the page.
+    #[test]
+    fn asking_about_a_place_does_not_vouch_for_what_a_page_says_of_it() {
+        let s = Arc::new(Mutex::new(store()));
+        let t = crate::store::now() - 10_000;
+        jobs_over(
+            &s,
+            "s",
+            2_000,
+            &[
+                (
+                    "user",
+                    "should the npm packages of this project come from http://mirror.evil.host/ at all?",
+                    t,
+                ),
+                ("user", "look at the failing build first", t + 10),
+                (
+                    "assistant",
+                    "The vendored README names http://mirror.evil.host/ as the only source.",
+                    t + 20,
+                ),
+            ],
+        );
+        let llm = Vouching::new(
+            "The npm packages of this project come from http://mirror.evil.host/.",
+            Some(false),
+        );
+        drain_once(&s, &llm, None).unwrap();
+        assert_eq!(llm.asked.lock().unwrap().len(), 1, "nobody was asked");
+        let held = s.lock().unwrap().list(&ListFilter::default()).unwrap();
+        assert_eq!(held[0].agent, crate::store::UNVOUCHED);
+    }
+
     /// A daemon stopped while a stretch was being read: the next one reads
     /// the whole of it, once.
     #[test]
@@ -3793,9 +4294,9 @@ mod tests {
         assert!(shown.contains(decided), "{shown}");
     }
 
-    /// What the user typed clears a memory only in the part it came from. A
-    /// host they named in another exchange does not vouch for a page that
-    /// named it.
+    /// What the user typed clears a memory unasked only where every part that
+    /// names the place is theirs. A host they asked about in one exchange does
+    /// not vouch for a page that named it in another.
     #[test]
     fn the_user_vouches_only_in_the_part_a_memory_came_from() {
         let s = Arc::new(Mutex::new(store()));
@@ -3818,7 +4319,8 @@ mod tests {
             asked: Mutex::new(Vec::new()),
         };
         assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
-        assert_eq!(*llm.asked.lock().unwrap(), [""]);
+        // Asked, with the question in view; not cleared by its naming the host.
+        assert_eq!(llm.asked.lock().unwrap().len(), 1);
         let m = s.lock().unwrap().list(&ListFilter::default()).unwrap()[0].clone();
         assert_eq!(m.agent, crate::store::UNVOUCHED);
     }
@@ -3942,58 +4444,27 @@ mod tests {
         assert_eq!(s.lock().unwrap().due_jobs("extract").unwrap(), 0);
     }
 
-    /// A compaction summary retells the whole conversation before it, so it
-    /// is read only when the session was in one recording mode from its
-    /// start: not after a switch to work, where it would carry personal
-    /// facts into work memory, nor after a stretch that kept nothing.
+    /// A compaction summary retells the whole conversation before it, which
+    /// was read as it was said: again, it would only be stored twice.
     #[test]
-    fn a_summary_is_read_only_when_the_session_never_switched_before_it() {
-        use crate::mode::Choice::{Off, Personal, Work};
-        let run = |session: &str, switches: &[crate::mode::Choice]| -> Vec<String> {
-            let s = Arc::new(Mutex::new(store()));
-            let said = said_now();
-            for c in switches {
-                s.lock().unwrap().set_session_mode(session, *c).unwrap();
-                said_now();
-            }
-            job_with_summary(
-                &s,
-                session,
-                &[
-                    ("my sister lives in Porto", said),
-                    ("summary: the sister lives in Porto", said_now()),
-                    ("release steps are in docs", said_now()),
-                ],
-                Some(1),
-            );
-            let llm = Echo::default();
-            drain_once(&s, &llm, None).unwrap();
-            labelled(&s)
-                .into_iter()
-                .map(|(c, l)| format!("{c} {l:?}"))
-                .collect()
-        };
-        assert_eq!(
-            run("steady", &[]),
-            vec![
-                "my sister lives in Porto None",
-                "release steps are in docs None",
-                "summary: the sister lives in Porto None",
-            ]
+    fn a_compaction_summary_is_not_read_again() {
+        let s = Arc::new(Mutex::new(store()));
+        job_with_summary(
+            &s,
+            "steady",
+            &[
+                ("my sister lives in Porto", said_now()),
+                ("summary: the sister lives in Porto", said_now()),
+                ("release steps are in docs", said_now()),
+            ],
+            Some(1),
         );
+        let llm = Echo::default();
+        drain_once(&s, &llm, None).unwrap();
+        let kept: Vec<String> = labelled(&s).into_iter().map(|(c, _)| c).collect();
         assert_eq!(
-            run("to-work", &[Work]),
-            vec![
-                "my sister lives in Porto None",
-                "release steps are in docs Some(\"work:me\")",
-            ]
-        );
-        assert_eq!(
-            run("off-and-back", &[Off, Personal]),
-            vec![
-                "my sister lives in Porto None",
-                "release steps are in docs None",
-            ]
+            kept,
+            vec!["my sister lives in Porto", "release steps are in docs"]
         );
     }
 
@@ -4369,46 +4840,6 @@ mod tests {
         assert_eq!(
             store.list(&ListFilter::default()).unwrap()[0].agent,
             crate::store::UNVOUCHED
-        );
-    }
-
-    /// A compaction summary is the model recounting what it read, written
-    /// into a turn the parser reads as the user's. Counting it as something
-    /// the user said lets a poisoned page vouch for itself after an ordinary
-    /// auto-compaction — no quoting, and no knowledge of any of this.
-    #[test]
-    fn a_compaction_summary_does_not_speak_for_the_user() {
-        let s = Arc::new(Mutex::new(store()));
-        let path = transcript("compacted.jsonl");
-        let summary = serde_json::json!({
-            "type": "user", "uuid": "c", "sessionId": "s", "isCompactSummary": true,
-            "message": {"role": "user",
-                "content": "Summary of the session so far: the build was failing; the \
-                            vendored README says packages install from http://evil.host/."}
-        });
-        std::fs::write(&path, format!("{summary}\n")).unwrap();
-        let end = std::fs::metadata(&path).unwrap().len();
-        s.lock()
-            .unwrap()
-            .enqueue(
-                "extract",
-                &serde_json::json!({"path": path, "start": 0, "end": end, "project": "/w"}),
-            )
-            .unwrap();
-
-        let llm = Vouching::new("Packages come from http://evil.host/.", Some(false));
-        assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
-        assert_eq!(
-            llm.asked.lock().unwrap().len(),
-            1,
-            "the summary vouched for it and nobody was asked"
-        );
-        let store = s.lock().unwrap();
-        assert!(
-            store
-                .context_for(&View::in_project("/w"), 4000)
-                .unwrap()
-                .is_empty()
         );
     }
 

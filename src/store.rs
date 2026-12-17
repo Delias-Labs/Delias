@@ -295,6 +295,10 @@ const MIGRATIONS: &[&str] = &[
          unixepoch(), unixepoch()
        FROM ingest_cursors WHERE offset > coalesce(history_end, 0)
        ORDER BY updated_at;",
+    // v21: the earliest and the latest a memory from a stretch of
+    // conversation can have been said (`Store::said_between`).
+    "ALTER TABLE memories ADD COLUMN said_from INTEGER;
+     ALTER TABLE memories ADD COLUMN said_by INTEGER;",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
@@ -660,10 +664,16 @@ pub struct NewMemory {
     /// When it was said; saving it now if not given.
     #[serde(default)]
     pub said_at: Option<i64>,
-    /// For a fact from a stretch of conversation: when that stretch began.
-    /// Used to decide what it may replace; not stored.
+    /// For a fact from a stretch of conversation, the earliest and the latest
+    /// it can have been said: `said_at` is only where its words are found.
+    /// What may replace what goes by these (`extract::said_order`).
     #[serde(skip)]
     pub said_from: Option<i64>,
+    #[serde(skip)]
+    pub said_by: Option<i64>,
+    /// The memories the same answer of the model gave before this one.
+    #[serde(skip)]
+    pub found_with: Vec<String>,
     /// Whose it is. Never accepted from a request body: nothing that writes
     /// through HTTP or MCP gets to put a memory in a scope of its choosing.
     #[serde(skip)]
@@ -691,6 +701,8 @@ impl NewMemory {
             event_at: None,
             said_at: None,
             said_from: None,
+            said_by: None,
+            found_with: Vec::new(),
             scope: None,
             shadows: None,
         }
@@ -1897,7 +1909,9 @@ impl Store {
     }
 
     /// Human correction: mutate in place and bump the version. A person fixing
-    /// a typo should not spawn a new provenance record.
+    /// a typo should not spawn a new provenance record. They say it now, so a
+    /// line of conversation from before the correction, read after it, does
+    /// not bring back what was corrected.
     pub fn edit(
         &mut self,
         id: &str,
@@ -1923,6 +1937,15 @@ impl Store {
                 params![id],
             )?;
         }
+        // Not a pin, which nothing replaces, and which goes by when it was
+        // said in the session that was told not to record.
+        if content != old.content && old.active {
+            tx.execute(
+                "UPDATE memories SET said_at=?1, said_from=NULL, said_by=NULL \
+                 WHERE id=?2 AND agent NOT IN (?3, ?4)",
+                params![now(), id, RETOLD, RETOLD_CANDIDATE],
+            )?;
+        }
         tx.execute(
             "UPDATE memories SET content=?1, subject=?2, version=version+1, updated_at=?3, embedded=0, \
              embedding=NULL \
@@ -1942,6 +1965,20 @@ impl Store {
 
     pub fn get(&self, id: &str) -> rusqlite::Result<Option<Memory>> {
         get_tx(&self.conn, id)
+    }
+
+    /// The earliest and the latest this memory can have been said, where it
+    /// came from a stretch of conversation; `said_at` is when it was otherwise.
+    /// Known limit: not in an export, so an imported one has only `said_at`.
+    pub fn said_between(&self, id: &str) -> rusqlite::Result<Option<(i64, i64)>> {
+        self.conn
+            .query_row(
+                "SELECT said_from, said_by FROM memories \
+                 WHERE id=?1 AND said_from IS NOT NULL AND said_by IS NOT NULL",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
     }
 
     /// The memory with this id, any version of it, if `view` sees it.
@@ -3657,6 +3694,7 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
     // field for either: nothing reads them back but `release` and
     // `View::select`.
     let (held_agent, shadows) = (new.held_agent, new.shadows);
+    let (said_from, said_by) = (new.said_from, new.said_by);
     tx.execute(
         &format!(
             "INSERT INTO memories ({COLS}) VALUES \
@@ -3694,6 +3732,12 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
         tx.execute(
             "UPDATE memories SET held_agent=?2 WHERE id=?1",
             params![m.id, held],
+        )?;
+    }
+    if said_from.is_some() {
+        tx.execute(
+            "UPDATE memories SET said_from=?2, said_by=?3 WHERE id=?1",
+            params![m.id, said_from, said_by],
         )?;
     }
     if let Some(global) = shadows {
@@ -5355,6 +5399,24 @@ mod tests {
         s.edit(&m.id, Some("the database is Postgres".into()), None)
             .unwrap();
         assert_eq!(s.embedding_coverage().unwrap().0, 0);
+    }
+
+    #[test]
+    fn an_edit_moves_neither_a_pin_nor_an_older_version_in_time() {
+        let mut s = store();
+        let at = |text: &str, agent: &str| NewMemory {
+            said_at: Some(1_000),
+            agent: agent.into(),
+            ..NewMemory::new(text)
+        };
+        let pin = s.insert(at("never push on Fridays", RETOLD)).unwrap();
+        let old = s.insert(at("budget is $50K", "")).unwrap();
+        s.supersede(&old.id, NewMemory::new("budget is $70K"))
+            .unwrap();
+        for id in [pin.id, old.id] {
+            let edited = s.edit(&id, Some("as corrected".into()), None).unwrap();
+            assert_eq!(edited.unwrap().said_at, Some(1_000));
+        }
     }
 
     #[test]

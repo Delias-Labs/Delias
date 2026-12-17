@@ -7021,7 +7021,7 @@ fn with_no_key_sessions_are_read_through_the_users_claude_code() {
     let (name, path) = claude.env();
     let out = d.install(&[(name, &path)]);
     for said in [
-        "sessions, Codex's too, through your own Claude Code (sonnet)",
+        "sessions, Codex's too, through your own Claude Code (haiku)",
         "80%",
         "delias setup --claude-code false",
     ] {
@@ -7032,7 +7032,7 @@ fn with_no_key_sessions_are_read_through_the_users_claude_code() {
     let status = d.status_when("extracted", |s| s["memories"]["total"] == 1);
     assert_eq!(
         status["extraction"],
-        serde_json::json!({ "ready": true, "provider": "Claude Code (sonnet)" })
+        serde_json::json!({ "ready": true, "provider": "Claude Code (haiku)" })
     );
     let memory = &d.get("/api/memories")[0];
     assert_eq!(
@@ -7047,7 +7047,7 @@ fn with_no_key_sessions_are_read_through_the_users_claude_code() {
         d.home.canonicalize().unwrap()
     );
     let argv = claude.read("argv");
-    for flag in ["-p", "--safe-mode", "--no-session-persistence", "sonnet"] {
+    for flag in ["-p", "--safe-mode", "--no-session-persistence", "haiku"] {
         assert!(argv.lines().any(|a| a == flag), "{flag}: {argv}");
     }
     assert!(
@@ -7277,7 +7277,7 @@ fn setup_after_signing_in_connects_claude_code() {
     claude.login("claude.ai", "max");
     let (out, ok) = d.cli_with(&[(name, &path)], &["setup"]);
     assert!(
-        ok && out.contains("Delias reads your sessions through your own Claude Code (sonnet)"),
+        ok && out.contains("Delias reads your sessions through your own Claude Code (haiku)"),
         "{out}"
     );
     d.status_when("extracted", |s| s["memories"]["total"] == 1);
@@ -7342,7 +7342,7 @@ fn a_model_missing_one_morning_is_not_replaced_by_claude_code() {
     d.cli_with(&with_local, &["setup", "--claude-code"]);
     let (out, _) = d.cli_with(&with_local, &["setup"]);
     assert!(
-        out.contains("Delias reads your sessions through your own Claude Code (sonnet)")
+        out.contains("Delias reads your sessions through your own Claude Code (haiku)")
             && out.contains("start it, then: delias setup --claude-code false"),
         "{out}"
     );
@@ -7452,7 +7452,7 @@ fn claude_code_turned_off_stays_off() {
     off("after turning it off");
     let out = d.install(&env);
     off("after an install");
-    assert!(!out.contains("(sonnet)"), "{out}");
+    assert!(!out.contains("(haiku)"), "{out}");
     d.cli_with(&env, &["setup"]);
     off("after a setup");
 
@@ -7461,7 +7461,7 @@ fn claude_code_turned_off_stays_off() {
     let (out, ok) = d.cli_with(&env, &["setup", "--claude-code"]);
     assert!(ok && out.contains("this replaces anthropic"), "{out}");
     let status = d.get("/api/status");
-    assert_eq!(status["extraction"]["provider"], "Claude Code (sonnet)");
+    assert_eq!(status["extraction"]["provider"], "Claude Code (haiku)");
     // Turned off again, what was saved goes too.
     d.cli_with(&env, &["setup", "--claude-code", "false"]);
     assert!(

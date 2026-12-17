@@ -794,7 +794,9 @@ fn offer_history(config: &Config, compute: &crate::llm::Compute) -> Result<()> {
             "  About {calls} calls through your Claude Code, against your Claude plan's limits, or"
         );
         println!("  billed one by one if it is signed in with a key.");
-        println!("  How much of it one takes was not measured; a smaller plan has less.");
+        // README, "What it costs": $0.13 of calls to a percent, $0.01 a stretch.
+        println!("  Roughly ten of them to one percent of a Team plan's five-hour window, worked");
+        println!("  out from an earlier measurement; a smaller plan has less.");
         println!("  Past 80% of a limit Delias stops, and goes on once it resets.\n");
     } else {
         // README's per-call figure.

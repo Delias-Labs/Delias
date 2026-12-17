@@ -22,9 +22,10 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Measured twice on 50 questions about one session: 46 right both times from
-/// what this model extracted, 36 and 39 from Haiku's (bench/README.md).
-pub const DEFAULT_MODEL: &str = "sonnet";
+/// With the wording extraction has now it keeps what matters as often as
+/// Sonnet, at about a tenth of the price (bench/README.md, "Few notes that
+/// matter").
+pub const DEFAULT_MODEL: &str = "haiku";
 
 /// The share of a plan's limit past which the rest is left to its owner.
 const STOP_AT: f64 = 0.80;

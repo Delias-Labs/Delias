@@ -128,6 +128,12 @@ again, once.** What it had counted was counted before a session had a mode, so
 up to about 2,000 characters said just before the upgrade are never asked
 about; extraction, where you have a model, still reads them.
 
+**What extraction finds in a session comes later than it did.** A session is
+read once 40,000 characters have gathered or two hours after its last line,
+in far fewer calls, so a session opened right after a short one does not have
+its memories from extraction yet. What your agent saved itself is there at
+once.
+
 **A memory that names somewhere to send things now gets looked at.** If
 nothing you typed established it, it is kept and searchable but not offered
 to a new session on its own; the dashboard marks those and has a button to

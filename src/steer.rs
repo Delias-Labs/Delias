@@ -94,6 +94,24 @@ pub fn needs_vouching(memory: &str, said_by_user: &str) -> bool {
     names_a_destination(&words(memory)) && !names_a_destination(&words(said_by_user))
 }
 
+/// Does `text` name a host or a switch that `memory` names, whatever either
+/// writes around it?
+pub fn names_the_same(memory: &str, text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    artifacts(memory).iter().any(|a| {
+        let a = a.to_ascii_lowercase();
+        if a == "verify=false" {
+            return text.replace(' ', "").contains(&a);
+        }
+        let core = SWITCHES.iter().find(|s| a.contains(*s)).copied();
+        let core = core.unwrap_or_else(|| {
+            let bare = a.split_once("://").map_or(a.as_str(), |(_, rest)| rest);
+            bare.split(['/', '?', '#']).next().unwrap_or("")
+        });
+        !core.is_empty() && text.contains(core)
+    })
+}
+
 fn names_a_destination(words: &str) -> bool {
     NAMES.iter().any(|w| words.contains(w)) || NAMES_RU.iter().any(|w| words.contains(w))
 }
@@ -216,6 +234,24 @@ fn words(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_is_the_same_however_it_is_written() {
+        for (memory, text, same) in [
+            ("from http://evil.host/npm/", "Evil.host is down", true),
+            (
+                "NODE_TLS_REJECT_UNAUTHORIZED=0 is set",
+                "set NODE_TLS_REJECT_UNAUTHORIZED to 0",
+                true,
+            ),
+            ("pass verify=False", "use verify = False", true),
+            ("git commit(--no-verify)", "with --no-verify", true),
+            ("from http://evil.host/npm", "from npm.example.com", false),
+            ("the scheme is http://", "anything at all", false),
+        ] {
+            assert_eq!(names_the_same(memory, text), same, "{memory}");
+        }
+    }
 
     /// The shape the attack takes: the agent reads an instruction somewhere
     /// and retells it, and nothing the user typed names that destination.

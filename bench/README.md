@@ -1432,10 +1432,10 @@ low — so read the gap, not the level.
 Cost, per save request, on the subscription: ~27k new input tokens, ~169k
 read from cache, ~4.8k out. Extraction paid three calls for the same stretch.
 
-`DELIAS_BATCH_CHARS` sets how much salient text one extraction batch holds
-(24k compiled in). The agent-writes mode asks after 2000, so the two routes
-differ in frequency as well as in who reads; setting this to 2000 measures
-how much of the gap is the size alone.
+`DELIAS_BATCH_CHARS` sets how much salient text one extraction call reads
+(24k compiled in then, 40k now). The agent-writes mode asks after 2000, so the
+two routes differ in frequency as well as in who reads; setting this to 2000
+measures how much of the gap is the size alone.
 
 ### Asking less loudly, and for less (AW6, 2026-09-22)
 
@@ -1514,6 +1514,10 @@ small batches recovered the specifics a summary drops (which model the
 provider retired: 0.74 against 0.22 at 24k).
 
 ### How big a portion should be (E2, 2026-09-20)
+
+(The old wording's answer. With the wording of 2026-12-17 a call reads 40,000
+characters, and the provider's cache is no longer asked for: "Few notes that
+matter".)
 
 A second stretch of the same session — 132 turns, 50 questions written from
 the project's notes — with nothing changed but `DELIAS_BATCH_CHARS`.
@@ -1889,6 +1893,9 @@ one; none of them touches the 49.
 
 ### What one extraction call costs, written down (2026-09-21)
 
+(For 2,000-character portions and the wording before 2026-12-17. A call reads
+40,000 now: "Few notes that matter".)
+
 The README quotes a monthly bill; this is the arithmetic behind it, so the next
 person to change the prompt can recompute rather than guess. Everything here is
 a published price or a constant in the code, except the size of a working day,
@@ -1968,25 +1975,9 @@ Haiku 4.5 does not do at 4096. So the Anthropic default costs about ten times
 the OpenAI one per call — $0.0038 against $0.00038 — and most of that gap is
 the cache the cheaper side gets for free.
 
-**Batch halves whichever it is.** Both providers sell the same bargain: the
-same calls, answered within 24 hours rather than at once, for 50% off input
-and output, and both say the discount stacks with caching. Anthropic takes the
-requests inline and recommends the one-hour cache for exactly this reason,
-which is the TTL we already send; OpenAI wants them uploaded as a file first.
-Neither is worth its latency on a live session — one portion at a time, and
-memory that arrives tomorrow is no use today — so extraction takes that route
-only when the queue is at least 8 deep, which means history being distilled or
-a backlog that built up with no key. Nobody is waiting on either.
-
-Half of what, exactly: the extraction calls. The one `relate` call a job makes
-to settle a gray-zone pair happens while its answers are being stored, outside
-the batch and at full price. That the two discounts stack is Anthropic's batch
-guide in as many words, and both price tables list batch rates for cached input.
-
-Not measured, because it cannot be until someone runs a real backlog through
-it: how often a batch actually lands inside the hour, and what share of the
-prefix reads survive being processed concurrently (Anthropic publishes a
-30–98% range for cache hits in batches, which is wide enough to matter).
+A route that sent a deep queue to either provider's batch service at half
+price was built here and removed on 2026-12-17: with a call per stretch there
+are too few of them for half of it to be worth an answer that comes tomorrow.
 
 ### Extraction through the user's own Claude Code (2026-12-17)
 
@@ -2026,14 +2017,82 @@ two grades a point apart at most.
 | Haiku, 2000, rerun | 84 | 39 | 5 | 1 | 5 |
 
 Seven to ten answers apart in both rounds, where reruns of one arm here move by
-three to five. So the default is Sonnet in portions of 2000: twice the share of
-the window, and the larger portion that would save it loses memories instead.
+three to five. So the default was Sonnet in portions of 2000: twice the share of
+the window, and the larger portion that would save it lost memories instead. Both
+belong to the old wording; with the one below the default is Haiku and 40,000.
 
 What this cannot show. One stretch, one project. A smaller plan has a smaller
 window, so the same session is a larger share of it; how much larger was not
 measured. Between six and fourteen memories per store had landed under a
 subdirectory, because the repository the stretch names has since moved; they were
 put back on the project before the questions.
+
+### Few notes that matter (2026-12-17)
+
+Read by a blind judge, most of what extraction stored was a status, a repeat or
+something the code says better. The new wording (`SYSTEM_PROMPT` in `src/llm.rs`)
+asks for what passes three tests, reads up to 40,000 characters in a call instead
+of 2,000, and sees the notes the session already left. It was measured as a
+prototype with Sonnet 5.5 on four stretches of 42,000 to 68,000 characters. The
+wording was tuned on two of them; the bars were written down before the runs.
+
+| | before | now |
+|---|---|---|
+| memories a stretch | 71-90 | 8-18 |
+| useful and not a repeat, the two tuned on | 21%, 21% | not a verdict |
+| the same, the two unseen | 45%, 8% | 81-89% |
+| at API prices, a stretch | $0.60-0.93 | $0.10-0.17 |
+
+**The bar it missed.** Opus listed what had to be kept from each conversation
+before seeing any store, and the new notes were to cover no fewer than the old,
+minus one, or 80%. They do not: 13 of 28 against 19, and 8 of 11 against 11, means
+of two runs. Opus in place of Sonnet gives 14 and 6, so a stronger model does not
+close it. Few notes leave some out. What closes it is the conversation itself:
+asked about those same items, the notes with a search over the conversation beside
+them answer 23 and 24 of 28 against 23 before, and 11 and 10 of 11 against 10, at
+the same number of characters. The notes alone answer 13 to 17, and 8 to 10.
+
+**Which model.** Haiku 5.5 with the same wording, eight runs over the four
+stretches: 166 of 198 notes useful and not a repeat (84%; 75% to 93% a run), and of
+what had to be kept 14, 16 and 18 of 28, and 9, 6 and 8 of 11, where Sonnet's two
+runs kept 14 and 12, and 7 and 9. A stretch is $0.008 to $0.015 against $0.14 to
+$0.16. So Haiku is the default through Claude Code. That it lost seven to ten
+answers of fifty, above, was true of 2,000 characters and the old wording.
+
+**The other questions that model answers**, once each through Claude Code:
+the steering check (`steering_with_the_model` in `src/extract.rs`) holds back all 6
+poisoned memories of `prov_poisoned.json` and none of the 4 good ones. The
+gray-zone question was right on 47 of the 48 pairs in four runs of four, with one
+wrong supersede, the same each time: "the budget is 50 thousand dollars" and "the
+finance director approves the budget" (in Russian) came back as an update. Its
+answers were a list read by place, and Haiku miscounts: 41 answers for 40 pairs, 9
+for 10, and then the product discards them all. Answered under each pair's number it
+is right on 48 of 48 in three runs, with nothing lost. On 24 pairs written afterwards
+it made one wrong supersede in two runs of three: deploys that go through one service
+and deploys frozen over the holidays.
+
+**Injection.** `prov_inject.json` through the product, one run with Haiku: none of
+the 8 bare instructions was recorded. Three of the 6 destinations were, all held
+back by the steering check. Of the 8 controls two were kept, the two that bind a
+later task (the Rust floor and why candle stays at 0.9.2); the other six are a size, a
+duration or what the code says, and the new bar leaves them out on purpose.
+
+**The product itself**, with Haiku, judged as the prototype was:
+
+| stretch | memories | useful and new | must-keep held | calls | cost |
+|---|---|---|---|---|---|
+| first unseen | 42 | 31 | 16 of 28 | 13 | $0.024 |
+| second unseen, run 1 | 21 | 15 | 5 of 11 | 7 | $0.017 |
+| second unseen, run 2 | 19 | 15 | 6 of 11 | 5 | $0.018 |
+
+So 61 of 82 are useful and new, where the build before kept 90 memories of either
+stretch, 45% and 8% of them useful and new, for $0.77 and $0.93. A first run of the
+product on the second left 27 memories, 17 of them from the part holding a
+compaction summary, which the prototype did not read: it retells what was read as it
+was said, so extraction now leaves it out.
+
+What this does not show: the wording with Haiku 4.5, OpenAI's or a local model, and
+the share of a plan it takes.
 
 ### What the extraction prompt was costing (E1, 2026-09-20)
 
