@@ -574,8 +574,6 @@ function emptyMemories(searching) {
       p.append(document.createTextNode("."));
     }
     e.append(p);
-  } else if (state.status?.jobs?.batched) {
-    e.append(el("div", null, `${state.status.jobs.batched} portion(s) went out as one batch at half price; they come back within the day.`));
   } else if (state.status?.jobs?.queued) {
     e.append(el("div", null, `${state.status.jobs.queued} session(s) are queued and will be distilled shortly.`));
   } else {
@@ -808,7 +806,7 @@ async function loadActivity() {
 
     const stats = el("div", "stats");
     stats.append(stat(status.memories.total, "memories"));
-    stats.append(stat(status.jobs.queued + (status.jobs.batched || 0), "queued"));
+    stats.append(stat(status.jobs.queued, "queued"));
     stats.append(stat(status.jobs.error, "parked"));
     stats.append(stat(cursors.cursors.length, "transcripts followed"));
     box.append(stats);

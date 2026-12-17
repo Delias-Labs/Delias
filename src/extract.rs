@@ -5,7 +5,7 @@
 //! model extracted, whether it is new, a repeat, or a replacement — which is
 //! what keeps the store from becoming an append-only landfill.
 
-use crate::llm::{BatchResult, Extracted, Extractor, Relation};
+use crate::llm::{Extracted, Extractor, Relation};
 use crate::mode::Mode;
 use crate::store::{ListFilter, NewMemory, Store, View};
 use crate::transcript::{Entry, Role, parse_chunk};
@@ -1026,7 +1026,7 @@ fn run_job(
             &from_reports,
             llm,
             vouch,
-            Some(parts),
+            parts,
         )?;
     }
     Ok(stored)
@@ -1036,19 +1036,6 @@ fn run_job(
 /// queue records, so a switch made in that second before it counts.
 fn queued_ms(job: &crate::store::Job) -> i64 {
     job.created_at * 1000 + 999
-}
-
-/// The mode a job's session was in when the job was queued.
-fn queued_mode(
-    store: &Arc<Mutex<Store>>,
-    job: &crate::store::Job,
-) -> Result<crate::mode::SessionMode> {
-    Ok(
-        match job.payload.get("session_id").and_then(|s| s.as_str()) {
-            Some(s) => store.lock().unwrap().mode_at(s, queued_ms(job))?,
-            None => crate::mode::SessionMode::DEFAULT,
-        },
-    )
 }
 
 /// What a job whose transcript was deleted is closed with.
@@ -1097,10 +1084,6 @@ fn kept(store: &Arc<Mutex<Store>>, job: &crate::store::Job) -> bool {
 
 /// Everything after the model has spoken: weigh each candidate against what
 /// is already stored, and write what survives.
-///
-/// Its own function because the two routes to those candidates — a call
-/// answered in the minute, and a batch answered within the day — must not
-/// diverge in what they do with them.
 #[allow(clippy::too_many_arguments)]
 fn store_found(
     store: &Arc<Mutex<Store>>,
@@ -1110,10 +1093,9 @@ fn store_found(
     from_reports: &[Extracted],
     llm: &dyn Extractor,
     vouch: Option<&(dyn crate::llm::Voucher + '_)>,
-    seen: Option<&Parts>,
+    parts: &Parts,
 ) -> Result<usize> {
-    // A batch answered after the session was discarded: the answer is paid
-    // for, and still not kept.
+    // Discarded while the model was answering: paid for, and still not kept.
     if !kept(store, job) {
         return Ok(0);
     }
@@ -1162,14 +1144,14 @@ fn store_found(
             // A report's memories are never pushed in any case, so asking
             // about one would buy nothing: see `store::never_pushed`.
             agent.is_none()
-                && seen.is_some_and(|parts| match vouch {
+                && match vouch {
                     // Whoever the daemon assembled — a decision model in
                     // front of this one, where the user has a key for it.
                     Some(vouch) => held_back(&candidate.content, parts, vouch),
                     // And this model itself where it did not, which is every
                     // caller that is not the daemon.
                     None => held_back(&candidate.content, parts, &crate::llm::AsksTheModel(llm)),
-                })
+                }
         })
         .collect();
 
@@ -1545,16 +1527,12 @@ pub fn spawn(
                  connect one."
             ),
         }
-        // When to try the cheap route again, once it has not worked. See
-        // `one_pass`.
-        let mut retry_batch_at = None;
         drop_gone(&store);
         loop {
             one_turn(
                 &store,
                 extractor.as_ref().as_ref().map(|e| e.as_ref()),
                 vouch.as_ref().as_ref().map(|v| v.as_ref()),
-                &mut retry_batch_at,
             );
             std::thread::sleep(std::time::Duration::from_secs(20));
         }
@@ -1562,16 +1540,10 @@ pub fn spawn(
 }
 
 /// One turn of the queue's loop, whether or not a model is connected.
-///
-/// A function rather than the loop's body so the keyless path can be tested:
-/// a job that went out as a batch and was never answered has to come back to
-/// the queue even with no provider to collect it, or it waits on a batch
-/// nobody will ever ask about and its memories are quietly lost.
 fn one_turn(
     store: &Arc<Mutex<Store>>,
     extractor: Option<&dyn Extractor>,
     vouch: Option<&dyn crate::llm::Voucher>,
-    retry_batch_at: &mut Option<std::time::Instant>,
 ) {
     // A job left running by a process that stopped mid-call goes back in the
     // queue — once it has been running for longer than any job can. Doing
@@ -1587,115 +1559,13 @@ fn one_turn(
         Err(e) => tracing::warn!("could not put back interrupted jobs: {e}"),
     }
     store.lock().unwrap().prune_done_jobs(30 * 24 * 3600).ok();
-    let Some(llm) = extractor else {
-        // Without a key there is nothing to extract with, and the queue is
-        // the buffer that waits. A batch already in flight is a different
-        // thing from a job waiting its turn, though: collecting one needs the
-        // provider and cannot be done here, while giving up on one is the
-        // store's own work and must be. Otherwise a key removed while a batch
-        // was out leaves those jobs pointing at it for good.
-        // And on its own window, much longer than the one a working daemon
-        // uses. That one is 26 hours because a batch past its day will never
-        // answer; this is a batch that may well have answered and is sitting
-        // collected-and-unread, because both providers keep results for
-        // weeks after they stop accepting the submission. Expiring at 26
-        // hours would throw away a free answer and re-extract the pile at
-        // full price the moment a key came back. Nothing waits on these
-        // meanwhile — there is no model to serve them — so patience is free.
-        match store.lock().unwrap().expire_batches(
-            BATCH_ABANDON,
-            "no model was connected to collect this batch",
-        ) {
-            Ok(0) => {}
-            Ok(n) => tracing::warn!(
-                "{n} job(s) held a batch past anything that could still answer \
-                 it; back in the queue for whenever a model is connected"
-            ),
-            Err(e) => tracing::warn!("could not put back a stale batch: {e}"),
-        }
-        return;
-    };
-    match one_pass(store, llm, vouch, retry_batch_at) {
+    // Without a model the queue is the buffer that waits.
+    let Some(llm) = extractor else { return };
+    match drain_once(store, llm, vouch) {
         Ok(0) => {}
         Ok(n) => tracing::info!("extracted {n} memories"),
         Err(e) => tracing::warn!("extraction pass failed: {e}"),
     }
-}
-
-/// One turn of the extraction queue: collect what a batch has answered, give
-/// up on what it never will, and then send the next pile either at half price
-/// or one call at a time.
-///
-/// `retry_batch_at` is this daemon's answer to "is the cheap route working":
-/// empty while it is, and a time to try again once it is not. Without it the
-/// two ways the cheap route can fail are both unbounded — a provider that
-/// refuses batches refuses every one of them, so a backlog would be offered
-/// and refused until every job in it was parked; and a job put back by
-/// `expire_batches` goes straight into the next batch, which will not answer
-/// either. Standing down costs money and nothing else, so the queue is
-/// always emptied by the route that works, on the pass after the one that
-/// discovered it (a refused submission returns its error first).
-///
-/// A time rather than a flag because the failures are not all permanent: a
-/// timeout on a large body, or a stale batch left by a daemon that died
-/// mid-submit, says nothing about tomorrow, and a setup that pays twice
-/// until somebody happens to restart the daemon is a worse answer than one
-/// that tries again after lunch.
-pub fn one_pass(
-    store: &Arc<Mutex<Store>>,
-    llm: &dyn Extractor,
-    vouch: Option<&(dyn crate::llm::Voucher + '_)>,
-    retry_batch_at: &mut Option<std::time::Instant>,
-) -> Result<usize> {
-    // Answers to batches sent earlier — by this daemon or by one that has
-    // since been restarted. Always first: a batch is already paid for, and
-    // its answers are what the queue behind it is waiting on.
-    let mut stored = match take_batches(store, llm, vouch) {
-        Ok(n) => n,
-        Err(e) => {
-            tracing::warn!("could not collect a batch: {e}");
-            0
-        }
-    };
-    // And only then give up on the ones that answered nothing. Both
-    // providers keep results for weeks after the day they stop accepting the
-    // batch, so a laptop shut for the weekend comes back to answers that are
-    // still there — expiring before collecting would pay for all of them
-    // again.
-    match store.lock().unwrap().expire_batches(
-        BATCH_WINDOW,
-        "the batch never answered; asking again one at a time",
-    ) {
-        Ok(0) => {}
-        Ok(n) => {
-            tracing::warn!(
-                "{n} job(s) waited out a batch that never answered; \
-                 asking one at a time for the next few hours"
-            );
-            *retry_batch_at = Some(std::time::Instant::now() + BATCH_COOLOFF);
-        }
-        Err(e) => tracing::warn!("could not put back a stale batch: {e}"),
-    }
-
-    let waiting = store.lock().unwrap().due_jobs("extract").unwrap_or(0);
-    let now = std::time::Instant::now();
-    if retry_batch_at.is_none_or(|t| now >= t) && llm.batches() && waiting >= BATCH_MIN {
-        // Half price, answered within the day. Nothing is stored by this
-        // call: the memories arrive in a later pass.
-        return match submit_batch(store, llm) {
-            Ok(_) => Ok(stored),
-            Err(e) => {
-                tracing::warn!(
-                    "the batch route is not working, asking one at a time \
-                     for the next few hours: {e}"
-                );
-                *retry_batch_at = Some(now + BATCH_COOLOFF);
-                Err(e)
-            }
-        };
-    }
-    stored += drain_once(store, llm, vouch)?;
-    Ok(stored)
 }
 
 /// Longer than any job runs: each model call gives up after three minutes,
@@ -1742,333 +1612,6 @@ fn transient(e: &anyhow::Error) -> bool {
                     .any(|w| lower.contains(w))
         }
     }
-}
-
-/// A queue this deep means history being distilled, or a backlog that built
-/// up while there was no key. Nobody is waiting on either, so both can take
-/// the slow, cheap route. A live session queues one portion at a time and
-/// never reaches this, because it is drained every twenty seconds.
-const BATCH_MIN: i64 = 8;
-
-/// One submission at a time, so a first backfill of a thousand sessions is
-/// not a single request whose refusal is the whole queue's — and so that a
-/// reply lost in transit puts this many jobs in doubt rather than all of them.
-///
-/// Known limit: the results come back as one body, read whole, and the HTTP
-/// client gives up on a body over 10 MB. At this many jobs, two calls each
-/// and 4096 tokens of answer apiece, the worst case is about 4 MB. Raising
-/// this, or `MAX_TOKENS`, has to keep that arithmetic in view.
-const BATCH_MAX: usize = 100;
-
-/// What a batch is called between being written down and being named by the
-/// provider. Never a real batch id, so it is never asked about.
-const PENDING: &str = "pending:";
-
-/// How long the cheap route is left alone after it does not work. Long
-/// enough that a provider refusing batches is not asked a hundred times a
-/// day, short enough that a passing fault does not cost a week of bills.
-const BATCH_COOLOFF: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
-
-/// Longer than a batch may live. Both providers stop at 24 hours, so a job
-/// still waiting after this is waiting on nothing: either the submission
-/// never landed, or its answers have gone somewhere we can no longer read.
-const BATCH_WINDOW: i64 = 26 * 3600;
-
-/// When a daemon with no model at all gives up on a batch someone else sent.
-///
-/// Past both published retentions: Anthropic keeps a batch's results 29 days
-/// from creation, OpenAI 30 from completion. Exact for the first; for the
-/// second there is a band of up to a day — completion can trail submission
-/// that far — where an output file still exists and this has already given
-/// up. Reaching it takes a month with no model and a key returning inside
-/// that day, and it costs a re-extraction rather than a memory.
-/// Only reached by a daemon that started without a key — one that has a key
-/// collects on the ordinary window instead.
-const BATCH_ABANDON: i64 = 30 * 24 * 3600;
-
-/// Hand the waiting queue to the provider's batch API: half price, answered
-/// within the day rather than within the minute.
-///
-/// Returns how many jobs went. Nothing is stored here — the answers come
-/// back to `take_batches`, possibly to a later daemon.
-pub fn submit_batch(store: &Arc<Mutex<Store>>, llm: &dyn Extractor) -> Result<usize> {
-    let mut jobs = Vec::new();
-    while jobs.len() < BATCH_MAX {
-        let claimed = store.lock().unwrap().claim_job("extract")?;
-        let Some(job) = claimed else { break };
-        // Not sent at all: a batch answer is paid for whether it is kept.
-        if !kept(store, &job) {
-            store.lock().unwrap().finish_job(job.id, None)?;
-            continue;
-        }
-        if transcript_gone(&job.payload) {
-            store.lock().unwrap().finish_job(job.id, Some(GONE))?;
-            continue;
-        }
-        jobs.push(job);
-    }
-
-    let mut calls = Vec::new();
-    let mut sent = Vec::new();
-    for job in &jobs {
-        match conversation_runs(store, job) {
-            Ok(runs) => {
-                let before = calls.len();
-                for (run, (_, parts)) in runs.into_iter().enumerate() {
-                    if !parts.prose.trim().is_empty() {
-                        calls.push((call_name(job.id, "p", run), parts.prose));
-                    }
-                    if !parts.reports.trim().is_empty() {
-                        calls.push((call_name(job.id, "r", run), parts.reports));
-                    }
-                }
-                if calls.len() == before {
-                    // Nothing salient in this stretch: done, without a call.
-                    store.lock().unwrap().finish_job(job.id, None)?;
-                } else {
-                    sent.push(job.id);
-                }
-            }
-            // One unreadable payload must not stop the rest going.
-            Err(e) => {
-                let give_up = job.attempts >= MAX_ATTEMPTS;
-                store
-                    .lock()
-                    .unwrap()
-                    .fail_job(job.id, &e.to_string(), give_up)?;
-                tracing::warn!("extraction job {} failed: {e}", job.id);
-            }
-        }
-    }
-    if calls.is_empty() {
-        return Ok(0);
-    }
-
-    // Written down before the call, not after. A request that the provider
-    // accepted and whose reply never arrived — a timeout on a body this
-    // size, a daemon stopped in the half-second between — is indistinguish-
-    // able here from one that never landed, and guessing "it never landed"
-    // is the guess that pays for the same work twice. So the jobs are
-    // marked as gone first; if the submission did fail, `expire_batches`
-    // brings them back once no batch could still be answering.
-    let pending = format!("{PENDING}{}", uuid::Uuid::now_v7().simple());
-    store.lock().unwrap().batch_jobs(&sent, &pending)?;
-
-    match llm.batch_submit(&calls) {
-        Ok(batch) => {
-            store.lock().unwrap().rename_batch(&pending, &batch)?;
-            tracing::info!(
-                "sent {} extraction job(s) to batch {batch} at half price",
-                sent.len()
-            );
-            Ok(sent.len())
-        }
-        // A status means the provider answered, and an answer that is not
-        // worth retrying means it refused: no batch was made, so there is
-        // nothing to wait for. Straight back on the queue, spending a
-        // deferral — a key without permission for batches would otherwise
-        // resubmit the same backlog every 26 hours for good.
-        Err(e) if api_status(&e).is_some() && !transient(&e) => {
-            for id in &sent {
-                store
-                    .lock()
-                    .unwrap()
-                    .unbatch_job(*id, &e.to_string(), MAX_DEFERRALS)?;
-            }
-            Err(e)
-        }
-        // Anything else may have landed: a timeout on a body this size, the
-        // connection dropped, the provider briefly gone. Waiting out the day
-        // costs a day; assuming it never arrived costs the work twice.
-        Err(e) => {
-            tracing::warn!(
-                "{} extraction job(s) may or may not have reached the provider; \
-                 they wait out the day rather than risk being paid for twice",
-                sent.len()
-            );
-            Err(e)
-        }
-    }
-}
-
-/// What one call of a batch is named: `j<job><part>`, and a run past the
-/// first of a job said in more than one mode (`conversation_runs`) adds its
-/// number, so a batch sent by an earlier version is still read.
-///
-/// Known limit: such a batch asked about the whole job in one call, and its
-/// answers are labelled with the mode of the job's first run.
-fn call_name(job: i64, part: &str, run: usize) -> String {
-    match run {
-        0 => format!("j{job}{part}"),
-        n => format!("j{job}{part}{n}"),
-    }
-}
-
-/// Collect every batch that has finished. Returns how many memories were
-/// stored. A batch still running is left alone and asked again later.
-pub fn take_batches(
-    store: &Arc<Mutex<Store>>,
-    llm: &dyn Extractor,
-    vouch: Option<&(dyn crate::llm::Voucher + '_)>,
-) -> Result<usize> {
-    let waiting = store.lock().unwrap().batched_jobs()?;
-    let mut by_batch: std::collections::BTreeMap<String, Vec<crate::store::Job>> =
-        std::collections::BTreeMap::new();
-    for (job, batch) in waiting {
-        by_batch.entry(batch).or_default().push(job);
-    }
-
-    let mut stored = 0;
-    for (batch, jobs) in by_batch {
-        // Marked as gone before the submission was made, and the submission
-        // did not come back with a name. There is nothing to ask the
-        // provider about; these wait for `expire_batches`.
-        if batch.starts_with(PENDING) {
-            continue;
-        }
-        // Not `?`: one batch that cannot be read — a provider swapped out
-        // from under it, results aged past the provider's retention — would
-        // otherwise take every other batch with it, on this pass and on
-        // every pass after. `expire_batches` is what eventually frees the
-        // jobs behind it.
-        let taken = match llm.batch_take(&batch) {
-            Ok(taken) => taken,
-            Err(e) => {
-                tracing::warn!("batch {batch} could not be read: {e}");
-                continue;
-            }
-        };
-        let Some(results) = taken else {
-            continue;
-        };
-        let mut answers: std::collections::HashMap<String, BatchResult> =
-            results.into_iter().collect();
-
-        for job in jobs {
-            // Read again rather than carried through the batch: a day may
-            // have passed. A stretch that can no longer be read — rotated,
-            // trimmed, deleted — is the one thing that excuses the steering
-            // check, and it arrives here as `None`, never as an empty
-            // conversation: see `held_back`. The runs are recomputed from
-            // the mode log, assumed to be the ones sent.
-            // Known limit: a switch by the agent is logged from its session's
-            // last prompt, so one whose tool call lands more than about a
-            // minute after it (past `watcher::SETTLE_SECS`) can fall inside a
-            // stretch already sent, and the runs read here then label that
-            // job's memories differently from the runs it was sent as.
-            let runs = conversation_runs(store, &job).ok();
-            let mut found: Vec<[Vec<Extracted>; 2]> = (0..runs.as_ref().map_or(1, Vec::len))
-                .map(|_| [Vec::new(), Vec::new()])
-                .collect();
-            let mut undone = None;
-            let mut failed = None;
-            // Whether this job was answered at all. Which calls it made is
-            // not knowable here — a stretch that is all subagent report
-            // sends no prose call, and a stretch with no report sends no
-            // second one — so silence only counts as silence when every
-            // name we might have used is missing.
-            let mut answered = false;
-            for (run, i, suffix) in (0..found.len()).flat_map(|run| [(run, 0, "p"), (run, 1, "r")])
-            {
-                match answers.remove(&call_name(job.id, suffix, run)) {
-                    Some(BatchResult::Found(memories)) => {
-                        found[run][i] = memories;
-                        answered = true;
-                    }
-                    Some(BatchResult::Undone(why)) => {
-                        undone = Some(why);
-                        answered = true;
-                    }
-                    Some(BatchResult::Failed(why)) => {
-                        failed = Some(why);
-                        answered = true;
-                    }
-                    None => {}
-                }
-            }
-            if !answered {
-                // Nothing under either name. Not an error we can put words
-                // to, and not something to invent an answer for: ask again.
-                undone = Some("the batch did not answer this one".into());
-            }
-
-            // Known limit: if one name was answered and the other refused,
-            // the answer that arrived is dropped with the rest, and paid for
-            // again on the retry. Storing half a job would mean the retry
-            // stored the first half twice, which is the worse of the two.
-            if let Some(why) = undone {
-                store
-                    .lock()
-                    .unwrap()
-                    .unbatch_job(job.id, &why, MAX_DEFERRALS)?;
-                tracing::info!("extraction job {} goes back on the queue: {why}", job.id);
-                continue;
-            }
-            if let Some(why) = failed {
-                // The provider does not bill a call that errored, and its
-                // own documentation counts its internal faults among those,
-                // so the same test the one-at-a-time route uses decides
-                // whether this says anything about the job at all.
-                if transient(&anyhow::anyhow!("{why}")) {
-                    store
-                        .lock()
-                        .unwrap()
-                        .defer_job(job.id, &why, MAX_DEFERRALS)?;
-                    tracing::warn!("extraction job {} deferred, will retry: {why}", job.id);
-                    continue;
-                }
-                let give_up = job.attempts >= MAX_ATTEMPTS;
-                store.lock().unwrap().fail_job(job.id, &why, give_up)?;
-                tracing::warn!("extraction job {} failed in batch {batch}: {why}", job.id);
-                continue;
-            }
-
-            // A stretch that can no longer be read is stored in the one mode
-            // its session was ever in, unless that kept nothing.
-            // Known limit: it cannot be cut by the mode log, so the answers
-            // for a session that ever switched are dropped rather than
-            // labelled by a guess.
-            let each = (|| -> Result<usize> {
-                let targets: Vec<(Mode, Option<&Parts>)> = match &runs {
-                    Some(runs) => runs.iter().map(|(m, p)| (*m, Some(p))).collect(),
-                    None => {
-                        let switched = match job.payload["session_id"].as_str() {
-                            Some(s) => {
-                                store.lock().unwrap().modes_between(s, 0, i64::MAX)?.len() > 1
-                            }
-                            None => false,
-                        };
-                        let m = queued_mode(store, &job)?;
-                        (m.record && !switched)
-                            .then_some((m.mode, None))
-                            .into_iter()
-                            .collect()
-                    }
-                };
-                let mut n = 0;
-                for ((mode, parts), [p, r]) in targets.into_iter().zip(found) {
-                    n += store_found(store, &job, mode, &p, &r, llm, vouch, parts)?;
-                }
-                Ok(n)
-            })();
-            match each {
-                Ok(n) => {
-                    stored += n;
-                    store.lock().unwrap().finish_job(job.id, None)?;
-                }
-                Err(e) => {
-                    // The answer is paid for and gone; a retry would pay for
-                    // it again, so this only ever fails once.
-                    store
-                        .lock()
-                        .unwrap()
-                        .fail_job(job.id, &e.to_string(), true)?;
-                    tracing::warn!("extraction job {} could not be stored: {e}", job.id);
-                }
-            }
-        }
-    }
-    Ok(stored)
 }
 
 /// Claim and run every job that is due. Returns how many memories were stored.
@@ -3357,102 +2900,6 @@ mod tests {
         assert!(jobs[0].last_error.as_ref().unwrap().contains("401"));
     }
 
-    /// Answers through the batch API instead of one call at a time, so what
-    /// the tests exercise is the seam the real providers sit behind.
-    struct BatchMock {
-        found: Vec<Extracted>,
-        /// What every call in the batch comes back as.
-        verdict: &'static str,
-        ready: std::sync::atomic::AtomicBool,
-        sent: Mutex<Vec<String>>,
-    }
-
-    impl BatchMock {
-        fn new(verdict: &'static str) -> Self {
-            Self {
-                found: vec![Extracted {
-                    content: "the project deploys on Fridays".into(),
-                    kind: "semantic".into(),
-                    subject: Some("deploys".into()),
-                    confidence: 0.9,
-                    supersedes_hint: None,
-                    event_date: None,
-                }],
-                verdict,
-                ready: std::sync::atomic::AtomicBool::new(false),
-                sent: Mutex::new(Vec::new()),
-            }
-        }
-
-        fn ready(&self) {
-            self.ready.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-
-    impl Extractor for BatchMock {
-        fn extract(&self, _conversation: &str) -> Result<Vec<Extracted>> {
-            panic!("a deep queue must go out as a batch, not one call at a time")
-        }
-
-        fn batches(&self) -> bool {
-            true
-        }
-
-        fn batch_submit(&self, calls: &[(String, String)]) -> Result<String> {
-            self.sent
-                .lock()
-                .unwrap()
-                .extend(calls.iter().map(|(name, _)| name.clone()));
-            Ok("batch_1".into())
-        }
-
-        fn batch_take(&self, batch: &str) -> Result<Option<Vec<(String, BatchResult)>>> {
-            assert_eq!(batch, "batch_1");
-            if !self.ready.load(std::sync::atomic::Ordering::SeqCst) {
-                return Ok(None);
-            }
-            let answer = |name: &String| {
-                let result = match self.verdict {
-                    "expired" => BatchResult::Undone("the batch ran out of its 24 hours".into()),
-                    "refused" => BatchResult::Failed("400: this model cannot be batched".into()),
-                    _ => BatchResult::Found(self.found.clone()),
-                };
-                (name.clone(), result)
-            };
-            Ok(Some(self.sent.lock().unwrap().iter().map(answer).collect()))
-        }
-
-        fn describe(&self) -> String {
-            "batch mock".into()
-        }
-    }
-
-    fn deep_queue(s: &Arc<Mutex<Store>>, n: usize) {
-        for i in 0..n {
-            let path = transcript(&format!("deep{i}.jsonl"));
-            let line = format!(
-                r#"{{"type":"user","uuid":"u{i}","sessionId":"s{i}","message":{{"role":"user","content":"we deploy on Fridays"}}}}"#
-            );
-            std::fs::write(&path, format!("{line}\n")).unwrap();
-            let end = std::fs::metadata(&path).unwrap().len();
-            s.lock()
-                .unwrap()
-                .enqueue(
-                    "extract",
-                    &serde_json::json!({"path": path, "start": 0, "end": end}),
-                )
-                .unwrap();
-        }
-    }
-
-    fn stored_memories(s: &Arc<Mutex<Store>>) -> usize {
-        s.lock()
-            .unwrap()
-            .list(&ListFilter::default())
-            .unwrap()
-            .len()
-    }
-
     fn statuses(s: &Arc<Mutex<Store>>) -> Vec<String> {
         s.lock()
             .unwrap()
@@ -3461,464 +2908,6 @@ mod tests {
             .into_iter()
             .map(|j| j.status)
             .collect()
-    }
-
-    /// The cheap route is asynchronous: the jobs leave, nothing is stored,
-    /// and the memories arrive on a later pass — possibly in a later daemon.
-    #[test]
-    fn a_deep_queue_goes_out_as_a_batch_and_comes_back_later() {
-        let s = Arc::new(Mutex::new(store()));
-        deep_queue(&s, 3);
-        let llm = BatchMock::new("found");
-
-        assert_eq!(submit_batch(&s, &llm).unwrap(), 3);
-        assert!(statuses(&s).iter().all(|st| st == "batched"));
-        assert_eq!(stored_memories(&s), 0, "nothing stored yet");
-
-        // Still running: asked again, and nothing about the queue changes.
-        assert_eq!(take_batches(&s, &llm, None).unwrap(), 0);
-        assert!(statuses(&s).iter().all(|st| st == "batched"));
-
-        llm.ready();
-        assert_eq!(
-            take_batches(&s, &llm, None).unwrap(),
-            1,
-            "one fact, said thrice"
-        );
-        assert!(
-            statuses(&s).iter().all(|st| st == "done"),
-            "{:?}",
-            statuses(&s)
-        );
-    }
-
-    /// The cheap route keeps nothing from a no-record session either: not
-    /// sent when the session is no-record before the batch goes out, and not
-    /// stored when it was made no-record while the batch was out.
-    #[test]
-    fn a_no_record_session_is_neither_batched_nor_kept() {
-        let s = Arc::new(Mutex::new(store()));
-        for session in ["before", "while"] {
-            let path = transcript(&format!("{session}-batch.jsonl"));
-            let line = serde_json::json!({"type": "user", "uuid": "u", "sessionId": session,
-                "message": {"role": "user", "content": "we deploy on Fridays"}});
-            std::fs::write(&path, format!("{line}\n")).unwrap();
-            let end = std::fs::metadata(&path).unwrap().len();
-            s.lock()
-                .unwrap()
-                .enqueue(
-                    "extract",
-                    &serde_json::json!({"path": path, "start": 0, "end": end, "session_id": session}),
-                )
-                .unwrap();
-        }
-        let off = |session: &str| {
-            s.lock()
-                .unwrap()
-                .set_session_mode(session, crate::mode::Choice::Off)
-                .unwrap();
-        };
-        off("before");
-        let llm = BatchMock::new("found");
-        assert_eq!(submit_batch(&s, &llm).unwrap(), 1, "only the recording one");
-        off("while");
-        llm.ready();
-        assert_eq!(take_batches(&s, &llm, None).unwrap(), 0);
-        assert_eq!(stored_memories(&s), 0);
-    }
-
-    /// A key taken away while a batch was out does not strand it.
-    ///
-    /// Collecting needs the provider, so with none connected the answers
-    /// cannot be fetched — but giving up is the store's own work, and
-    /// without it those jobs point at a batch nobody will ever ask about
-    /// and their memories are gone for good. They go back to the queue and
-    /// wait there instead, which is where everything else waits.
-    #[test]
-    fn a_batch_left_behind_by_a_removed_key_comes_back_to_the_queue() {
-        let s = Arc::new(Mutex::new(store()));
-        deep_queue(&s, 2);
-        let llm = BatchMock::new("orphaned");
-        assert_eq!(submit_batch(&s, &llm).unwrap(), 2);
-        assert!(statuses(&s).iter().all(|st| st == "batched"));
-
-        // The key goes away: no extractor at all from here on.
-        let mut retry = None;
-        one_turn(&s, None, None, &mut retry);
-        assert!(
-            statuses(&s).iter().all(|st| st == "batched"),
-            "still inside its window, so still worth collecting: {:?}",
-            statuses(&s)
-        );
-
-        s.lock().unwrap().age_jobs(BATCH_WINDOW + 1);
-        one_turn(&s, None, None, &mut retry);
-        assert!(
-            statuses(&s).iter().all(|st| st == "batched"),
-            "past the working window but well inside what a provider still \
-             holds, so still worth keeping: {:?}",
-            statuses(&s)
-        );
-
-        s.lock().unwrap().age_jobs(BATCH_ABANDON + 1);
-        one_turn(&s, None, None, &mut retry);
-        assert!(
-            statuses(&s).iter().all(|st| st == "queued"),
-            "a batch past its window with no key should be back in the queue: {:?}",
-            statuses(&s)
-        );
-        assert_eq!(
-            s.lock().unwrap().due_jobs("extract").unwrap(),
-            2,
-            "and due, so a key connected later drains them"
-        );
-    }
-
-    /// A batch that ran out of its day was never sent to the model and never
-    /// billed, so the jobs go back whole: the try is not spent on it.
-    #[test]
-    fn a_batch_that_expires_puts_its_jobs_back_without_spending_a_try() {
-        let s = Arc::new(Mutex::new(store()));
-        deep_queue(&s, 2);
-        let llm = BatchMock::new("expired");
-        submit_batch(&s, &llm).unwrap();
-        llm.ready();
-
-        assert_eq!(take_batches(&s, &llm, None).unwrap(), 0);
-        let jobs = s.lock().unwrap().jobs(None, 20).unwrap();
-        assert!(jobs.iter().all(|j| j.status == "queued"), "{jobs:?}");
-        assert!(
-            jobs.iter().all(|j| j.attempts == 0),
-            "the try is given back"
-        );
-    }
-
-    /// A refusal is the job's own, and counts as a try like any other.
-    #[test]
-    fn a_call_the_provider_refuses_inside_a_batch_is_the_jobs_own_failure() {
-        let s = Arc::new(Mutex::new(store()));
-        deep_queue(&s, 1);
-        let llm = BatchMock::new("refused");
-        submit_batch(&s, &llm).unwrap();
-        llm.ready();
-
-        assert_eq!(take_batches(&s, &llm, None).unwrap(), 0);
-        let jobs = s.lock().unwrap().jobs(None, 20).unwrap();
-        assert_eq!(jobs[0].attempts, 1);
-        assert!(
-            jobs[0]
-                .last_error
-                .as_ref()
-                .unwrap()
-                .contains("cannot be batched")
-        );
-    }
-
-    /// A job waiting on a batch is already paid for. The sweep that rescues
-    /// jobs a stopped daemon left running must not claw it back and pay again.
-    #[test]
-    fn a_batch_in_flight_outlives_the_sweep_for_stopped_daemons() {
-        let s = Arc::new(Mutex::new(store()));
-        deep_queue(&s, 2);
-        let llm = BatchMock::new("found");
-        submit_batch(&s, &llm).unwrap();
-
-        // Zero seconds: every batched job now looks older than any running
-        // job is ever allowed to be.
-        let put_back = s
-            .lock()
-            .unwrap()
-            .requeue_interrupted(MAX_DEFERRALS, 0)
-            .unwrap();
-        assert_eq!(put_back, 0);
-        assert!(statuses(&s).iter().all(|st| st == "batched"));
-
-        // And a later daemon, holding only the store, still collects them.
-        llm.ready();
-        assert_eq!(take_batches(&s, &llm, None).unwrap(), 1);
-    }
-
-    /// A stretch that is all subagent report sends no prose call, so there
-    /// is no prose answer to miss. Reading its absence as "the batch said
-    /// nothing" threw the paid answer away and asked for it again, forever,
-    /// because the try was given back each round.
-    #[test]
-    fn a_stretch_that_is_only_a_report_is_answered_by_the_report_call() {
-        let s = Arc::new(Mutex::new(store()));
-        let path = transcript("report-only.jsonl");
-        // A finished subagent's report and nothing else: the one turn here
-        // is the notification carrying it, so the prose half is empty.
-        let body = "<task-notification><task-id>a1</task-id>\
-                    <summary>Agent \"Find the port\" finished</summary>\
-                    <status>completed</status>\
-                    <result>the daemon listens on 5757</result></task-notification>";
-        let line = format!(
-            r#"{{"type":"user","uuid":"r1","sessionId":"s1","message":{{"role":"user","content":{}}}}}"#,
-            serde_json::to_string(body).unwrap()
-        );
-        std::fs::write(&path, format!("{line}\n")).unwrap();
-        let end = std::fs::metadata(&path).unwrap().len();
-        s.lock()
-            .unwrap()
-            .enqueue(
-                "extract",
-                &serde_json::json!({"path": path, "start": 0, "end": end}),
-            )
-            .unwrap();
-
-        let llm = BatchMock::new("found");
-        assert_eq!(submit_batch(&s, &llm).unwrap(), 1);
-        assert_eq!(
-            llm.sent.lock().unwrap().as_slice(),
-            ["j1r"],
-            "only the report call goes"
-        );
-
-        llm.ready();
-        assert_eq!(take_batches(&s, &llm, None).unwrap(), 1);
-        assert!(
-            statuses(&s).iter().all(|st| st == "done"),
-            "not asked again"
-        );
-    }
-
-    /// The window we give a batch is our own bookkeeping, not the provider's:
-    /// both keep results for weeks after they stop accepting new work. So a
-    /// daemon that was off for a weekend must collect what it paid for
-    /// before it decides the batch is beyond saving.
-    #[test]
-    fn answers_that_outlived_our_own_deadline_are_collected_before_it_expires() {
-        let s = Arc::new(Mutex::new(store()));
-        deep_queue(&s, 2);
-        let llm = BatchMock::new("found");
-        submit_batch(&s, &llm).unwrap();
-        llm.ready();
-
-        // The order the runner uses. Reversed, this stores nothing and pays
-        // for every one of these jobs a second time.
-        assert_eq!(take_batches(&s, &llm, None).unwrap(), 1);
-        assert_eq!(
-            s.lock()
-                .unwrap()
-                .expire_batches(0, "expired in a test")
-                .unwrap(),
-            0,
-            "collected, so there is nothing left to give up on"
-        );
-    }
-
-    /// A batch nobody can read — the provider was swapped out from under it,
-    /// or its results aged past the provider's retention — must not take
-    /// every other batch with it.
-    #[test]
-    fn a_batch_that_cannot_be_read_does_not_block_the_others() {
-        let s = Arc::new(Mutex::new(store()));
-        deep_queue(&s, 1);
-        let unreadable = BatchMock::new("found");
-        submit_batch(&s, &unreadable).unwrap();
-
-        // A provider that has never heard of this batch, as a swapped key is.
-        struct Deaf;
-        impl Extractor for Deaf {
-            fn extract(&self, _c: &str) -> Result<Vec<Extracted>> {
-                unreachable!()
-            }
-            fn batches(&self) -> bool {
-                true
-            }
-            fn batch_take(&self, _b: &str) -> Result<Option<Vec<(String, BatchResult)>>> {
-                anyhow::bail!("this provider has no batch API")
-            }
-            fn describe(&self) -> String {
-                "deaf".into()
-            }
-        }
-        // Reported, not raised: the pass goes on and the job keeps waiting.
-        assert_eq!(take_batches(&s, &Deaf, None).unwrap(), 0);
-        assert!(statuses(&s).iter().all(|st| st == "batched"));
-
-        // And the day runs out, which is what frees it.
-        let freed = s
-            .lock()
-            .unwrap()
-            .expire_batches(0, "expired in a test")
-            .unwrap();
-        assert_eq!(freed, 1);
-        assert!(statuses(&s).iter().all(|st| st == "queued"));
-    }
-
-    /// A refusal the provider answered with is not a silence: no batch was
-    /// made, so nothing is waiting, and the same backlog would otherwise be
-    /// offered again every twenty-six hours for good.
-    #[test]
-    fn a_submission_the_provider_refuses_goes_back_on_the_queue_at_once() {
-        let s = Arc::new(Mutex::new(store()));
-        deep_queue(&s, 2);
-
-        struct Refused;
-        impl Extractor for Refused {
-            fn extract(&self, _c: &str) -> Result<Vec<Extracted>> {
-                unreachable!()
-            }
-            fn batches(&self) -> bool {
-                true
-            }
-            fn batch_submit(&self, _calls: &[(String, String)]) -> Result<String> {
-                anyhow::bail!("openai api 403 Forbidden: this key cannot create batches")
-            }
-            fn describe(&self) -> String {
-                "refused".into()
-            }
-        }
-
-        assert!(submit_batch(&s, &Refused).is_err());
-        let jobs = s.lock().unwrap().jobs(None, 20).unwrap();
-        assert!(jobs.iter().all(|j| j.status == "queued"), "{jobs:?}");
-        assert!(
-            jobs.iter().all(|j| j.attempts == 0),
-            "the try is given back"
-        );
-        assert!(
-            jobs[0].last_error.as_ref().unwrap().contains("403"),
-            "and the reason is on the job"
-        );
-    }
-
-    /// Batching is an economy, and an economy that does not work is dropped
-    /// rather than paid for in memories: a provider that refuses batches
-    /// refuses all of them, so the queue has to end up extracted the slow
-    /// way and not parked.
-    #[test]
-    fn a_provider_that_will_not_batch_is_extracted_one_at_a_time() {
-        let s = Arc::new(Mutex::new(store()));
-        deep_queue(&s, 9);
-
-        // Refuses a batch, answers a single call.
-        struct Half;
-        impl Extractor for Half {
-            fn extract(&self, _c: &str) -> Result<Vec<Extracted>> {
-                Ok(vec![Extracted {
-                    content: "the daemon listens on 127.0.0.1:5757".into(),
-                    kind: "semantic".into(),
-                    subject: Some("daemon".into()),
-                    confidence: 0.9,
-                    supersedes_hint: None,
-                    event_date: None,
-                }])
-            }
-            fn batches(&self) -> bool {
-                true
-            }
-            fn batch_submit(&self, _calls: &[(String, String)]) -> Result<String> {
-                anyhow::bail!("openai api 403 Forbidden: this key cannot create batches")
-            }
-            fn describe(&self) -> String {
-                "half".into()
-            }
-        }
-
-        let mut retry_batch_at = None;
-        // The first pass tries the cheap route and is refused.
-        assert!(one_pass(&s, &Half, None, &mut retry_batch_at).is_err());
-        assert!(retry_batch_at.is_some(), "and stands down from it");
-        // The next goes the way that works, and the queue empties.
-        assert_eq!(one_pass(&s, &Half, None, &mut retry_batch_at).unwrap(), 1);
-        assert!(
-            statuses(&s).iter().all(|st| st == "done"),
-            "extracted, not parked: {:?}",
-            statuses(&s)
-        );
-    }
-
-    /// A batch that was never answered says the same thing about the route,
-    /// so what it leaves behind does not go straight into another one.
-    #[test]
-    fn a_batch_that_never_answered_turns_the_cheap_route_off() {
-        let s = Arc::new(Mutex::new(store()));
-        deep_queue(&s, 2);
-
-        // Takes a batch and then never answers it.
-        struct Mute;
-        impl Extractor for Mute {
-            fn extract(&self, _c: &str) -> Result<Vec<Extracted>> {
-                Ok(Vec::new())
-            }
-            fn batches(&self) -> bool {
-                true
-            }
-            fn batch_submit(&self, _calls: &[(String, String)]) -> Result<String> {
-                Ok("batch_mute".into())
-            }
-            fn batch_take(&self, _b: &str) -> Result<Option<Vec<(String, BatchResult)>>> {
-                Ok(None)
-            }
-            fn describe(&self) -> String {
-                "mute".into()
-            }
-        }
-
-        submit_batch(&s, &Mute).unwrap();
-        // The window runs out with the batch still unanswered.
-        s.lock().unwrap().age_jobs(BATCH_WINDOW + 1);
-
-        let mut retry_batch_at = None;
-        one_pass(&s, &Mute, None, &mut retry_batch_at).unwrap();
-        assert!(
-            statuses(&s).iter().all(|st| st != "batched"),
-            "and the jobs it was holding are free"
-        );
-        assert!(
-            retry_batch_at.is_some(),
-            "the route that did not answer is left alone for a while"
-        );
-    }
-
-    /// A submission the provider may have accepted, whose reply never came
-    /// back, must not be asked for again at once: that pays twice. The jobs
-    /// wait out the day the batch had, and only then go back on the queue.
-    #[test]
-    fn a_submission_with_no_reply_waits_the_day_out_rather_than_paying_twice() {
-        let s = Arc::new(Mutex::new(store()));
-        deep_queue(&s, 2);
-
-        struct Silent;
-        impl Extractor for Silent {
-            fn extract(&self, _c: &str) -> Result<Vec<Extracted>> {
-                unreachable!()
-            }
-            fn batches(&self) -> bool {
-                true
-            }
-            fn batch_submit(&self, _calls: &[(String, String)]) -> Result<String> {
-                anyhow::bail!("calling the provider: timed out reading the response")
-            }
-            fn describe(&self) -> String {
-                "silent".into()
-            }
-        }
-
-        assert!(submit_batch(&s, &Silent).is_err());
-        assert!(
-            statuses(&s).iter().all(|st| st == "batched"),
-            "not back on the queue while a batch might still be running"
-        );
-        // And nothing is asked about them: the provider never named a batch,
-        // so there is no batch to name. `Silent::batch_take` is the default,
-        // which bails — a pass that asked would report an error here.
-        assert_eq!(take_batches(&s, &Silent, None).unwrap(), 0);
-        assert_eq!(
-            s.lock()
-                .unwrap()
-                .expire_batches(0, "expired in a test")
-                .unwrap(),
-            2
-        );
-        let jobs = s.lock().unwrap().jobs(None, 20).unwrap();
-        assert!(jobs.iter().all(|j| j.status == "queued"));
-        assert!(
-            jobs.iter().all(|j| j.attempts == 1),
-            "the try is spent: a setup that keeps doing this should park"
-        );
     }
 
     /// Answers the steering question, and records what it was asked.
@@ -4228,8 +3217,6 @@ mod tests {
     #[derive(Default)]
     struct Echo {
         seen: Mutex<Vec<String>>,
-        batched: Mutex<Vec<(String, String)>>,
-        batches: bool,
     }
 
     fn echo(conversation: &str) -> Vec<Extracted> {
@@ -4243,26 +3230,6 @@ mod tests {
         fn extract(&self, c: &str) -> Result<Vec<Extracted>> {
             self.seen.lock().unwrap().push(c.into());
             Ok(echo(c))
-        }
-        fn batches(&self) -> bool {
-            self.batches
-        }
-        fn batch_submit(&self, calls: &[(String, String)]) -> Result<String> {
-            self.seen
-                .lock()
-                .unwrap()
-                .extend(calls.iter().map(|(_, t)| t.clone()));
-            self.batched.lock().unwrap().extend_from_slice(calls);
-            Ok("echo".into())
-        }
-        fn batch_take(&self, _b: &str) -> Result<Option<Vec<(String, BatchResult)>>> {
-            let calls = self.batched.lock().unwrap();
-            Ok(Some(
-                calls
-                    .iter()
-                    .map(|(name, t)| (name.clone(), BatchResult::Found(echo(t))))
-                    .collect(),
-            ))
         }
         fn describe(&self) -> String {
             "echo".into()
@@ -4354,204 +3321,136 @@ mod tests {
     /// labelled by the mode it was said in; what was said while the session
     /// kept nothing reaches no model, though it records again by the time
     /// the job is read; and on one subject the personal fact and the work
-    /// fact stand side by side. The same on both routes.
+    /// fact stand side by side.
     #[test]
     fn a_job_across_switches_is_labelled_stretch_by_stretch() {
-        for batched in [false, true] {
-            let s = Arc::new(Mutex::new(store()));
-            let switch = |c| {
-                s.lock().unwrap().set_session_mode("x", c).unwrap();
-            };
-            use crate::mode::Choice::{Off, Personal, Work};
-            let t1 = said_now();
-            switch(Work);
-            let t2 = said_now();
-            switch(Off);
-            let t3 = said_now();
-            switch(Personal);
-            let t4 = said_now();
-            switch(Work);
-            job_over(
-                &s,
-                "x",
-                &[
-                    ("we deploy on Thursdays", t1),
-                    ("we deploy on Fridays", t2),
-                    ("the safe code is plums", t3),
-                    ("lunch is at noon", t4),
-                ],
-            );
-            let llm = Echo {
-                batches: batched,
-                ..Default::default()
-            };
-            let stored = match batched {
-                false => drain_once(&s, &llm, None).unwrap(),
-                true => {
-                    assert_eq!(submit_batch(&s, &llm).unwrap(), 1);
-                    take_batches(&s, &llm, None).unwrap()
-                }
-            };
-            assert_eq!(stored, 3, "batched: {batched}");
-            let work = Some("work:me".to_string());
-            assert_eq!(
-                labelled(&s),
-                vec![
-                    ("lunch is at noon".to_string(), None),
-                    ("we deploy on Fridays".to_string(), work),
-                    ("we deploy on Thursdays".to_string(), None),
-                ],
-                "batched: {batched}"
-            );
-            let seen = llm.seen.lock().unwrap();
-            assert_eq!(seen.len(), 3, "one call per stretch: {seen:?}");
-            assert!(
-                seen.iter().all(|c| !c.contains("plums")),
-                "said while off: {seen:?}"
-            );
-            assert_eq!(s.lock().unwrap().due_jobs("extract").unwrap(), 0);
-        }
+        let s = Arc::new(Mutex::new(store()));
+        let switch = |c| {
+            s.lock().unwrap().set_session_mode("x", c).unwrap();
+        };
+        use crate::mode::Choice::{Off, Personal, Work};
+        let t1 = said_now();
+        switch(Work);
+        let t2 = said_now();
+        switch(Off);
+        let t3 = said_now();
+        switch(Personal);
+        let t4 = said_now();
+        switch(Work);
+        job_over(
+            &s,
+            "x",
+            &[
+                ("we deploy on Thursdays", t1),
+                ("we deploy on Fridays", t2),
+                ("the safe code is plums", t3),
+                ("lunch is at noon", t4),
+            ],
+        );
+        let llm = Echo::default();
+        let stored = drain_once(&s, &llm, None).unwrap();
+        assert_eq!(stored, 3);
+        let work = Some("work:me".to_string());
+        assert_eq!(
+            labelled(&s),
+            vec![
+                ("lunch is at noon".to_string(), None),
+                ("we deploy on Fridays".to_string(), work),
+                ("we deploy on Thursdays".to_string(), None),
+            ]
+        );
+        let seen = llm.seen.lock().unwrap();
+        assert_eq!(seen.len(), 3, "one call per stretch: {seen:?}");
+        assert!(
+            seen.iter().all(|c| !c.contains("plums")),
+            "said while off: {seen:?}"
+        );
+        assert_eq!(s.lock().unwrap().due_jobs("extract").unwrap(), 0);
     }
 
     /// A compaction summary retells the whole conversation before it, so it
     /// is read only when the session was in one recording mode from its
     /// start: not after a switch to work, where it would carry personal
-    /// facts into work memory, nor after a stretch that kept nothing. Both
-    /// routes.
+    /// facts into work memory, nor after a stretch that kept nothing.
     #[test]
     fn a_summary_is_read_only_when_the_session_never_switched_before_it() {
         use crate::mode::Choice::{Off, Personal, Work};
-        for batched in [false, true] {
-            let run = |session: &str, switches: &[crate::mode::Choice]| -> Vec<String> {
-                let s = Arc::new(Mutex::new(store()));
-                let said = said_now();
-                for c in switches {
-                    s.lock().unwrap().set_session_mode(session, *c).unwrap();
-                    said_now();
-                }
-                job_with_summary(
-                    &s,
-                    session,
-                    &[
-                        ("my sister lives in Porto", said),
-                        ("summary: the sister lives in Porto", said_now()),
-                        ("release steps are in docs", said_now()),
-                    ],
-                    Some(1),
-                );
-                let llm = Echo {
-                    batches: batched,
-                    ..Default::default()
-                };
-                match batched {
-                    false => drain_once(&s, &llm, None).unwrap(),
-                    true => {
-                        submit_batch(&s, &llm).unwrap();
-                        take_batches(&s, &llm, None).unwrap()
-                    }
-                };
-                labelled(&s)
-                    .into_iter()
-                    .map(|(c, l)| format!("{c} {l:?}"))
-                    .collect()
-            };
-            assert_eq!(
-                run("steady", &[]),
-                vec![
-                    "my sister lives in Porto None",
-                    "release steps are in docs None",
-                    "summary: the sister lives in Porto None",
+        let run = |session: &str, switches: &[crate::mode::Choice]| -> Vec<String> {
+            let s = Arc::new(Mutex::new(store()));
+            let said = said_now();
+            for c in switches {
+                s.lock().unwrap().set_session_mode(session, *c).unwrap();
+                said_now();
+            }
+            job_with_summary(
+                &s,
+                session,
+                &[
+                    ("my sister lives in Porto", said),
+                    ("summary: the sister lives in Porto", said_now()),
+                    ("release steps are in docs", said_now()),
                 ],
-                "batched: {batched}"
+                Some(1),
             );
-            assert_eq!(
-                run("to-work", &[Work]),
-                vec![
-                    "my sister lives in Porto None",
-                    "release steps are in docs Some(\"work:me\")",
-                ],
-                "batched: {batched}"
-            );
-            assert_eq!(
-                run("off-and-back", &[Off, Personal]),
-                vec![
-                    "my sister lives in Porto None",
-                    "release steps are in docs None",
-                ],
-                "batched: {batched}"
-            );
-        }
-    }
-
-    /// A batch answered after its transcript was deleted cannot be cut by
-    /// the mode log: a session that switched keeps none of the answers
-    /// rather than label personal text work by a guess.
-    #[test]
-    fn a_lost_transcript_of_a_switched_session_keeps_no_answers() {
-        let s = Arc::new(Mutex::new(store()));
-        let said = said_now();
-        s.lock()
-            .unwrap()
-            .set_session_mode("gone", crate::mode::Choice::Work)
-            .unwrap();
-        let path = job_over(
-            &s,
-            "gone",
-            &[
-                ("my sister lives in Porto", said),
-                ("release steps are in docs", said_now()),
-            ],
-        );
-        let llm = Echo {
-            batches: true,
-            ..Default::default()
+            let llm = Echo::default();
+            drain_once(&s, &llm, None).unwrap();
+            labelled(&s)
+                .into_iter()
+                .map(|(c, l)| format!("{c} {l:?}"))
+                .collect()
         };
-        assert_eq!(submit_batch(&s, &llm).unwrap(), 1);
-        std::fs::remove_file(path).unwrap();
-        assert_eq!(take_batches(&s, &llm, None).unwrap(), 0);
-        assert_eq!(labelled(&s), Vec::new());
-        assert_eq!(s.lock().unwrap().due_jobs("extract").unwrap(), 0);
+        assert_eq!(
+            run("steady", &[]),
+            vec![
+                "my sister lives in Porto None",
+                "release steps are in docs None",
+                "summary: the sister lives in Porto None",
+            ]
+        );
+        assert_eq!(
+            run("to-work", &[Work]),
+            vec![
+                "my sister lives in Porto None",
+                "release steps are in docs Some(\"work:me\")",
+            ]
+        );
+        assert_eq!(
+            run("off-and-back", &[Off, Personal]),
+            vec![
+                "my sister lives in Porto None",
+                "release steps are in docs None",
+            ]
+        );
     }
 
     /// A switch to no-record decides only what comes after it: a stretch
     /// said before it and still queued is read, and what is said after it
-    /// reaches no model. Both routes.
+    /// reaches no model.
     #[test]
     fn a_switch_to_no_record_keeps_what_was_said_before_it() {
-        for batched in [false, true] {
-            let s = Arc::new(Mutex::new(store()));
-            let before = said_now();
-            s.lock()
-                .unwrap()
-                .set_session_mode("off", crate::mode::Choice::Off)
-                .unwrap();
-            job_over(
-                &s,
-                "off",
-                &[
-                    ("we deploy on fridays", before),
-                    ("the safe code is plums", said_now()),
-                ],
-            );
-            let llm = Echo {
-                batches: batched,
-                ..Default::default()
-            };
-            let stored = match batched {
-                false => drain_once(&s, &llm, None).unwrap(),
-                true => {
-                    submit_batch(&s, &llm).unwrap();
-                    take_batches(&s, &llm, None).unwrap()
-                }
-            };
-            assert_eq!(stored, 1, "batched: {batched}");
-            assert_eq!(
-                labelled(&s),
-                vec![("we deploy on fridays".to_string(), None)]
-            );
-            let seen = llm.seen.lock().unwrap();
-            assert!(seen.iter().all(|c| !c.contains("plums")), "{seen:?}");
-        }
+        let s = Arc::new(Mutex::new(store()));
+        let before = said_now();
+        s.lock()
+            .unwrap()
+            .set_session_mode("off", crate::mode::Choice::Off)
+            .unwrap();
+        job_over(
+            &s,
+            "off",
+            &[
+                ("we deploy on fridays", before),
+                ("the safe code is plums", said_now()),
+            ],
+        );
+        let llm = Echo::default();
+        let stored = drain_once(&s, &llm, None).unwrap();
+        assert_eq!(stored, 1);
+        assert_eq!(
+            labelled(&s),
+            vec![("we deploy on fridays".to_string(), None)]
+        );
+        let seen = llm.seen.lock().unwrap();
+        assert!(seen.iter().all(|c| !c.contains("plums")), "{seen:?}");
     }
 
     /// A Codex rollout names its session only on its first line, so its
@@ -5947,7 +4846,9 @@ mod tests {
             }
         }
         let s = Arc::new(Mutex::new(store()));
-        deep_queue(&s, 3);
+        for _ in 0..3 {
+            queued_job(&s);
+        }
         assert_eq!(drain_once(&s, &Waits, None).unwrap(), 0);
         assert_eq!(statuses(&s), ["queued"; 3]);
     }

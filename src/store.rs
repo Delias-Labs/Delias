@@ -1011,6 +1011,13 @@ impl Store {
         )?;
         let mut store = Self { conn };
         store.migrate()?;
+        // An older version handed jobs to a provider's batch, which nothing
+        // collects any more: they go back to the queue, the try given back.
+        store.conn.execute(
+            "UPDATE jobs SET status='queued', attempts=MAX(attempts - 1, 0), batch_ref=NULL \
+             WHERE status='batched'",
+            [],
+        )?;
         // The moment this store came into being. Transcripts older than it are
         // the user's history, which is a different thing from their current
         // work and is not read without being asked.
@@ -2733,10 +2740,6 @@ impl Store {
     }
 
     /// How many jobs of a kind are due right now.
-    ///
-    /// A deep queue is the one case where the slow, cheap route is the right
-    /// one: it means history being distilled, or a backlog that built up
-    /// while there was no key — and nobody is sitting there waiting for it.
     pub fn due_jobs(&self, kind: &str) -> rusqlite::Result<i64> {
         self.conn.query_row(
             "SELECT COUNT(*) FROM jobs WHERE kind=?1 AND status='queued' \
@@ -2744,89 +2747,6 @@ impl Store {
             params![kind, now()],
             |r| r.get(0),
         )
-    }
-
-    /// Hand claimed jobs to a batch: paid for, waiting, and out of reach of
-    /// the sweep that puts back what a stopped daemon left running.
-    pub fn batch_jobs(&self, ids: &[i64], batch_ref: &str) -> rusqlite::Result<()> {
-        for id in ids {
-            self.conn.execute(
-                "UPDATE jobs SET status='batched', batch_ref=?2, updated_at=?3 WHERE id=?1",
-                params![id, batch_ref, now()],
-            )?;
-        }
-        Ok(())
-    }
-
-    /// Give the batch its real name, once the provider has given it one.
-    pub fn rename_batch(&self, from: &str, to: &str) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "UPDATE jobs SET batch_ref=?2, updated_at=?3 WHERE batch_ref=?1 AND status='batched'",
-            params![from, to, now()],
-        )?;
-        Ok(())
-    }
-
-    /// Put back every job whose batch has had longer than any batch may
-    /// live. Both providers give up at 24 hours, so past that there is no
-    /// answer coming, whether the batch was ever accepted or its results
-    /// have simply become unreadable. The attempt is not given back: a
-    /// setup where this keeps happening should end parked, not looping.
-    /// `why` is what the user reads next to the job. Two callers with two
-    /// different stories: a working daemon gives up on a batch its day ran
-    /// out on, and a daemon with no model gives up on one that very likely
-    /// did answer and had nobody to collect it.
-    pub fn expire_batches(&self, older_than: i64, why: &str) -> rusqlite::Result<usize> {
-        self.conn.execute(
-            "UPDATE jobs SET status='queued', batch_ref=NULL, last_error=?3, \
-               updated_at=?1 \
-             WHERE status='batched' AND updated_at <= ?1 - ?2",
-            params![now(), older_than, why],
-        )
-    }
-
-    /// Every job waiting on a batch, with the batch it is waiting on.
-    pub fn batched_jobs(&self) -> rusqlite::Result<Vec<(Job, String)>> {
-        let mut q = self.conn.prepare(
-            "SELECT id, kind, payload, status, attempts, last_error, created_at, batch_ref \
-             FROM jobs WHERE status='batched' ORDER BY id",
-        )?;
-        let rows = q.query_map([], |r| {
-            Ok((
-                Job {
-                    id: r.get(0)?,
-                    kind: r.get(1)?,
-                    payload: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
-                    status: r.get(3)?,
-                    attempts: r.get(4)?,
-                    last_error: r.get(5)?,
-                    created_at: r.get(6)?,
-                },
-                r.get::<_, Option<String>>(7)?.unwrap_or_default(),
-            ))
-        })?;
-        rows.collect()
-    }
-
-    /// Put a batched job back on the queue without spending an attempt: the
-    /// batch expired or was cancelled, and neither was the job's doing — nor
-    /// was either of them billed.
-    pub fn unbatch_job(&self, id: i64, why: &str, max_deferrals: i64) -> rusqlite::Result<()> {
-        // The try is given back, but the deferral is not: a batch that keeps
-        // ending without naming this job at all would otherwise be an
-        // unbounded loop, since nothing else about the job ever changes.
-        self.conn.execute(
-            "UPDATE jobs SET \
-               status = CASE WHEN deferrals + 1 >= ?4 THEN 'error' ELSE 'queued' END, \
-               batch_ref=NULL, \
-               last_error = CASE WHEN deferrals + 1 >= ?4 \
-                 THEN 'the batch route failed ' || (deferrals + 1) || ' times; parked: ' || ?2 \
-                 ELSE ?2 END, \
-               attempts = MAX(attempts - 1, 0), deferrals = deferrals + 1, updated_at=?3 \
-             WHERE id=?1",
-            params![id, why, now(), max_deferrals],
-        )?;
-        Ok(())
     }
 
     /// Forget finished jobs after `older_than` seconds: a job's range is
@@ -2894,15 +2814,6 @@ impl Store {
              WHERE status='running' AND (?1 IS NULL OR id=?1)",
             params![id, now()],
         )
-    }
-
-    /// Wind every job's clock back, to reach the paths that only happen
-    /// after a day has passed.
-    #[cfg(test)]
-    pub fn age_jobs(&self, seconds: i64) {
-        self.conn
-            .execute("UPDATE jobs SET updated_at = updated_at - ?1", [seconds])
-            .unwrap();
     }
 
     #[cfg(test)]
@@ -3135,29 +3046,17 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
-        let queued: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM jobs WHERE kind='extract' AND status='queued'",
-            [],
-            |r| r.get(0),
-        )?;
-        // Counted apart from `queued` because the wait is a different
-        // thing: these are paid for and out with the provider, answered
-        // within the day rather than within the minute. Anyone reporting
-        // progress has to add them, or a queue that has just gone out as one
-        // batch reads as a queue that has finished.
-        let batched: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM jobs WHERE kind='extract' AND status='batched'",
-            [],
-            |r| r.get(0),
-        )?;
-        let errors: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM jobs WHERE kind='extract' AND status='error'",
-            [],
-            |r| r.get(0),
-        )?;
+        let counted = |status: &str| -> rusqlite::Result<i64> {
+            self.conn.query_row(
+                "SELECT COUNT(*) FROM jobs WHERE kind='extract' AND status=?1",
+                [status],
+                |r| r.get(0),
+            )
+        };
+        let (queued, errors) = (counted("queued")?, counted("error")?);
         Ok(serde_json::json!({
             "memories": { "total": total, "by_type": by_type },
-            "jobs": { "queued": queued, "batched": batched, "error": errors },
+            "jobs": { "queued": queued, "error": errors },
         }))
     }
 
@@ -6308,37 +6207,29 @@ mod tests {
         assert!(!never_pushed(""));
     }
 
-    /// A batch that ends without ever naming one of its jobs puts it back,
-    /// and nothing else about that job changes — so the deferral it spends
-    /// is the only thing standing between that and a queue worked for ever.
+    /// A job an older version handed to a provider's batch is extracted by
+    /// this one: nothing collects batches any more, and left as it was the
+    /// stretch it names would never be read.
     #[test]
-    fn a_job_a_batch_keeps_losing_ends_parked() {
-        let s = store();
-        let id = s
-            .enqueue("extract", &serde_json::json!({"path": "t.jsonl"}))
-            .unwrap();
-        for _ in 0..MAX_DEFERRALS_FOR_TEST {
+    fn a_job_an_older_version_left_in_a_batch_goes_back_to_the_queue() {
+        let dir = scratch("delias-batched");
+        let db = dir.join("t.db");
+        {
+            let s = Store::open(&db).unwrap();
+            s.enqueue("extract", &serde_json::json!({"path": "t.jsonl"}))
+                .unwrap();
             s.claim_job("extract").unwrap().unwrap();
-            s.unbatch_job(
-                id,
-                "the batch did not answer this one",
-                MAX_DEFERRALS_FOR_TEST,
-            )
-            .unwrap();
+            s.conn
+                .execute(
+                    "UPDATE jobs SET status='batched', batch_ref='msgbatch_1'",
+                    [],
+                )
+                .unwrap();
         }
-        let job = &s.jobs(None, 5).unwrap()[0];
-        assert_eq!(job.status, "error", "parked, not offered for ever");
-        assert!(
-            job.last_error
-                .as_ref()
-                .unwrap()
-                .contains("the batch route failed")
-        );
+        let s = Store::open(&db).unwrap();
+        let job = s.claim_job("extract").unwrap().expect("back in the queue");
+        assert_eq!(job.attempts, 1, "the try spent on the batch was given back");
     }
-
-    /// The bound `extract::MAX_DEFERRALS` uses; kept here so this test does
-    /// not reach across modules for a number it only needs to count to.
-    const MAX_DEFERRALS_FOR_TEST: i64 = 24;
 
     #[test]
     fn iso_known_values() {

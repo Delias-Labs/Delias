@@ -28,7 +28,7 @@ locally.
 
 ```
 transcripts / hooks  →  salience filter  →  LLM extraction  →  typed memory  →  MCP recall
-   (deterministic)       (local, cheap)      (async, batched)    (SQLite)       (agents)
+   (deterministic)       (local, cheap)      (async)             (SQLite)       (agents)
 ```
 
 Four properties the design refuses to compromise on:
@@ -448,31 +448,16 @@ The month is then just how much you talk. The session of 240,000 characters abov
 calls, comes to about $0.63 on Anthropic's default, about six cents on OpenAI's, and
 nothing at all on Google's free tier. How many of those you have in a month is for you
 to say. Your own figure is in `~/.delias/deliasd.log`: every extraction call logs its
-tokens, so a week of use replaces the guess with arithmetic. A line marked `batched=true`
-was billed at half what it says. The short calls above — telling a memory apart from a
-stored one, and checking one that names somewhere to send things — and the brief ride on
-top unlogged, because they carry no marked prefix and a cache that was never asked for
-would be reported as one that failed.
+tokens, so a week of use replaces the guess with arithmetic. The short calls above —
+telling a memory apart from a stored one, and checking one that names somewhere to send
+things — and the brief ride on top unlogged, because they carry no marked prefix and a
+cache that was never asked for would be reported as one that failed.
 
 What repeats is the instructions, once per portion, and every provider here bills a
 repeat at a tenth of its price. Anthropic wants them marked, which Delias does; the rest
 recognise a repeated prefix themselves and are asked for nothing. It is the one place the
 Anthropic default loses: Haiku 4.5 caches no prefix below 4096 tokens and ours is about
 1750, so `cache_read` staying at zero in that log is expected there, and not a fault.
-
-**A backlog can be charged half.** Distilling the history you already have, or a queue
-that built up while there was no key, goes out through the batch API of the two
-providers Delias speaks that to — Anthropic and OpenAI: the same calls, answered within
-the day instead of within the minute, usually within the hour, at half price. On any
-other key, and through your Claude Code, nothing changes, and the queue drains one call
-at a time. If a batch is refused, or goes a day without answering, Delias leaves that
-route alone for a few hours and asks one call at a time instead — the memory arrives
-either way, and the saving is what is given up.
-
-What decides it is how much is waiting: eight portions or more. A session being typed
-makes one at a time into a queue emptied every twenty seconds, so the memory you need now
-is not the memory that waits. A backlog is — including one that builds up behind a long
-session and is flushed in one go.
 
 On a Claude plan with no API key, your Claude Code does all of this (above). To keep the
 plan for your own work, a [free Google key](https://aistudio.google.com/apikey) takes two
@@ -486,10 +471,8 @@ configuration; the queue simply waits and drains once a model is connected.
 day you install them, so the first conversation is as blank as it was before. Your
 transcripts are already on this machine — Delias offers to distil them at install time,
 so a new session starts knowing your projects. It asks first, with the real numbers in
-front of you, and never reads anything from before the install unless you say yes. A
-history of more than a handful of portions is a backlog, so on a key whose batch API
-Delias speaks it goes out at half price and lands within the day — usually within the
-hour — rather than while you watch:
+front of you, and never reads anything from before the install unless you say yes. The
+queue then works through it one call at a time:
 
 ```sh
 delias history              # distil sessions from before the install

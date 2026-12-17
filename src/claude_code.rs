@@ -696,7 +696,7 @@ impl Extractor for ClaudeCode {
             conversation,
             Some(&llm::MEMORY_SCHEMA),
         )?;
-        llm::note_usage(&result, false);
+        llm::note_usage(&result);
         llm::collect(&answer(&result)?)
     }
 

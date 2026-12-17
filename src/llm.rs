@@ -20,14 +20,8 @@ use std::sync::LazyLock;
 /// 2048 of Opus 4.7 nor the 4096 here. `cache_read` in the log is what
 /// settles it for a given model.
 const DEFAULT_MODEL: &str = "claude-haiku-4-5";
-/// Named because two places have to agree on it: the provider table, and the
-/// one client behind it that knows this provider's batch API.
 const OPENAI_URL: &str = "https://api.openai.com/v1";
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
-/// The same calls, answered within the day instead of within the minute, at
-/// half the price. Documented to finish in under an hour most of the time,
-/// and to expire at 24; both are handled in `extract::take_batch`.
-const BATCH_URL: &str = "https://api.anthropic.com/v1/messages/batches";
 const API_VERSION: &str = "2023-06-01";
 /// Enough for ~10 memories; the cap is a cost guard, not a quality knob.
 const MAX_TOKENS: u32 = 4096;
@@ -254,17 +248,6 @@ pub(crate) fn parse_brief(v: &serde_json::Value, n: usize) -> Result<Vec<usize>>
         }
     }
     Ok(out)
-}
-
-/// What one call inside a batch came back as.
-pub enum BatchResult {
-    /// The model answered.
-    Found(Vec<Extracted>),
-    /// Never reached the model, and not billed: the batch was cancelled, or
-    /// it hit the API's 24-hour ceiling. The job goes back on the queue.
-    Undone(String),
-    /// The provider refused this one. Retrying it changes nothing.
-    Failed(String),
 }
 
 /// Whoever can be asked whether a memory would steer a later agent.
@@ -880,22 +863,6 @@ pub fn who_vouches(
 pub trait Extractor: Send + Sync {
     fn extract(&self, conversation: &str) -> Result<Vec<Extracted>>;
 
-    /// Whether this provider will take a pile of calls at half price,
-    /// answered within the day rather than within the minute.
-    fn batches(&self) -> bool {
-        false
-    }
-
-    /// Send that pile. Each call is named, and the name comes back with its
-    /// result: nothing about the order of a batch is promised.
-    fn batch_submit(&self, _calls: &[(String, String)]) -> Result<String> {
-        anyhow::bail!("this provider has no batch API")
-    }
-
-    /// What a submitted batch produced, or `None` while it is still running.
-    fn batch_take(&self, _batch: &str) -> Result<Option<Vec<(String, BatchResult)>>> {
-        anyhow::bail!("this provider has no batch API")
-    }
     /// Classify (stored, new) pairs. An empty answer means "not asked", and
     /// reconcile falls back to its rules.
     fn relate(&self, _pairs: &[(String, String)]) -> Result<Vec<Relation>> {
@@ -1445,22 +1412,13 @@ pub struct Anthropic {
     agent: ureq::Agent,
 }
 
-/// What one extraction call cost, whether the cache took, and whether it went
-/// at the batch rate — anyone adding these up to find their own bill would
-/// otherwise double what a distilled backlog actually cost them. `cache_read`
+/// What one extraction call cost, and whether the cache took. `cache_read`
 /// staying zero call after call is the one thing about caching a user cannot
 /// see from their bill: a prefix below the model's minimum is neither
 /// charged for nor refused, it simply never caches. Logged at info for that
 /// reason — a line per portion of a session is worth the room.
-fn note_call(input: u64, cache_write: u64, cache_read: u64, output: u64, batched: bool) {
-    tracing::info!(
-        input,
-        cache_write,
-        cache_read,
-        output,
-        batched,
-        "extraction call"
-    );
+fn note_call(input: u64, cache_write: u64, cache_read: u64, output: u64) {
+    tracing::info!(input, cache_write, cache_read, output, "extraction call");
 }
 
 impl Anthropic {
@@ -1541,15 +1499,6 @@ impl Anthropic {
         // park.
         read_reply(resp, "anthropic")
     }
-
-    fn get(&self, url: &str) -> Result<ureq::http::Response<ureq::Body>> {
-        self.agent
-            .get(url)
-            .header("x-api-key", &self.key)
-            .header("anthropic-version", API_VERSION)
-            .call()
-            .context("calling the Anthropic API")
-    }
 }
 
 /// The same, from a chat-completions reply.
@@ -1557,7 +1506,7 @@ impl Anthropic {
 /// Where caching exists on this side it is automatic and needs nothing in the
 /// request, so there is no write to report — only whether the prefix was
 /// recognised, under either of the two names providers give it.
-fn note_openai_usage(body: &serde_json::Value, batched: bool) {
+fn note_openai_usage(body: &serde_json::Value) {
     let n = |p: &str| body.pointer(p).and_then(|v| v.as_u64()).unwrap_or(0);
     // Named fields, not a non-empty object: a runtime that reports only a
     // total would otherwise be logged as a call that cost nothing.
@@ -1573,12 +1522,11 @@ fn note_openai_usage(body: &serde_json::Value, batched: bool) {
         0,
         cached,
         n("/usage/completion_tokens"),
-        batched,
     );
 }
 
 /// What one extraction call cost, from a reply that reported it.
-pub(crate) fn note_usage(body: &serde_json::Value, batched: bool) {
+pub(crate) fn note_usage(body: &serde_json::Value) {
     let u = &body["usage"];
     // This API always reports usage on a reply it accepted; if that ever
     // stops being true, silence beats a row of zeros.
@@ -1591,7 +1539,6 @@ pub(crate) fn note_usage(body: &serde_json::Value, batched: bool) {
         n("cache_creation_input_tokens"),
         n("cache_read_input_tokens"),
         n("output_tokens"),
-        batched,
     );
 }
 
@@ -1601,75 +1548,8 @@ impl Extractor for Anthropic {
         // Only here, not in `post`: the gray-zone question sends no marked
         // prefix, and logging it would report a cache that was never asked for
         // as one that failed.
-        note_usage(&body, false);
+        note_usage(&body);
         parse_response(&body)
-    }
-
-    fn batches(&self) -> bool {
-        true
-    }
-
-    fn batch_submit(&self, calls: &[(String, String)]) -> Result<String> {
-        let requests: Vec<serde_json::Value> = calls
-            .iter()
-            .map(|(name, conversation)| {
-                serde_json::json!({
-                    "custom_id": name,
-                    "params": self.request_body(conversation),
-                })
-            })
-            .collect();
-        let resp = self
-            .agent
-            .post(BATCH_URL)
-            .header("x-api-key", &self.key)
-            .header("anthropic-version", API_VERSION)
-            .header("content-type", "application/json")
-            .send_json(serde_json::json!({ "requests": requests }))
-            .context("calling the Anthropic API")?;
-        let body = read_reply(resp, "anthropic")?;
-        Ok(body["id"]
-            .as_str()
-            .context("the batch was accepted without an id")?
-            .to_string())
-    }
-
-    fn batch_take(&self, batch: &str) -> Result<Option<Vec<(String, BatchResult)>>> {
-        let status = read_reply(self.get(&format!("{BATCH_URL}/{batch}"))?, "anthropic")?;
-        if status["processing_status"].as_str() != Some("ended") {
-            return Ok(None);
-        }
-        let url = status["results_url"]
-            .as_str()
-            .context("the batch ended without results")?;
-        let body = read_text(self.get(url)?, "anthropic")?;
-
-        let mut out = Vec::new();
-        for line in body.lines().filter(|l| !l.trim().is_empty()) {
-            let row: serde_json::Value =
-                serde_json::from_str(line).context("a line of batch results is not JSON")?;
-            let name = row["custom_id"].as_str().unwrap_or_default().to_string();
-            let result = &row["result"];
-            // One unreadable result must not throw away the rest of the
-            // batch: it is already paid for, and the others are fine.
-            out.push((
-                name,
-                match result["type"].as_str().unwrap_or("") {
-                    "succeeded" => {
-                        note_usage(&result["message"], true);
-                        match parse_response(&result["message"]) {
-                            Ok(found) => BatchResult::Found(found),
-                            Err(e) => BatchResult::Failed(e.to_string()),
-                        }
-                    }
-                    // Neither of these was sent to the model or billed.
-                    "canceled" => BatchResult::Undone("the batch was cancelled".into()),
-                    "expired" => BatchResult::Undone("the batch ran out of its 24 hours".into()),
-                    _ => BatchResult::Failed(error_detail(&result["error"]).to_string()),
-                },
-            ));
-        }
-        Ok(Some(out))
     }
 
     fn relate(&self, pairs: &[(String, String)]) -> Result<Vec<Relation>> {
@@ -1876,97 +1756,8 @@ impl Extractor for OpenAiCompatible {
 
     fn extract(&self, conversation: &str) -> Result<Vec<Extracted>> {
         let body = self.post(self.request_body(conversation))?;
-        note_openai_usage(&body, false);
+        note_openai_usage(&body);
         self.found_in(&body)
-    }
-
-    fn batches(&self) -> bool {
-        // Only the provider whose batch API this is. The others behind this
-        // one client either have none, or have a third shape again, or are
-        // free already — and a batch guessed at is a queue that never
-        // answers.
-        self.base_url == OPENAI_URL
-    }
-
-    fn batch_submit(&self, calls: &[(String, String)]) -> Result<String> {
-        let mut jsonl = String::new();
-        for (name, conversation) in calls {
-            jsonl.push_str(
-                &serde_json::json!({
-                    "custom_id": name,
-                    "method": "POST",
-                    "url": "/v1/chat/completions",
-                    "body": self.request_body(conversation),
-                })
-                .to_string(),
-            );
-            jsonl.push('\n');
-        }
-        let file = self.upload(&jsonl)?;
-        let body = self.post_json(
-            "batches",
-            serde_json::json!({
-                "input_file_id": file,
-                "endpoint": "/v1/chat/completions",
-                // The only window this API takes.
-                "completion_window": "24h",
-            }),
-        )?;
-        Ok(body["id"]
-            .as_str()
-            .context("the batch was accepted without an id")?
-            .to_string())
-    }
-
-    fn batch_take(&self, batch: &str) -> Result<Option<Vec<(String, BatchResult)>>> {
-        let status = read_reply(
-            self.get(&format!("{}/batches/{batch}", self.base_url))?,
-            &self.label,
-        )?;
-        // `expired` still has results for whatever finished in the day, and
-        // names the rest in the error file; `failed` and `cancelled` may have
-        // neither, and the jobs they leave unmentioned go back on the queue.
-        if !matches!(
-            status["status"].as_str().unwrap_or(""),
-            "completed" | "expired" | "failed" | "cancelled"
-        ) {
-            return Ok(None);
-        }
-
-        let mut out = Vec::new();
-        for (field, errors) in [("output_file_id", false), ("error_file_id", true)] {
-            let Some(file) = status[field].as_str() else {
-                continue;
-            };
-            let body = read_text(
-                self.get(&format!("{}/files/{file}/content", self.base_url))?,
-                &self.label,
-            )?;
-            for line in body.lines().filter(|l| !l.trim().is_empty()) {
-                let row: serde_json::Value = serde_json::from_str(line).with_context(|| {
-                    format!("a line of {} batch results is not JSON", self.label)
-                })?;
-                let name = row["custom_id"].as_str().unwrap_or_default().to_string();
-                out.push((name, self.batch_row(&row, errors)));
-            }
-        }
-
-        // The upload is a copy of the user's own conversation sitting in
-        // their provider account, and a batch input file has no lifetime of
-        // its own: nothing else will ever remove it. The results are left
-        // alone — the provider drops those itself after a month, and they
-        // are what a daemon that stops between reading and storing needs to
-        // find still there.
-        if let Some(file) = status["input_file_id"].as_str()
-            && let Err(e) = self
-                .agent
-                .delete(format!("{}/files/{file}", self.base_url))
-                .header("authorization", format!("Bearer {}", self.key))
-                .call()
-        {
-            tracing::warn!("{} kept the uploaded batch {file}: {e}", self.label);
-        }
-        Ok(Some(out))
     }
 
     fn vouches(
@@ -1998,82 +1789,6 @@ impl Extractor for OpenAiCompatible {
 }
 
 impl OpenAiCompatible {
-    /// One line of a batch's results: the model's answer, or the reason there
-    /// is none.
-    fn batch_row(&self, row: &serde_json::Value, from_error_file: bool) -> BatchResult {
-        let code = row
-            .pointer("/error/code")
-            .or_else(|| row.pointer("/response/body/error/code"))
-            .and_then(|c| c.as_str())
-            .unwrap_or("");
-        // The day ran out before this one was sent. Not billed, so it goes
-        // back on the queue rather than counting as a try.
-        if code == "batch_expired" {
-            return BatchResult::Undone("the batch ran out of its 24 hours".into());
-        }
-        if from_error_file || !code.is_empty() {
-            return BatchResult::Failed(match row.pointer("/error/message") {
-                Some(m) => m.as_str().unwrap_or(code).to_string(),
-                None => error_detail(&row["response"]["body"]).to_string(),
-            });
-        }
-        let body = &row["response"]["body"];
-        note_openai_usage(body, true);
-        match self.found_in(body) {
-            Ok(found) => BatchResult::Found(found),
-            Err(e) => BatchResult::Failed(e.to_string()),
-        }
-    }
-
-    /// Upload the batch's requests. The one endpoint in this product that
-    /// does not take JSON, so the multipart body is written out here rather
-    /// than adding a dependency for fifteen lines. The boundary is random
-    /// because the payload is a transcript: any fixed marker is a string a
-    /// user could have typed, and a collision would corrupt the upload.
-    fn upload(&self, jsonl: &str) -> Result<String> {
-        let boundary = format!("delias{}", uuid::Uuid::now_v7().simple());
-        let body = format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"purpose\"\r\n\r\nbatch\r\n\
-             --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; \
-             filename=\"batch.jsonl\"\r\nContent-Type: application/jsonl\r\n\r\n\
-             {jsonl}\r\n--{boundary}--\r\n"
-        );
-        let resp = self
-            .agent
-            .post(format!("{}/files", self.base_url))
-            .header("authorization", format!("Bearer {}", self.key))
-            .header(
-                "content-type",
-                format!("multipart/form-data; boundary={boundary}"),
-            )
-            .send(body)
-            .with_context(|| format!("calling {}", self.label))?;
-        let uploaded = read_reply(resp, &self.label)?;
-        Ok(uploaded["id"]
-            .as_str()
-            .context("the upload was accepted without an id")?
-            .to_string())
-    }
-
-    fn post_json(&self, path: &str, body: serde_json::Value) -> Result<serde_json::Value> {
-        let resp = self
-            .agent
-            .post(format!("{}/{path}", self.base_url))
-            .header("authorization", format!("Bearer {}", self.key))
-            .header("content-type", "application/json")
-            .send_json(body)
-            .with_context(|| format!("calling {}", self.label))?;
-        read_reply(resp, &self.label)
-    }
-
-    fn get(&self, url: &str) -> Result<ureq::http::Response<ureq::Body>> {
-        self.agent
-            .get(url)
-            .header("authorization", format!("Bearer {}", self.key))
-            .call()
-            .with_context(|| format!("calling {}", self.label))
-    }
-
     /// The memories in a chat-completions reply.
     fn found_in(&self, body: &serde_json::Value) -> Result<Vec<Extracted>> {
         let content = body
@@ -2124,13 +1839,10 @@ fn parse_response(body: &serde_json::Value) -> Result<Vec<Extracted>> {
 /// Cloudflare and nginx answer with an HTML page — into "not JSON", which
 /// the runner cannot tell from a real fault and counted as a failed try. The
 /// status decides; the body only explains it.
-fn read_reply(resp: ureq::http::Response<ureq::Body>, label: &str) -> Result<serde_json::Value> {
-    serde_json::from_str(&read_text(resp, label)?).context("the reply is not JSON")
-}
-
-/// The same, for a body that is not JSON: a batch's results arrive as one
-/// JSON object per line.
-fn read_text(mut resp: ureq::http::Response<ureq::Body>, label: &str) -> Result<String> {
+fn read_reply(
+    mut resp: ureq::http::Response<ureq::Body>,
+    label: &str,
+) -> Result<serde_json::Value> {
     let status = resp.status();
     let text = resp
         .body_mut()
@@ -2142,7 +1854,7 @@ fn read_text(mut resp: ureq::http::Response<ureq::Body>, label: &str) -> Result<
             .unwrap_or_else(|_| text.chars().take(200).collect());
         anyhow::bail!("{label} api {status}: {detail}");
     }
-    Ok(text)
+    serde_json::from_str(&text).context("the reply is not JSON")
 }
 
 /// The human-readable reason in an error body.
