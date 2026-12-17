@@ -300,7 +300,7 @@ impl Choice {
 
     /// `DELIAS_MODE`, when it names a mode.
     pub fn from_env() -> Option<Choice> {
-        crate::config::var("DELIAS_MODE")
+        std::env::var("DELIAS_MODE")
             .ok()
             .as_deref()
             .and_then(Choice::parse)

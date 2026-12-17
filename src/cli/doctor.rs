@@ -3,7 +3,6 @@
 use super::claude::{
     COMMANDS, command_names, desktop_config_path, has_mcp_entry, install_commands, install_hooks,
     install_indicator, register_desktop, register_via_cli, register_via_json, registered_with,
-    rename_permission_rules,
 };
 use super::codex::{Footer, codex_footer_default, register_codex_mcp};
 use super::{agent_writes_on, mcp_reached, print_steering};
@@ -60,11 +59,7 @@ fn encryption(config: &Config, check_only: bool) -> usize {
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| {
-            !crate::encrypt::holds_store(p, &db)
-                && p.file_name().is_some_and(|n| n != crate::rename::BACKUP)
-                && crate::encrypt::is_plaintext(p)
-        })
+        .filter(|p| !crate::encrypt::holds_store(p, &db) && crate::encrypt::is_plaintext(p))
         .collect();
     copies.sort();
     for copy in copies {
@@ -101,10 +96,8 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
     let tally = &mut Tally::default();
     let client = ApiClient::new(config);
 
-    old_names();
     daemon(config, &client, check_only, tally);
-    // After the daemon, which is what carries an old store over.
-    old_stores(config, check_only, tally);
+    tally.problems += encryption(config, check_only);
 
     if check_only {
         println!(
@@ -117,7 +110,6 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
         hooks(&exe, tally)?;
         commands(tally)?;
         indicator(config, tally)?;
-        permissions(tally);
     }
     let writes = agent_writes_on(config);
     let codex_home = Config::codex_home();
@@ -161,16 +153,6 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
     Ok(())
 }
 
-fn old_names() {
-    let old_names = crate::rename::old_vars_in_use();
-    if !old_names.is_empty() {
-        println!(
-            "· old names      {} still set — they work until the next release; rename them DELIAS_*",
-            old_names.join(", ")
-        );
-    }
-}
-
 fn daemon(config: &Config, client: &ApiClient, check_only: bool, tally: &mut Tally) {
     match client.healthy() {
         true => println!("· daemon         running on {}", config.base_url()),
@@ -188,32 +170,6 @@ fn daemon(config: &Config, client: &ApiClient, check_only: bool, tally: &mut Tal
                 Err(e) => println!("· daemon         cannot start: {e}"),
             }
         }
-    }
-}
-
-fn old_stores(config: &Config, check_only: bool, tally: &mut Tally) {
-    let home = Config::load().home;
-    let backup = home.join(crate::rename::BACKUP);
-    if backup.exists() && !crate::encrypt::holds_store(&backup, &config.db_path()) {
-        println!(
-            "· old store      {} is a full copy from before the rename, forgotten and discarded \
-             memories included, and not encrypted; delete it once everything works",
-            backup.display()
-        );
-    }
-    tally.problems += encryption(config, check_only);
-    let base = crate::config::var_os("DELIAS_HOME")
-        .is_none()
-        .then(dirs::home_dir)
-        .flatten();
-    if let Some(left) = crate::rename::stranded(&home, base.as_deref()) {
-        tally.problems += 1;
-        println!(
-            "· old store      {} is never read — the store in use is in {}; move what you need, \
-             then remove it",
-            left.display(),
-            home.display()
-        );
     }
 }
 
@@ -300,14 +256,6 @@ fn indicator(config: &Config, tally: &mut Tally) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn permissions(tally: &mut Tally) {
-    if let n @ 1.. = rename_permission_rules() {
-        tally.problems += 1;
-        tally.fixed += 1;
-        println!("· permissions    {n} rule(s) for the old tools renamed to mcp__delias");
-    }
 }
 
 /// Reported, not only acted on: the mode spends the agent's own tokens,

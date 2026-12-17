@@ -2,20 +2,6 @@ use std::path::PathBuf;
 
 pub const DEFAULT_PORT: u16 = 5757;
 
-/// A setting from the environment: `std::env::var`, except that a
-/// `DELIAS_X` that is not set at all is read under its old name, `NOESIS_X`.
-pub fn var(name: &str) -> Result<String, std::env::VarError> {
-    match var_os(name) {
-        Some(v) => v.into_string().map_err(std::env::VarError::NotUnicode),
-        None => Err(std::env::VarError::NotPresent),
-    }
-}
-
-/// `var`, as `std::env::var_os`.
-pub fn var_os(name: &str) -> Option<std::ffi::OsString> {
-    std::env::var_os(name).or_else(|| crate::rename::old_var_os(name))
-}
-
 #[derive(Clone, Debug)]
 pub struct Config {
     pub home: PathBuf,
@@ -24,29 +10,19 @@ pub struct Config {
 
 impl Config {
     pub fn load() -> Self {
-        let home = var_os("DELIAS_HOME").map(PathBuf::from).unwrap_or_else(|| {
-            let base = dirs::home_dir().expect("no home directory");
-            crate::rename::unmoved_home(&base).unwrap_or_else(|| base.join(".delias"))
-        });
-        let port = var("DELIAS_PORT")
+        let home = std::env::var_os("DELIAS_HOME").map_or_else(
+            || dirs::home_dir().expect("no home directory").join(".delias"),
+            PathBuf::from,
+        );
+        let port = std::env::var("DELIAS_PORT")
             .ok()
             .and_then(|p| p.parse().ok())
             .unwrap_or(DEFAULT_PORT);
         Self { home, port }
     }
 
-    /// The daemon's start: a store from before the rename is carried over
-    /// (`rename::migrate`). Only the daemon, and only once it holds the port.
-    pub fn migrated(self) -> anyhow::Result<Self> {
-        let explicit = var_os("DELIAS_HOME").is_some();
-        Ok(Self {
-            home: crate::rename::migrate(self.home, explicit)?,
-            ..self
-        })
-    }
-
     pub fn db_path(&self) -> PathBuf {
-        crate::rename::old_db(&self.home).unwrap_or_else(|| self.home.join("delias.db"))
+        self.home.join("delias.db")
     }
 
     /// Where a background daemon writes what it would have said on stderr.

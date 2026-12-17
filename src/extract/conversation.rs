@@ -610,7 +610,7 @@ mod live_probe {
     #[test]
     #[ignore]
     fn what_the_model_would_see() {
-        let Some(path) = crate::config::var_os("DELIAS_PROBE") else {
+        let Some(path) = std::env::var_os("DELIAS_PROBE") else {
             return;
         };
         let end = std::fs::metadata(&path).unwrap().len();

@@ -23,16 +23,6 @@ find_delias() {
     return
   fi
   command -v delias 2>/dev/null && return
-  # The binary under the product's old name, when it is this version: its
-  # install renames it. An older one is passed over, since its install would
-  # register the old name again. Known limit: remove one release after the
-  # rename.
-  for old in "$BIN_DIR/noesis" "$(command -v noesis 2>/dev/null || true)"; do
-    if [ -x "$old" ] && "$old" --version 2>/dev/null | grep -q '^delias '; then
-      echo "$old"
-      return
-    fi
-  done
   return 1
 }
 

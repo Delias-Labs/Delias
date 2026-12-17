@@ -12,12 +12,10 @@ use anyhow::{Context, Result};
 use claude::{
     COMMANDS, command_names, desktop_config_path, has_mcp_entry, install_commands, install_hooks,
     install_indicator, register_desktop, register_via_cli, register_via_json, registered_with,
-    rename_permission_rules,
 };
 pub use claude::{INDICATOR_DIR, claude_indicator};
 pub use codex::{codex_statusline, codex_statusline_named};
 use codex::{install_codex, register_codex_mcp};
-pub(crate) use codex::{toml_header, without_tables};
 pub use doctor::doctor;
 use serde_json::json;
 use std::io::IsTerminal;
@@ -498,7 +496,7 @@ pub fn session(config: &Config, mode: &str, session: Option<String>) -> Result<(
 /// its config format); falls back to editing ~/.claude.json in place.
 pub fn install(config: &Config, after_update: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
-    let exe = crate::rename::settle_binary(exe.canonicalize().unwrap_or(exe));
+    let exe = exe.canonicalize().unwrap_or(exe);
     let exe = exe.to_string_lossy().to_string();
     let path = Config::claude_json_path();
     // No entry at all, as opposed to one pointing at an old path: the server
@@ -507,10 +505,8 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     // Codex is asked too: a greeting may have come from there, and its
     // sessions lean on the store-wide flag alone.
     let was_missing = !has_mcp_entry(&path)?
-        && !std::fs::read_to_string(Config::codex_home().join("config.toml")).is_ok_and(|t| {
-            t.contains("[mcp_servers.delias]")
-                || t.contains(&format!("[mcp_servers.{}]", crate::rename::OLD))
-        });
+        && !std::fs::read_to_string(Config::codex_home().join("config.toml"))
+            .is_ok_and(|t| t.contains("[mcp_servers.delias]"));
 
     if registered_with(&path, &exe)? {
         println!("· MCP server already registered");
@@ -546,10 +542,6 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
             "· added a status line row in Claude Code, `◆ delias personal · found · saved` (❖ work, ◇ off, ◌ down) (new sessions)"
         ),
     }
-    match rename_permission_rules() {
-        0 => {}
-        n => println!("· renamed {n} permission rule(s) for the old tools to mcp__delias"),
-    }
     if let Some(desktop) = desktop_config_path() {
         match register_desktop(&desktop, &exe) {
             Ok(false) => println!("· Claude Desktop chat: MCP server already registered"),
@@ -581,8 +573,6 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
         crate::watcher::forget_first_greeting(&store).ok();
     }
     let daemon = client.ensure_daemon();
-    // Which may have moved the home of an install from before the rename.
-    let config = &Config::load();
     // Held like the local model below: a choice that could not be saved is
     // reported, and what is left of the install is still done.
     let settled = settle_compute(config, &client, ran_on.as_str());
@@ -1657,10 +1647,7 @@ fn stop_daemon(config: &Config, client: &ApiClient) {
         if left.is_zero() {
             break;
         }
-        if !client.healthy_within(left.min(std::time::Duration::from_secs(1)))
-            && !pid.exists()
-            && !crate::rename::old_daemon_alive(&config.home)
-        {
+        if !client.healthy_within(left.min(std::time::Duration::from_secs(1))) && !pid.exists() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));

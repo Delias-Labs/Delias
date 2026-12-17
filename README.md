@@ -542,10 +542,9 @@ stay. Each becomes `[redacted <kind>]`, so the memory
 keeps the fact and loses the key — "the release job signs with `[redacted private-key]`". It
 covers what an agent saves through `remember`, before any model is asked about it, and the
 memories of a store from an earlier version, old versions included, the first time the new
-version opens it. It does not reach the copy `backup-before-rename.db` made of the store at
-the rename, lines an earlier version wrote to `deliasd.log`, or the disk under the
-plaintext store an earlier version left, which is deleted once the store is encrypted
-(below) but not overwritten. The full list of shapes is in
+version opens it. It does not reach a copy of the store you made before that, lines an
+earlier version wrote to `deliasd.log`, or the disk under the plaintext store an earlier
+version left, which is deleted once the store is encrypted (below) but not overwritten. The full list of shapes is in
 `src/secrets.rs`. A key of any other shape, or a short password made of words, is not
 caught: wrap that one. Under any other upper-case name ending in `_KEY`, or
 one with `private` in it, a value is redacted only when it looks generated and is not a
@@ -950,10 +949,9 @@ anything running as you: any program you run can ask for the key the way Delias 
 On Linux, a backup of your whole home directory carries the key file with the data, and
 protects nothing. A store made by an earlier version is encrypted the first time the new
 one opens it (where it really is, if `delias.db` is a link), and its plaintext file is
-deleted. Copies made before — the
-`backup-before-rename.db` the rename left, a copy you made by hand — are left alone, and
-`delias doctor` names each one it finds in `~/.delias` itself. Deleting a file does not overwrite the disk under it, and
-a snapshot or backup taken before the upgrade still holds the plaintext.
+deleted. A copy you made by hand before that is left alone, and `delias doctor` names
+each one it finds in `~/.delias` itself. Deleting a file does not overwrite the disk
+under it, and a snapshot or backup taken before the upgrade still holds the plaintext.
 
 Keep a copy of the key: `delias key show` prints it, and `delias key restore` takes it
 back on a new machine, after restoring the data directory from a backup, or if the

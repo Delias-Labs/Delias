@@ -486,7 +486,7 @@ const AGENT_FIRST_CHARS: usize = 2_000;
 /// it — the same knob extraction has in `extract::stretch_chars`.
 fn agent_batch_chars() -> usize {
     static VALUE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *VALUE.get_or_init(|| match crate::config::var("DELIAS_AGENT_BATCH_CHARS") {
+    *VALUE.get_or_init(|| match std::env::var("DELIAS_AGENT_BATCH_CHARS") {
         Err(_) => AGENT_BATCH_CHARS,
         Ok(v) => match v.trim().parse::<usize>() {
             Ok(n) if n > 0 => n,

@@ -22,7 +22,6 @@ pub mod local_embed;
 pub mod mcp;
 pub mod mode;
 pub mod project;
-pub mod rename;
 pub mod retell;
 pub mod secrets;
 pub mod spm;

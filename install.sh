@@ -9,15 +9,6 @@
 # shell.
 set -eu
 
-# Each setting is also read under the product's old name, NOESIS_*: that is
-# what a binary from before the rename sets when it updates itself.
-# Known limit: remove one release after the rename.
-DELIAS_REPO="${DELIAS_REPO:-${NOESIS_REPO:-}}"
-DELIAS_VERSION="${DELIAS_VERSION:-${NOESIS_VERSION:-}}"
-DELIAS_BIN_DIR="${DELIAS_BIN_DIR:-${NOESIS_BIN_DIR:-}}"
-DELIAS_BASE_URL="${DELIAS_BASE_URL:-${NOESIS_BASE_URL:-}}"
-DELIAS_SKIP_INSTALL="${DELIAS_SKIP_INSTALL:-${NOESIS_SKIP_INSTALL:-}}"
-
 REPO="${DELIAS_REPO:-lexaisnotdead/Delias}"
 VERSION="${DELIAS_VERSION:-latest}"
 
@@ -64,7 +55,7 @@ fi
 # directory.
 
 bin_dir() {
-  if [ -n "$DELIAS_BIN_DIR" ]; then echo "$DELIAS_BIN_DIR"; return; fi
+  if [ -n "${DELIAS_BIN_DIR:-}" ]; then echo "$DELIAS_BIN_DIR"; return; fi
   if [ -d "$HOME/.local/bin" ] || mkdir -p "$HOME/.local/bin" 2>/dev/null; then
     echo "$HOME/.local/bin"; return
   fi
@@ -79,7 +70,7 @@ ASSET="delias-$TARGET.tar.gz"
 
 # DELIAS_BASE_URL points the download somewhere else — an internal mirror, or
 # a local directory while testing this script.
-if [ -n "$DELIAS_BASE_URL" ]; then
+if [ -n "${DELIAS_BASE_URL:-}" ]; then
   BASE="$DELIAS_BASE_URL"
 elif [ "$VERSION" = latest ]; then
   BASE="https://github.com/$REPO/releases/latest/download"
@@ -121,12 +112,6 @@ chmod +x "$TMP/delias"
 [ -f "$BIN/delias" ] && mv "$BIN/delias" "$BIN/delias.old" 2>/dev/null || true
 mv "$TMP/delias" "$BIN/delias"
 rm -f "$BIN/delias.old" 2>/dev/null || true
-# A binary of the old name here becomes a link to the new one, so hooks and
-# MCP entries that still name it run this version until install repoints
-# them. Known limit: remove one release after the rename.
-if [ -e "$BIN/noesis" ] || [ -L "$BIN/noesis" ]; then
-  ln -sf delias "$BIN/noesis.new" && mv -f "$BIN/noesis.new" "$BIN/noesis"
-fi
 say "· installed $("$BIN/delias" --version 2>/dev/null || echo delias) to $BIN"
 
 case ":$PATH:" in
@@ -144,7 +129,7 @@ esac
 #
 # Skipped when something else is going to do it — the plugin bootstrap runs
 # this script only to place the binary, then calls install itself.
-[ -n "$DELIAS_SKIP_INSTALL" ] && exit 0
+[ -n "${DELIAS_SKIP_INSTALL:-}" ] && exit 0
 # Piped into sh, this script's stdin is the pipe, so install could ask
 # nothing. Its questions go to the terminal when there is one.
 if (exec </dev/tty) 2>/dev/null; then exec "$BIN/delias" install </dev/tty; fi

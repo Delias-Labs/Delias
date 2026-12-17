@@ -469,7 +469,7 @@ pub(crate) fn by_rank<T: Eq + std::hash::Hash>(
 /// measurement behind the local figure, and why there is no clean gap to put
 /// a floor in, is on `local_embed::FLOOR`.
 pub(crate) fn floor_override() -> Option<f32> {
-    crate::config::var("DELIAS_EMBED_FLOOR").ok()?.parse().ok()
+    std::env::var("DELIAS_EMBED_FLOOR").ok()?.parse().ok()
 }
 
 pub(super) fn encode_vector(v: &[f32]) -> Vec<u8> {

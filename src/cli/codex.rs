@@ -54,12 +54,11 @@ pub(super) fn register_codex_mcp(
     exe: &str,
     agent_writes: Option<bool>,
 ) -> Result<bool> {
-    let read = match std::fs::read_to_string(path) {
+    let mut text = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.into()),
     };
-    let mut text = crate::rename::codex_tables(&read);
     // A JSON string is a valid TOML basic string. `writes`: recall and list
     // are marked read-only and run without a prompt — reading your own local
     // memory is the point — while remember and forget ask. `env_vars`:
@@ -82,7 +81,7 @@ pub(super) fn register_codex_mcp(
             .any(|l| toml_header(l).is_some_and(|(a, k)| !a && k == remember))
     };
     let want = agent_writes.unwrap_or_else(|| has(&text));
-    let mut changed = text != read;
+    let mut changed = false;
     if !text.contains(&block) {
         // Missing or stale: our table is written anew where it stands, and
         // only the keys we write are replaced. An `env` the user put in it,
@@ -512,7 +511,7 @@ fn still_open(line: &str, open: (usize, Option<u8>)) -> (usize, Option<u8>) {
 /// `text` without the tables whose keys `drop` picks. Every header ends the
 /// table before it — `[[...]]` too, or an array of tables after one of those
 /// would be taken out with it.
-pub(crate) fn without_tables(text: &str, drop: impl Fn(&[String]) -> bool) -> String {
+fn without_tables(text: &str, drop: impl Fn(&[String]) -> bool) -> String {
     let mut kept = String::new();
     let mut dropping = false;
     for line in text.split_inclusive('\n') {
@@ -530,7 +529,7 @@ pub(crate) fn without_tables(text: &str, drop: impl Fn(&[String]) -> bool) -> St
 /// array of tables: `[ mcp_servers."delias" ] # note` is `mcp_servers`,
 /// `delias`. Quotes are honoured, so `"delias.dev"` is one key and a `#`
 /// inside quotes is not a comment. `None` for any line that is not a header.
-pub(crate) fn toml_header(line: &str) -> Option<(bool, Vec<String>)> {
+pub(super) fn toml_header(line: &str) -> Option<(bool, Vec<String>)> {
     let t = line.trim_start();
     let array = t.starts_with("[[");
     let mut rest = t.strip_prefix(if array { "[[" } else { "[" })?.chars();

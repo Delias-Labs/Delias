@@ -327,7 +327,7 @@ enum DaemonAction {
 fn main() -> anyhow::Result<()> {
     // `DELIAS_LOG=debug` for the timings and decisions the daemon otherwise
     // keeps to itself; anything unparseable means INFO.
-    let level = delias::config::var("DELIAS_LOG")
+    let level = std::env::var("DELIAS_LOG")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(tracing::Level::INFO);
@@ -343,20 +343,6 @@ fn main() -> anyhow::Result<()> {
         .init();
     let cli = Cli::parse();
     let config = Config::load();
-    // Said to a person only: what an agent starts reads stdout and stderr.
-    let for_a_person = !matches!(
-        cli.command,
-        Command::Hook { .. }
-            | Command::Mcp { .. }
-            | Command::EmbedWorker { .. }
-            | Command::Daemon {
-                action: DaemonAction::Run
-            }
-    );
-    if for_a_person && delias::rename::invoked_as_old() {
-        eprintln!("{}", delias::rename::DEPRECATED);
-    }
-
     match cli.command {
         Command::Daemon { action } => match action {
             DaemonAction::Run => daemon::run(config),
@@ -503,13 +489,10 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-/// Is `pid` a running process of ours, under either name?
+/// Is `pid` a running process of ours?
 fn is_ours(pid: &str) -> bool {
     std::process::Command::new("ps")
         .args(["-p", pid, "-o", "comm="])
         .output()
-        .is_ok_and(|o| {
-            let comm = String::from_utf8_lossy(&o.stdout);
-            comm.contains("delias") || comm.contains(delias::rename::OLD)
-        })
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("delias"))
 }

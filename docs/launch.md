@@ -60,36 +60,6 @@ keeps something it should not have.
 Some things change by themselves, and all are worth knowing before they
 surprise you.
 
-**The product is called Delias now; it was Noesis.** The binary is
-`delias`, the settings are `DELIAS_*`, and the MCP server is `delias`, so
-agents see its tools as `mcp__delias__*`. Nothing needs doing by hand: the
-first time the new daemon starts it moves `~/.noesis` to `~/.delias`,
-keeping a copy of the old store as `~/.delias/backup-before-rename.db` and
-leaving `~/.noesis` as a link to the new place, and `delias install` moves
-every hook and MCP entry to the new name, keeping any prefix and env you added.
-The backup is a full copy of the store as it was before the rename, including
-anything you later forget or discard; `delias doctor` names it while it is
-there, and you can delete it once everything works.
-A home you named with `NOESIS_HOME` stays where it is; only the store inside
-it is renamed, with the same backup. The old names keep working for one
-release: a `noesis` binary beside `delias` becomes a link to it and, when you
-run it yourself, says that the name changed (hooks and the MCP server run it
-silently), `NOESIS_*` settings are read when the
-`DELIAS_*` one is not set, and `delias doctor` names any still in use. Agent
-sessions open during the upgrade keep the old tool names, `mcp__noesis__*`,
-while they are already asked to save in the new server's name, so they may
-not find the tool they are asked to use; restarting them fixes it.
-A "don't ask again" you gave the old tools is carried over in your user
-settings (`~/.claude/settings.json` and `settings.local.json`, or under
-`CLAUDE_CONFIG_DIR`) and in each project's personal
-`.claude/settings.local.json`, but not in a project's shared, checked-in
-`.claude/settings.json`: there, rename `mcp__noesis` to `mcp__delias`,
-`mcp__noesis__*` to `mcp__delias__*`, and each `mcp__noesis__<tool>` (such
-as `mcp__noesis__remember`) to `mcp__delias__<tool>` under `permissions`, or
-your agent asks again — and `claude -p` refuses the tool, losing its saves.
-The plugin is now `delias@delias`: add it from the renamed repository and
-remove the old one.
-
 **The store is encrypted.** The first time the new version opens a store an
 earlier one left in plaintext, it makes the store a key, copies it into an
 encrypted file, checks the copy, puts it in place and deletes the plaintext
@@ -99,9 +69,8 @@ file. The key is in your login Keychain on macOS and under
 store cannot be read, by you either. There is no going back to an earlier
 version with the same file: an earlier binary cannot open the encrypted
 store, and the only way back is `delias export` with this version and
-`delias import` with the earlier one. Older plaintext copies, such as
-`backup-before-rename.db`, are left alone, and `delias doctor` names them
-until you delete them.
+`delias import` with the earlier one. Older plaintext copies in `~/.delias`
+are left alone, and `delias doctor` names them until you delete them.
 
 **Your conversations are kept, word for word.** From the first start of this
 version, what you type and what your agent replies is kept beside the

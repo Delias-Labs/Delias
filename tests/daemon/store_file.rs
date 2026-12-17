@@ -11,8 +11,8 @@ use super::*;
 #[test]
 fn a_v14_store_answers_as_it_did_before_scopes() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v14");
-    // The context's headings carried the product's name, which is all the
-    // rename changed in these answers.
+    // The context's headings carried the product's name, which was another
+    // one then.
     let golden = std::fs::read_to_string(dir.join("golden.json"))
         .unwrap()
         .replace("## Noesis ", "## Delias ");
@@ -63,6 +63,26 @@ fn a_key_file_that_is_not_a_full_path_is_refused_before_anything_is_made() {
             assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0, "{value:?}");
         }
     }
+}
+
+/// With nothing set, everything is kept in `~/.delias`.
+#[test]
+fn the_store_is_in_the_home_directory_unless_told_otherwise() {
+    let home = scratch("delias-default-home");
+    std::fs::create_dir(home.join(".delias")).unwrap();
+    // `export` opens the store itself and never starts a daemon.
+    let out = Command::new(env!("CARGO_BIN_EXE_delias"))
+        .arg("export")
+        .env_remove("DELIAS_HOME")
+        .env("DELIAS_KEY_FILE", key_file())
+        .env("DELIAS_CLAUDE", "")
+        .env("DELIAS_PORT", free_port().to_string())
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(home.join(".delias/delias.db").is_file(), "{err}");
 }
 
 /// Doctor says which plaintext files may be deleted, and never the one the

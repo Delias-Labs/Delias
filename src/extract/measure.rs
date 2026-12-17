@@ -12,7 +12,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
 /// through this machine's Claude Code, or at an OpenAI-compatible
 /// endpoint when `DELIAS_RELATE_BASE` and `DELIAS_RELATE_KEY` name one.
 fn asked_model() -> Option<Box<dyn crate::llm::Extractor>> {
-    let var = |name| crate::config::var(name).ok();
+    let var = |name| std::env::var(name).ok();
     let model = var("DELIAS_RELATE_MODEL")?;
     match (var("DELIAS_RELATE_BASE"), var("DELIAS_RELATE_KEY")) {
         (Some(base), Some(key)) => Some(Box::new(crate::llm::OpenAiCompatible::new(
@@ -117,7 +117,7 @@ fn gray_zone_with_the_model() {
 #[test]
 #[ignore]
 fn gray_zone_calibration() {
-    let Some(home) = crate::config::var_os("DELIAS_CALIBRATE_HOME") else {
+    let Some(home) = std::env::var_os("DELIAS_CALIBRATE_HOME") else {
         return;
     };
     let e = crate::local_embed::LocalEmbedder::load(std::path::Path::new(&home)).unwrap();

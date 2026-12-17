@@ -1012,7 +1012,7 @@ impl Compute {
             let Some(key) = spec.env_keys.iter().find_map(non_empty_env) else {
                 continue;
             };
-            let model = crate::config::var("DELIAS_EXTRACT_MODEL")
+            let model = std::env::var("DELIAS_EXTRACT_MODEL")
                 .unwrap_or_else(|_| spec.default_model.to_string());
             return if spec.base_url.is_empty() {
                 Self::Anthropic { key, model }
@@ -1280,7 +1280,7 @@ impl Compute {
                 ..
             } => (base_url.clone(), key.clone(), label.clone()),
         };
-        let model = crate::config::var("DELIAS_EMBED_MODEL")
+        let model = std::env::var("DELIAS_EMBED_MODEL")
             .ok()
             .or_else(|| {
                 PROVIDERS
@@ -1306,9 +1306,7 @@ impl Compute {
 }
 
 fn non_empty_env(name: &&str) -> Option<String> {
-    crate::config::var(name)
-        .ok()
-        .filter(|v| !v.trim().is_empty())
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
 /// `DELIAS_EXTRACT_BASE_URL` + friends, for CI and for pointing at anything we
@@ -1377,7 +1375,7 @@ pub fn detect_local() -> Option<Compute> {
     // Ollama on another host or port has no other way to be found, and the
     // test suite needs a way to say "probe nothing" so it does not depend on
     // what happens to be listening on the machine running it.
-    let overridden = crate::config::var("DELIAS_LOCAL_URL").ok();
+    let overridden = std::env::var("DELIAS_LOCAL_URL").ok();
     let candidates: Vec<(&str, &str)> = match overridden.as_deref() {
         None => LOCAL_RUNTIMES.to_vec(),
         Some("") => Vec::new(),
@@ -1991,7 +1989,7 @@ pub(crate) static MEMORY_SCHEMA: LazyLock<serde_json::Value> = LazyLock::new(|| 
 /// using their agent for planning, writing or research would see the same
 /// thin result, so the instructions are a setting rather than a constant.
 pub fn system_prompt() -> String {
-    crate::config::var("DELIAS_EXTRACT_PROMPT")
+    std::env::var("DELIAS_EXTRACT_PROMPT")
         .ok()
         .filter(|p| !p.trim().is_empty())
         .unwrap_or_else(|| SYSTEM_PROMPT.to_string())

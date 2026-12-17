@@ -305,7 +305,7 @@ fn switching_remember_approval_keeps_the_rest_of_ours() {
 
 #[test]
 fn toml_headers_are_read_with_their_quotes() {
-    let keys = |l: &str| toml_header(l).map(|(a, k)| (a, k.join("|")));
+    let keys = |l: &str| codex::toml_header(l).map(|(a, k)| (a, k.join("|")));
     assert_eq!(
         keys("[mcp_servers.'delias']"),
         Some((false, "mcp_servers|delias".into()))
@@ -385,23 +385,6 @@ fn register_is_idempotent_and_repoints_a_moved_binary() {
     );
 }
 
-/// Known limit: remove one release after the rename.
-#[test]
-fn an_old_entry_beside_ours_is_still_to_be_registered() {
-    let old = crate::rename::OLD;
-    let path = tmp_config(&format!(
-        r#"{{"mcpServers":{{"delias":{{"command":"/bin/delias"}},"{old}":{{"command":"/x"}}}}}}"#
-    ));
-    assert!(!registered_with(&path, "/bin/delias").unwrap());
-    register_via_json(&path, "/bin/delias").unwrap();
-    assert!(registered_with(&path, "/bin/delias").unwrap());
-    assert!(!has_old_mcp(&path));
-}
-
-fn has_old_mcp(path: &std::path::Path) -> bool {
-    crate::rename::has_old_mcp_entry(&read_json(path).unwrap())
-}
-
 #[test]
 fn register_creates_a_missing_config() {
     let path = tmp_config("");
@@ -415,6 +398,19 @@ fn register_leaves_no_temp_file_behind() {
     let path = tmp_config("{}");
     register_via_json(&path, "/bin/delias").unwrap();
     assert!(!path.with_extension("delias-tmp").exists());
+}
+
+/// A settings file kept in a dotfiles repository is written there, and the
+/// link to it stays a link.
+#[cfg(unix)]
+#[test]
+fn a_config_that_is_a_link_is_written_where_it_lives() {
+    let real = tmp_config("{}");
+    let link = real.with_extension("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    register_via_json(&link, "/bin/delias").unwrap();
+    assert!(link.is_symlink());
+    assert!(registered_with(&real, "/bin/delias").unwrap());
 }
 
 #[cfg(unix)]

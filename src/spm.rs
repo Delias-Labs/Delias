@@ -279,7 +279,7 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        if let Ok(path) = crate::config::var("DELIAS_PARITY_CORPUS") {
+        if let Ok(path) = std::env::var("DELIAS_PARITY_CORPUS") {
             corpus.extend(
                 std::fs::read_to_string(path)
                     .unwrap()

@@ -450,7 +450,6 @@ fn a_daemon_that_loses_the_port_starts_no_download() {
         .env_remove("GEMINI_API_KEY")
         .env_remove("GOOGLE_API_KEY")
         .env_remove("DELIAS_EXTRACT_BASE_URL")
-        .env_remove("NOESIS_EXTRACT_BASE_URL")
         .output()
         .unwrap();
     assert!(!out.status.success(), "the second daemon took the port");
@@ -486,7 +485,6 @@ fn the_daemon_outlives_the_terminal_that_started_it() {
         .env_remove("GEMINI_API_KEY")
         .env_remove("GOOGLE_API_KEY")
         .env_remove("DELIAS_EXTRACT_BASE_URL")
-        .env_remove("NOESIS_EXTRACT_BASE_URL")
         .process_group(0)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -746,4 +744,83 @@ fn install_writes_the_mode_commands_and_doctor_repairs_them() {
     let (out, ok) = d.cli(&["setup", "--claude-indicator"]);
     assert!(ok, "{out}");
     assert_eq!(std::fs::read_to_string(&module).unwrap(), source);
+}
+
+/// What the installer and the plugin's bootstrap run against here: a `curl`
+/// that serves this repository's install.sh and a release with one program in
+/// it, a script standing for `delias` that writes down what it was asked. No
+/// network, and nothing that could reach an install of the developer's own.
+fn offline_release(home: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let (stubs, pack) = (home.join("stubs"), home.join("pack"));
+    let program = |path: &std::path::Path, text: String| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    program(
+        &pack.join("delias"),
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\n",
+            home.join("asked").display()
+        ),
+    );
+    let installer = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh");
+    program(
+        &stubs.join("curl"),
+        format!(
+            "#!/bin/sh\nfor a; do case $a in\n\
+             */install.sh) from='{}' ;;\n\
+             */releases/latest/download/delias-*.tar.gz) from='{}' ;;\n\
+             http*) exit 22 ;;\nesac; to=$a; done\ncp \"$from\" \"$to\"\n",
+            installer.display(),
+            stubs.join("delias.tar.gz").display()
+        ),
+    );
+    let packed = Command::new("tar")
+        .arg("-czf")
+        .arg(stubs.join("delias.tar.gz"))
+        .arg("-C")
+        .arg(&pack)
+        .arg("delias")
+        .status()
+        .unwrap();
+    assert!(packed.success());
+    stubs
+}
+
+fn shell(script: &str, home: &std::path::Path, stubs: &std::path::Path) -> Command {
+    let mut c = Command::new("/bin/sh");
+    c.arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(script))
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", stubs.display()))
+        .env("HOME", home);
+    c
+}
+
+/// `curl … | sh` with no settings at all fetches the latest release, places
+/// its binary in `~/.local/bin` and runs its `install`; told to, it places
+/// the binary where it is asked to and runs nothing.
+#[test]
+fn the_installer_places_the_binary_and_runs_its_install() {
+    let home = scratch("delias-installer");
+    let stubs = offline_release(&home);
+    let asked = || std::fs::read_to_string(home.join("asked")).unwrap_or_default();
+    let run = |c: &mut Command| {
+        let out = c.stdin(std::process::Stdio::null()).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{said}");
+    };
+    run(&mut shell("install.sh", &home, &stubs));
+    assert!(home.join(".local/bin/delias").is_file());
+    assert_eq!(asked(), "--version\ninstall\n");
+
+    std::fs::remove_file(home.join("asked")).unwrap();
+    let elsewhere = home.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    run(shell("install.sh", &home, &stubs)
+        .env("DELIAS_BIN_DIR", &elsewhere)
+        .env("DELIAS_SKIP_INSTALL", "1"));
+    assert!(elsewhere.join("delias").is_file());
+    assert_eq!(asked(), "--version\n");
 }

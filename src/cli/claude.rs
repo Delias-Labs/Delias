@@ -260,41 +260,6 @@ pub(super) fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> 
     Ok(added)
 }
 
-/// Claude Code's user settings, both files, and the personal
-/// `.claude/settings.local.json` of every project `.claude.json` lists,
-/// where a "don't ask again" given in a project lands, with permission rules
-/// for the old tools renamed (`rename::adopt_permission_rules`). A file that
-/// is not JSON is left alone. Returns how many rules changed.
-///
-/// Known limit: a project's shared `.claude/settings.json` is checked in, so
-/// it is not touched; docs/launch.md names the rules to rename by hand.
-pub(super) fn rename_permission_rules() -> usize {
-    let dir = Config::claude_dir();
-    let mut files = vec![dir.join("settings.json"), dir.join("settings.local.json")];
-    if let Ok(config) = read_json(&Config::claude_json_path())
-        && let Some(projects) = config["projects"].as_object()
-    {
-        files.extend(
-            projects
-                .keys()
-                .map(std::path::Path::new)
-                .filter(|p| p.is_dir())
-                .map(|p| p.join(".claude").join("settings.local.json")),
-        );
-    }
-    let mut changed = 0;
-    for path in files {
-        let Ok(mut root) = read_json(&path) else {
-            continue;
-        };
-        let n = crate::rename::adopt_permission_rules(&mut root);
-        if n > 0 && write_atomic(&path, &root).is_ok() {
-            changed += n;
-        }
-    }
-    changed
-}
-
 /// Whether a hook runs our `hook <subcommand>`: the word before it, quotes
 /// aside, is `exe` or a program named `delias`. Only the name, not "delias"
 /// anywhere: a user's `delias-notify.sh hook stop` is theirs, and treating
@@ -313,7 +278,7 @@ fn is_ours(hook: &serde_json::Value, subcommand: &str, exe: &str) -> bool {
         .unwrap_or("")
         .trim_matches(['"', '\'']);
     let name = program.rsplit(['/', '\\']).next().unwrap_or("");
-    program == exe || name == "delias" || name == "delias.exe" || crate::rename::is_old_bin(name)
+    program == exe || name == "delias" || name == "delias.exe"
 }
 
 /// A hook command of ours, `[NAME=value ...] <binary> hook <subcommand>[...]`,
@@ -324,7 +289,7 @@ fn is_ours(hook: &serde_json::Value, subcommand: &str, exe: &str) -> bool {
 /// word: a wrapper the user wrote around us is theirs to keep.
 pub(super) fn repoint(command: &str, exe: &str, subcommand: &str) -> Option<String> {
     let rest = after_assignments(command);
-    let prefix = crate::rename::new_assignments(&command[..command.len() - rest.len()]);
+    let prefix = &command[..command.len() - rest.len()];
     let at = rest.find(&format!(" hook {subcommand}"))?;
     let binary = &rest[..at];
     if binary.is_empty() || binary.contains(char::is_whitespace) {
@@ -392,12 +357,11 @@ pub(super) fn register_desktop(path: &std::path::Path, exe: &str) -> Result<bool
         Some(v) if v.is_object() => {}
         Some(_) => anyhow::bail!("mcpServers in {} is not an object", path.display()),
     }
-    let adopted = crate::rename::adopt_mcp_entry(&mut root);
     match root["mcpServers"].get_mut("delias") {
         // Only the command and its arguments are ours: an `env` the user
         // added, or any other key, stays.
         Some(entry) if entry.is_object() => {
-            if entry["command"] == exe && entry["args"] == args && !adopted {
+            if entry["command"] == exe && entry["args"] == args {
                 return Ok(false);
             }
             entry["command"] = json!(exe);
@@ -411,11 +375,10 @@ pub(super) fn register_desktop(path: &std::path::Path, exe: &str) -> Result<bool
 
 pub(super) fn registered_with(path: &std::path::Path, exe: &str) -> Result<bool> {
     let root = read_json(path)?;
-    Ok(!crate::rename::has_old_mcp_entry(&root)
-        && root
-            .pointer("/mcpServers/delias/command")
-            .and_then(|c| c.as_str())
-            .is_some_and(|c| c == exe))
+    Ok(root
+        .pointer("/mcpServers/delias/command")
+        .and_then(|c| c.as_str())
+        .is_some_and(|c| c == exe))
 }
 
 pub(super) fn register_via_cli(exe: &str) -> bool {
@@ -427,7 +390,6 @@ pub(super) fn register_via_cli(exe: &str) -> bool {
     };
     // Drop any stale entry first so re-running install after moving the binary
     // replaces the path instead of failing on a duplicate name.
-    run(&["mcp", "remove", "--scope", "user", crate::rename::OLD]);
     run(&["mcp", "remove", "--scope", "user", "delias"]);
     run(&["mcp", "add", "--scope", "user", "delias", "--", exe, "mcp"])
 }
@@ -437,7 +399,6 @@ pub(super) fn register_via_json(path: &std::path::Path, exe: &str) -> Result<()>
     if !root.is_object() {
         anyhow::bail!("{} is not a JSON object", path.display());
     }
-    crate::rename::adopt_mcp_entry(&mut root);
     match root.pointer_mut("/mcpServers/delias") {
         // An entry already there is repointed, not rewritten: its `env` (a
         // second profile's HOME and port) and any other key are the user's.
@@ -463,5 +424,5 @@ pub(super) fn register_via_json(path: &std::path::Path, exe: &str) -> Result<()>
 /// anew and drop its `env`.
 pub(super) fn has_mcp_entry(path: &std::path::Path) -> Result<bool> {
     let root = read_json(path)?;
-    Ok(root.pointer("/mcpServers/delias").is_some() || crate::rename::has_old_mcp_entry(&root))
+    Ok(root.pointer("/mcpServers/delias").is_some())
 }

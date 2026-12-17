@@ -37,12 +37,11 @@ tell us when it gets something wrong.
   does, nor, on Linux, against a copy of your whole home directory, which
   holds the key file too. A store from an earlier version is encrypted the
   first time the new version opens it, and its plaintext file is deleted;
-  plaintext copies made before (the rename's `backup-before-rename.db`, any
-  copy made by hand) are left for you to delete, and `delias doctor` names
-  them. Deleting a file does not overwrite the disk beneath it, so snapshots
-  and backups from before the upgrade still hold plaintext. `delias key show`
-  prints the key for safekeeping; without it nobody can read the store,
-  you included.
+  a plaintext copy you made by hand before that is left for you to delete,
+  and `delias doctor` names it. Deleting a file does not overwrite the disk
+  beneath it, so snapshots and backups from before the upgrade still hold
+  plaintext. `delias key show` prints the key for safekeeping; without it
+  nobody can read the store, you included.
 - **The provider sees what the daemon sends it.** That is the transcript
   chunk being distilled and, where the provider makes vectors, the whole of
   what you typed and the agent replied, passage by passage, minus anything inside `<private>…</private>`, which
@@ -60,10 +59,10 @@ tell us when it gets something wrong.
   through `remember` is redacted before any model is asked about it, every row is
   redacted again as the store writes it, and the memories of a store from an
   earlier version are redacted when the new version first opens it, old
-  versions included. That does not reach `backup-before-rename.db`, lines an
-  earlier version wrote to `deliasd.log`, or the disk under that version's
-  plaintext store, which is deleted once the store is encrypted but not
-  overwritten. A key of any other shape, or a
+  versions included. That does not reach a copy of the store made before,
+  lines an earlier version wrote to `deliasd.log`, or the disk under that
+  version's plaintext store, which is deleted once the store is encrypted but
+  not overwritten. A key of any other shape, or a
   short password made of words, is not caught; wrap it in `<private>`.
   Under a name that says password, secret, token or access, any value of
   eight or more with letters and digits is redacted, code assigned there

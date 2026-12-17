@@ -190,7 +190,7 @@ fn forget_expired() {
 /// set only in the shell that ran `setup` is forgotten at the next start from
 /// anywhere else.
 pub fn binary() -> Result<PathBuf, Why> {
-    if let Some(set) = crate::config::var_os("DELIAS_CLAUDE") {
+    if let Some(set) = std::env::var_os("DELIAS_CLAUDE") {
         let set = PathBuf::from(set);
         return match set.is_absolute() {
             true => Ok(set),

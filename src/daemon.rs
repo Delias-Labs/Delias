@@ -107,12 +107,9 @@ pub fn run(config: Config) -> anyhow::Result<()> {
     // workers, claim a job, and only then find the port taken and exit —
     // leaving that job stranded. (Jobs a stopped daemon left running are put
     // back by the extraction loop, once they are older than any job runs.)
-    // And before the store: the daemon that holds the port is the only one
-    // that may carry a store from before the rename over.
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.port));
     let listener = std::net::TcpListener::bind(addr)?;
     listener.set_nonblocking(true)?;
-    let config = config.migrated()?;
     config.ensure_home()?;
     let store = Store::open(&config.db_path())?;
     crate::watcher::load_claude_dirs(&store);
@@ -2003,7 +2000,7 @@ fn brief_cap() -> std::time::Duration {
 }
 
 fn ms_from_env(name: &str, default: u64) -> std::time::Duration {
-    let ms = crate::config::var(name)
+    let ms = std::env::var(name)
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(default);
@@ -2068,7 +2065,7 @@ fn brief_mode(state: &AppState, store: &Store) -> &'static str {
     if crate::watcher::capture_paused(store) {
         return "paused";
     }
-    match crate::config::var("DELIAS_BRIEF") {
+    match std::env::var("DELIAS_BRIEF") {
         Ok(v) if v.trim() == "model" => "forced-model",
         Ok(v) if !v.trim().is_empty() => "forced-line",
         _ if store.meta_get(BRIEF_KEY).ok().flatten().as_deref() == Some("off") => "off",

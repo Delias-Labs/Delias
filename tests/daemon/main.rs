@@ -100,10 +100,8 @@ impl Daemon {
             .env_remove("GEMINI_API_KEY")
             .env_remove("GOOGLE_API_KEY")
             .env_remove("DELIAS_EXTRACT_BASE_URL")
-            .env_remove("NOESIS_EXTRACT_BASE_URL")
             // The brief follows the store's switch, not a developer's shell.
             .env_remove("DELIAS_BRIEF")
-            .env_remove("NOESIS_BRIEF")
             // Probe no local runtimes: otherwise the suite passes or fails
             // depending on whether the developer happens to have Ollama up.
             .env("DELIAS_LOCAL_URL", "")
@@ -406,9 +404,7 @@ impl Daemon {
             .env_remove("GEMINI_API_KEY")
             .env_remove("GOOGLE_API_KEY")
             .env_remove("DELIAS_EXTRACT_BASE_URL")
-            .env_remove("NOESIS_EXTRACT_BASE_URL")
             .env_remove("DELIAS_EMBED_MODEL")
-            .env_remove("NOESIS_EMBED_MODEL")
             .env("DELIAS_LOCAL_URL", "")
             .env("DELIAS_UPDATE_URL", "")
             .envs(extra.iter().copied())

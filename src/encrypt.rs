@@ -79,7 +79,7 @@ impl Place {
         if cfg!(test) {
             return Ok(Self::File(with_suffix(&dir, ".key")));
         }
-        if let Some(file) = crate::config::var_os("DELIAS_KEY_FILE").map(PathBuf::from) {
+        if let Some(file) = std::env::var_os("DELIAS_KEY_FILE").map(PathBuf::from) {
             if !file.is_absolute() {
                 bail!(
                     "DELIAS_KEY_FILE is {file:?}, which is not a full path: it would name \
@@ -275,7 +275,7 @@ pub fn holds_store(path: &Path, db: &Path) -> bool {
 /// encryption is tried again at the next open.
 pub fn connect(path: &Path, place: &Place) -> Result<Connection> {
     cipher_ready();
-    if path == Path::new(":memory:") || under_old_name(path) {
+    if path == Path::new(":memory:") {
         return Ok(Connection::open(path)?);
     }
     let fresh = std::fs::metadata(path).map_or(true, |m| m.len() == 0);
@@ -322,13 +322,6 @@ fn held_open(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-/// A store still under the old name is moved by the daemon first
-/// (`rename::migrate`), which reads it as it is; it is encrypted after.
-fn under_old_name(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|n| n == format!("{}.db", crate::rename::OLD).as_str())
-}
-
 /// The store directory's lock, held while it lives, and the store's key,
 /// made now if there is none. Making a key and encrypting a store happen
 /// once, by one process: a daemon and a command started together would
@@ -347,12 +340,8 @@ fn locked_key(path: &Path, place: &Place) -> Result<(std::fs::File, Key)> {
 
 /// Encrypt the plaintext store at `path` now, saying why not when it cannot
 /// be: `Ok(false)` when another process has it open, an error when the copy
-/// could not be made or did not check out, or the store is still under the
-/// old name, where everything reads it as plaintext.
+/// could not be made or did not check out.
 pub fn encrypt_now(path: &Path, place: &Place) -> Result<bool> {
-    if under_old_name(path) {
-        bail!("it is from before the rename to Delias; run `delias daemon start`, which moves it");
-    }
     let (_lock, key) = locked_key(path, place)?;
     if !is_plaintext(path) {
         return Ok(true);
@@ -1053,20 +1042,6 @@ mod tests {
             let left = with_suffix(&db, &format!(".encrypting{suffix}"));
             assert!(!left.exists(), "{} left behind", left.display());
         }
-    }
-
-    /// `delias key show` asks for this on whatever store there is; one still
-    /// under the old name is read as plaintext by everything, so encrypting
-    /// it there would leave it unreadable.
-    #[test]
-    fn a_store_under_the_old_name_is_not_encrypted_before_it_is_moved() {
-        let home = dir("old-name");
-        let db = home.join(format!("{}.db", crate::rename::OLD));
-        plaintext_store(&db);
-        let place = Place::File(home.join("key"));
-        let err = encrypt_now(&db, &place).unwrap_err().to_string();
-        assert!(err.contains("delias daemon start"), "{err}");
-        assert!(is_plaintext(&db));
     }
 
     /// A store sealed by the first version that encrypted stores (SQLCipher

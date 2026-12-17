@@ -151,7 +151,7 @@ pub(super) const QUIET_SECS: i64 = 2 * 3600;
 pub(crate) fn stretch_chars(local: bool) -> usize {
     static SET: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     SET.get_or_init(|| {
-        let v = crate::config::var("DELIAS_BATCH_CHARS").ok()?;
+        let v = std::env::var("DELIAS_BATCH_CHARS").ok()?;
         let n = v.trim().parse().ok().filter(|n| *n > 0);
         if n.is_none() {
             // Said out loud: a measurement launched for one size and run at
