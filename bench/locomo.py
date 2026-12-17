@@ -243,7 +243,7 @@ def write_transcript(home, project, session_id, speaker_a, turns, when):
     return path
 
 
-# Above STALE_RUN in src/extract.rs: a job left running by a killed daemon is
+# Above STALE_RUN in src/extract/queue.rs: a job left running by a killed daemon is
 # only put back after that, and until then it is counted as work in flight.
 def drain(timeout=1800):
     """Wait for the extraction queue to empty."""

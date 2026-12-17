@@ -2,7 +2,7 @@
 # same  = one fact said again in other words: corroborate, do not insert a copy
 # new   = the same claim with a changed value: the newer one replaces the older
 # other = a different fact about the same thing: both stay
-# Used by the gray_zone_calibration test in src/extract.rs.
+# Used by the gray_zone_calibration test in src/extract/measure.rs.
 same	The project uses pnpm as its package manager.	pnpm is the package manager for this repo.
 same	CI runs on GitHub Actions.	Continuous integration is done with GitHub Actions.
 same	The user prefers tabs over spaces for indentation.	Indentation should use tabs, not spaces, per the user.

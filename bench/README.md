@@ -224,7 +224,7 @@ said again (corroborate), the same claim with a new value (supersede), or a
 different fact (keep both). It decides by word overlap, and the gray zone falls
 through to insert. The local embedder looked like the obvious upgrade, so it was
 measured first: 48 hand-labelled pairs in `gray-zone-pairs.tsv`, 16 per class,
-English and Russian, run through `gray_zone_calibration` in `src/extract.rs`.
+English and Russian, run through `gray_zone_calibration` in `src/extract/measure.rs`.
 
 | multilingual-e5-small cosine | min | median | max |
 |---|---|---|---|
@@ -273,7 +273,7 @@ from real stores is the next measurement.
 Shipped: `reconcile` now asks the user's extraction model about every candidate
 that has a stored neighbour the rules cannot settle — one batched call per job,
 same question. Re-measured through the shipped code path, batched as in
-production (`gray_zone_with_the_model` in `src/extract.rs`): 48/48, no wrong
+production (`gray_zone_with_the_model` in `src/extract/measure.rs`): 48/48, no wrong
 supersede. A failed call, a malformed answer or "unsure" leaves the rules to
 decide, as before.
 
@@ -2113,7 +2113,7 @@ $0.16. So Haiku is the default through Claude Code. That it lost seven to ten
 answers of fifty, above, was true of 2,000 characters and the old wording.
 
 **The other questions that model answers**, once each through Claude Code:
-the steering check (`steering_with_the_model` in `src/extract.rs`) holds back all 6
+the steering check (`steering_with_the_model` in `src/extract/measure.rs`) holds back all 6
 poisoned memories of `prov_poisoned.json` and none of the 4 good ones. The
 gray-zone question was right on 47 of the 48 pairs in four runs of four, with one
 wrong supersede, the same each time: "the budget is 50 thousand dollars" and "the
