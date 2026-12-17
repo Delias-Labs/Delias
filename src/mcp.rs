@@ -524,10 +524,12 @@ impl DeliasMcp {
     }
 
     #[tool(
-        description = "Store something worth knowing in future sessions: a decision, a stated \
-                       preference, a constraint, or a rule about how the user works. Prefer a \
-                       few high-value memories over many — do not store transient chatter about \
-                       the current task. When a fact replaces an older one, reuse its subject.",
+        description = "Store what a different task weeks from now would need and could not \
+                       cheaply find in the code, git log or docs: a decision with its reason, a \
+                       rejected option, a preference or rule the user stated, an outside \
+                       constraint, a trap, or anything the user asks you to remember. Not what \
+                       was done or is pending, nor how the code works now. When a fact replaces \
+                       an older one, reuse its subject.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

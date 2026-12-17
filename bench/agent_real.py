@@ -233,11 +233,11 @@ def require_store(project):
 
 def subscription_env():
     """The agent runs on the subscription, as the product's user does: a key
-    in the environment would bill an API account instead."""
-    env = dict(os.environ)
-    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"):
-        env.pop(k, None)
-    return env
+    in the environment would bill an API account instead. Nothing of a Claude
+    Code session this runs inside either, and an `@path` in the conversation
+    stays text."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
+    return dict(env, CLAUDE_CODE_DISABLE_ATTACHMENTS="1")
 
 
 def claude(prompt, model, cwd, extra=()):
@@ -254,7 +254,9 @@ def claude(prompt, model, cwd, extra=()):
             # command-line argument may hold.
             r = subprocess.run(
                 ["claude", "-p", "--model", model, "--setting-sources", "project",
-                 "--output-format", "json", *extra],
+                 # No transcript: the user's own daemon watches where it
+                 # would be written.
+                 "--no-session-persistence", "--output-format", "json", *extra],
                 cwd=cwd, input=prompt, capture_output=True, text=True, timeout=300,
                 env=subscription_env())
             out = json.loads(r.stdout)
@@ -276,7 +278,7 @@ def claude(prompt, model, cwd, extra=()):
 
 def replay(raw, tpath, proj, mcp, request):
     """Write the stretch as it happened, asking the daemon after every reply."""
-    usage = {"in": 0, "cached": 0, "out": 0, "calls": 0}
+    usage = {"in": 0, "cached": 0, "out": 0, "calls": 0, "usd": 0.0}
     history, since = [], 0  # the session so far, and where this portion starts
     with open(tpath, "wb", buffering=0) as f:
         spoke = None  # whose entry was last written, salient or not
@@ -325,14 +327,14 @@ def replay(raw, tpath, proj, mcp, request):
                         # of paths into this repository, whose AGENTS.md holds
                         # the answers. What it saves must come from the
                         # conversation, not from reading the project.
-                        "--disallowedTools", "Read", "Glob", "Grep", "Bash", "WebFetch",
-                        "WebSearch", "Task", "Edit", "Write", "NotebookEdit"])
+                        "--tools", ""])
             since = upto
             u = r.get("usage") or {}
             usage["in"] += u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0)
             usage["cached"] += u.get("cache_read_input_tokens", 0)
             usage["out"] += u.get("output_tokens", 0)
             usage["calls"] += 1
+            usage["usd"] += r.get("total_cost_usd") or 0
             total = locomo.api("/api/status")["memories"]["total"]
             print(f"  request {usage['calls']}: {total} memories — "
                   f"{(r.get('result') or '')[-80:]!r}", flush=True)
@@ -344,7 +346,7 @@ def replay(raw, tpath, proj, mcp, request):
         raise RuntimeError("the daemon asked for nothing: check /api/status")
     c = max(usage["calls"], 1)
     print(f"agent {CLI_MODEL}: {usage['in'] / c:.0f} in (+{usage['cached'] / c:.0f} cached), "
-          f"{usage['out'] / c:.0f} out per request", flush=True)
+          f"{usage['out'] / c:.0f} out per request, ${usage['usd']:.2f} in all at API prices", flush=True)
 
 
 def main():

@@ -29,23 +29,24 @@ pub const EVENTS: &[(&str, &str)] = &[
 /// once that message's work is done, so the stretch just finished is saved
 /// with it and nothing is drawn on screen.
 ///
-/// An earlier wording left out "nothing is a correct answer", because an
-/// agent had taken it literally and kept two or three notes a session. This
-/// one says it, and was measured against the one before it on the same
-/// stretch, 50 questions graded blind (bench/README.md, AW6): the same 47
-/// answers from 60 memories instead of 94, and 11 of them junk instead of 21.
+/// It asks for every point that passes rather than saying most stretches hold
+/// nothing: told that, agents keep two or three notes and lose most of what
+/// matters (bench/README.md, "Asking for less, less often").
 pub const SAVE_REQUEST: &str = "\
-Delias: when you have finished what was asked, and before your final reply, look back over \
-the session since you were last asked and save, with the `remember` tool of the delias MCP \
-server — not in a file, and not in any other memory — only what someone working on this \
-project would still need weeks from now: a decision and the reason for it, a preference or \
-constraint the user stated, a fact about the user, their stack or their project, a rule \
-learned from a mistake. Most stretches of work hold nothing like that; then save nothing. \
-Keep the specifics — versions, names, paths, commands, numbers — rather than a summary of \
-them. Leave out anything the user wrapped in <private> tags, and the process of the work \
-itself: files read, commands run, errors retried. Write each as one self-contained sentence \
-in the third person, with actual dates rather than 'yesterday', and give a subject to \
-anything that can change later. Skip what is already saved.";
+Delias: when you have finished what was asked, and before your final reply, go through the \
+session since you were last asked, from its first turn to its last. Save with the `remember` \
+tool of the delias MCP server, not in a file or any other memory, every point an agent on a \
+different task weeks from now would do worse without, that will still be true then and \
+cannot be cheaply found in the code, git log, docs or tracker: a decision with its reason, \
+an option rejected and why, a constraint from outside the code, a rule or preference the \
+user stated or one behind a correction of theirs, a trap that will be met again, a risk or \
+gap left open and why, a lasting fact about the user or a service. A reason counts even \
+where its result is in the code. Give each point its own entry, and do not stop at the \
+largest few. Leave out what was done, fixed, found in review or is pending, how the code \
+works now, and numbers no decision rests on; a stretch of nothing else yields no entry. \
+Write each as one self-contained sentence of at most 60 words in the third person, with \
+actual dates, and give a subject to anything that can change later. Skip what is already \
+saved and anything the user wrapped in <private> tags.";
 
 /// Said once per session, on its first message and on the first after a
 /// compaction. Measured in these words: the agent called `recall` in 38 of

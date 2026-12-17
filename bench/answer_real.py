@@ -21,7 +21,7 @@ def claude(prompt, cwd):
         try:
             r = subprocess.run(
                 ["claude", "-p", "--model", MODEL, "--setting-sources", "project",
-                 "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+                 "--no-session-persistence", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                  # Nothing that can reach past the notes, delegation
                  # included: "answer from these only" has to be a boundary,
                  # not a request — the transcript the questions came from is

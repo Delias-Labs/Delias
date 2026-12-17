@@ -29,26 +29,29 @@ import agent_real, locomo
 
 AGENT_MODEL = os.environ.get("BENCH_AGENT_MODEL", "claude-sonnet-5")
 HERE = os.path.dirname(os.path.abspath(__file__))
-# AGENT_BATCH_CHARS in src/watcher.rs: what the product waits for.
-PORTION = 2000
+# AGENT_BATCH_CHARS in src/watcher.rs: what the product waits for, after a
+# first request that comes earlier there (AGENT_FIRST_CHARS) and not here.
+PORTION = 8000
 
 
 def save_request():
     text = agent_real.save_request()
-    coding = "a fact about the user, their stack or their project"
+    coding = "a lasting fact about the user or a service"
     if coding not in text:
         # Silently unchanged, this would ask two friends about their stack.
         raise SystemExit("SAVE_REQUEST no longer holds the phrase this widens; update it")
-    return text.replace(coding, "a fact about the user, their life, their work or their plans")
+    return text.replace(coding, "a lasting fact about the user, their life, their work or their plans")
 
 
 REMEMBER = {"type": "function", "function": {
     "name": "remember",
     # The MCP tool's own description (src/mcp.rs).
-    "description": "Store something worth knowing in future sessions: a decision, a stated "
-                   "preference, a constraint, or a rule about how the user works. Prefer a "
-                   "few high-value memories over many — do not store transient chatter about "
-                   "the current task. When a fact replaces an older one, reuse its subject.",
+    "description": "Store what a different task weeks from now would need and could not "
+                   "cheaply find in the code, git log or docs: a decision with its reason, a "
+                   "rejected option, a preference or rule the user stated, an outside "
+                   "constraint, a trap, or anything the user asks you to remember. Not what "
+                   "was done or is pending, nor how the code works now. When a fact replaces "
+                   "an older one, reuse its subject.",
     "parameters": {"type": "object", "required": ["content"], "properties": {
         "content": {"type": "string", "description": "The fact, decision, preference or rule — one self-contained sentence."},
         "type": {"type": "string", "description": "episodic (what happened, when) | semantic (facts, preferences) | procedural (how the user works). Defaults to semantic."},

@@ -1433,8 +1433,8 @@ Cost, per save request, on the subscription: ~27k new input tokens, ~169k
 read from cache, ~4.8k out. Extraction paid three calls for the same stretch.
 
 `DELIAS_BATCH_CHARS` sets how much salient text one extraction call reads
-(24k compiled in then, 40k now). The agent-writes mode asks after 2000, so the
-two routes differ in frequency as well as in who reads; setting this to 2000
+(24k compiled in then, 40k now). The agent-writes mode asked after 2000 then,
+so the two routes differ in frequency as well as in who reads; setting this to 2000
 measures how much of the gap is the size alone.
 
 ### Asking less loudly, and for less (AW6, 2026-09-22)
@@ -1486,6 +1486,59 @@ request in the middle of a task, still saves once the task is done. The
 first request in the new-wording arm is a hint that the wording pulls toward
 answering: the agent replied to the user and saved nothing. Every later
 request saved.
+
+### Asking for less, less often (2026-12-17)
+
+A sample of what agents had saved on this machine was judged: 40 to 58% of
+their notes were useful, and 33% useful and not already stored. The request,
+and the description of `remember`, now ask for what an agent on a different
+task weeks from now would do worse without, that will still be true and
+cannot be cheaply found in the code, git log, docs or tracker.
+
+`bench/agent_real.py`, the agent alone (`claude -p`, sonnet), a fresh store
+per run, on two stretches of a real session with 57k and 64k characters of
+conversation. Opus judged every stored note, with its five nearest in the
+same store beside it: useful, findable in the repository, a passing state or
+a detail, and whether a neighbour already says it. "Kept" is how many of the
+things Opus had listed beforehand, from the conversation alone, the notes
+hold whole: of 11 on the first stretch, of 20 on the second. The rule was
+written before the first run: the highest share of useful and new notes wins,
+if it keeps no fewer than today's request minus one; within ten points, the
+fewer requests.
+
+| stretch | request | portion | requests | notes | useful and new | kept | cost |
+|---|---|---|---|---|---|---|---|
+| 1 | before | 2,000 | 7 | 14 | 5 (35%) | 8 of 11 | $0.68 |
+| 1 | first attempt | 2,000 | 7 | 5 | 5 (100%) | 3 of 11 | $0.56 |
+| 1 | first attempt | 8,000 | 4 | 3 | 3 (100%) | 2 of 11 | $0.35 |
+| 1 | new | 2,000 | 7 | 25 | 18 (72%) | 9 of 11 | $0.74 |
+| 1 | **new** | **8,000** | 4 | 18 | **15 (83%)** | 9 of 11 | $0.46 |
+| 2 | before | 2,000 | 20 | 22 | 10 (45%) | 10 of 20 | $1.96 |
+| 2 | new | 2,000 | 20 | 49 | 27 (55%) | 18 of 20 | $2.36 |
+| 2 | **new** | **8,000** | 9 | 28 | **25 (89%)** | 17 of 20 | $1.09 |
+
+The first attempt named the bar and added that most stretches hold nothing.
+It stored only good notes and lost most of what mattered. The second goes
+through the stretch from first turn to last and gives each point its own
+entry. The request was not adjusted on the second stretch, but the extraction
+wording it borrows from was.
+
+At 2,000 the agent sees one subject in several portions and writes it again
+in each: 10 repeats across the two stretches against none at 8,000. Part of
+that belongs to this replay, where each request is a new `claude -p` that
+does not see what the last one saved; a live agent does.
+
+Costs are at API prices, for the whole stretch. One run per row, so read the
+gaps between rows and not the rows. The replay asks only when the user speaks
+next. Live, a tool call can carry the request too, so at 2,000 a live session
+would be asked more often than measured here, with smaller portions.
+
+What these stretches cannot show is a short session, which at 8,000 would
+never be asked. So a session's first request comes after 2,000 characters and
+the rest every 8,000; that first one, which adds a request or so to a stretch,
+was not measured. AW6 above found that
+portions of 4,000 and 6,000 lost 9 to 11 answers of 50; that was the earlier
+wording, and those 50 questions were not asked again here.
 
 ### How much of that gap was the portion size (2026-09-20)
 

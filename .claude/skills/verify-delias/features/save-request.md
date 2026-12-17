@@ -1,6 +1,6 @@
 # Save request
 
-Once a portion of a session has gathered (about 2,000 characters of what was said), the next message the user sends carries an invisible request asking the agent to save what matters. Once per portion.
+Once a portion of a session has gathered (the first 2,000 characters of what was said, or of what was said since a mode switch, then about every 8,000), the next message the user sends carries an invisible request asking the agent to save what matters. Once per portion.
 
 ## Sub-features
 

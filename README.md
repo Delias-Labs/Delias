@@ -291,8 +291,9 @@ switched itself. In a Codex process that has run more than one session, telling 
 the answer to send `delias work` instead. Once you have chosen a mode, every session starts
 with a line saying which one it is, and its agent is told once after each switch, with the next
 message or tool call. With the agent saving what matters as it works, a request to save never
-reaches back across a switch, so up to about 2,000 characters said just before one are never
-asked about; without an extraction model nothing else saves them. `delias doctor`
+reaches back across a switch, so up to about 8,000 characters said just before one are never
+asked about; without an extraction model no note is made of them, though the conversation itself
+is kept. `delias doctor`
 counts work and no-record sessions; the dashboard marks work memories, moves one between
 personal and work, and switches a session's mode.
 
@@ -768,12 +769,15 @@ the first session; the start after it asks the same once more, for the six hooks
 then added, and memory works from there on.
 
 Memory is written from both sides. Extraction reads your transcripts with a model of its
-own, and your agent is asked — once per portion of a session, with your next message or
-in the middle of a long task, and without a line on your screen — to save what it thinks
-mattered, once the work in hand is done. The second route needs no key of its own and answered as
-many questions, on real sessions, as extraction did — and the two together answered more
-than either alone, which is why both run by default. It does spend your agent's own
-tokens, and in Codex it means `remember` saves without a prompt (`forget` still asks).
+own, and your agent is asked — after a session's first 2,000 characters of conversation, or the
+first 2,000 after you switch its mode, and about once every 8,000 from there, with your
+next message or in the middle of a long task, and without a line on your screen — to save,
+once the work in hand is done, what an agent on a different task weeks from now would need
+and could not find in the code, git log or docs. A session shorter than 2,000 characters is
+never asked, and only extraction makes notes of it; the conversation itself is kept either way. The second route needs no key of its own. Measured
+on real sessions in September 2026, it answered as many questions as extraction did, and the
+two together answered more than either alone, which is why both run by default. It does spend
+your agent's own tokens, and in Codex it means `remember` saves without a prompt (`forget` still asks).
 To turn it off:
 
 ```sh

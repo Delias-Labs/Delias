@@ -1921,8 +1921,8 @@ fn each_session_saves_against_its_own_stretch_and_can_be_discarded() {
     let d = Daemon::start();
     d.post("/api/mcp-ready", serde_json::json!({}));
     let long = "the deploy pipeline builds on every push to main ".repeat(40);
-    let first = d.write_transcript("aaaaaaaa-1111", &[long.as_str(), long.as_str()]);
-    let second = d.write_transcript("bbbbbbbb-2222", &[long.as_str(), long.as_str()]);
+    let first = d.write_transcript("aaaaaaaa-1111", &[long.as_str(); 5]);
+    let second = d.write_transcript("bbbbbbbb-2222", &[long.as_str(); 5]);
     for (path, session) in [(&first, "aaaaaaaa-1111"), (&second, "bbbbbbbb-2222")] {
         let asked = d.post(
             "/api/stop",
@@ -1980,7 +1980,7 @@ fn what_the_agent_saves_when_asked_points_to_the_stretch() {
     d.post("/api/mcp-ready", serde_json::json!({}));
     d.post("/api/agent-writes", serde_json::json!({"on": true}));
     let long = "the deploy pipeline builds on every push to main ".repeat(40);
-    let path = d.write_transcript("sess-ref", &[long.as_str(), long.as_str()]);
+    let path = d.write_transcript("sess-ref", &[long.as_str(); 5]);
     let asked = d.post(
         "/api/stop",
         serde_json::json!({"path": path, "cwd": "/test/project"}),

@@ -468,13 +468,18 @@ fn process_key(v: &serde_json::Value) -> Option<String> {
 /// the agent saved unasked; and the stretch shown is the portion asked about,
 /// not the work that followed it.
 const AGENT_ASK_TTL: i64 = 30 * 60;
-/// How much salient text gathers before the agent is asked: about one
-/// request per five of its replies in real coding sessions. A portion this
-/// long keeps the specifics a whole session loses, and what
-/// follows the last request of a session is never saved, and asking rarely
-/// would leave most short sessions unasked altogether. Measured against 4000
-/// and 6000 (bench/README.md, AW6): both lost nine to eleven answers of 50.
-const AGENT_BATCH_CHARS: usize = 2_000;
+/// How much salient text gathers before the agent is asked. Against 2,000,
+/// on two stretches of a real session, the same request covered as much of
+/// what had to be kept, with fewer repeats and half the requests
+/// (bench/README.md, "Asking for less, less often").
+///
+/// Known limit: what follows the last request of a session is never asked
+/// about; there only extraction makes notes.
+const AGENT_BATCH_CHARS: usize = 8_000;
+
+/// The first request of a session comes this early, and the first after its
+/// mode was switched, so a short stretch is asked about too.
+const AGENT_FIRST_CHARS: usize = 2_000;
 
 /// `AGENT_BATCH_CHARS`, or `DELIAS_AGENT_BATCH_CHARS` when a measurement sets
 /// it — the same knob extraction has in `extract::stretch_chars`.
@@ -560,8 +565,8 @@ pub fn agent_writes(store: &Store) -> bool {
 pub const AGENT_WRITES_AT_KEY: &str = "agent_writes_at";
 
 /// Whether the agent writing `path` should be asked, now, to save what was
-/// said since it was last asked: once a batch's worth of salient text has
-/// gathered. Asking every turn would be noise and a cost on the user's
+/// said since it was last asked: once `AGENT_BATCH_CHARS` of salient text
+/// have gathered. Asking every turn would be noise and a cost on the user's
 /// subscription. The mark keeps a running count,
 /// so each turn reads only what is new, and it restarts when this says yes:
 /// a portion is asked about once, whatever the agent then does.
@@ -575,7 +580,7 @@ pub const AGENT_WRITES_AT_KEY: &str = "agent_writes_at";
 /// reaches text said in another.
 ///
 /// Known limit: up to a portion said just before a switch is never asked
-/// about, which without an extraction model means never saved.
+/// about: without an extraction model no note is made of it.
 ///
 /// Returns where the portion began, when it is due.
 pub fn agent_save_due(
@@ -603,6 +608,7 @@ pub fn agent_save_due(
         session: session.map(str::to_string),
         ..Default::default()
     })?;
+    let head_start = agent_batch_chars().saturating_sub(AGENT_FIRST_CHARS);
     // "offset chars hidden start mode": where counting reached, what it has
     // counted, whether a paused line is among it, where this portion began,
     // and the mode it was counted in. A mark from before the mode was
@@ -620,7 +626,7 @@ pub fn agent_save_due(
         let counted_in = p.next().and_then(crate::mode::SessionMode::from_stored);
         Some(match counted_in == Some(now) {
             true => (offset, chars, hidden, start),
-            false => (offset, 0, hidden, offset),
+            false => (offset, head_start, hidden, offset),
         })
     });
     let (from, mut chars, mut hidden, start) = match mark {
@@ -645,12 +651,12 @@ pub fn agent_save_due(
         // agent's to save again.
         _ if codex.is_some() => {
             let end = import_end(&mut file)?;
-            (end, 0, false, end)
+            (end, head_start, false, end)
         }
         // Nor is what was said in the session this one was copied from.
         _ => {
             let end = copied_end(&path, &meta);
-            (end, 0, false, end)
+            (end, head_start, false, end)
         }
     };
     // Read once, not per line: the lock is everyone's.
@@ -669,7 +675,7 @@ pub fn agent_save_due(
         salient_since(&mut file, from, window.as_ref(), &elsewhere)?;
     let start = match restart {
         Some(past) => {
-            chars = more;
+            chars = head_start + more;
             past
         }
         None => {
@@ -2761,6 +2767,24 @@ mod tests {
         assert_eq!(jobs[0]["start"].as_u64(), Some(0));
     }
 
+    /// A session is first asked about after a short opening, then once a full
+    /// portion has gathered.
+    #[test]
+    fn a_short_session_is_asked_about_too() {
+        let f = Fixture::new();
+        let due = || agent_save_due(&f.store, &f.path, None).unwrap();
+        f.append(&"w".repeat(AGENT_FIRST_CHARS / 2));
+        assert_eq!(due(), None);
+        f.append(&"w".repeat(AGENT_FIRST_CHARS / 2));
+        assert_eq!(due(), Some(0), "asked about from its first line");
+        for _ in 0..(AGENT_BATCH_CHARS / 1900) {
+            f.append(&"w".repeat(1900));
+        }
+        assert_eq!(due(), None, "only the first one comes early");
+        f.append(&"w".repeat(1900));
+        assert!(due().is_some());
+    }
+
     /// Asked once per portion, never below it, and not at all once the user
     /// has turned the mode off.
     #[test]
@@ -2849,25 +2873,30 @@ mod tests {
         let switch = |c| {
             f.store.lock().unwrap().set_session_mode("s1", c).unwrap();
         };
+        // In turns the parser does not shorten.
+        let say = |chars: usize| (0..chars / 1500).for_each(|_| line(&"w".repeat(1500)));
         let most = AGENT_BATCH_CHARS * 3 / 4;
+        say(most);
+        assert_eq!(due(), Some(0), "a session's first request comes early");
         // Counted while personal, then the switch.
-        line(&"p".repeat(most));
+        say(most);
         assert_eq!(due(), None);
         switch(crate::mode::Choice::Work);
         let at_work = f.size();
-        line(&"w".repeat(most));
+        say(AGENT_FIRST_CHARS - 500);
         assert_eq!(due(), None, "the personal count does not carry over");
-        line(&"w".repeat(most));
-        assert_eq!(due(), Some(at_work), "the portion starts at the switch");
+        say(AGENT_FIRST_CHARS - 500);
+        assert_eq!(due(), Some(at_work), "early again, and from the switch");
         // Said while work and read only after the switch back.
-        line(&"w".repeat(most));
+        say(most);
         assert_eq!(due(), None);
-        line(&"w".repeat(most / 2));
+        say(most / 2);
         switch(crate::mode::Choice::Personal);
         let at_personal = f.size();
-        line(&"p".repeat(most));
-        line(&"p".repeat(most));
-        assert_eq!(due(), Some(at_personal), "nor does a stretch read late");
+        say(AGENT_FIRST_CHARS - 500);
+        assert_eq!(due(), None, "nor does a stretch read late");
+        say(AGENT_FIRST_CHARS - 500);
+        assert_eq!(due(), Some(at_personal));
     }
 
     /// A session older than the install, resumed afterwards: its agent is
