@@ -1288,6 +1288,56 @@ others dropped, of eight each:
 Sixteen sentences a language is a small check, written by one person, not a corpus of real
 users in those languages.
 
+## Conversations beside the memories (2026-12-17)
+
+`tests/perf.rs`, `recall_stays_fast_with_an_archive_beside_the_memories`: 10,000 memories, and
+57 transcripts of 1,000 turns read by the product's own job into 51,585 passages of about
+1,000 characters, all in one project, every memory and passage with a vector, the store
+encrypted as it ships. Words fall as they do in writing, few of them in most passages and most
+in few. Timed is the store's whole part of a recall, 100 queries of 2 and of 12 words, with no
+floor, so that every passage is compared and eight are read. M-series laptop, other builds
+running (load average 7 to 10), so the spread is the machine's:
+
+| | median | p95 |
+|---|---|---|
+| 10,000 memories | 23.3, 24.8, 31.0 ms | 25.6, 29.4, 47.3 ms |
+| 50,000 memories | 42.7, 43.7 ms | 51.6, 51.9 ms |
+| 10,000 memories, a message of 300 words | 42.7 ms | 45.1 ms |
+
+A passage takes 2,834 bytes of disk, its text, its words in the index and its vector included.
+
+**By word.** Ranking reads a row for every match, and half the archive matches a common word:
+on a first, louder machine state, over 30,000 visible passages, that half of the search alone
+took 142 ms at the median. So the words of a question are counted first, up to 3,001 matches
+each, and the rarest are looked for, as many as match 3,000 passages together and no more than
+32. A question whose every word is commoner than that gets the newest passages holding all of
+them. Now 0.5 to 3 ms for a short question. An archive under 3,000 passages is ranked whole.
+
+**By meaning.** Every visible vector is read, so what counts is its size. 2,401 real passages
+(LoCoMo's conversations and the documentation of Rust crates), 60 of LoCoMo's questions, the
+local model: of the eight passages nearest to a question, how many are still among the first
+24, the depth a recall looks to, when the stored vector is made smaller:
+
+| per dimension | among the first 24 | recall here, median |
+|---|---|---|
+| 8 bits | 98% (of the nearest 24, on 4,922 passages) | 41.3 ms |
+| 4 bits | 97.9% | 23.3 ms |
+| 2 bits | 70.4% | not timed |
+| 1 bit, the sign | about a third | 18.8 ms, the first 500 compared again at 8 bits |
+
+The sign alone loses the right passages because this model's vectors all point much the same
+way (their mean has length 0.91), so most signs are the same for all of them. The times are
+single runs under different loads (the 8-bit one under the heaviest), good for the order only. Even the first
+500 of 4,922 held only 75% of the nearest eight. Four bits it is.
+
+**How many passages.** One model asked 50 questions about details of a real conversation, and 39
+about things that had to be kept, given the memories and 2, 4, 8 or 12 passages: 34, 41, 45, 46
+and 28, 32, 34, 35 right. Eight; the answer averaged 13,500 characters with the memories.
+
+**Giving them vectors.** The local model takes 0.17 s a passage at the median, 0.28 at p95, on
+the same busy machine, one at a time. 4,922 of them took 37 minutes in batches of eight with
+builds running beside.
+
 ## Running it
 
 ```sh

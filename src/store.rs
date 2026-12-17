@@ -259,8 +259,8 @@ const MIGRATIONS: &[&str] = &[
     // `until` are the bytes of `path` a passage's turns came from.
     //
     // A search compares its question with every passage the reader may see,
-    // so `idx_passages_seen` holds what that takes and no more: whose each is
-    // and `signs`, its vector at a bit per dimension.
+    // so `idx_passages_seen` holds what that takes and no more: whose each is,
+    // and its vector, at four bits per dimension (`archive::pack`).
     "CREATE TABLE passages (
        id         INTEGER PRIMARY KEY,
        project    TEXT,
@@ -272,13 +272,12 @@ const MIGRATIONS: &[&str] = &[
        start      INTEGER NOT NULL,
        until      INTEGER NOT NULL,
        content    TEXT NOT NULL,
-       embedding  BLOB,
-       signs      BLOB
+       embedding  BLOB
      );
      CREATE INDEX idx_passages_range ON passages(path, start);
      CREATE INDEX idx_passages_session ON passages(session_id);
-     CREATE INDEX idx_passages_seen ON passages(project, scope, session_id, signs);
-     CREATE INDEX idx_passages_unembedded ON passages(id) WHERE signs IS NULL;
+     CREATE INDEX idx_passages_seen ON passages(project, scope, session_id, embedding);
+     CREATE INDEX idx_passages_unembedded ON passages(id) WHERE embedding IS NULL;
      CREATE VIRTUAL TABLE passages_fts USING fts5(
        content, content='passages', content_rowid='id', tokenize='porter unicode61'
      );
@@ -2227,7 +2226,6 @@ impl Store {
         semantic: Option<Vec<(String, f32)>>,
         f: &ListFilter,
     ) -> rusqlite::Result<Vec<Hit>> {
-        const K: f64 = 60.0; // the usual damping: rank 1 is worth ~1.6× rank 10
         let limit = f.limit.unwrap_or(30).clamp(1, 200) as usize;
         let Some(semantic) = semantic else {
             let mut keyword = keyword;
@@ -2235,16 +2233,10 @@ impl Store {
             return Ok(keyword);
         };
 
-        let mut fused: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
-        for (rank, hit) in keyword.iter().enumerate() {
-            *fused.entry(hit.memory.id.clone()).or_default() += 1.0 / (K + rank as f64 + 1.0);
-        }
-        for (rank, (id, _)) in semantic.iter().enumerate() {
-            *fused.entry(id.clone()).or_default() += 1.0 / (K + rank as f64 + 1.0);
-        }
-
-        let mut ranked: Vec<(String, f64)> = fused.into_iter().collect();
-        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        let mut ranked = by_rank(
+            keyword.iter().map(|h| h.memory.id.clone()),
+            semantic.into_iter().map(|(id, _)| id),
+        );
         ranked.truncate(limit);
 
         // Rows the keyword pass already read are reused; only what semantics
@@ -2393,7 +2385,7 @@ impl Store {
     ///
     /// A full scan, on purpose. Vectors are unit-length so similarity is a dot
     /// product, and at 384 dimensions a 50,000-memory store is 77 MB to read
-    /// and a few million multiply-adds. Measured at 3.8 ms over 20,000
+    /// and a few million multiply-adds. Measured at 37 ms over 20,000
     /// memories, against a 50 ms budget for a whole recall — cheaper than
     /// carrying a vector index, which means a dependency and a second
     /// structure to keep consistent with the rows.
@@ -3765,13 +3757,35 @@ const STOPWORDS: &[&str] = &[
 /// When nothing but stopwords remains the keyword channel returns nothing,
 /// which is correct. Meaning is the vector channel's job.
 fn fts_query(raw: &str) -> Option<String> {
-    let terms: Vec<String> = raw
-        .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '-')
+    let terms = fts_terms(raw);
+    (!terms.is_empty()).then(|| terms.join(" OR "))
+}
+
+/// The words of a question worth looking for, each quoted for a match.
+pub(crate) fn fts_terms(raw: &str) -> Vec<String> {
+    raw.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '-')
         .filter(|t| t.chars().any(|c| c.is_alphanumeric()))
         .filter(|t| !STOPWORDS.contains(&t.to_lowercase().as_str()))
         .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-        .collect();
-    (!terms.is_empty()).then(|| terms.join(" OR "))
+        .collect()
+}
+
+/// Two rankings merged by position, best first (`Store::hybrid_search`).
+pub(crate) fn by_rank<T: Eq + std::hash::Hash>(
+    a: impl IntoIterator<Item = T>,
+    b: impl IntoIterator<Item = T>,
+) -> Vec<(T, f64)> {
+    const K: f64 = 60.0; // the usual damping: rank 1 is worth ~1.6× rank 10
+    let mut fused: std::collections::HashMap<T, f64> = std::collections::HashMap::new();
+    for (rank, id) in a.into_iter().enumerate() {
+        *fused.entry(id).or_default() += 1.0 / (K + rank as f64 + 1.0);
+    }
+    for (rank, id) in b.into_iter().enumerate() {
+        *fused.entry(id).or_default() += 1.0 / (K + rank as f64 + 1.0);
+    }
+    let mut ranked: Vec<(T, f64)> = fused.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    ranked
 }
 
 /// How much a memory deserves a place in a session's opening context.
@@ -3806,7 +3820,7 @@ fn corroborated(current: f64, incoming: f64) -> f64 {
 /// constant would be wrong for whichever backend it was not chosen for. The
 /// measurement behind the local figure, and why there is no clean gap to put
 /// a floor in, is on `local_embed::FLOOR`.
-fn floor_override() -> Option<f32> {
+pub(crate) fn floor_override() -> Option<f32> {
     crate::config::var("DELIAS_EMBED_FLOOR").ok()?.parse().ok()
 }
 

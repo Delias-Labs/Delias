@@ -229,17 +229,24 @@ fn recall(
         encode(prompt),
         encode(&project)
     );
-    if let Some(session) = own_session(payload) {
+    let session = own_session(payload);
+    if let Some(session) = session {
         path.push_str(&format!("&session={}", encode(session)));
     }
     let body = client.get_within(&path, SEARCH_WAIT)?;
     let hits: Vec<crate::store::Hit> =
         serde_json::from_value(body["memories"].clone()).unwrap_or_default();
     let brief = body["brief"].as_str().unwrap_or_default().to_string();
+    // Only for a session that named itself: the daemon then leaves out what
+    // was said in it, and answers with excerpts rather than `recall`'s.
+    let passages: Vec<crate::archive::Found> = session
+        .and_then(|_| serde_json::from_value(body["passages"].clone()).ok())
+        .unwrap_or_default();
     // A mode the user switched to since the agent last heard goes first.
     let found = [
         body["mode_line"].as_str().unwrap_or_default().to_string(),
         render_recall(&unbriefed(&hits, &(brief.clone() + late))),
+        crate::archive::pushed_block(&passages),
     ]
     .into_iter()
     .filter(|s| !s.is_empty())
@@ -550,7 +557,7 @@ fn save_due(
 /// Below this many words a prompt is an acknowledgement, not a question.
 const MIN_PROMPT_WORDS: usize = 3;
 /// How many memories are asked for, and the most that are ever spoken.
-const RECALL_LIMIT: usize = 5;
+pub(crate) const RECALL_LIMIT: usize = 5;
 const RECALL_SPEAK: usize = 3;
 
 /// The hits both rankers agreed on.
@@ -568,13 +575,19 @@ const RECALL_SPEAK: usize = 3;
 /// Without a provider that makes vectors, the local model is what turns it
 /// on — downloaded by default after install (see `local_embed`).
 fn agreed(hits: &[crate::store::Hit]) -> Vec<&crate::store::Hit> {
-    const ONE_RANKER: f64 = 1.0 / 61.0;
     hits.iter()
-        .filter(|h| h.score > ONE_RANKER + 1e-9 && h.score < 1.0)
+        .filter(|h| both_agree(h.score))
         // Recalled when asked, never pushed: see store::never_pushed.
         .filter(|h| !crate::store::never_pushed(&h.memory.agent))
         .take(RECALL_SPEAK)
         .collect()
+}
+
+/// Did both rankings put it near the top? What `agreed` and the archive's
+/// excerpts (`archive::Ask::pushed`) ask of a score.
+pub(crate) fn both_agree(score: f64) -> bool {
+    const ONE_RANKER: f64 = 1.0 / 61.0;
+    score > ONE_RANKER + 1e-9 && score < 1.0
 }
 
 fn render_recall(hits: &[&crate::store::Hit]) -> String {

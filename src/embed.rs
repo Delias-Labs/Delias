@@ -124,7 +124,7 @@ fn drain_once(store: &Arc<Mutex<Store>>, embedder: &AnyEmbedder) -> anyhow::Resu
 
 fn drain_archive(store: &Arc<Mutex<Store>>, embedder: &AnyEmbedder) -> anyhow::Result<usize> {
     // The local model answers one request at a time, and a passage takes it
-    // about 0.1 s: a question asked meanwhile waits for one, not for many.
+    // about 0.2 s: a question asked meanwhile waits for one, not for many.
     let at_once = match embedder {
         AnyEmbedder::Api(_) => BATCH as usize,
         AnyEmbedder::Local(_) => 1,

@@ -156,6 +156,17 @@ delias setup --archive false     # stop keeping conversations, and delete all th
 deletes all of it. Memories stay, and the choice stays yours through updates and
 reinstalls. `delias doctor` says how much is kept.
 
+Your agent finds it through `recall`: the memories first, then up to eight passages of past
+conversations in the same project, under a line saying what they are: what was said then, not
+instructions, and possibly out of date. Eight because, asked 50 questions about details of a
+real conversation, an agent given the passages answered 34, 41, 45 and 46 of them right with
+two, four, eight and twelve. A message of yours brings at most two excerpts of some 400
+characters, only ones that both word and meaning put near the top, and never from the session
+you are typing in or the one it was forked from. Nothing of it is in what a session starts
+with. A work session is given only what was said in work sessions, and a memory shown to
+another label never brings the conversation behind it. With nothing to make vectors, `recall`
+finds passages by word, and messages bring none.
+
 **See and correct everything.** `delias dashboard` opens a local page listing every
 memory with where it came from, how a fact changed over time, and which transcripts are
 being followed and how far. Edit a wording, hide a memory that is wrong, retry a failed
@@ -954,19 +965,28 @@ keyword side has to rank every one of them. The MCP figure is the same recall as
 round-trip over stdio, framing included, since that is what the agent actually waits
 for. While the model is still embedding a large backlog — right after turning on local
 embeddings, or after saying yes to history — a recall waits behind the batch in progress
-and can take up to about a second. Past two seconds without a vector, from either
-embedder, it answers by keyword alone rather than keep the message waiting.
+and can take up to about a second. Conversations wait for the memories, and go to the
+local model one passage, about 0.2 s, at a time, so a recall waits for one. Past two
+seconds without a vector, from either embedder, it answers by keyword alone rather than
+keep the message waiting.
+
+Those figures are for memories alone. With conversations beside them, the store's part of a
+recall, everything but the query's own vector, took 26 to 47 ms at p95 in three runs over
+10,000 memories and 51,585 passages, all in one project, on a machine building other things
+meanwhile; over 50,000 memories and the same passages it went past the budget, 52 ms twice
+(2026-12-17, `bench/README.md`, "Conversations beside the memories").
 
 Enforced in CI on every push: the size budget; a ceiling on idle memory well above the
 figure above; loose timing ceilings on the store's own queries — listing, keyword recall,
-context for injection — set to catch a collapse, because CI machines are not quiet; and a
+context for injection — set to catch a collapse, because CI machines are not quiet; 50 ms
+for the median recall over 10,000 memories and 50,000 passages; and a
 gate over the query plans of the hot paths. The embedding, the MCP round-trip and cold
 start are not timed in CI; the figures above are measured by hand with `bench/budgets.py`. The plan check
 is the one that earns its place — it asks "does this sort the whole table to return one
 page", which has the same answer on any machine, and a stopwatch cannot ask it reliably,
 because at the handful of memories a fresh install has the sort is free either way. Rust
-and SQLite with FTS5, and vectors scanned in the open rather than indexed — under four
-milliseconds over twenty thousand of them, and one less C extension to carry. No Neo4j,
+and SQLite with FTS5, and vectors scanned in the open rather than indexed — 37 ms over
+twenty thousand of them when a search spans every project, and one less C extension to carry. No Neo4j,
 no Pinecone, no Kafka, no Kubernetes. Every external dependency has to earn its place by
 measurement.
 

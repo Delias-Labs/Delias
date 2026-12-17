@@ -110,7 +110,15 @@ impl Backend {
             Self::Direct(store, _) => {
                 let store = store.lock().unwrap();
                 let filter = seen(&store, filter, who)?;
-                Ok(json!({ "memories": store.search(query, &filter)? }))
+                // A type is asked for of memories: a passage has none.
+                let passages = match filter.kind {
+                    Some(_) => Vec::new(),
+                    None => {
+                        let ask = crate::archive::Ask::recall(query, &filter.view);
+                        ask.found(&store, ask.by_word(&store)?, None)?
+                    }
+                };
+                Ok(json!({ "memories": store.search(query, &filter)?, "passages": passages }))
             }
             Self::Remote(api) => {
                 api.as_ref()
@@ -426,6 +434,21 @@ fn joined(e: tokio::task::JoinError) -> ErrorData {
     ErrorData::internal_error(e.to_string(), None)
 }
 
+/// What `recall` answers: the memories, then what was said.
+fn render_recall(value: &serde_json::Value) -> String {
+    let passages: Vec<crate::archive::Found> =
+        serde_json::from_value(value["passages"].clone()).unwrap_or_default();
+    let mut out = render(value, "No memories matched.");
+    if !passages.is_empty() {
+        out = format!(
+            "{}\n\n{}",
+            out.trim_end(),
+            crate::archive::recall_block(&passages)
+        );
+    }
+    out
+}
+
 fn render(value: &serde_json::Value, empty: &str) -> String {
     // Accept both shapes our own code produces: the {"memories": [...]} envelope
     // and the bare array /api/memories answers with. Tolerating both here makes
@@ -462,7 +485,8 @@ impl DeliasMcp {
         description = "Search the user's persistent memory for facts, decisions, preferences \
                        and earlier context. Call this before assuming you lack context about \
                        the user or this project — this memory survives session restarts and \
-                       context compaction, so it usually knows things this conversation does not.",
+                       context compaction, so it usually knows things this conversation does not. \
+                       After the memories come passages of past conversations, word for word.",
         // Marked so an agent can let it run unprompted: an approval dialog on
         // every read of your own local memory is how memory stops being used.
         annotations(read_only_hint = true, open_world_hint = false)
@@ -494,7 +518,7 @@ impl DeliasMcp {
             .await
             .map_err(joined)?;
         Ok(match done {
-            Ok(v) => text(render(&v, "No memories matched.")),
+            Ok(v) => text(render_recall(&v)),
             Err(e) => failed(e),
         })
     }

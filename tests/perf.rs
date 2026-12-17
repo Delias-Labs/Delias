@@ -48,6 +48,10 @@ mod common;
 
 /// One database per test, in a directory of its own that goes with the test.
 fn seeded(name: &str) -> Store {
+    seeded_with(name, SCALE)
+}
+
+fn seeded_with(name: &str, memories: usize) -> Store {
     let dir = common::scratch("delias-perf");
     let path = dir.join(format!("{name}.db"));
     // Encrypted as a real store is, its key in a file rather than the Keychain.
@@ -56,7 +60,7 @@ fn seeded(name: &str) -> Store {
 
     // The global memory last stored in each scope, for project rows to shadow.
     let mut globals = std::collections::HashMap::new();
-    for i in 0..SCALE {
+    for i in 0..memories {
         let mut m = NewMemory::new(format!(
             "{} {} — note {i}",
             WORDS[i % WORDS.len()],
@@ -81,24 +85,20 @@ fn seeded(name: &str) -> Store {
 
 /// Vectors for every row, so the scan is measured at full width.
 fn embed_all(store: &Store) {
-    let ids: Vec<String> = store
-        .list(&ListFilter {
-            limit: Some(SCALE as i64),
-            ..Default::default()
-        })
-        .unwrap()
-        .into_iter()
-        .map(|m| m.id)
-        .collect();
-    for (i, id) in ids.iter().enumerate() {
-        let v: Vec<f32> = (0..EMBED_DIMS)
-            .map(|d| (((i * 31 + d * 7) % 1000) as f32 / 1000.0) - 0.5)
-            .collect();
-        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-        store
-            .set_embedding(id, &v.iter().map(|x| x / norm).collect::<Vec<_>>())
-            .unwrap();
+    let rows = store.unembedded(i64::MAX).unwrap();
+    store.conn.execute_batch("BEGIN").unwrap();
+    for (i, (id, _)) in rows.iter().enumerate() {
+        store.set_embedding(id, &vector(i)).unwrap();
     }
+    store.conn.execute_batch("COMMIT").unwrap();
+}
+
+fn vector(i: usize) -> Vec<f32> {
+    let v: Vec<f32> = (0..EMBED_DIMS)
+        .map(|d| (((i * 31 + d * 7) % 1000) as f32 / 1000.0) - 0.5)
+        .collect();
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    v.iter().map(|x| x / norm).collect()
 }
 
 fn median_ms(runs: usize, mut f: impl FnMut()) -> f64 {
@@ -439,4 +439,121 @@ fn recall_and_listing_stay_fast_at_scale() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Text whose words fall as they do in what people write, a few in most of
+/// it and most in little: how much of an archive a search ranks by word
+/// depends on nothing else.
+fn prose() -> impl FnMut(usize) -> String {
+    let mut seed = 7u64;
+    let mut random = move || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as f64 / (1u64 << 31) as f64
+    };
+    let mut pick = |from: &[u8]| from[(random() * from.len() as f64) as usize] as char;
+    let words: Vec<String> = (0..20_000)
+        .map(|i| {
+            (0..2 + i % 3)
+                .map(|_| format!("{}{}", pick(b"bdfgklmnprstvz"), pick(b"aeiou")))
+                .collect()
+        })
+        .collect();
+    move |n| {
+        (0..n)
+            .map(|_| words[(20_000f64.powf(random()) - 1.0) as usize].as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// Every recall looks through the conversations too, and there are more of
+/// those than of memories.
+#[test]
+fn recall_stays_fast_with_an_archive_beside_the_memories() {
+    use delias::archive::{self, Ask};
+    use std::sync::{Arc, Mutex};
+
+    const SESSIONS: usize = 57;
+    let store = seeded_with("archive", 10_000);
+    embed_all(&store);
+    let store = Arc::new(Mutex::new(store));
+    let dir = common::scratch("delias-perf");
+    let mut words = prose();
+    for session in 0..SESSIONS {
+        let path = dir.join(format!("{session}.jsonl"));
+        let lines: String = (0..1_000)
+            .map(|i| {
+                let line = serde_json::json!({
+                    "type": if i % 2 == 0 { "user" } else { "assistant" },
+                    "uuid": format!("{session}-{i}"),
+                    "sessionId": format!("session-{session}"),
+                    "cwd": "/home/dev/project-3",
+                    "timestamp": "2026-12-01T10:00:00.000Z",
+                    "message": { "content": words(20 + (i * 37) % 200) },
+                });
+                format!("{line}\n")
+            })
+            .collect();
+        std::fs::write(&path, &lines).unwrap();
+        let job = serde_json::json!({ "path": path, "start": 0, "end": lines.len() });
+        store.lock().unwrap().enqueue(archive::JOB, &job).unwrap();
+    }
+    let pages = |s: &Store| -> i64 {
+        let of = |what| s.conn.query_row(what, [], |r| r.get::<_, i64>(0)).unwrap();
+        (of("PRAGMA page_count") - of("PRAGMA freelist_count")) * 4096
+    };
+    let before = pages(&store.lock().unwrap());
+    while archive::run_next(&store).unwrap() {}
+    let store = Arc::into_inner(store).unwrap().into_inner().unwrap();
+    loop {
+        let batch = archive::unembedded(&store, 1_000).unwrap();
+        if batch.is_empty() {
+            break;
+        }
+        store.conn.execute_batch("BEGIN").unwrap();
+        for (id, text) in batch {
+            archive::set_embedding(&store, id, &text, &vector(id as usize)).unwrap();
+        }
+        store.conn.execute_batch("COMMIT").unwrap();
+    }
+    let passages = archive::counts(&store).unwrap()["passages"]
+        .as_i64()
+        .unwrap();
+    assert!(passages >= 50_000, "only {passages} passages");
+    println!(
+        "{passages} passages, {} bytes each on disk with all that finds them",
+        (pages(&store) - before) / passages
+    );
+
+    let filter = ListFilter {
+        view: View::in_project("/home/dev/project-3"),
+        ..Default::default()
+    };
+    // No floor: all of it is compared, and what is found is read.
+    let floor = -1.0;
+    let mut ms: Vec<f64> = (0..100)
+        .map(|i| {
+            let query = words(if i % 2 == 0 { 2 } else { 12 });
+            let asked = vector(i);
+            let t = Instant::now();
+            let ask = Ask::recall(&query, &filter.view);
+            let by_word = ask.by_word(&store).unwrap();
+            let keyword = store.keyword_side(&query, &filter).unwrap();
+            let near = store.meaning_side(Some((&asked, floor)), &filter).unwrap();
+            store.fuse(keyword, near, &filter).unwrap();
+            let found = ask.found(&store, by_word, Some((&asked, floor))).unwrap();
+            assert_eq!(found.len(), archive::RECALL);
+            t.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    ms.sort_by(f64::total_cmp);
+    println!(
+        "recall over 10000 memories and {passages} passages: median {:.1} ms, p95 {:.1} ms",
+        ms[50], ms[95]
+    );
+    // The budget is the tail's; the middle is what a shared runner can be
+    // held to (see the top of this file).
+    assert!(ms[50] < 50.0, "median {:.1} ms", ms[50]);
 }

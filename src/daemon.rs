@@ -1,3 +1,4 @@
+use crate::archive::Ask;
 use crate::config::Config;
 use crate::mode::{Choice, Who};
 use crate::store::{ListFilter, Memory, NewMemory, Scopes, Shelf, Store, View};
@@ -2268,12 +2269,21 @@ async fn search(
         })
     });
 
-    let keyword = state
-        .store
-        .lock()
-        .unwrap()
-        .keyword_side(&sq.q, &filter)
-        .map_err(db)?;
+    let (keyword, conversation) = {
+        let store = state.store.lock().unwrap();
+        // A type is asked for of memories: a passage has none.
+        let ask = match (&filter.kind, sq.session.as_deref()) {
+            (Some(_), _) => None,
+            (None, None) => Some(Ask::recall(&sq.q, &filter.view)),
+            (None, Some(s)) => Some(Ask::for_message(&store, &sq.q, &filter.view, s).map_err(db)?),
+        };
+        let conversation = match ask {
+            Some(ask) => Some((ask.by_word(&store).map_err(db)?, ask)),
+            None => None,
+        };
+        let keyword = store.keyword_side(&sq.q, &filter).map_err(db)?;
+        (keyword, conversation)
+    };
     let t_keyword = started.elapsed();
     let vector = match embedding {
         // Known limit: a call past the deadline runs on in its thread, and a
@@ -2291,15 +2301,22 @@ async fn search(
     };
     let t_vector = started.elapsed();
 
-    let mut hits = {
+    let (mut hits, passages) = {
         let store = state.store.lock().unwrap();
-        let semantic = store
-            .meaning_side(
-                vector.as_ref().map(|(v, floor)| (v.as_slice(), *floor)),
-                &filter,
-            )
-            .map_err(db)?;
-        store.fuse(keyword, semantic, &filter).map_err(db)?
+        let vector = vector.as_ref().map(|(v, floor)| (v.as_slice(), *floor));
+        let semantic = store.meaning_side(vector, &filter).map_err(db)?;
+        let hits = store.fuse(keyword, semantic, &filter).map_err(db)?;
+        let passages = match conversation {
+            Some((by_word, ask)) => {
+                let found = ask.found(&store, by_word, vector).map_err(db)?;
+                match sq.session {
+                    Some(_) => ask.pushed(&store, found).map_err(db)?,
+                    None => found,
+                }
+            }
+            None => Vec::new(),
+        };
+        (hits, passages)
     };
     let brief = match brief_due {
         true => {
@@ -2323,7 +2340,8 @@ async fn search(
     if let Some(s) = sq.session.as_deref() {
         let brief = brief.as_deref().unwrap_or_default();
         let spoken = crate::hook::unbriefed(&hits, brief).len()
-            + brief.lines().filter(|l| l.starts_with("- ")).count();
+            + brief.lines().filter(|l| l.starts_with("- ")).count()
+            + passages.len();
         let mut found = state.found.lock().unwrap();
         if found.len() >= FOUND_KEPT && !found.contains_key(s) {
             found.clear();
@@ -2344,6 +2362,9 @@ async fn search(
     let mut out = serde_json::json!({ "memories": hits, "brief": brief });
     if let Some(line) = mode_line {
         out["mode_line"] = line.into();
+    }
+    if !passages.is_empty() {
+        out["passages"] = serde_json::json!(passages);
     }
     Ok(Json(out))
 }
