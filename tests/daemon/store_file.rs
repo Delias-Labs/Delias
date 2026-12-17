@@ -3,7 +3,9 @@
 use super::*;
 
 /// The store of the last commit before memory scopes (d75ce98), and what
-/// that binary answered on it (`tests/fixtures/v14/make.sh`). Two projects,
+/// that binary answered on it, the product's name in the headings aside. Never
+/// make the files again: a newer binary would then be compared with itself.
+/// (What made them is `tests/fixtures/v14/make.sh` at 43861d8.) Two projects,
 /// the global shelf, a chain of versions, a held memory, a pin and a
 /// candidate, a discarded session that gave back what it replaced, and near
 /// misses for shadowing. A newer binary answers every one of these requests
@@ -11,11 +13,7 @@ use super::*;
 #[test]
 fn a_v14_store_answers_as_it_did_before_scopes() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v14");
-    // The context's headings carried the product's name, which was another
-    // one then.
-    let golden = std::fs::read_to_string(dir.join("golden.json"))
-        .unwrap()
-        .replace("## Noesis ", "## Delias ");
+    let golden = std::fs::read_to_string(dir.join("golden.json")).unwrap();
     let golden: Vec<serde_json::Value> = serde_json::from_str(&golden).unwrap();
     let d = Daemon::start_on_copy(&dir.join("delias.db"));
     let mut differ = Vec::new();

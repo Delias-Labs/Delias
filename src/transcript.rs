@@ -1073,7 +1073,7 @@ mod tests {
     /// stop.
     #[test]
     fn a_blocked_stop_is_not_read_back_as_the_user_speaking() {
-        let line = r##"{"timestamp": "2026-09-21T23:19:07.319Z", "type": "response_item", "payload": {"type": "message", "id": "msg_01a0c644-1b37-78b0-a5d4-46cd13b8f7c2", "role": "user", "content": [{"type": "input_text", "text": "<hook_prompt hook_run_id=\"stop:8:/&lt;session-flags&gt;/config.toml\">Noesis: before you finish, save what in this part of the session will still matter weeks from now.</hook_prompt>"}], "internal_chat_message_metadata_passthrough": {"turn_id": "01a0c644-0e29-7d03-be56-5be70b5e0228"}}}"##;
+        let line = r##"{"timestamp": "2026-09-21T23:19:07.319Z", "type": "response_item", "payload": {"type": "message", "id": "msg_01a0c644-1b37-78b0-a5d4-46cd13b8f7c2", "role": "user", "content": [{"type": "input_text", "text": "<hook_prompt hook_run_id=\"stop:8:/&lt;session-flags&gt;/config.toml\">Delias: before you finish, save what in this part of the session will still matter weeks from now.</hook_prompt>"}], "internal_chat_message_metadata_passthrough": {"turn_id": "01a0c644-0e29-7d03-be56-5be70b5e0228"}}}"##;
         assert!(
             parse_line(line).is_none(),
             "the hook's own words came back as a turn"

@@ -10,12 +10,8 @@ use super::*;
 #[test]
 fn a_store_where_no_mode_was_chosen_answers_as_before_and_records_no_mode() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v14");
-    let golden: Vec<serde_json::Value> = serde_json::from_str(
-        &std::fs::read_to_string(dir.join("golden.json"))
-            .unwrap()
-            .replace("## Noesis ", "## Delias "),
-    )
-    .unwrap();
+    let golden: Vec<serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("golden.json")).unwrap()).unwrap();
     let opening = golden
         .iter()
         .find(|e| e["path"] == "/api/context?project=%2Fwork%2Falpha")

@@ -2,7 +2,7 @@
  {
   "path": "/api/context?project=%2Fwork%2Falpha",
   "response": {
-   "markdown": "## Noesis rules\n\nRules you set, in your words:\n\n- Answer in English in alpha.\n\n## Noesis memory\n\nWhat you already know about this user and project, carried over from earlier sessions:\n\n- The alpha cache is Memcached.\n- The alpha database is Postgres 16.\n- Run the formatter before every commit in alpha.\n- Alpha's generated files skip the formatter.\n- Alpha deploys on Thursdays.\n- The user prefers answers in Russian.\n- The user prefers a terminal editor.\n- Every patch needs one reviewer before it is merged.\n- Deploys happen on Tuesdays.\n\nRecently:\n\n- On Monday the alpha deploy pipeline failed on a flaky cache test.\n- Last week the user moved to a new laptop.\n",
+   "markdown": "## Delias rules\n\nRules you set, in your words:\n\n- Answer in English in alpha.\n\n## Delias memory\n\nWhat you already know about this user and project, carried over from earlier sessions:\n\n- The alpha cache is Memcached.\n- The alpha database is Postgres 16.\n- Run the formatter before every commit in alpha.\n- Alpha's generated files skip the formatter.\n- Alpha deploys on Thursdays.\n- The user prefers answers in Russian.\n- The user prefers a terminal editor.\n- Every patch needs one reviewer before it is merged.\n- Deploys happen on Tuesdays.\n\nRecently:\n\n- On Monday the alpha deploy pipeline failed on a flaky cache test.\n- Last week the user moved to a new laptop.\n",
    "memories": [
     {
      "agent": "claude-code",
@@ -241,7 +241,7 @@
  {
   "path": "/api/context?project=%2Fwork%2Fbeta",
   "response": {
-   "markdown": "## Noesis memory\n\nWhat you already know about this user and project, carried over from earlier sessions:\n\n- Beta reviews need two approvals.\n- The user prefers answers in Russian.\n- The user prefers a terminal editor.\n- Every patch needs one reviewer before it is merged.\n- Deploys happen on Tuesdays.\n- Beta deploys every day at noon.\n\nRecently:\n\n- Last week the user moved to a new laptop.\n",
+   "markdown": "## Delias memory\n\nWhat you already know about this user and project, carried over from earlier sessions:\n\n- Beta reviews need two approvals.\n- The user prefers answers in Russian.\n- The user prefers a terminal editor.\n- Every patch needs one reviewer before it is merged.\n- Deploys happen on Tuesdays.\n- Beta deploys every day at noon.\n\nRecently:\n\n- Last week the user moved to a new laptop.\n",
    "memories": [
     {
      "agent": "claude-code",
