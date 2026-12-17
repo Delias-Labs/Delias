@@ -785,9 +785,10 @@ fn statusline_tool() -> rmcp::model::Tool {
     tool
 }
 
-/// The indicator for `session` as one line, `❖ delias work · 2 found ·
-/// 4 saved`, or `◌ delias down` when the daemon does not answer. Within the
-/// second Codex gives a read: one that fails or times out stops its polling.
+/// The indicator for `session` as one line, `❖ delias work · 2 for this
+/// message · 4 saved this session`, or `◌ delias down` when the daemon does
+/// not answer. Within the second Codex gives a read: one that fails or times
+/// out stops its polling.
 fn indicator(api: &ApiClient, session: &str) -> String {
     api.get_within(
         &format!("/api/indicator?session={}", encode(session)),
@@ -802,7 +803,7 @@ fn indicator(api: &ApiClient, session: &str) -> String {
             _ => '◆',
         };
         Some(format!(
-            "{mark} delias {mode} · {} found · {} saved",
+            "{mark} delias {mode} · {} for this message · {} saved this session",
             s["found"].as_u64()?,
             s["saved"].as_u64()?
         ))

@@ -539,7 +539,8 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
         ),
         Some(0) => println!("· status line indicator already there"),
         _ => println!(
-            "· added a status line row in Claude Code, `◆ delias personal · found · saved` (❖ work, ◇ off, ◌ down) (new sessions)"
+            "· added a status line row in Claude Code, `◆ delias personal · 2 for this message · 4 saved this session` \
+             (❖ work, ◇ off, ◌ down) (new sessions)"
         ),
     }
     if let Some(desktop) = desktop_config_path() {
