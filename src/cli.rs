@@ -1403,7 +1403,11 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
     } else if let Some(kept) = archive["passages"].as_i64() {
         let mut line = format!("{kept} passages kept word for word");
         // Without an embedder the line above has said so.
-        if let Some(e) = archive["embedded"].as_i64().filter(|e| 0 < *e && *e < kept) {
+        let some = |v: &serde_json::Value| v["embedded"].as_i64() > Some(0);
+        if let Some(e) = archive["embedded"].as_i64()
+            && e < kept
+            && (some(archive) || some(sem))
+        {
             line += &format!(", {e} of them with vectors so far");
         }
         if let Some(n) = archive["queued"].as_i64().filter(|n| *n > 0) {

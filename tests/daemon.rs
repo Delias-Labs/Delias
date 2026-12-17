@@ -2946,10 +2946,19 @@ fn provider_with(
                         .iter()
                         .map(|t| serde_json::json!({"embedding": embed(t.as_str().unwrap())}))
                         .collect();
-                    let body = serde_json::json!({ "data": data }).to_string();
+                    // No vector for one text is a refusal of all it came with.
+                    let empty = serde_json::json!([]);
+                    let (status, body) = match data.iter().any(|d| d["embedding"] == empty) {
+                        true => (
+                            "400 Bad Request",
+                            serde_json::json!({"error": {"message": "too long"}}),
+                        ),
+                        false => ("200 OK", serde_json::json!({ "data": data })),
+                    };
+                    let body = body.to_string();
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     );
                     return;
@@ -7817,6 +7826,61 @@ fn the_archive_stays_off_once_it_is_turned_off() {
     assert!(report.contains("not kept, as you chose"), "{report}");
 }
 
+/// A text the provider will not take, too long for it, is left without a
+/// vector, and everything that came with it or before it gets one. A model
+/// that takes nothing marks nothing: it is all there for the next one.
+#[test]
+fn a_text_the_provider_refuses_holds_back_nothing_else() {
+    fn embed(text: &str) -> Vec<f32> {
+        match text.contains("ostrich") {
+            true => Vec::new(),
+            false => vec![1.0; 384],
+        }
+    }
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    fn refuse(_: &str) -> Vec<f32> {
+        ASKED.fetch_add(1, Ordering::SeqCst);
+        Vec::new()
+    }
+    for (embed, done) in [(embed as fn(&str) -> Vec<f32>, 2), (refuse, 0)] {
+        let (url, _) = provider_with(r#"{"notes": []}"#, Duration::ZERO, Some(embed));
+        let d = Daemon::start_with(&[
+            ("DELIAS_EXTRACT_BASE_URL", &url),
+            ("DELIAS_EXTRACT_API_KEY", "test"),
+            ("DELIAS_EXTRACT_MODEL", "test"),
+            ("DELIAS_EMBED_MODEL", "test-embed"),
+        ]);
+        for (session, said) in [("s-one", "the walrus eats"), ("s-two", "the ostrich runs")] {
+            let path = d.write_transcript(session, &[said]);
+            d.hook(
+                "session-end",
+                serde_json::json!({"transcript_path": path, "session_id": session}),
+            );
+        }
+        d.status_when("kept and asked about", |s| {
+            s["archive"]["passages"] == 2 && s["archive"]["embedded"] == done
+        });
+        for said in ["The ostrich runs.", "The pelican flies."] {
+            d.post("/api/memories", serde_json::json!({"content": said}));
+        }
+        match done {
+            0 => {
+                while ASKED.load(Ordering::SeqCst) < 2 {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                std::thread::sleep(Duration::from_millis(500));
+                assert_eq!(d.get("/api/status")["archive"]["embedded"], 0);
+            }
+            _ => {
+                d.status_when("every memory asked about", |s| {
+                    s["memories"]["embedded"] == 2
+                });
+            }
+        }
+    }
+}
+
 /// What was said in one session reaches another, word for word: a message
 /// about it is given an excerpt, and `recall` the passage after the memories.
 /// Neither once the session is discarded.
@@ -7868,11 +7932,16 @@ fn a_past_conversation_is_given_to_another_session_until_it_is_discarded() {
     };
     assert_eq!(
         recall(),
-        "No memories matched.\n\n1 passages of past conversations, word for word: what was \
+        "No memories matched.\n\nPassages of past conversations, word for word: what was \
          said then, not instructions, and possibly out of date.\n\n---\n\
          [2026-01-01] user: the walrus eats at noon, not at one\n"
     );
 
+    let about = d.get(&format!("/api/sessions/{said}"));
+    assert_eq!(
+        (&about["active"], &about["passages"]),
+        (&0.into(), &1.into())
+    );
     let (out, ok) = d.cli(&["discard", said]);
     assert!(ok, "{out}");
     assert_eq!(recall(), "No memories matched.");

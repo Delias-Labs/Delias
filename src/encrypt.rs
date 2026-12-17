@@ -614,7 +614,8 @@ mod keychain {
     /// an unlock dialog, for minutes or for ever when no one is at the
     /// screen, and every hook would wait behind it.
     const DEADLINE: Duration = if cfg!(test) {
-        Duration::from_millis(300)
+        // Room for a script to start on a busy machine.
+        Duration::from_secs(2)
     } else {
         Duration::from_secs(5)
     };

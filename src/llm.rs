@@ -1155,11 +1155,15 @@ impl Embedder {
             .with_context(|| format!("calling {} for embeddings", self.model))?;
 
         let status = resp.status();
-        let body: serde_json::Value = resp.body_mut().read_json().context("reading embeddings")?;
         if !status.is_success() {
-            let detail = error_detail(&body);
-            anyhow::bail!("embeddings {status}: {detail}");
+            let body = resp.body_mut().read_json().unwrap_or_default();
+            let said = format!("embeddings {status}: {}", error_detail(&body));
+            return Err(match status.as_u16() {
+                400 | 413 | 422 => Refused(said).into(),
+                _ => anyhow::anyhow!(said),
+            });
         }
+        let body: serde_json::Value = resp.body_mut().read_json().context("reading embeddings")?;
 
         let rows = body
             .get("data")
@@ -1199,6 +1203,19 @@ pub enum AnyEmbedder {
     Api(Box<Embedder>),
     Local(Box<crate::local_embed::LocalEmbedder>),
 }
+
+/// The provider answered that it will not take what it was sent. A text that
+/// is too long for it is one cause, a model it does not have another.
+#[derive(Debug)]
+pub struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 impl AnyEmbedder {
     pub fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
@@ -1304,6 +1321,7 @@ impl Compute {
         Some(Embedder {
             agent: ureq::Agent::config_builder()
                 .timeout_global(Some(std::time::Duration::from_secs(60)))
+                .http_status_as_error(false)
                 .build()
                 .into(),
             base_url,

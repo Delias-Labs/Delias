@@ -995,6 +995,8 @@ pub(crate) struct CodexSession {
     /// A thread a Codex agent spawned: like Claude Code's sidechains, process
     /// rather than conversation.
     pub(crate) subagent: bool,
+    /// Does a person type into it? Not into a `codex exec`, where a script may.
+    pub(crate) typed: bool,
 }
 
 /// Is this transcript a Codex subagent's own thread? A hook running there
@@ -1024,6 +1026,9 @@ pub(crate) fn codex_session(path: &Path) -> Option<CodexSession> {
         id: p.get("id")?.as_str()?.to_string(),
         cwd: p.get("cwd").and_then(|c| c.as_str()).map(str::to_string),
         subagent: p.get("source").is_some_and(|s| s.get("subagent").is_some()),
+        typed: p
+            .get("source")
+            .is_none_or(|s| matches!(s.as_str(), Some("cli" | "vscode"))),
     })
 }
 
@@ -1904,6 +1909,52 @@ pub fn distil_parked(store: &Arc<Mutex<Store>>) -> anyhow::Result<usize> {
         store.lock().unwrap().clear_history_end(&path_str)?;
     }
     Ok(queued)
+}
+
+/// Where in `path` the conversation starts that had been read up to `end`
+/// before there was an archive: past what was copied into it from another
+/// session or imported, and `from`, the end of history nobody said yes to.
+/// `None` when none of it may be kept, which is also when it is not known what
+/// may be: `session` is a fork whose parent's transcript is gone, so that
+/// where its own words begin cannot be told.
+pub(crate) fn kept_from(
+    store: &Mutex<Store>,
+    path: &Path,
+    (from, end): (u64, u64),
+    inode: Option<i64>,
+    session: Option<&str>,
+) -> anyhow::Result<Option<u64>> {
+    let mut file = std::fs::File::open(path)?;
+    let meta = file.metadata()?;
+    // Cut short or replaced since: those bytes are not what was read.
+    if meta.len() < end || (inode.is_some() && inode != file_id(&meta)) {
+        return Ok(None);
+    }
+    let codex = codex_session(path);
+    if codex.as_ref().is_some_and(|c| c.subagent) {
+        return Ok(None);
+    }
+    // From before the install, with no mark of where its history ends: it
+    // was met in a pause and followed from wherever it then ended.
+    // Known limit: what it held after that is not kept either.
+    if from == 0 {
+        let s = store.lock().unwrap();
+        if predates_install(&s, &meta) && !history_allowed(&s) {
+            return Ok(None);
+        }
+    }
+    let others = match codex {
+        Some(_) => import_end(&mut file)?,
+        None => copied_end(path, &meta),
+    };
+    if others == 0
+        && let Some(session) = session
+        && let key = format!("{FORKED_FROM}{session}")
+        && store.lock().unwrap().meta_get(&key)?.is_some()
+    {
+        return Ok(None);
+    }
+    Ok(Some(from.max(others)).filter(|at| *at < end))
 }
 
 /// Queue one window of parked history, from `pos` towards `history_end`, and
@@ -3100,6 +3151,96 @@ mod tests {
         assert!(
             !history.contains("hunter2") && !history.contains("GitHub Actions"),
             "{history}"
+        );
+    }
+
+    /// The archive takes in what had been read before there was one, and
+    /// nothing capture had passed over.
+    #[test]
+    fn the_archive_goes_back_only_over_what_had_been_read() {
+        let from = |f: &Fixture, start: u64| {
+            let inode = f.cursor().unwrap().inode;
+            kept_from(&f.store, &f.path, (start, f.size()), inode, None).unwrap()
+        };
+
+        let f = Fixture::new();
+        f.append("we deploy on fridays");
+        f.ingest(true);
+        assert_eq!(from(&f, 0), Some(0));
+        let read = f.cursor().unwrap();
+        let end = f.size();
+        assert_eq!(
+            kept_from(&f.store, &f.path, (0, end + 1), read.inode, None).unwrap(),
+            None,
+            "cut short since"
+        );
+        let other = read.inode.map(|i| i + 1);
+        assert_eq!(
+            kept_from(&f.store, &f.path, (0, end), other, None).unwrap(),
+            None,
+            "another file by now"
+        );
+
+        // From before the install: from the mark where that history ends,
+        // and not at all when there is none.
+        let f = Fixture::with_prior_history();
+        f.append("the old plan was to deploy with CircleCI");
+        let before = f.size();
+        f.ingest(true);
+        f.append("after the install: we deploy with GitHub Actions");
+        f.ingest(true);
+        assert_eq!(from(&f, before), Some(before));
+        assert_eq!(from(&f, 0), None, "history nobody said yes to");
+        f.allow_history();
+        assert_eq!(from(&f, 0), Some(0));
+
+        // A fork, from where it parts from its parent.
+        let f = Fixture::new();
+        let copied = said("p0", "parent", "2020-01-01T00:00:00.000Z", "on postgres");
+        std::fs::write(f.path.with_file_name("parent.jsonl"), &copied).unwrap();
+        f.append_raw(&copied);
+        let parted = f.size();
+        let now = crate::store::iso(crate::store::now());
+        f.append_raw(&said("f1", "fork", &now, "then sqlite"));
+        f.ingest(true);
+        assert_eq!(from(&f, 0), Some(parted));
+        // With the parent's transcript gone, where that is cannot be told.
+        let f = Fixture::new();
+        f.append_raw(&copied);
+        f.append_raw(&said("f1", "fork", &now, "then sqlite"));
+        f.store
+            .lock()
+            .unwrap()
+            .meta_set(&format!("{FORKED_FROM}fork"), "parent")
+            .unwrap();
+        let of =
+            |session| kept_from(&f.store, &f.path, (0, f.size()), None, Some(session)).unwrap();
+        assert_eq!((of("fork"), of("other")), (None, Some(0)));
+
+        // Codex: what it imported from another agent, and a subagent's own
+        // thread.
+        let f = Fixture::new();
+        f.append_raw(&format!("{CODEX_META}\n"));
+        let mark = |kind: &str| {
+            format!(
+                r#"{{"type":"event_msg","payload":{{"type":"{kind}","turn_id":"external-import-turn-1"}}}}"#
+            ) + "\n"
+        };
+        f.append_raw(&mark("task_started"));
+        f.append_raw(&codex("user_message", "said in the other agent"));
+        f.append_raw(&mark("task_complete"));
+        let imported = f.size();
+        f.append_raw(&codex("user_message", "continued here"));
+        f.ingest(true);
+        assert_eq!(from(&f, 0), Some(imported));
+
+        let f = Fixture::new();
+        f.append_raw(r#"{"type":"session_meta","payload":{"id":"sub","cwd":"/tmp/p","source":{"subagent":{"thread_spawn":{"depth":1}}}}}"#);
+        f.append_raw("\n");
+        f.append_raw(&codex("user_message", "look into it"));
+        assert_eq!(
+            kept_from(&f.store, &f.path, (0, f.size()), None, None).unwrap(),
+            None
         );
     }
 

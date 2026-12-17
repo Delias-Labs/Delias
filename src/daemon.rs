@@ -1556,6 +1556,7 @@ async fn session(
             ..Default::default()
         })
         .map_err(db)?;
+    let passages = crate::archive::of_session(&store, &session).map_err(db)?;
     let discarded = store.session_discarded(&session);
     let mode = match discarded {
         true => "off",
@@ -1563,7 +1564,7 @@ async fn session(
     };
     Ok(Json(serde_json::json!({
         "session": session, "active": active, "forked_from": forked_from, "mode": mode,
-        "discarded": discarded,
+        "discarded": discarded, "passages": passages,
     })))
 }
 

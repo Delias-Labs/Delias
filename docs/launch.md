@@ -103,6 +103,15 @@ store, and the only way back is `delias export` with this version and
 `backup-before-rename.db`, are left alone, and `delias doctor` names them
 until you delete them.
 
+**Your conversations are kept, word for word.** From the first start of this
+version, what you type and what your agent replies is kept beside the
+memories, in the same encrypted store, for `recall` to search. The transcripts
+Delias had already read are gone through once, in the background, and nothing
+says so on screen; `delias doctor` shows how much is kept. If your provider
+makes vectors, all of it is sent there to be found by meaning, what was said
+before the upgrade too. `delias setup --archive false` stops it and deletes
+what is kept.
+
 **Your agent starts writing memories of its own.** A store made before this
 release turns the mode on the first time the new binary opens it, and nothing
 says so on screen unless you run `delias install` again. What it means is

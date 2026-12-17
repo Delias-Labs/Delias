@@ -5,7 +5,7 @@
 //! keyword and injectable at session start, so this can lag or stop entirely
 //! without anything being lost.
 
-use crate::llm::AnyEmbedder;
+use crate::llm::{AnyEmbedder, Refused};
 use crate::store::Store;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
@@ -105,6 +105,31 @@ fn reset_if_model_changed(store: &Arc<Mutex<Store>>, embedder: &AnyEmbedder) -> 
     Ok(())
 }
 
+/// A vector for each of `texts`, or for the first of them, an empty one where the provider will not take
+/// that text: nothing is near it, and what comes after does not wait behind
+/// it. Only where the provider works at all, so a wrong model name marks none.
+fn vectors(embedder: &AnyEmbedder, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+    match embedder.embed(texts) {
+        Err(e) if e.is::<Refused>() => tracing::debug!("{e}: asking for each alone"),
+        done => return done,
+    }
+    embedder.embed(&["word".to_string()])?;
+    let mut made = Vec::new();
+    for text in texts {
+        match embedder.embed(std::slice::from_ref(text)) {
+            Ok(mut one) => made.push(one.remove(0)),
+            Err(e) if e.is::<Refused>() => {
+                tracing::warn!("a text is left without a vector, found by its words only: {e}");
+                made.push(Vec::new());
+            }
+            // So many calls can meet a rate limit: what was made is kept.
+            Err(e) if made.is_empty() => return Err(e),
+            Err(_) => break,
+        }
+    }
+    Ok(made)
+}
+
 fn drain_once(store: &Arc<Mutex<Store>>, embedder: &AnyEmbedder) -> anyhow::Result<usize> {
     let batch = store.lock().unwrap().unembedded(BATCH)?;
     if batch.is_empty() {
@@ -113,7 +138,7 @@ fn drain_once(store: &Arc<Mutex<Store>>, embedder: &AnyEmbedder) -> anyhow::Resu
     }
 
     let texts: Vec<String> = batch.iter().map(|(_, text)| text.clone()).collect();
-    let vectors = embedder.embed(&texts)?;
+    let vectors = vectors(embedder, &texts)?;
 
     let store = store.lock().unwrap();
     for ((id, _), vector) in batch.iter().zip(vectors) {
@@ -134,7 +159,7 @@ fn drain_archive(store: &Arc<Mutex<Store>>, embedder: &AnyEmbedder) -> anyhow::R
         return Ok(0);
     }
     let texts: Vec<String> = batch.iter().map(|(_, text)| text.clone()).collect();
-    let vectors = embedder.embed(&texts)?;
+    let vectors = vectors(embedder, &texts)?;
     let store = store.lock().unwrap();
     for ((id, text), vector) in batch.iter().zip(vectors) {
         crate::archive::set_embedding(&store, *id, text, &vector)?;

@@ -512,17 +512,18 @@ function sessionActions(id, reload) {
     if (s.forked_from) {
       wrap.append(el("div", null, `This session is a fork of ${s.forked_from.slice(0, 8)}.`));
     }
-    const discard = el("button", "act danger", `Discard this session (${s.active})`);
+    const discard = el("button", "act danger", "Discard this session" + (s.active ? ` (${s.active})` : ""));
     discard.title = "Forget every memory this session saved. Anything it replaced " +
-      "from another session becomes current again.";
+      "from another session becomes current again, and what was kept of its conversation is deleted.";
     discard.onclick = async () => {
-      if (!confirm(`Forget all ${s.active} memories from session ${id.slice(0, 8)}? ` +
-        "What they replaced comes back, and nothing more from this session will be kept. " +
+      if (!confirm(`Forget what session ${id.slice(0, 8)} left, ${s.active} memories? ` +
+        "What they replaced comes back, what was kept of the conversation is deleted, " +
+        "and nothing more from this session will be kept. " +
         "There is no undo.")) return;
       try { await api(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }); reload(); }
       catch (e) { wrap.replaceChildren(el("div", "err", e.message)); }
     };
-    if (s.active > 0) wrap.append(discard);
+    if (s.active > 0 || s.passages > 0) wrap.append(discard);
     // What the session sees and how what it saves from now on is labelled.
     // What it saved before keeps its label; Make work / Make personal on a
     // memory moves one.

@@ -1300,11 +1300,12 @@ running (load average 7 to 10), so the spread is the machine's:
 
 | | median | p95 |
 |---|---|---|
-| 10,000 memories | 23.3, 24.8, 31.0 ms | 25.6, 29.4, 47.3 ms |
+| 10,000 memories | 23.3, 24.8, 31.0, 24.6 ms | 25.6, 29.4, 47.3, 38.2 ms |
 | 50,000 memories | 42.7, 43.7 ms | 51.6, 51.9 ms |
 | 10,000 memories, a message of 300 words | 42.7 ms | 45.1 ms |
 
-A passage takes 2,834 bytes of disk, its text, its words in the index and its vector included.
+A passage takes 2,834 bytes of disk, its text, its words in the index and its vector included,
+when vectors are written oldest first; 3,351 newest first, the order since (pages split more).
 
 **By word.** Ranking reads a row for every match, and half the archive matches a common word:
 on a first, louder machine state, over 30,000 visible passages, that half of the search alone
@@ -1337,6 +1338,15 @@ and 28, 32, 34, 35 right. Eight; the answer averaged 13,500 characters with the 
 **Giving them vectors.** The local model takes 0.17 s a passage at the median, 0.28 at p95, on
 the same busy machine, one at a time. 4,922 of them took 37 minutes in batches of eight with
 builds running beside.
+
+**Memories alone.** The gate over 20,000 of them, `the_vector_scan_is_cheaper_than_an_index_would_be`,
+had given vectors to the first 1,000 only. With all of them it reads 31 to 37 ms a scan, across
+every project, where "under four" had been written.
+
+**What was read before the update.** 125 MB in 44 transcripts, read by the version before and
+then opened by this one: the daemon answered 280 ms after it was started, and all of it was
+kept, 48,250 passages, 13 s later. Meanwhile a keyword search over HTTP took 1.6 ms at the
+median and 23 ms at worst of 182, and `/api/status` 45 ms at worst. The vectors come after.
 
 ## Running it
 

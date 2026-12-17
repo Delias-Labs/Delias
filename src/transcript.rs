@@ -426,8 +426,12 @@ pub const PRIVATE_TAG: &str = "private";
 /// (`crate::secrets`). Every entry the parser makes has been through here,
 /// and so has anything that reaches a model by another way, such as a
 /// search query.
+///
+/// NUL and the one after it go first: inside a tag or a credential they would
+/// hide it, and the archive's search reads both as marks (`archive::MARK`).
 pub fn strip_private(text: &str) -> String {
-    crate::secrets::scrub(&strip_tag(text, PRIVATE_TAG)).into_owned()
+    let text = text.replace(['\0', crate::archive::MARK], "");
+    crate::secrets::scrub(&strip_tag(&text, PRIVATE_TAG)).into_owned()
 }
 
 /// Remove every `<tag>…</tag>` span, content included.
@@ -665,10 +669,12 @@ mod tests {
 
     #[test]
     fn strip_private_keeps_the_question_and_drops_the_secret() {
-        assert_eq!(
-            strip_private("what is <private>hunter2</private> used for"),
-            "what is  used for"
-        );
+        for tag in ["private", "pri\0vate"] {
+            assert_eq!(
+                strip_private(&format!("what is <{tag}>hunter2</private> used for")),
+                "what is  used for"
+            );
+        }
     }
 
     #[test]

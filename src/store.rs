@@ -283,7 +283,18 @@ const MIGRATIONS: &[&str] = &[
      );
      -- Deleting a passage takes its words out of the index too, not at some
      -- later merge of it.
-     INSERT INTO passages_fts(passages_fts, rank) VALUES ('secure-delete', 1);",
+     INSERT INTO passages_fts(passages_fts, rank) VALUES ('secure-delete', 1);
+     -- What was read before there was an archive, the newest last, since what
+     -- is written last gets its vector first (`archive::unembedded`): each
+     -- transcript up to its cursor, from where history nobody said yes to
+     -- ends. Looked at only when a job runs (`watcher::kept_from`).
+     INSERT INTO jobs (kind, payload, created_at, updated_at)
+       SELECT 'archive_past',
+         json_object('path', path, 'session_id', session_id, 'inode', inode,
+                     'start', coalesce(history_end, 0), 'end', offset),
+         unixepoch(), unixepoch()
+       FROM ingest_cursors WHERE offset > coalesce(history_end, 0)
+       ORDER BY updated_at;",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
@@ -1757,6 +1768,19 @@ impl Store {
                 among: Vec::new(),
             })?),
         })
+    }
+
+    /// Is it known which mode everything in `session` was said in? Not for
+    /// one switched before switches were dated: what it was then in is all
+    /// that is left of them.
+    pub fn modes_dated(&self, session: &str) -> rusqlite::Result<bool> {
+        if let ModeHistory::Log(log) = self.mode_history(session)? {
+            return Ok(log.first().is_none_or(|(_, m)| *m == SessionMode::DEFAULT));
+        }
+        let chosen = |s: &str| self.meta_get(&format!("{SESSION_MODE}{s}"));
+        let parent = self.meta_get(&format!("{}{session}", crate::watcher::FORKED_FROM))?;
+        Ok(chosen(session)?.is_none()
+            && parent.map(|p| chosen(&p)).transpose()?.flatten().is_none())
     }
 
     /// The mode `session` was in at `unix_ms`: the last switch at or before

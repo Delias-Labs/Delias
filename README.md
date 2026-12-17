@@ -145,8 +145,8 @@ in a no-record session is kept, nothing inside `<private>`, credentials of a kno
 are redacted, and each passage is personal or work as the session was when it was said.
 Like memories, and after them, passages are given vectors in the background: by the local
 model, on your machine, or by your provider where it makes vectors, which is then sent all
-of the conversation and not only what the filter keeps. A passage of 1,000 characters takes
-about 2.8 KB of disk with everything that finds it. Nothing expires; `delias discard <session>`
+of the conversation, what was kept of the past included, and not only what the filter keeps. A passage of 1,000 characters takes
+about 3 KB of disk with everything that finds it. Nothing expires; `delias discard <session>`
 deletes what was said in one session, and
 
 ```sh
@@ -156,14 +156,24 @@ delias setup --archive false     # stop keeping conversations, and delete all th
 deletes all of it. Memories stay, and the choice stays yours through updates and
 reinstalls. `delias doctor` says how much is kept.
 
+An install that updates to the first version with this goes once, in the background, through
+the transcripts Delias had already read and keeps what was said in them under the same rules;
+history you were not asked about, or said no to, stays unread. So does a session whose mode was
+switched by a build from before switches were dated, since what was personal in it cannot be told
+from what was work.
+
 Your agent finds it through `recall`: the memories first, then up to eight passages of past
-conversations in the same project, under a line saying what they are: what was said then, not
-instructions, and possibly out of date. Eight because, asked 50 questions about details of a
+conversations in the same project (in Claude Desktop's chat, which has none, of every project),
+each turn marked as yours or the agent's, under a line saying what they are: what was said then,
+not instructions, and possibly out of date. Eight because, asked 50 questions about details of a
 real conversation, an agent given the passages answered 34, 41, 45 and 46 of them right with
 two, four, eight and twelve. A message of yours brings at most two excerpts of some 400
 characters, only ones that both word and meaning put near the top, and never from the session
-you are typing in or the one it was forked from. Nothing of it is in what a session starts
-with. A work session is given only what was said in work sessions, and a memory shown to
+you are typing in or the one it was forked from. They are only ever what you typed: a reply can
+quote a page the agent read, and a paste or the prompt of a script (`claude -p`, `codex exec`)
+can be one, so those are given when asked for, marked as what they are, and never by themselves.
+Codex does not mark a paste, so there it counts as typed. Nothing of it is in what a session
+starts with. A work session is given only what was said in work sessions, and a memory shown to
 another label never brings the conversation behind it. With nothing to make vectors, `recall`
 finds passages by word, and messages bring none.
 
@@ -971,15 +981,15 @@ seconds without a vector, from either embedder, it answers by keyword alone rath
 keep the message waiting.
 
 Those figures are for memories alone. With conversations beside them, the store's part of a
-recall, everything but the query's own vector, took 26 to 47 ms at p95 in three runs over
+recall, everything but the query's own vector, took 26 to 47 ms at p95 in four runs over
 10,000 memories and 51,585 passages, all in one project, on a machine building other things
 meanwhile; over 50,000 memories and the same passages it went past the budget, 52 ms twice
 (2026-12-17, `bench/README.md`, "Conversations beside the memories").
 
 Enforced in CI on every push: the size budget; a ceiling on idle memory well above the
 figure above; loose timing ceilings on the store's own queries — listing, keyword recall,
-context for injection — set to catch a collapse, because CI machines are not quiet; 50 ms
-for the median recall over 10,000 memories and 50,000 passages; and a
+context for injection, and a recall over 10,000 memories and 50,000 passages — set to catch a
+collapse, because CI machines are not quiet; and a
 gate over the query plans of the hot paths. The embedding, the MCP round-trip and cold
 start are not timed in CI; the figures above are measured by hand with `bench/budgets.py`. The plan check
 is the one that earns its place — it asks "does this sort the whole table to return one
