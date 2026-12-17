@@ -254,6 +254,37 @@ const MIGRATIONS: &[&str] = &[
        PRIMARY KEY (scope, memory_id)
      ) WITHOUT ROWID;
      CREATE INDEX idx_audience_memory ON memory_audience(memory_id);",
+    // v20: the conversation word for word (`crate::archive`), in passages of
+    // a few turns, beside the memories and never among them. `start` and
+    // `until` are the bytes of `path` a passage's turns came from.
+    //
+    // A search compares its question with every passage the reader may see,
+    // so `idx_passages_seen` holds what that takes and no more: whose each is
+    // and `signs`, its vector at a bit per dimension.
+    "CREATE TABLE passages (
+       id         INTEGER PRIMARY KEY,
+       project    TEXT,
+       session_id TEXT,
+       agent      TEXT NOT NULL,
+       scope      TEXT,
+       said_at    INTEGER,
+       path       TEXT NOT NULL,
+       start      INTEGER NOT NULL,
+       until      INTEGER NOT NULL,
+       content    TEXT NOT NULL,
+       embedding  BLOB,
+       signs      BLOB
+     );
+     CREATE INDEX idx_passages_range ON passages(path, start);
+     CREATE INDEX idx_passages_session ON passages(session_id);
+     CREATE INDEX idx_passages_seen ON passages(project, scope, session_id, signs);
+     CREATE INDEX idx_passages_unembedded ON passages(id) WHERE signs IS NULL;
+     CREATE VIRTUAL TABLE passages_fts USING fts5(
+       content, content='passages', content_rowid='id', tokenize='porter unicode61'
+     );
+     -- Deleting a passage takes its words out of the index too, not at some
+     -- later merge of it.
+     INSERT INTO passages_fts(passages_fts, rank) VALUES ('secure-delete', 1);",
 ];
 
 pub const KINDS: [&str; 3] = ["episodic", "semantic", "procedural"];
@@ -1363,11 +1394,14 @@ impl Store {
     }
 
     /// The sessions whose id starts with `prefix`, and how many active
-    /// memories each holds. The dashboard shows ids cut to eight characters,
+    /// memories each holds; one whose words are only in the archive is there
+    /// with none. The dashboard shows ids cut to eight characters,
     /// so that is what people will type.
     pub fn sessions_like(&self, prefix: &str) -> rusqlite::Result<Vec<(String, i64)>> {
         let mut stmt = self.conn.prepare(
-            "SELECT session_id, SUM(status='active') FROM memories \
+            "SELECT session_id, SUM(n) FROM ( \
+               SELECT session_id, status='active' AS n FROM memories \
+               UNION ALL SELECT DISTINCT session_id, 0 FROM passages) \
              WHERE substr(session_id, 1, length(?1)) = ?1 GROUP BY session_id",
         )?;
         stmt.query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -1399,6 +1433,7 @@ impl Store {
         )?;
         // What the user typed there is no longer something they said before.
         tx.execute("DELETE FROM user_sentences WHERE session=?1", [session])?;
+        crate::archive::forget_session(&tx, session)?;
         let ids: Vec<String> = {
             let mut stmt =
                 tx.prepare("SELECT id FROM memories WHERE session_id=?1 AND status='active'")?;
@@ -1676,6 +1711,7 @@ impl Store {
             if before.record && !after.record {
                 forget_unrecorded(&tx, session, logged.div_euclid(1000))?;
             }
+            crate::archive::reread(&tx, session, logged.div_euclid(1000))?;
         }
         tx.execute(
             "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, ?2)",
@@ -2348,6 +2384,7 @@ impl Store {
         // A typed sentence is kept only to be compared by its vector, so it
         // goes with it rather than being compared across two models.
         self.conn.execute("DELETE FROM user_sentences", [])?;
+        crate::archive::clear_embeddings(self)?;
         self.conn
             .execute("UPDATE memories SET embedding = NULL, embedded = 0", [])
     }
@@ -2469,6 +2506,13 @@ impl Store {
                 "UPDATE memories SET scope = ?1 WHERE scope = ?2",
                 [&work, &format!("work:{before}")],
             )?;
+        }
+        // The conversations, too. Uncounted: the answer is about memories.
+        crate::archive::rename_scope(&tx, None, &label)?;
+        crate::archive::rename_scope(&tx, Some("work:me"), &work)?;
+        if let Some(before) = &before {
+            crate::archive::rename_scope(&tx, Some(&format!("person:{before}")), &label)?;
+            crate::archive::rename_scope(&tx, Some(&format!("work:{before}")), &work)?;
         }
         // Who memories were shared with, and by whom, follow the same names.
         // `OR REPLACE`: one may be shared with the new name already.
@@ -3030,13 +3074,17 @@ impl Store {
         Ok(raised)
     }
 
+    /// The extraction jobs. Only those: every one has its twin for the
+    /// archive, over the same bytes, which costs nothing and asks nothing of
+    /// anyone (`archive::counts` has them).
     pub fn jobs(&self, status: Option<&str>, limit: i64) -> rusqlite::Result<Vec<Job>> {
         let mut sql = String::from(
-            "SELECT id, kind, payload, status, attempts, last_error, created_at FROM jobs",
+            "SELECT id, kind, payload, status, attempts, last_error, created_at FROM jobs \
+             WHERE kind = 'extract'",
         );
         let mut args: Vec<Value> = Vec::new();
         if let Some(s) = status {
-            sql.push_str(" WHERE status = ?");
+            sql.push_str(" AND status = ?");
             args.push(Value::Text(s.into()));
         }
         sql.push_str(" ORDER BY id LIMIT ?");
@@ -3071,26 +3119,26 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
-        let queued: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM jobs WHERE status='queued'", [], |r| {
-                    r.get(0)
-                })?;
+        let queued: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM jobs WHERE kind='extract' AND status='queued'",
+            [],
+            |r| r.get(0),
+        )?;
         // Counted apart from `queued` because the wait is a different
         // thing: these are paid for and out with the provider, answered
         // within the day rather than within the minute. Anyone reporting
         // progress has to add them, or a queue that has just gone out as one
         // batch reads as a queue that has finished.
         let batched: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM jobs WHERE status='batched'",
+            "SELECT COUNT(*) FROM jobs WHERE kind='extract' AND status='batched'",
             [],
             |r| r.get(0),
         )?;
-        let errors: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM jobs WHERE status='error'", [], |r| {
-                    r.get(0)
-                })?;
+        let errors: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM jobs WHERE kind='extract' AND status='error'",
+            [],
+            |r| r.get(0),
+        )?;
         Ok(serde_json::json!({
             "memories": { "total": total, "by_type": by_type },
             "jobs": { "queued": queued, "batched": batched, "error": errors },
@@ -5835,6 +5883,9 @@ mod tests {
             }
             s.conn.execute("DROP INDEX idx_mem_pins", []).unwrap();
             s.conn.execute("DROP TABLE memory_audience", []).unwrap();
+            s.conn
+                .execute_batch("DROP TABLE passages_fts; DROP TABLE passages;")
+                .unwrap();
             s.conn.execute("PRAGMA user_version = 16", []).unwrap();
             (current.id, first.id)
         };

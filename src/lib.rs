@@ -7,6 +7,7 @@
 //! its real HTTP surface, which is the layer unit tests structurally cannot see.
 
 pub mod api_client;
+pub mod archive;
 pub mod bert;
 pub mod claude_code;
 pub mod cli;

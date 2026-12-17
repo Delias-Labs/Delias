@@ -1056,7 +1056,7 @@ const GONE: &str = "the transcript no longer exists";
 
 /// Was this job's transcript deleted? Only "not found" counts: a file that
 /// exists but cannot be read is a setting to fix, and is retried as before.
-fn transcript_gone(payload: &serde_json::Value) -> bool {
+pub(crate) fn transcript_gone(payload: &serde_json::Value) -> bool {
     payload.get("path").and_then(|p| p.as_str()).is_some_and(
         |p| matches!(std::fs::metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
     )

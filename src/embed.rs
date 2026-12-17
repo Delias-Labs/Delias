@@ -73,7 +73,7 @@ pub fn spawn(store: Arc<Mutex<Store>>, shared: Arc<OnceLock<AnyEmbedder>>) {
                     embedder.unload_if_cold();
                     idle()
                 }
-                Ok(n) => tracing::debug!("embedded {n} memories"),
+                Ok(n) => tracing::debug!("embedded {n} memories or passages"),
                 Err(e) => {
                     // Backing off rather than retrying hard: the usual causes
                     // are a rate limit or a local model that is not loaded,
@@ -108,7 +108,8 @@ fn reset_if_model_changed(store: &Arc<Mutex<Store>>, embedder: &AnyEmbedder) -> 
 fn drain_once(store: &Arc<Mutex<Store>>, embedder: &AnyEmbedder) -> anyhow::Result<usize> {
     let batch = store.lock().unwrap().unembedded(BATCH)?;
     if batch.is_empty() {
-        return Ok(0);
+        // Memories first, always: a backlog of conversation may take hours.
+        return drain_archive(store, embedder);
     }
 
     let texts: Vec<String> = batch.iter().map(|(_, text)| text.clone()).collect();
@@ -117,6 +118,26 @@ fn drain_once(store: &Arc<Mutex<Store>>, embedder: &AnyEmbedder) -> anyhow::Resu
     let store = store.lock().unwrap();
     for ((id, _), vector) in batch.iter().zip(vectors) {
         store.set_embedding(id, &vector)?;
+    }
+    Ok(batch.len())
+}
+
+fn drain_archive(store: &Arc<Mutex<Store>>, embedder: &AnyEmbedder) -> anyhow::Result<usize> {
+    // The local model answers one request at a time, and a passage takes it
+    // about 0.1 s: a question asked meanwhile waits for one, not for many.
+    let at_once = match embedder {
+        AnyEmbedder::Api(_) => BATCH as usize,
+        AnyEmbedder::Local(_) => 1,
+    };
+    let batch = crate::archive::unembedded(&store.lock().unwrap(), at_once)?;
+    if batch.is_empty() {
+        return Ok(0);
+    }
+    let texts: Vec<String> = batch.iter().map(|(_, text)| text.clone()).collect();
+    let vectors = embedder.embed(&texts)?;
+    let store = store.lock().unwrap();
+    for ((id, text), vector) in batch.iter().zip(vectors) {
+        crate::archive::set_embedding(&store, *id, text, &vector)?;
     }
     Ok(batch.len())
 }

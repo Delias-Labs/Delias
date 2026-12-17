@@ -72,6 +72,13 @@ enum Command {
               conflicts_with_all = ["key", "model", "local_embeddings", "agent_writes",
                                     "steering_key", "steering_model"])]
         brief: Option<bool>,
+        /// Whether your conversations are kept word for word on this machine
+        /// for recall to search. On by default; `false` stops it and deletes
+        /// what is kept
+        #[arg(long, num_args = 0..=1, default_missing_value = "true",
+              conflicts_with_all = ["key", "model", "local_embeddings", "agent_writes",
+                                    "steering_key", "steering_model", "brief"])]
+        archive: Option<bool>,
         /// Key for a decision model to answer the steering check — faster
         /// and cheaper than the model doing extraction, which answers it
         /// otherwise. Optional: with no key nothing about the check changes.
@@ -91,13 +98,14 @@ enum Command {
         /// `person:<name>`, and work memories `work:<name>`. A short alias is
         /// enough; it travels with exports
         #[arg(long, conflicts_with_all = ["key", "model", "local_embeddings", "agent_writes",
-                                          "steering_key", "steering_model", "brief"])]
+                                          "steering_key", "steering_model", "brief", "archive"])]
         person: Option<String>,
         /// Whether Claude Code keeps Delias's row under the prompt
         /// (`❖ delias work · 2 found · 4 saved`). On unless you set false
         #[arg(long, num_args = 0..=1, default_missing_value = "true",
               conflicts_with_all = ["key", "model", "local_embeddings", "agent_writes",
-                                    "steering_key", "steering_model", "brief", "person"])]
+                                    "steering_key", "steering_model", "brief", "archive",
+                                    "person"])]
         claude_indicator: Option<bool>,
         /// Whether Codex's footer shows Delias (`❖ delias work · 2 found ·
         /// 4 saved`) after the items you chose for it, through its
@@ -105,8 +113,8 @@ enum Command {
         /// have a status line provider of your own
         #[arg(long, num_args = 0..=1, default_missing_value = "true",
               conflicts_with_all = ["key", "model", "local_embeddings", "agent_writes",
-                                    "steering_key", "steering_model", "brief", "person",
-                                    "claude_indicator"])]
+                                    "steering_key", "steering_model", "brief", "archive",
+                                    "person", "claude_indicator"])]
         codex_statusline: Option<bool>,
         /// Whether Delias extracts through your own Claude Code (`claude
         /// -p`), spending the limits of the plan it is signed in to and
@@ -117,7 +125,8 @@ enum Command {
         /// `--model` on a plan it only picks the model. `false` never uses it
         #[arg(long, num_args = 0..=1, default_missing_value = "true",
               conflicts_with_all = ["key", "local_embeddings", "agent_writes", "steering_key",
-                                    "steering_model", "brief", "person", "claude_indicator",
+                                    "steering_model", "brief", "archive", "person",
+                                    "claude_indicator",
                                     "codex_statusline"])]
         claude_code: Option<bool>,
     },
@@ -385,6 +394,9 @@ fn main() -> anyhow::Result<()> {
             brief: Some(on), ..
         } => cli::brief(&config, on),
         Command::Setup {
+            archive: Some(on), ..
+        } => cli::archive(&config, on),
+        Command::Setup {
             person: Some(name), ..
         } => cli::person(&config, &name),
         Command::Setup {
@@ -408,6 +420,7 @@ fn main() -> anyhow::Result<()> {
             steering_key,
             steering_model,
             brief: None,
+            archive: None,
             person: None,
             claude_indicator: None,
             codex_statusline: None,

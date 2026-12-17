@@ -7784,3 +7784,35 @@ fn stopping_the_daemon_ends_the_call_and_puts_its_job_back() {
         assert_eq!(store.due_jobs("extract").unwrap(), 2, "{hangs}");
     }
 }
+
+/// `delias setup --archive false` deletes the conversations kept, and the
+/// choice outlasts an install, which starts the daemon over.
+#[test]
+fn the_archive_stays_off_once_it_is_turned_off() {
+    let d = Daemon::start();
+    let path = d.write_transcript("s-kept", &["the walrus eats at noon"]);
+    let flush = || {
+        let input = serde_json::json!({"transcript_path": path, "session_id": "s-kept"});
+        assert!(d.hook("session-end", input).1);
+    };
+    flush();
+    d.status_when("kept", |s| s["archive"]["passages"] == 1);
+    let (said, ok) = d.cli(&["setup", "--archive", "false"]);
+    assert!(ok && said.contains("deleted 1 passages"), "{said}");
+    assert!(said.contains("delias setup --archive"), "{said}");
+
+    d.install(&[]);
+    d.write_transcript(
+        "s-kept",
+        &["the walrus eats at noon", "and the pelican at one"],
+    );
+    flush();
+    let status = d.get("/api/status");
+    let (report, _) = d.cli(&["doctor"]);
+    d.post("/api/shutdown", serde_json::json!({}));
+    assert_eq!(
+        status["archive"],
+        serde_json::json!({"on": false, "passages": 0, "embedded": 0, "queued": 0, "error": 0})
+    );
+    assert!(report.contains("not kept, as you chose"), "{report}");
+}

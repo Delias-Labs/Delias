@@ -411,7 +411,7 @@ pub fn rules_report(
 pub fn discard(config: &Config, session: &str) -> Result<()> {
     let out = client(config)?.delete(&format!("/api/sessions/{}", encode(session)))?;
     println!(
-        "· forgot {} memories from session {}",
+        "· forgot {} memories from session {}, and deleted what was kept of its conversation",
         out["forgotten"],
         out["session"].as_str().unwrap_or(session)
     );
@@ -1393,6 +1393,26 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
             (_, t, _) => format!("all {t} memories searchable by meaning"),
         };
         println!("· semantic       {line}");
+    }
+
+    let archive = &report["archive"];
+    if archive["on"] == false {
+        println!(
+            "· conversations  not kept, as you chose; `delias setup --archive` keeps them from then on"
+        );
+    } else if let Some(kept) = archive["passages"].as_i64() {
+        let mut line = format!("{kept} passages kept word for word");
+        // Without an embedder the line above has said so.
+        if let Some(e) = archive["embedded"].as_i64().filter(|e| 0 < *e && *e < kept) {
+            line += &format!(", {e} of them with vectors so far");
+        }
+        if let Some(n) = archive["queued"].as_i64().filter(|n| *n > 0) {
+            line += &format!(", {n} stretches waiting to be read");
+        }
+        if let Some(n) = archive["error"].as_i64().filter(|n| *n > 0) {
+            line += &format!(", {n} that could not be read (see the log)");
+        }
+        println!("· conversations  {line}");
     }
 
     let rules = &report["rules"];
@@ -3076,6 +3096,22 @@ pub fn brief(config: &Config, on: bool) -> Result<()> {
             println!("· brief off: a session's first message asks the agent to recall instead");
             println!("  To turn it back on:  delias setup --brief");
         }
+    }
+    Ok(())
+}
+
+/// Keep the conversation word for word, or stop and delete what is kept.
+pub fn archive(config: &Config, on: bool) -> Result<()> {
+    let body = client(config)?.post("/api/archive", &json!({ "on": on }))?;
+    if on {
+        println!("· your conversations are kept word for word from now on, on this machine, for");
+        println!("  recall to search. To stop it and delete them:  delias setup --archive false");
+    } else {
+        println!(
+            "· deleted {} passages of past conversations, and none are kept from now on;",
+            body["deleted"]
+        );
+        println!("  memories stay. To keep conversations again:  delias setup --archive");
     }
     Ok(())
 }

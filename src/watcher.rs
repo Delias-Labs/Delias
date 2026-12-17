@@ -989,12 +989,12 @@ pub fn is_followed(path: &Path) -> bool {
 }
 
 /// What a Codex rollout says about itself in its first line.
-struct CodexSession {
-    id: String,
-    cwd: Option<String>,
+pub(crate) struct CodexSession {
+    pub(crate) id: String,
+    pub(crate) cwd: Option<String>,
     /// A thread a Codex agent spawned: like Claude Code's sidechains, process
     /// rather than conversation.
-    subagent: bool,
+    pub(crate) subagent: bool,
 }
 
 /// Is this transcript a Codex subagent's own thread? A hook running there
@@ -1009,7 +1009,7 @@ pub fn is_codex_subagent(transcript: &Path) -> bool {
 /// A rollout's lines carry neither the session nor the working directory, so
 /// a stretch read from the middle of the file cannot say which project it
 /// belongs to. The first line says, for the whole file.
-fn codex_session(path: &Path) -> Option<CodexSession> {
+pub(crate) fn codex_session(path: &Path) -> Option<CodexSession> {
     use std::io::BufRead;
     let mut first = String::new();
     std::io::BufReader::new(std::fs::File::open(path).ok()?)
@@ -1497,6 +1497,7 @@ fn ingest_window(
                 .find(|s| !s.is_empty())
                 .or_else(|| prior.as_ref().and_then(|c| c.session_id.clone()));
             let s = store.lock().unwrap();
+            let due = settled_at(&entries.iter().map(|(_, e)| e).collect::<Vec<_>>());
             offer_typed(
                 &path_str,
                 start,
@@ -1509,6 +1510,10 @@ fn ingest_window(
             );
             let queued =
                 enqueue_outside_pause(&s, &path_str, &session, agent, start, entries, &flags)?;
+            // Past the muted lines too: the archive looks at every line's
+            // time itself, also of those extraction has no use for.
+            let read = (start, start + consumed as u64);
+            crate::archive::enqueue(&s, &path_str, &session, agent, read, due)?;
             // While paused, the file's tail is being written during the
             // pause: skip to its end. Otherwise, to what was parsed.
             // Only from the last window: the ones before it may still hold
@@ -1541,8 +1546,15 @@ fn ingest_window(
     let store = store.lock().unwrap();
 
     // Nothing salient in this stretch: still advance the cursor, or we would
-    // re-read the same tool traffic forever.
+    // re-read the same tool traffic forever. Code and short answers are no
+    // use to extraction either, and the archive keeps them.
     if entries.is_empty() {
+        let whole = crate::transcript::parse_chunk_whole(&buf).1;
+        let kept: Vec<&Entry> = whole.iter().map(|(_, e)| e).collect();
+        if kept.iter().any(|e| crate::archive::said(e)) {
+            let due = settled_at(&kept);
+            crate::archive::enqueue(&store, &path_str, &session, agent, (start, end), due)?;
+        }
         store.set_cursor(
             &path_str,
             &Cursor {
@@ -1567,6 +1579,9 @@ fn ingest_window(
         force || capped,
     )?;
     if cursor_at > start {
+        let read = entries.iter().map(|(_, e)| e);
+        let due = settled_at(&read.collect::<Vec<_>>());
+        crate::archive::enqueue(&store, &path_str, &session, agent, (start, cursor_at), due)?;
         store.set_cursor(
             &path_str,
             &Cursor {
@@ -1932,6 +1947,7 @@ fn distil_window(
         .find(|s| !s.is_empty());
     let s = store.lock().unwrap();
     let agent = codex.as_ref().map(|_| "codex");
+    crate::archive::enqueue(&s, path_str, &session, agent, (start, *pos), None)?;
     // A pause during the history's last moments — the file resumed after
     // the install — is honoured here as on every other read.
     Ok(match pause_window(&s) {
@@ -2871,6 +2887,9 @@ mod tests {
                 .unwrap();
             s.conn.execute("DROP TABLE user_sentences", []).unwrap();
             s.conn.execute("DROP TABLE memory_audience", []).unwrap();
+            s.conn
+                .execute_batch("DROP TABLE passages_fts; DROP TABLE passages;")
+                .unwrap();
             s.conn.execute("DROP INDEX idx_mem_session", []).unwrap();
             s.conn.execute("DROP INDEX idx_mem_pins", []).unwrap();
             s.conn.execute("DROP INDEX idx_mem_shadows", []).unwrap();

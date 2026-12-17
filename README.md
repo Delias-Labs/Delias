@@ -136,6 +136,26 @@ process that has run more than one session is tied to no session, so nothing fro
 conversation is shown for it, and one that names somewhere to send things is held back (below)
 as nothing you typed established it.
 
+**The conversation itself, word for word.** Beside the memories Delias keeps what was said:
+what you typed and what the agent replied, whole, in passages of a few turns, in the same
+encrypted store on your machine. So a memory can stay short without a detail being lost.
+Tool output, compaction summaries and subagents' reports are not in it. It needs no model
+and no key, and what holds for memories holds here: nothing said while capture is paused or
+in a no-record session is kept, nothing inside `<private>`, credentials of a known shape
+are redacted, and each passage is personal or work as the session was when it was said.
+Like memories, and after them, passages are given vectors in the background: by the local
+model, on your machine, or by your provider where it makes vectors, which is then sent all
+of the conversation and not only what the filter keeps. A passage of 1,000 characters takes
+about 2.8 KB of disk with everything that finds it. Nothing expires; `delias discard <session>`
+deletes what was said in one session, and
+
+```sh
+delias setup --archive false     # stop keeping conversations, and delete all that is kept
+```
+
+deletes all of it. Memories stay, and the choice stays yours through updates and
+reinstalls. `delias doctor` says how much is kept.
+
 **See and correct everything.** `delias dashboard` opens a local page listing every
 memory with where it came from, how a fact changed over time, and which transcripts are
 being followed and how far. Edit a wording, hide a memory that is wrong, retry a failed
@@ -652,11 +672,12 @@ about waits as a candidate unless a shown rule already says it. Without the key 
 sent and every re-telling waits for you.
 
 **What leaves your machine.** With a key, what the filter kept of your conversations goes
-to that key's provider. Through your Claude Code it goes to Anthropic, under the one
+to that key's provider, and, where that provider makes vectors, so does the whole of them, to
+be found by meaning (above; `delias setup --archive false` stops that). Through your Claude Code it goes to Anthropic, under the one
 account the daemon's Claude Code is signed in to, whichever account or agent the session
 itself ran on: a Codex session goes there too. `<private>` spans and credentials of a
-known shape are taken out first in both cases. `delias setup --claude-code false` stops
-the second.
+known shape are taken out first in every case. `delias setup --claude-code false` stops
+what goes through Claude Code.
 
 **Fully local is a first-class option.** Point Delias at Ollama and — unless you set a
 steering key, which is the one thing that reaches out — no conversation content ever
@@ -825,7 +846,7 @@ delias search budget     # only the current fact comes back
 delias show <id>         # provenance + the full version chain
 delias list --all        # history included, superseded entries marked
 delias forget <id>       # hide it;  --hard drops the whole version chain
-delias discard <session> # forget all one session saved, and bring back what it replaced
+delias discard <session> # forget all one session saved, bring back what it replaced, delete what was said
 delias session work|personal|off [<id>]   # one session's mode; newest in this folder if no id
 delias rules             # rules you had to say twice: shown, and waiting for you
 delias status            # daemon state and counts
@@ -855,7 +876,8 @@ does not say where the store's key is, so run `delias doctor` in a terminal to r
 brainstorm that settled nothing. A fork shares one memory with the session it came from,
 so what it saves is known there at once; if what it tried turns out wrong, discarding the
 fork takes it back out, and whatever it had replaced from the other session is current
-again. Memories extracted from that session go with it, and once discarded, nothing more
+again. Memories extracted from that session go with it, what was kept of its conversation is
+deleted, and once discarded, nothing more
 from it is kept — not what is still queued, not what its agent saves later. There is no
 undo. The dashboard shows a memory's session, marks a fork, and has the same button. It
 works on what carries a session: everything extracted, what your agent saves in Claude Code,

@@ -67,15 +67,23 @@ impl Entry {
 /// tool results, thinking blocks, queue bookkeeping, hook output, and anything
 /// whose shape we don't recognise.
 pub fn parse_line(line: &str) -> Option<Entry> {
+    parse_line_as(line, salience)
+}
+
+/// What becomes of a turn's text once it is cleaned: `salience` for
+/// extraction, `whole` for the archive.
+type Keep = fn(&str, Role) -> Option<String>;
+
+fn parse_line_as(line: &str, keep: Keep) -> Option<Entry> {
     let v: serde_json::Value = serde_json::from_str(line).ok()?;
     if let Some(report) = handback(&v) {
-        return entry(&v, Role::Assistant, report, true);
+        return entry(&v, Role::Assistant, report, true, keep);
     }
 
     let (role, content, notice) = match v.get("type")?.as_str()? {
         "user" => (Role::User, v.get("message")?.get("content")?, false),
         "assistant" => (Role::Assistant, v.get("message")?.get("content")?, false),
-        "event_msg" => return codex_line(&v),
+        "event_msg" => return codex_line(&v, keep),
         "attachment" => {
             let (prompt, notice) = queued(v.get("attachment")?)?;
             (Role::User, prompt, notice)
@@ -101,15 +109,21 @@ pub fn parse_line(line: &str) -> Option<Entry> {
         },
         Role::Assistant => (Role::Assistant, raw, false),
     };
-    entry(&v, role, cleaned, is_report)
+    entry(&v, role, cleaned, is_report, keep)
 }
 
 /// The fields every Claude Code line carries, around text already cleaned.
-fn entry(v: &serde_json::Value, role: Role, cleaned: String, is_report: bool) -> Option<Entry> {
+fn entry(
+    v: &serde_json::Value,
+    role: Role,
+    cleaned: String,
+    is_report: bool,
+    keep: Keep,
+) -> Option<Entry> {
     // Both roles: whatever the user wrapped, or pasted, the agent tends to
     // say back.
     let cleaned = strip_private(&cleaned);
-    let text = salience(&cleaned, role)?;
+    let text = keep(&cleaned, role)?;
 
     Some(Entry {
         uuid: v.get("uuid")?.as_str()?.to_string(),
@@ -142,7 +156,7 @@ fn entry(v: &serde_json::Value, role: Role, cleaned: String, is_report: bool) ->
 ///
 /// A rollout line carries no session or working directory; those live in the
 /// file's first line and are filled in by the watcher.
-fn codex_line(v: &serde_json::Value) -> Option<Entry> {
+fn codex_line(v: &serde_json::Value, keep: Keep) -> Option<Entry> {
     let payload = v.get("payload")?;
     let (role, raw) = match payload.get("type")?.as_str()? {
         "user_message" => (Role::User, payload.get("message")?.as_str()?.to_string()),
@@ -180,7 +194,7 @@ fn codex_line(v: &serde_json::Value) -> Option<Entry> {
         Role::User => clean_user(&raw),
         Role::Assistant => raw,
     };
-    let text = salience(&strip_private(&cleaned), role)?;
+    let text = keep(&strip_private(&cleaned), role)?;
     Some(Entry {
         uuid: String::new(),
         session_id: String::new(),
@@ -460,6 +474,13 @@ pub fn salience(text: &str, role: Role) -> Option<String> {
     Some(truncate(text))
 }
 
+/// The turn as it was said, for the archive: not cut, no code folded, nothing
+/// dropped as filler.
+fn whole(text: &str, _: Role) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
 /// Replace long fenced blocks with a one-line marker, keeping short ones — a
 /// three-line snippet is often the decision itself.
 fn fold_code_blocks(text: &str) -> String {
@@ -553,6 +574,16 @@ fn truncate(text: &str) -> String {
 /// A partial trailing line (the agent is mid-write) is left for the next pass —
 /// the cursor must never land inside a line.
 pub fn parse_chunk(bytes: &[u8]) -> (usize, Vec<(usize, Entry)>) {
+    parse_chunk_as(bytes, salience)
+}
+
+/// `parse_chunk`, with every turn whole: the same lines, cleaned of the same
+/// injected text, `<private>` spans and credentials.
+pub fn parse_chunk_whole(bytes: &[u8]) -> (usize, Vec<(usize, Entry)>) {
+    parse_chunk_as(bytes, whole)
+}
+
+fn parse_chunk_as(bytes: &[u8], keep: Keep) -> (usize, Vec<(usize, Entry)>) {
     let mut consumed = 0;
     let mut entries = Vec::new();
     for line in bytes.split_inclusive(|b| *b == b'\n') {
@@ -561,7 +592,7 @@ pub fn parse_chunk(bytes: &[u8]) -> (usize, Vec<(usize, Entry)>) {
         }
         consumed += line.len();
         if let Ok(s) = std::str::from_utf8(line)
-            && let Some(entry) = parse_line(s.trim_end())
+            && let Some(entry) = parse_line_as(s.trim_end(), keep)
         {
             entries.push((consumed, entry));
         }

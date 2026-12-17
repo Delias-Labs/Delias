@@ -44,7 +44,8 @@ tell us when it gets something wrong.
   prints the key for safekeeping; without it nobody can read the store,
   you included.
 - **The provider sees what the daemon sends it.** That is the transcript
-  chunk being distilled, minus anything inside `<private>…</private>`, which
+  chunk being distilled and, where the provider makes vectors, the whole of
+  what you typed and the agent replied, passage by passage, minus anything inside `<private>…</private>`, which
   is stripped before the request is built and never stored. At the same
   point, credentials of a known shape are replaced with
   `[redacted <kind>]`: private key blocks; AWS, Azure storage and Google API

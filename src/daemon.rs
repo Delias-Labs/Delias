@@ -189,6 +189,7 @@ async fn serve(
         .route("/api/mcp-ready", post(mcp_ready))
         .route("/api/agent-writes", post(agent_writes))
         .route("/api/brief", post(brief))
+        .route("/api/archive", post(archive))
         .route("/api/compute-found", post(compute_found))
         .route("/api/person", post(person))
         .route("/api/local-embeddings", post(local_embeddings))
@@ -251,6 +252,7 @@ async fn serve(
             std::time::Duration::from_secs(120),
         )),
     );
+    crate::archive::spawn(state.store.clone());
     // The same embedder the search uses, not a second one: with the local
     // model that was two workers and twice the memory.
     crate::embed::spawn(state.store.clone(), state.embedder.clone());
@@ -367,6 +369,7 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
         let store = state.store.lock().unwrap();
         serde_json::json!(crate::watcher::history_allowed(&store))
     };
+    counts["archive"] = crate::archive::counts(&state.store.lock().unwrap()).map_err(db)?;
     counts["agent_writes"] = {
         let store = state.store.lock().unwrap();
         serde_json::json!(crate::watcher::agent_writes(&store))
@@ -569,6 +572,7 @@ async fn doctor(
         }
 
         let (embedded, total) = store.lock().unwrap().embedding_coverage()?;
+        let archive = crate::archive::counts(&store.lock().unwrap())?;
         let scope = store.lock().unwrap().default_scope()?;
         let (work, unrecorded) = store.lock().unwrap().chosen_modes()?;
         let rules = store.lock().unwrap().rules(&View::default())?;
@@ -580,6 +584,7 @@ async fn doctor(
         Ok(serde_json::json!({
             "index": { "active": active, "indexed": indexed, "repaired": repaired },
             "semantic": { "embedded": embedded, "total": total },
+            "archive": archive,
             "cursors": { "followed": cursors.len(), "missing": missing, "ahead": ahead },
             "rules": { "pinned": pinned, "candidates": rules.len() - pinned },
             "scope": scope,
@@ -878,6 +883,24 @@ async fn agent_writes(
     let extraction = !matches!(state.compute, crate::llm::Compute::None);
     Ok(Json(
         serde_json::json!({ "on": body.on, "was_on": !was_off, "extraction": extraction }),
+    ))
+}
+
+#[derive(Deserialize)]
+struct ArchiveBody {
+    on: bool,
+}
+
+/// Keep the conversation word for word, or stop and delete what is kept. See
+/// `archive::switch`.
+async fn archive(
+    State(state): State<AppState>,
+    Json(body): Json<ArchiveBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let mut store = state.store.lock().unwrap();
+    let deleted = crate::archive::switch(&mut store, body.on).map_err(db)?;
+    Ok(Json(
+        serde_json::json!({ "on": body.on, "deleted": deleted }),
     ))
 }
 
