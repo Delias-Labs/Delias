@@ -308,7 +308,7 @@ impl Store {
     /// Open the store at `path` with its key from `place`: the one way into
     /// a store, encrypting it first if an older version left it in plaintext.
     pub fn open_keyed(path: &Path, place: &crate::encrypt::Place) -> anyhow::Result<Self> {
-        let conn = crate::encrypt::connect(path, place)?;
+        let mut conn = crate::encrypt::connect(path, place)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -320,6 +320,9 @@ impl Store {
         // An import or a CLI command can open the database while the daemon
         // writes: wait for the lock instead of failing on the first try.
         conn.busy_timeout(BUSY_WAIT)?;
+        // Nor does SQLite wait for a transaction that has read and then wants
+        // to write, so each takes the write lock as it begins.
+        conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         conn.create_scalar_function(
             "delias_scrub",
             1,
@@ -362,9 +365,7 @@ impl Store {
         }
         // Long enough for another process to rewrite a large store.
         self.conn.busy_timeout(std::time::Duration::from_secs(60))?;
-        let mut tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut tx = self.conn.transaction()?;
         let from = version(&tx)?;
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(from as usize) {
             let step = tx.savepoint()?;

@@ -883,6 +883,32 @@ fn what_a_subagent_reported_is_recalled_but_never_pushed() {
     assert_eq!(hits(&s, "bootstrap script").len(), 1);
 }
 
+/// A write that begins by reading waits for another process's write to end,
+/// as one that only writes does.
+#[test]
+fn an_import_waits_for_another_process_to_finish_writing() {
+    let mut from = store();
+    from.insert(NewMemory::new("the standup is at 10:15"))
+        .unwrap();
+    let dump = from.export_all().unwrap();
+
+    let db = scratch("delias-busy").join("t.db");
+    let mut mine = Store::open(&db).unwrap();
+    let mut other = Store::open(&db).unwrap();
+    let (locked, wait) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let tx = other.conn.transaction().unwrap();
+        tx.execute("INSERT INTO meta (key, value) VALUES ('busy', '1')", [])
+            .unwrap();
+        locked.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        tx.commit().unwrap();
+    });
+    wait.recv().unwrap();
+    assert_eq!(mine.import(&dump).unwrap(), 1);
+    writer.join().unwrap();
+}
+
 #[test]
 fn export_then_import_into_an_empty_store_recalls_the_same() {
     let mut a = store();
