@@ -290,18 +290,29 @@ pub fn connect(path: &Path, place: &Place) -> Result<Connection> {
                     "{} is open in another process; it stays unencrypted until the next start",
                     path.display()
                 );
-                return Ok(Connection::open(path)?);
+                return held_open(path);
             }
             Err(e) => {
                 tracing::warn!(
                     "could not encrypt {}, which stays as it was for now: {e:#}",
                     path.display()
                 );
-                return Ok(Connection::open(path)?);
+                return held_open(path);
             }
         }
     }
     open_with(path, &key, place)
+}
+
+/// The plaintext store at `path`, held open as far as `encrypt_in_place` can
+/// tell. A connection that has read nothing yet holds no lock, so another
+/// process could encrypt the store and replace the file under it, and none of
+/// its writes would reach the store. One that has read through the
+/// write-ahead log keeps its lock for as long as it is open.
+fn held_open(path: &Path) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    Ok(conn)
 }
 
 /// A store still under the old name is moved by the daemon first
@@ -1170,6 +1181,27 @@ mod tests {
         let err = check_copy(&other, &tmp, &key).unwrap_err();
         assert!(format!("{err:#}").contains("no memories table"), "{err:#}");
         check_copy(&db, &tmp, &key).unwrap();
+    }
+
+    /// Its writes would otherwise be refused, the file under it replaced.
+    #[test]
+    fn a_store_left_in_plaintext_is_not_encrypted_under_whoever_opened_it() {
+        let home = dir("held");
+        let db = home.join("delias.db");
+        plaintext_store(&db);
+        let place = Place::File(home.join("key"));
+        let busy = Connection::open(&db).unwrap();
+        busy.query_row("SELECT count(*) FROM memories", [], |_| Ok(()))
+            .unwrap();
+        // Opened while it could not be encrypted, and not used yet.
+        let first = connect(&db, &place).unwrap();
+        assert!(is_plaintext(&db));
+        drop(busy);
+        let second = crate::store::Store::open_keyed(&db, &place).unwrap();
+        first
+            .execute("INSERT INTO meta (key, value) VALUES ('saved', 'yes')", [])
+            .unwrap();
+        assert_eq!(second.meta_get("saved").unwrap().as_deref(), Some("yes"));
     }
 
     /// Only where a file name may be bytes that are not UTF-8; macOS file

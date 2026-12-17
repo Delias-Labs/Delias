@@ -934,6 +934,9 @@ pub struct Store {
     pub conn: Connection,
 }
 
+/// How long a statement waits for another process's write to finish.
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl Store {
     /// Open the store at `path`, with its key from where this system keeps it.
     pub fn open(path: &Path) -> anyhow::Result<Self> {
@@ -954,7 +957,7 @@ impl Store {
         conn.pragma_update(None, "secure_delete", "ON")?;
         // An import or a CLI command can open the database while the daemon
         // writes: wait for the lock instead of failing on the first try.
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.busy_timeout(BUSY_WAIT)?;
         conn.create_scalar_function(
             "delias_scrub",
             1,
@@ -977,30 +980,57 @@ impl Store {
         Ok(store)
     }
 
+    /// Bring the schema up to date, once, whichever process gets here first.
+    /// The version is read again under the write lock and every step is taken
+    /// under that same lock, so a process that waited finds the work done.
     fn migrate(&mut self) -> rusqlite::Result<()> {
-        let version: i64 = self
+        let version = |c: &Connection| -> rusqlite::Result<i64> {
+            c.query_row("PRAGMA user_version", [], |r| r.get(0))
+        };
+        let latest = MIGRATIONS.len() as i64;
+        if version(&self.conn)? >= latest {
+            return Ok(());
+        }
+        // Long enough for another process to rewrite a large store.
+        self.conn.busy_timeout(std::time::Duration::from_secs(60))?;
+        let mut tx = self
             .conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        for (i, sql) in MIGRATIONS.iter().enumerate() {
-            let target = (i + 1) as i64;
-            if version < target {
-                let tx = self.conn.transaction()?;
-                tx.execute_batch(sql)?;
-                tx.pragma_update(None, "user_version", target)?;
-                tx.commit()?;
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let from = version(&tx)?;
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(from as usize) {
+            let step = tx.savepoint()?;
+            match step.execute_batch(sql) {
+                Ok(()) => step.commit()?,
+                // Versions that took each step under a lock of its own could
+                // write an older number over a newer one, and then no version
+                // opened the store. Steps are whole or absent, so one that
+                // finds its own table, index or column there was taken. A new
+                // store has nothing to find: there it is a mistake in a step.
+                Err(
+                    rusqlite::Error::SqlInputError { msg: why, .. }
+                    | rusqlite::Error::SqliteFailure(_, Some(why)),
+                ) if from > 0
+                    && (why.ends_with("already exists")
+                        || why.starts_with("duplicate column name")) =>
+                {
+                    tracing::warn!("schema step {} was already taken: {why}", i + 1);
+                }
+                Err(e) => return Err(e),
             }
         }
+        // A newer version may be the one that went first.
+        tx.pragma_update(None, "user_version", latest.max(from))?;
+        tx.commit()?;
+        self.conn.busy_timeout(BUSY_WAIT)?;
         // The pages a migration replaced are still in the write-ahead log
         // until it is copied into the file and emptied; v17's are the
         // credentials it redacted. A reader holding the log open keeps them
         // there until a later checkpoint, which is not worth failing over.
-        if version < MIGRATIONS.len() as i64 {
-            let busy: i64 = self
-                .conn
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-            if busy != 0 {
-                tracing::warn!("the write-ahead log was busy; it is emptied at a later checkpoint");
-            }
+        let busy: i64 = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        if busy != 0 {
+            tracing::warn!("the write-ahead log was busy; it is emptied at a later checkpoint");
         }
         Ok(())
     }
@@ -5584,6 +5614,76 @@ mod tests {
         assert_eq!(s.counts().unwrap()["memories"]["total"], 0);
         drop(s);
         Store::open(&path).unwrap();
+    }
+
+    /// A copy of the store a v14 binary wrote, taken to `version` by hand.
+    fn old_store(dir: &str, version: usize) -> (std::path::PathBuf, Connection) {
+        let path = scratch(dir).join("t.db");
+        let old = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v14/delias.db");
+        std::fs::copy(old, &path).unwrap();
+        let place = crate::encrypt::Place::for_store(&path).unwrap();
+        let conn = crate::encrypt::connect(&path, &place).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        take_steps(&conn, 14, version);
+        (path, conn)
+    }
+
+    /// Schema steps after `from` up to `to`, as another process takes them;
+    /// v17 is left out, a redaction these stores have nothing for.
+    fn take_steps(conn: &Connection, from: usize, to: usize) {
+        for (i, sql) in MIGRATIONS.iter().enumerate().take(to).skip(from) {
+            if i + 1 != 17 {
+                conn.execute_batch(sql).unwrap();
+            }
+        }
+        conn.pragma_update(None, "user_version", to as i64).unwrap();
+    }
+
+    fn opens_whole(path: &Path) {
+        let mut s = Store::open(path).unwrap();
+        assert_eq!(s.export_all().unwrap().len(), 19);
+        let added = s.insert(NewMemory::new("saved after the upgrade")).unwrap();
+        assert!(s.share(&added.id, "team:core").is_ok());
+        assert_eq!(hits(&s, "upgrade").len(), 1);
+        assert_eq!(s.fts_drift().unwrap().0, s.fts_drift().unwrap().1);
+    }
+
+    /// A second process that finds the store old while the first, of this
+    /// version or a newer one, is upgrading it waits, finds it done and opens
+    /// it, and so does everything after.
+    #[test]
+    fn a_store_two_processes_upgrade_at_once_opens_in_both_and_ever_after() {
+        let ours = MIGRATIONS.len() as i64;
+        for reached in [ours, ours + 1] {
+            let (path, first) = old_store(&format!("delias-race-{reached}"), 16);
+            first.execute_batch("BEGIN IMMEDIATE").unwrap();
+            std::thread::scope(|s| {
+                let second = s.spawn(|| Store::open(&path).map(drop));
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                assert!(!second.is_finished(), "did not wait for the upgrade");
+                take_steps(&first, 16, MIGRATIONS.len());
+                first.pragma_update(None, "user_version", reached).unwrap();
+                first.execute_batch("COMMIT").unwrap();
+                second.join().unwrap().unwrap();
+            });
+            let left: i64 = first
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(left, reached);
+            opens_whole(&path);
+        }
+    }
+
+    /// What a version that upgraded a store twice at once left: everything in
+    /// the file, under the number of a step that can be taken again.
+    #[test]
+    fn a_store_whose_version_fell_behind_what_it_holds_opens_again() {
+        for behind in [6, 10, 11, 17] {
+            let (path, conn) = old_store(&format!("delias-behind-{behind}"), MIGRATIONS.len());
+            conn.pragma_update(None, "user_version", behind).unwrap();
+            drop(conn);
+            opens_whole(&path);
+        }
     }
 
     /// Built at run time, so this file carries nothing a scanner would flag.
