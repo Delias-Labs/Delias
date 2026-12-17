@@ -107,6 +107,7 @@ tar -xzf "$TMP/$ASSET" -C "$TMP" || die "could not unpack $ASSET"
 [ -f "$TMP/delias" ] || die "archive did not contain a delias binary"
 
 chmod +x "$TMP/delias"
+mkdir -p "$BIN" || die "cannot make $BIN"
 # Replacing a running binary fails on some systems; moving the old one aside
 # does not.
 [ -f "$BIN/delias" ] && mv "$BIN/delias" "$BIN/delias.old" 2>/dev/null || true

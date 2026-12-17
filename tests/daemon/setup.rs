@@ -794,6 +794,9 @@ fn shell(script: &str, home: &std::path::Path, stubs: &std::path::Path) -> Comma
     c.arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(script))
         .env_clear()
         .env("PATH", format!("{}:/usr/bin:/bin", stubs.display()))
+        // For a real `delias` in /usr/bin, should a script ever run that one.
+        .env("DELIAS_PORT", free_port().to_string())
+        .env("DELIAS_KEY_FILE", key_file())
         .env("HOME", home);
     c
 }
@@ -816,11 +819,46 @@ fn the_installer_places_the_binary_and_runs_its_install() {
     assert_eq!(asked(), "--version\ninstall\n");
 
     std::fs::remove_file(home.join("asked")).unwrap();
-    let elsewhere = home.join("elsewhere");
-    std::fs::create_dir(&elsewhere).unwrap();
+    let elsewhere = home.join("not/there/yet");
     run(shell("install.sh", &home, &stubs)
         .env("DELIAS_BIN_DIR", &elsewhere)
         .env("DELIAS_SKIP_INSTALL", "1"));
     assert!(elsewhere.join("delias").is_file());
     assert_eq!(asked(), "--version\n");
+}
+
+/// The plugin's first session fetches the binary into a directory of the
+/// plugin's own that is not there yet, and registers it; the next session
+/// runs nothing.
+#[test]
+fn the_plugins_first_session_installs_and_the_next_does_nothing() {
+    let home = scratch("delias-bootstrap");
+    let stubs = offline_release(&home);
+    let data = home.join("plugin/data");
+    let session = || {
+        let out = shell("plugins/delias/bootstrap.sh", &home, &stubs)
+            .env("CLAUDE_PLUGIN_DATA", &data)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        // A hook's stdout is read by the model.
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let said = session();
+    let asked = || std::fs::read_to_string(home.join("asked")).unwrap_or_default();
+    assert_eq!(asked(), "--version\ninstall\n", "{said}");
+    assert!(data.join("bin/delias").is_file());
+    assert_eq!(session(), "");
+    assert_eq!(asked(), "--version\ninstall\n");
+
+    // With `delias` already there and nowhere to note it, the session still
+    // starts.
+    std::fs::copy(data.join("bin/delias"), stubs.join("delias")).unwrap();
+    let out = shell("plugins/delias/bootstrap.sh", &home, &stubs)
+        .env("CLAUDE_PLUGIN_DATA", home.join("asked/not-a-folder"))
+        .output()
+        .unwrap();
+    assert!(out.status.success());
 }
