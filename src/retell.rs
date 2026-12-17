@@ -27,6 +27,7 @@
 //! languages were checked on hand-written sentences only.
 
 use crate::llm::{AnyEmbedder, Voucher};
+use crate::project::Moves;
 use crate::store::{NewMemory, RETOLD, RETOLD_CANDIDATE, Store, View};
 use crate::transcript::{Entry, Role};
 use std::collections::HashSet;
@@ -382,7 +383,7 @@ pub fn is_question(t: &str) -> bool {
 /// The sentences of one transcript entry worth comparing: a turn the user
 /// typed, in a project, at a known time. `line_at` is the byte offset of the
 /// entry's line in `path`.
-pub fn said_in(entry: &Entry, path: &str, line_at: u64) -> Vec<Said> {
+pub fn said_in(entry: &Entry, path: &str, line_at: u64, moves: &Moves) -> Vec<Said> {
     if entry.role != Role::User
         || entry.is_summary
         || entry.is_report
@@ -399,7 +400,7 @@ pub fn said_in(entry: &Entry, path: &str, line_at: u64) -> Vec<Said> {
     ) else {
         return Vec::new();
     };
-    let project = crate::project::resolve_str(cwd);
+    let project = moves.resolve(cwd);
     let message = clean(&entry.text);
     sentences(&entry.text)
         .into_iter()
@@ -624,11 +625,14 @@ pub fn observe(
         }
         let (earlier, near, forgotten, pauses) = {
             let st = store.lock().unwrap();
+            // Where its folder is now: the line may have waited since before
+            // the folder moved.
+            let project = st.moves()?.follow(&s.project);
             // Asked again under the lock that keeps it: a switch to off
             // landing while it was embedded drops only what is already kept.
             if unkept(&st, s)?
                 || !st.add_sentence(
-                    &s.project,
+                    &project,
                     &s.session,
                     s.said_at,
                     &s.text,
@@ -640,7 +644,7 @@ pub fn observe(
                 continue;
             }
             let Some(earlier) =
-                st.said_before(&s.project, &s.session, s.said_at, &vector, RETOLD_AT, APART)?
+                st.said_before(&project, &s.session, s.said_at, &vector, RETOLD_AT, APART)?
             else {
                 seen.push(Seen::New);
                 continue;
@@ -650,7 +654,7 @@ pub fn observe(
             // sentence a pin holds, where the new one, a reversal say, may
             // sit just under the pin's own threshold.
             // The scope its pin will be written in, and only that one's pins.
-            let shelf = View::exactly(Some(s.project.clone())).within(st.default_scope()?);
+            let shelf = View::exactly(Some(project)).within(st.default_scope()?);
             let mut near = st.pins_near(&shelf, &vector, SAME_PIN, "active")?;
             for pin in st.pins_near(&shelf, &earlier.vector, SAME_PIN, "active")? {
                 if !near.contains(&pin) {
@@ -1089,7 +1093,7 @@ mod tests {
             &cwd.to_string_lossy(),
         );
         let e = crate::transcript::parse_line(&line).unwrap();
-        let said = said_in(&e, "/t.jsonl", 42);
+        let said = said_in(&e, "/t.jsonl", 42, &Moves::default());
         assert_eq!(said.len(), 1);
         assert_eq!(said[0].text, "всегда отвечай мне по-русски.");
         assert_eq!(said[0].session, "s1");
@@ -1105,7 +1109,7 @@ mod tests {
         );
         let e = crate::transcript::parse_line(&summary).unwrap();
         assert!(
-            said_in(&e, "/t.jsonl", 42).is_empty(),
+            said_in(&e, "/t.jsonl", 42, &Moves::default()).is_empty(),
             "nobody typed a summary"
         );
 
@@ -1117,6 +1121,7 @@ mod tests {
                 &crate::transcript::parse_line(&line).unwrap(),
                 "/t.jsonl",
                 42,
+                &Moves::default(),
             )
         };
         assert!(marked(r#""promptSource":"sdk","entrypoint":"sdk-cli""#).is_empty());
@@ -1145,11 +1150,11 @@ mod tests {
         let typed = crate::transcript::parse_line(&line).unwrap();
         let mut report = typed.clone();
         report.is_report = true;
-        assert!(said_in(&report, "/t.jsonl", 42).is_empty());
+        assert!(said_in(&report, "/t.jsonl", 42, &Moves::default()).is_empty());
         let mut tagged = typed;
         tagged.text = "<hook_prompt id=1>always use pnpm for every install".into();
         assert!(!sentences(&tagged.text).is_empty());
-        assert!(said_in(&tagged, "/t.jsonl", 42).is_empty());
+        assert!(said_in(&tagged, "/t.jsonl", 42, &Moves::default()).is_empty());
     }
 
     /// What the decision model is shown for a line of `message`, said before
@@ -1181,6 +1186,7 @@ mod tests {
             &crate::transcript::parse_line(&typed).unwrap(),
             "/t.jsonl",
             0,
+            &Moves::default(),
         );
         said.retain(|s| s.text == line);
         let asked = Keeps(Mutex::default());
@@ -1350,6 +1356,27 @@ mod tests {
             merged,
             covered: false,
         }
+    }
+
+    /// A sentence still on its way here when its folder moved repeats one said
+    /// in that folder before, and its rule is filed where the folder is now.
+    #[test]
+    fn a_rule_said_again_after_a_move_is_noticed_in_the_new_place() {
+        let b = Bench::new(&[
+            ("always answer in Russian", at(0.0)),
+            ("answer in Russian, always", at(deg(0.95))),
+        ]);
+        b.say("always answer in Russian", "s1", 1000, None);
+        let to = std::fs::canonicalize(crate::store::scratch("delias-retold")).unwrap();
+        let to = to.to_string_lossy();
+        b.store.lock().unwrap().relocate("/w", &to).unwrap();
+        assert_eq!(
+            b.say("answer in Russian, always", "s2", 9000, None),
+            retold(false, 0)
+        );
+        assert!(b.rules().is_empty(), "none under the old path");
+        let store = b.store.lock().unwrap();
+        assert_eq!(store.rules(&View::in_project(&to)).unwrap().len(), 1);
     }
 
     #[test]

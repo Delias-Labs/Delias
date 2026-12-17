@@ -47,6 +47,25 @@ share what they know, so reviewing a branch in one and fixing it in another are 
 context. Submodules stay separate — a submodule is a different codebase that happens to
 be checked out inside this one.
 
+Rename or move that folder and its memory comes along: the next session you start in the
+new place finds its notes, rules and past conversations, and a session still open from
+before saves there too. Delias knows the folder by what the disk calls it, which it notes
+when a session starts there and, for every project it has memory of, when Delias itself
+starts; the move has to stay on one disk. For any other — to another disk, from another
+machine's export, a fresh clone elsewhere, or before this version — say it once: `delias relocate <old folder> <new folder>`. Check the
+two names first: the memories of both become one project's, and that cannot be undone.
+`delias doctor` names the largest projects whose folder is gone.
+
+A path belongs to the folder that is there. While a folder stands at the old path, nothing
+moves from it, by itself or by the command. A new project made there after you had a
+session in the moved one starts empty and stays its own. Made there before one, it takes
+the memory over: you moved `app` aside, cloned it again and went on working, and the one
+set aside starts empty. A project you move there before one brings its own memory and gets
+that one as well, and two that swap names swap memories. So where you reuse a folder's
+name, start a session in the moved one first. Known limits: what both places already had
+stays there twice, and a session started in a git worktree does not by itself show that
+its repository moved.
+
 Memories are typed the way human memory is: **episodic** (what happened, when),
 **semantic** (facts and preferences), **procedural** (how you work, rules learned from
 failures).
@@ -874,6 +893,7 @@ delias list --all        # history included, superseded entries marked
 delias forget <id>       # hide it;  --hard drops the whole version chain
 delias discard <session> # forget all one session saved, bring back what it replaced, delete what was said
 delias session work|personal|off [<id>]   # one session's mode; newest in this folder if no id
+delias relocate <old> <new>   # a project folder moved where Delias could not see it; cannot be undone
 delias rules             # rules you had to say twice: shown, and waiting for you
 delias status            # daemon state and counts
 delias doctor            # check everything, repair what can be repaired

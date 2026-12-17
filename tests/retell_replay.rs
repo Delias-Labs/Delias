@@ -177,7 +177,8 @@ fn replay_transcripts() {
                 && let Some(e) = delias::transcript::parse_line(s.trim_end())
                 && uuids.insert(e.uuid.clone())
             {
-                let s = delias::retell::said_in(&e, &path.to_string_lossy(), at);
+                let s =
+                    delias::retell::said_in(&e, &path.to_string_lossy(), at, &Default::default());
                 typed += usize::from(e.role == delias::transcript::Role::User && !s.is_empty());
                 for x in s.into_iter().filter(|x| x.said_at <= until) {
                     said.push((x.said_at, said.len(), x));

@@ -10,6 +10,7 @@
 //! deliberately do not: a submodule is a different codebase that happens to be
 //! checked out inside this one.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The project identity for a directory: the main worktree root of its
@@ -97,6 +98,165 @@ pub fn named(project: &str) -> String {
     }
 }
 
+fn is_dir(path: &str) -> bool {
+    Path::new(path).is_dir()
+}
+
+/// Where folders were, as far as Delias saw (`Store::arrived`,
+/// `Store::relocate`). What still names an old place, a transcript's line, a
+/// queued job, a session open since before, is read as the new one.
+///
+/// A path names different folders over time, so the latest sighting wins: a
+/// path is the place of one folder at most, and nobody's old place then.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Moves {
+    /// Where each project folder was last seen, by its `identity`.
+    pub known: BTreeMap<String, String>,
+    /// Every name a moved folder had, and where it is now.
+    pub moved: BTreeMap<String, String>,
+}
+
+impl Moves {
+    /// The folder `id`, or one whose identity cannot be told, is at `place`,
+    /// and that is no other's old name.
+    ///
+    /// Known limit: a plain folder made inside a project by the name of one
+    /// that moved out of it is not seen, only the project is. Once it is gone,
+    /// what was said in it and not read yet is filed with the one that moved.
+    pub fn seen(&mut self, id: Option<String>, place: &str) {
+        self.known.retain(|_, at| at != place);
+        self.known.extend(id.map(|id| (id, place.to_string())));
+        self.moved.remove(place);
+    }
+
+    /// The folder at `from` is at `to`, and so is everything inside it.
+    pub fn went(&mut self, from: &str, to: &str) {
+        let now = |at: &str| Some(format!("{to}{}", below(from, at)?));
+        // Every name of every project that moves, those from before a folder
+        // around it moved as well. Its own, not only that folder's: another
+        // can take one of the two names.
+        let inside = (self.known.values()).filter(|at| below(from, at).is_some());
+        let inside: BTreeSet<String> = inside.cloned().chain([from.to_string()]).collect();
+        for place in inside {
+            let names: Vec<String> = (self.moved.iter())
+                .filter_map(|(old, at)| Some(format!("{old}{}", below(at, &place)?)))
+                .collect();
+            for name in names {
+                self.moved.entry(name).or_insert_with(|| place.clone());
+            }
+            self.moved.insert(place.clone(), place);
+        }
+        for at in self.moved.values_mut() {
+            *at = now(at).unwrap_or_else(|| at.clone());
+        }
+
+        let carried: BTreeMap<_, _> = (self.known.iter())
+            .filter_map(|(id, at)| Some((id.clone(), now(at)?)))
+            .collect();
+        self.known
+            .retain(|_, at| !carried.values().any(|c| c == at));
+        self.known.extend(carried);
+    }
+
+    /// `dir` where it is now, when it was moved; as given otherwise.
+    pub fn follow(&self, dir: &str) -> String {
+        match self.renamed(dir) {
+            Some(_) => self.resolve(dir),
+            None => dir.to_string(),
+        }
+    }
+
+    /// `resolve_str`, for a working directory that may have moved since.
+    pub fn resolve(&self, dir: &str) -> String {
+        self.project_at(&self.renamed(dir).unwrap_or_else(|| dir.to_string()))
+    }
+
+    /// The project `at` is in, by the name it has now. One whose folder is
+    /// gone, nobody knows where, is itself, not the repository around it.
+    pub fn project_at(&self, at: &str) -> String {
+        let of = |at: &str| {
+            let known = self
+                .known
+                .values()
+                .filter(|known| below(known, at).is_some());
+            match known.max_by_key(|known| known.len()) {
+                Some(known) if !is_dir(known) => known.clone(),
+                _ => resolve_str(at),
+            }
+        };
+        let project = of(at);
+        // A linked worktree inside a moved repository goes on naming it by
+        // its old path until git repairs the link.
+        match self.renamed(&project) {
+            Some(now) if project != at => of(&now),
+            _ => project,
+        }
+    }
+
+    /// The folder Delias saw that `dir` is or is inside, and where it is now.
+    /// Where one is known to be, that is not the old place of another: of two
+    /// as long, the last is taken.
+    fn nearest(&self, dir: &str) -> Option<(&str, &str)> {
+        let known = self.known.values().map(|at| (at, at));
+        (self.moved.iter().chain(known))
+            .filter(|(from, _)| below(from, dir).is_some())
+            .max_by_key(|(from, _)| from.len())
+            .map(|(from, to)| (from.as_str(), to.as_str()))
+    }
+
+    /// The new name of `dir`, when it moved. Not where the old path leads to
+    /// another folder: whatever is there now is itself, and so is what was
+    /// deleted inside it.
+    fn renamed(&self, dir: &str) -> Option<String> {
+        let (from, to) = self.nearest(dir)?;
+        let there = |path: &str| canonical(Path::new(path));
+        (from != to && (!is_dir(from) || there(from) == there(to)))
+            .then(|| format!("{to}{}", &dir[from.len()..]))
+    }
+}
+
+/// Is a folder there, by that very name? Not where a link to one is, nor where
+/// a disk that ignores the case of names has it in another.
+pub fn stands(path: &str) -> bool {
+    is_dir(path) && canonical(Path::new(path)) == Path::new(path)
+}
+
+/// What of `dir` comes after `folder`, when it is that folder or inside it:
+/// whole names, so `/a/bc` is not inside `/a/b`.
+pub fn below<'a>(folder: &str, dir: &'a str) -> Option<&'a str> {
+    dir.strip_prefix(folder)
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// A folder that is gone, spelled as `resolve` stored it: the way to it
+/// canonical as far as it exists, its own name as given, so that a link left
+/// where the folder was is not followed.
+pub fn once_at(dir: &Path) -> String {
+    let there = dir.ancestors().skip(1).find_map(|above| {
+        let real = std::fs::canonicalize(above).ok()?;
+        Some(real.join(dir.strip_prefix(above).ok()?))
+    });
+    let there = there.unwrap_or_else(|| dir.to_path_buf());
+    there.to_string_lossy().into_owned()
+}
+
+/// What stays the same about a folder that is renamed or moved on its disk:
+/// its inode and when it was made, to the nanosecond. Not the device number,
+/// which changes between mounts. `None` where either is not known.
+#[cfg(unix)]
+pub fn identity(dir: &str) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(dir).ok().filter(|m| m.is_dir())?;
+    let born = meta.created().ok()?;
+    let born = born.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    (born > 0).then(|| format!("{}:{born}", meta.ino()))
+}
+
+#[cfg(not(unix))]
+pub fn identity(_dir: &str) -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,6 +274,46 @@ mod tests {
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::create_dir_all(root.join("src/deep")).unwrap();
         assert_eq!(resolve(&root.join("src/deep")), root);
+    }
+
+    /// Names two folders had in turn, none of them on the disk any more: each
+    /// is the later one's, for as long as a name is all there is.
+    #[test]
+    fn of_two_folders_at_a_path_the_later_has_its_name() {
+        let base = tmp();
+        let at = |p: &str| base.join(p).to_string_lossy().into_owned();
+        let after = |steps: &str| {
+            let mut moves = Moves::default();
+            for step in steps.split("; ") {
+                match step.split_once(" -> ") {
+                    Some((from, to)) => moves.went(&at(from), &at(to)),
+                    // The folder is known by the last letter of its path.
+                    None => moves.seen(step.chars().last().map(String::from), &at(step)),
+                }
+            }
+            moves
+        };
+        for (steps, line, now) in [
+            // A project first seen after the folder around it moved.
+            ("w; w -> v; v/x; v/x -> out", "w/x/src", "out"),
+            // One moved out before that, and another had its name there since.
+            ("w/x; w/x -> out; w -> v; v/x; v/x -> z", "w/x", "out"),
+            // One made later where the outer folder was.
+            ("w; w -> v; w/y", "w/y/src", "w/y"),
+            // One that came to the old name of another, and left it.
+            ("w/x; w/x -> out; v/y; v -> w; w/y -> w/x", "w/x", "w/x"),
+            (
+                "w/x; w/x -> out; v/y; v -> w; w/y -> w/x; w -> u",
+                "w/x",
+                "u/x",
+            ),
+            ("x; x -> out; v/y; v/y -> x; x -> z", "x", "z"),
+        ] {
+            assert_eq!(after(steps).resolve(&at(line)), at(now), "{steps}");
+        }
+        // Two are never in one place.
+        let moves = after("v/x; w/y; w/y -> w/x; w -> v");
+        assert_eq!(moves.known, BTreeMap::from([("y".into(), at("v/x"))]));
     }
 
     #[test]
@@ -193,5 +393,54 @@ mod tests {
     fn a_directory_outside_any_repository_is_left_alone() {
         let d = tmp();
         assert_eq!(resolve(&d), d);
+    }
+
+    /// Only what was in the folder is followed, by whole names, the nearest
+    /// move first; a linked worktree that still names its repository by the
+    /// old path is that repository; and a folder someone made at the old path
+    /// since is itself, with whatever was deleted inside it. What moved to a
+    /// place that is gone too is not the repository around that place.
+    #[test]
+    fn a_moved_folder_is_followed_to_where_it_is() {
+        let base = tmp();
+        let at = |p: &str| base.join(p).to_string_lossy().into_owned();
+        std::fs::create_dir_all(base.join("new/.git/worktrees/w")).unwrap();
+        std::fs::create_dir_all(base.join("new/trees/w")).unwrap();
+        std::fs::create_dir_all(base.join("docs")).unwrap();
+        let stale = format!("gitdir: {}\n", at("old/.git/worktrees/w"));
+        std::fs::write(base.join("new/trees/w/.git"), stale).unwrap();
+        let mut moves = Moves::default();
+        moves.seen(Some("x".into()), &at("lost"));
+        moves.went(&at("old"), &at("new"));
+        moves.went(&at("old/docs"), &at("docs"));
+        moves.went(&at("lost"), &at("new/lost"));
+
+        for (dir, now) in [
+            ("old", "new"),
+            ("old/src/deep", "new"),
+            ("old/trees/w", "new"),
+            ("new/trees/w", "new"),
+            ("old/docs", "docs"),
+            ("older", "older"),
+            ("lost/x", "new/lost"),
+        ] {
+            assert_eq!(moves.resolve(&at(dir)), at(now), "{dir}");
+        }
+        assert_eq!(moves.follow(&at("old/src")), at("new"));
+        let inside = at("new/src");
+        assert_eq!(
+            moves.follow(&inside),
+            inside,
+            "as given where nothing moved"
+        );
+
+        // Also where nothing tells which folder it is.
+        let mut later = moves.clone();
+        later.seen(None, &at("old"));
+        assert_eq!(later.follow(&at("old")), at("old"));
+
+        std::fs::create_dir(base.join("old")).unwrap();
+        assert_eq!(moves.resolve(&at("old")), at("old"));
+        assert_eq!(moves.follow(&at("old/gone")), at("old/gone"));
     }
 }

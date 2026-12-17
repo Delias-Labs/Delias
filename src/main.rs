@@ -265,6 +265,16 @@ enum Command {
         #[arg(value_parser = ["personal", "work"])]
         mode: String,
     },
+    /// Tell Delias a project folder was moved or renamed, so its memory is
+    /// found from the new place. Only for a move it could not see: to another
+    /// disk or machine, or made before this version. Any other is noticed
+    /// when a session starts there. It cannot be undone
+    Relocate {
+        /// Where the folder was
+        old: std::path::PathBuf,
+        /// Where it is now
+        new: std::path::PathBuf,
+    },
     /// Rules you had to tell your agent twice: those pinned, shown at every
     /// session start, and candidates waiting for you
     Rules {
@@ -488,6 +498,7 @@ fn main() -> anyhow::Result<()> {
         Command::Forget { id, hard } => cli::forget(&config, id, hard),
         Command::Discard { session } => cli::discard(&config, &session),
         Command::Session { mode, session } => cli::session(&config, &mode, session),
+        Command::Relocate { old, new } => cli::relocate(&config, &old, &new),
         Command::Move { id, mode } => cli::move_label(&config, &id, &mode),
     }
 }

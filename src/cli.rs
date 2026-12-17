@@ -266,6 +266,25 @@ pub fn move_label(config: &Config, id: &str, mode: &str) -> Result<()> {
     Ok(())
 }
 
+/// A project folder is somewhere else now, and no session start could tell
+/// (`delias relocate`).
+pub fn relocate(config: &Config, from: &std::path::Path, to: &std::path::Path) -> Result<()> {
+    let (from, to) = (std::path::absolute(from)?, std::path::absolute(to)?);
+    let out = client(config)?.post_within(
+        "/api/projects/relocate",
+        &json!({ "from": from, "to": to }),
+        Duration::from_secs(60),
+    )?;
+    println!(
+        "moved {} notes and {} passages of conversation from {} to {}",
+        out["notes"],
+        out["passages"],
+        out["from"].as_str().unwrap_or_default(),
+        out["to"].as_str().unwrap_or_default()
+    );
+    Ok(())
+}
+
 pub fn forget(config: &Config, id: String, hard: bool) -> Result<()> {
     let q = if hard { "?hard=true" } else { "" };
     client(config)?.delete(&format!("/api/memories/{id}{q}"))?;
@@ -1435,6 +1454,18 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
             println!("· session modes  {work} work, {off} no-record, the rest personal")
         }
         _ => {}
+    }
+
+    // Not a fault: projects get deleted. Only their owner knows which moved.
+    let gone = report["gone"].as_array().map_or(&[][..], Vec::as_slice);
+    if !gone.is_empty() {
+        let largest: Vec<&str> = gone.iter().take(3).filter_map(|g| g.as_str()).collect();
+        println!(
+            "· moved?         {} project(s) whose folder is gone: {}; if you moved or renamed one, \
+             delias relocate <old folder> <new folder>",
+            gone.len(),
+            largest.join(", ")
+        );
     }
 
     let cur = &report["cursors"];

@@ -26,6 +26,7 @@ index, then use the matching feature file as the recipe.
 
 - [Remember and recall](./remember-recall.md) — the agent saves and finds memories over MCP.
 - [Session start context](./session-start.md) — a new session opens with what the project already knows.
+- [Moved project](./moved-project.md) — a renamed or moved project folder keeps its memory, by itself or with `delias relocate`.
 - [Save request](./save-request.md) — the agent is asked, invisibly, to save after a portion of work.
 - [Restart line](./restart-line.md) — a session that cannot save is told once to restart.
 - [Memory scopes](./scopes.md) — one visibility rule, shadowing inside a project, a team member's personal label, and reconcile staying inside its scope.

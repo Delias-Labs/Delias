@@ -122,6 +122,8 @@ pub fn remember(store: &mut Store, new: NewMemory, answer: Option<Verdict>) -> R
     if new.agent != crate::store::DESKTOP_CHAT {
         crate::watcher::note_mcp_connected(store, process.as_deref()).ok();
     }
+    let mut new = new;
+    new.project = store.follow(new.project)?;
     let candidate = as_candidate(&new);
     if let Some(asked) = gray_question(store, &new)? {
         // An answer counts only for the memory the agent was shown: an id
@@ -1232,9 +1234,10 @@ fn in_view(
     let of = |k: &str| job.payload.get(k).and_then(|v| v.as_str());
     let store = store.lock().unwrap();
     let (_, scope) = scope_in(&store, mode)?;
+    let project = store.follow(of("project").map(str::to_string))?;
     let mut left = most;
     Ok(store
-        .already_stored(of("session_id"), scope.as_deref(), of("project"))?
+        .already_stored(of("session_id"), scope.as_deref(), project.as_deref())?
         .into_iter()
         .take_while(|m| {
             let chars = m.content.chars().count();
@@ -1359,7 +1362,7 @@ fn store_found(
     }
     // The same for every job of a stretch.
     let of = |k: &str| job.payload.get(k).and_then(|v| v.as_str());
-    let (project, session, harness) = (of("project"), of("session_id"), of("agent"));
+    let (session, harness) = (of("session_id"), of("agent"));
     let path = of("path").unwrap_or("");
 
     let mut said = Vec::new();
@@ -1377,8 +1380,12 @@ fn store_found(
     let candidates: Vec<&Extracted> = said.iter().map(|(c, ..)| c).collect();
     // The mode the stretch was said in (`conversation_runs`), not the one
     // the session is in now.
-    let (label, scope) = scope_in(&store.lock().unwrap(), mode)?;
-    let mut verdicts = judge_gray_zone(store, &candidates, project, scope, llm)?;
+    let (project, (label, scope)) = {
+        let store = store.lock().unwrap();
+        let project = store.follow(of("project").map(str::to_string))?;
+        (project, scope_in(&store, mode)?)
+    };
+    let mut verdicts = judge_gray_zone(store, &candidates, project.as_deref(), scope, llm)?;
     let time = |p: &Piece, k: &str| p.0.payload.get(k).and_then(|t| t.as_i64());
     let began = pieces.iter().filter_map(|p| time(p, "said_from")).min();
     let ended = pieces.iter().filter_map(|p| time(p, "said_at")).max();
@@ -1480,11 +1487,13 @@ fn store_found(
 
     let (mut written, mut found) = (0, Vec::new());
     let mut store = store.lock().unwrap();
+    // Again: the folder may have moved while the models were answering.
+    let project = store.follow(project)?;
     for (i, (candidate, agent, _)) in said.iter().enumerate() {
         let mut new = NewMemory::new(candidate.content.clone());
         new.kind = candidate.kind.clone();
         new.subject = candidate.subject.clone();
-        new.project = project.map(str::to_string);
+        new.project = project.clone();
         new.session_id = session.map(str::to_string);
         new.scope = label.clone();
         new.source = "extraction".into();
@@ -1594,6 +1603,10 @@ pub fn prepare_saved(
     let chat = new.agent == crate::store::DESKTOP_CHAT;
     let (source_ref, pauses) = {
         let store = store.lock().unwrap();
+        match store.follow(new.project.clone()) {
+            Ok(project) => new.project = project,
+            Err(e) => tracing::warn!("could not read which folders moved: {e}"),
+        }
         // Always the daemon's own record, never a `source_ref` from the
         // caller: that could name any followed transcript at any offset, and
         // a stretch where the user did type the host would then vouch for a
@@ -3949,6 +3962,149 @@ mod tests {
         }
         for first in ["a", "b"] {
             assert_eq!(left(-100, first, false), "Thursdays.", "{first}");
+        }
+    }
+
+    /// A folder moved while its conversation waited to be read, while the
+    /// model was reading it, or while it was asked about what it found: what
+    /// that left is filed where the folder is now, and replaces there what it
+    /// updates.
+    #[test]
+    fn what_was_said_before_a_move_is_filed_where_the_folder_is_now() {
+        struct Moving<'a> {
+            store: &'a Mutex<Store>,
+            /// Where the folder goes when the model is asked this.
+            to: Option<(&'static str, String)>,
+            says: String,
+        }
+        impl Moving<'_> {
+            fn asked(&self, what: &str) {
+                if let Some((when, to)) = &self.to
+                    && *when == what
+                {
+                    self.store.lock().unwrap().relocate("/w", to).unwrap();
+                }
+            }
+        }
+        impl Extractor for Moving<'_> {
+            fn extract(&self, c: &str) -> Result<Vec<Extracted>> {
+                assert!(c.contains("always deploy by hand"), "{c}");
+                self.asked("what is worth keeping");
+                Ok(vec![candidate(&self.says, Some("deploy day"))])
+            }
+            fn relate(&self, pairs: &[(String, String)]) -> Result<Vec<Relation>> {
+                self.asked("what it replaces");
+                Ok(vec![Relation::Update; pairs.len()])
+            }
+            fn describe(&self) -> String {
+                "moving".into()
+            }
+        }
+        let says = |day: &str| format!("Deploys of the billing service go out on {day}.");
+        let t = crate::store::now() - 100_000;
+        for when in ["it waits", "what is worth keeping", "what it replaces"] {
+            let s = Arc::new(Mutex::new(store()));
+            let dir = std::fs::canonicalize(crate::store::scratch("delias-read")).unwrap();
+            let to = dir.to_string_lossy().into_owned();
+            // Shown to the model as a rule of the project it reads.
+            let mut pin = NewMemory::new("always deploy by hand");
+            (pin.project, pin.agent) = (Some("/w".into()), crate::store::RETOLD.into());
+            s.lock().unwrap().insert(pin).unwrap();
+            let read = |session: &str, day: &str, at: i64, to| {
+                let says = says(day);
+                jobs_over(&s, session, 2_000, &[("user", &says, at)]);
+                let store = &s;
+                let llm = Moving { store, to, says };
+                assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
+            };
+            read("a", "Tuesdays", t, None);
+            if when == "it waits" {
+                s.lock().unwrap().relocate("/w", &to).unwrap();
+            }
+            read("b", "Thursdays", t + 100, Some((when, to.clone())));
+            let s = s.lock().unwrap();
+            let held = |project: &str| -> Vec<String> {
+                let view = View::exactly(Some(project.to_string()));
+                let filter = ListFilter {
+                    view,
+                    ..Default::default()
+                };
+                let notes = s.list(&filter).unwrap().into_iter().map(|m| m.content);
+                notes.filter(|c| !c.starts_with("always")).collect()
+            };
+            assert_eq!(held(&to), [says("Thursdays")], "{when}");
+            assert!(held("/w").is_empty());
+        }
+    }
+
+    /// What was said in a folder that moved, and waits to be read while a new
+    /// project is made at its old path, is of the one that moved.
+    #[test]
+    fn what_waits_to_be_read_is_not_given_to_a_project_that_took_the_path() {
+        let base = std::fs::canonicalize(crate::store::scratch("delias-took")).unwrap();
+        let at = |p: &str| base.join(p).to_string_lossy().into_owned();
+        let repo = |p: &str| std::fs::create_dir_all(at(p) + "/.git").unwrap();
+        let s = Arc::new(Mutex::new(store()));
+        let says = "Deploys of the billing service go out on Tuesdays.";
+        let t = crate::store::now() - 100_000;
+        repo("app");
+        s.lock().unwrap().arrived(&at("app")).unwrap();
+        jobs_over(&s, "a", 2_000, &[("user", says, t)]);
+        s.lock()
+            .unwrap()
+            .conn
+            .execute(
+                "UPDATE jobs SET payload = json_set(payload, '$.project', ?1)",
+                [at("app")],
+            )
+            .unwrap();
+        std::fs::rename(at("app"), at("app-old")).unwrap();
+        s.lock().unwrap().arrived(&at("app-old")).unwrap();
+        repo("app");
+        s.lock().unwrap().arrived(&at("app")).unwrap();
+
+        let (found, asked) = (vec![candidate(says, Some("deploy day"))], Mutex::default());
+        let llm = Finds { found, asked };
+        assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
+        let s = s.lock().unwrap();
+        let held = |p: &str| {
+            let view = View::exactly(Some(at(p)));
+            let filter = ListFilter {
+                view,
+                ..Default::default()
+            };
+            s.list(&filter).unwrap().len()
+        };
+        assert_eq!((held("app-old"), held("app")), (1, 0));
+    }
+
+    /// A job waiting since before its folder got another name, the old one
+    /// still leading there as a link or as the same name in another case.
+    #[test]
+    fn a_job_that_names_a_link_to_its_folder_is_filed_under_the_folder() {
+        for link in [true, false] {
+            let base = std::fs::canonicalize(crate::store::scratch("delias-link")).unwrap();
+            let at = |p: &str| base.join(p).to_string_lossy().into_owned();
+            let (old, new) = (at("app"), at(if link { "moved" } else { "App" }));
+            std::fs::create_dir_all(at("app/.git")).unwrap();
+            if !link && !std::path::Path::new(&new).is_dir() {
+                continue;
+            }
+            let s = Arc::new(Mutex::new(store()));
+            s.lock().unwrap().arrived(&old).unwrap();
+            let t = crate::store::now() - 100_000;
+            jobs_over(&s, "a", 2_000, &[("user", "deploys go out on tuesdays", t)]);
+            let named = "UPDATE jobs SET payload = json_set(payload, '$.project', ?1)";
+            s.lock().unwrap().conn.execute(named, [&old]).unwrap();
+            std::fs::rename(&old, &new).unwrap();
+            if link {
+                std::os::unix::fs::symlink(&new, &old).unwrap();
+            }
+            s.lock().unwrap().arrived(&new).unwrap();
+            let llm = Vouching::new("Deploys go out on Tuesdays.", Some(true));
+            assert_eq!(drain_once(&s, &llm, None).unwrap(), 1);
+            let sizes = s.lock().unwrap().project_sizes().unwrap();
+            assert_eq!(sizes, [(new, 1, 0)], "link: {link}");
         }
     }
 

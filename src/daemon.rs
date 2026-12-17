@@ -167,6 +167,16 @@ async fn serve(
             && config.claude_code_unseen(),
     };
 
+    // Its own thread: a folder on a disk that does not answer holds up nothing.
+    std::thread::spawn({
+        let store = state.store.clone();
+        move || {
+            if let Err(e) = learn_places(&store) {
+                tracing::warn!("could not note where the projects are: {e}");
+            }
+        }
+    });
+
     let app: Router = Router::new()
         .nest_service(
             "/mcp",
@@ -212,6 +222,7 @@ async fn serve(
         .route("/api/memories/{id}/share", post(share).delete(unshare))
         .route("/api/sessions/{id}", get(session).delete(discard_session))
         .route("/api/sessions/{id}/mode", post(session_mode))
+        .route("/api/projects/relocate", post(relocate))
         .route("/api/sessions/latest", get(latest_session))
         .route("/api/sessions/own", get(own_session))
         .route("/api/indicator", get(indicator))
@@ -576,6 +587,9 @@ async fn doctor(
         let archive = crate::archive::counts(&store.lock().unwrap())?;
         let scope = store.lock().unwrap().default_scope()?;
         let (work, unrecorded) = store.lock().unwrap().chosen_modes()?;
+        // Its own statement: each folder is looked for with the lock free.
+        let sizes = store.lock().unwrap().project_sizes()?;
+        let gone = gone(sizes);
         let rules = store.lock().unwrap().rules(&View::default())?;
         let pinned = rules
             .iter()
@@ -590,6 +604,7 @@ async fn doctor(
             "rules": { "pinned": pinned, "candidates": rules.len() - pinned },
             "scope": scope,
             "modes": { "work": work, "off": unrecorded },
+            "gone": gone,
         }))
     })
     .await
@@ -759,9 +774,10 @@ async fn save_or_restart(
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     if let (Some(start), Some(cwd)) = (start, body.cwd.as_deref()) {
+        let store = state.store.lock().unwrap();
         crate::watcher::record_agent_ask(
-            &state.store.lock().unwrap(),
-            &crate::project::resolve_str(cwd),
+            &store,
+            &store.moves().map_err(db)?.resolve(cwd),
             body.session_id.as_deref(),
             &format!("transcript:{}#{start}", resolved.display()),
         )
@@ -1164,9 +1180,13 @@ async fn context(
     {
         store.set_session_mode(session, hint).map_err(db)?;
     }
+    // Never a reason for a session to start without its memory.
+    if let Err(e) = store.arrived(&q.project) {
+        tracing::warn!("could not tell whether {} was moved: {e}", q.project);
+    }
     let view = View {
         scopes: seen_by(&store, &who, q.view.as_deref())?,
-        ..View::in_project(&q.project)
+        ..View::in_project(&store.moves().map_err(db)?.follow(&q.project))
     };
     // What the brief said before the compaction is gone from the agent's
     // context with everything else, so the next message gets one again.
@@ -1232,7 +1252,7 @@ async fn rules(
 ) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.lock().unwrap();
     let view = View {
-        project: q.project,
+        project: store.follow(q.project).map_err(db)?,
         scopes: scopes(q.view.as_deref())?,
         ..Default::default()
     };
@@ -1265,7 +1285,7 @@ async fn list(
     let store = state.store.lock().unwrap();
     let filter = ListFilter {
         view: View {
-            project: q.project,
+            project: store.follow(q.project).map_err(db)?,
             shelf: q.shelf.unwrap_or(Shelf::Own),
             scopes: seen_by(
                 &store,
@@ -1712,15 +1732,88 @@ async fn shelf(
     Path(id): Path<String>,
     Json(body): Json<ShelfBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    // As given, like the list and search routes: the dashboard sends a path
-    // it was handed by `projects()`, and resolving it again could move the
-    // memory to whichever repository encloses a directory that is gone.
+    // As given unless its folder moved, like the list and search routes: the
+    // dashboard sends a path it was handed by `projects()`, and resolving it
+    // again could move the memory to whichever repository encloses a
+    // directory that is gone.
     let project = body.project.filter(|p| !p.trim().is_empty());
     let store = state.store.lock().unwrap();
+    let project = store.follow(project).map_err(db)?;
     match store.move_to(&id, project.as_deref()).map_err(db)? {
         true => Ok(Json(serde_json::json!({ "ok": true, "project": project }))),
         false => Err(err(StatusCode::NOT_FOUND, "no such current memory")),
     }
+}
+
+#[derive(Deserialize)]
+struct RelocateBody {
+    from: String,
+    to: String,
+}
+
+/// What was stored under `from` belongs to `to`: for a folder moved where the
+/// daemon could not see it. A person's call (`delias relocate`); no MCP tool
+/// reaches it. See `Store::relocate`.
+async fn relocate(
+    State(state): State<AppState>,
+    Json(body): Json<RelocateBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let refused = |why: String| Err(err(StatusCode::CONFLICT, why));
+    let (from, to) = (
+        std::path::Path::new(&body.from),
+        std::path::Path::new(&body.to),
+    );
+    if !from.is_absolute() || !to.is_absolute() {
+        return Err(err(StatusCode::BAD_REQUEST, "give both folders in full"));
+    }
+    let to = match to.canonicalize() {
+        Ok(to) if to.is_dir() => to.to_string_lossy().into_owned(),
+        _ => return refused(format!("{} is not a folder", body.to)),
+    };
+    let from = crate::project::once_at(from);
+    if from == to || crate::project::stands(&from) {
+        return refused(format!(
+            "{from} is still there, so nothing was moved from it"
+        ));
+    }
+    let store = state.store.lock().unwrap();
+    if !store.holds_project(&from).map_err(db)? {
+        let mut why = format!("nothing is stored under {from}");
+        let gone = gone(store.project_sizes().map_err(db)?);
+        if !gone.is_empty() {
+            why += &format!("; projects whose folder is gone:\n  {}", gone.join("\n  "));
+        }
+        return refused(why);
+    }
+    let (notes, passages) = store.relocate(&from, &to).map_err(db)?;
+    Ok(Json(serde_json::json!({
+        "from": from, "to": to, "notes": notes, "passages": passages,
+    })))
+}
+
+/// Note which folder each stored project is (`Store::first_seen`). Not for a
+/// path inside a repository, which is where something was, not a project.
+fn learn_places(store: &Mutex<Store>) -> rusqlite::Result<()> {
+    let stored = store.lock().unwrap().project_sizes()?;
+    for (project, ..) in stored {
+        if crate::project::stands(&project) && crate::project::resolve_str(&project) == project {
+            store.lock().unwrap().first_seen(&project)?;
+        }
+    }
+    Ok(())
+}
+
+/// Those of `Store::project_sizes` whose folder is gone, with what is stored
+/// there, in its order.
+fn gone(sizes: Vec<(String, i64, i64)>) -> Vec<String> {
+    sizes
+        .into_iter()
+        .filter(|(project, ..)| {
+            let p = std::path::Path::new(project);
+            p.is_absolute() && !p.is_dir()
+        })
+        .map(|(project, notes, passages)| format!("{project} ({notes} notes, {passages} passages)"))
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -2231,10 +2324,16 @@ async fn search(
     let limit = sq.limit;
     // The brief is chosen from these hits, so it too is only what the
     // session's mode sees.
-    let seen = seen_by(&state.store.lock().unwrap(), &who, sq.view.as_deref())?;
+    let (seen, project) = {
+        let store = state.store.lock().unwrap();
+        (
+            seen_by(&store, &who, sq.view.as_deref())?,
+            store.follow(sq.project).map_err(db)?,
+        )
+    };
     let filter = ListFilter {
         view: View {
-            project: sq.project,
+            project,
             shelf: sq.shelf.unwrap_or_default(),
             scopes: seen,
         },

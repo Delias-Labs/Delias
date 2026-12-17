@@ -413,9 +413,10 @@ fn run_job(store: &Arc<Mutex<Store>>, job: &crate::store::Job) -> Result<()> {
     let mut session = codex
         .map(|c| c.id)
         .or_else(|| text("session_id").map(str::to_string));
+    let moves = store.lock().unwrap().moves()?;
     let mut project = text("project")
         .map(str::to_string)
-        .or_else(|| home.map(|c| crate::project::resolve_str(&c)));
+        .or_else(|| home.map(|c| moves.resolve(&c)));
     let mut cwd: Option<String> = None;
     let mut window = WINDOW.min(crate::watcher::READ_CAP);
     // What an earlier run of this job wrote goes with the first write.
@@ -450,7 +451,7 @@ fn run_job(store: &Arc<Mutex<Store>>, job: &crate::store::Job) -> Result<()> {
         let mut turns = Vec::new();
         for (line_end, e) in entries {
             if e.cwd.is_some() && e.cwd != cwd {
-                project = e.cwd.as_deref().map(crate::project::resolve_str);
+                project = e.cwd.as_deref().map(|c| moves.resolve(c));
                 cwd = e.cwd.clone();
             }
             if !said(&e) {
@@ -560,10 +561,11 @@ fn write(
         let mut probe = NewMemory::new(String::new());
         probe.scope = store.label_for(*mode)?;
         let scope = store.scope_of(&probe)?;
+        let project = store.follow((*project).clone())?;
         rows.extend(
             passages(run)
                 .into_iter()
-                .map(|p| (project, scope.clone(), p)),
+                .map(|p| (project.clone(), scope.clone(), p)),
         );
     }
     let tx = store.conn.transaction()?;
@@ -1449,6 +1451,38 @@ mod tests {
 
     /// With more matches than are ranked, the rarest words are looked for;
     /// with none rare, the newest passages that hold them all.
+    /// Lines that name the folder by its old path, read after it moved, are
+    /// kept where it is now.
+    #[test]
+    fn what_was_said_before_a_move_is_kept_where_the_folder_is_now() {
+        let s = Said::new("s-moved");
+        s.line("2026-11-01T10:00:00Z", "user", "the walrus eats at noon");
+        let to = std::fs::canonicalize(s.path.parent().unwrap()).unwrap();
+        let to = to.to_string_lossy();
+        s.store.lock().unwrap().relocate("/tmp/p", &to).unwrap();
+        s.read();
+        let found = |project: &str| {
+            let view = View::in_project(project);
+            let store = s.store.lock().unwrap();
+            let ask = Ask::recall("walrus", &view);
+            ask.by_word(&store).unwrap().len()
+        };
+        assert_eq!((found(&to), found("/tmp/p")), (1, 0));
+
+        // And what was already read from the transcript when it moved.
+        let turn = Turn {
+            start: 0,
+            until: 1,
+            at: Some(crate::store::now_ms()),
+            project: Some("/tmp/p".into()),
+            label: "user: ".into(),
+            text: "the walrus sleeps until four".into(),
+        };
+        let job = s.store.lock().unwrap().jobs(None, 1).unwrap().remove(0);
+        write(&s.store, &job, "/t", None, "", None, &[(None, turn)]).unwrap();
+        assert_eq!((found(&to), found("/tmp/p")), (2, 0));
+    }
+
     #[test]
     fn a_word_most_passages_hold_does_not_decide() {
         let s = Said::new("s-common");

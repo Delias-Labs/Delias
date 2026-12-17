@@ -223,11 +223,13 @@ impl Backend {
     }
 }
 
-/// `filter`, narrowed to what `who`'s session sees unless it names scopes.
+/// `filter`, narrowed to what `who`'s session sees unless it names scopes, in
+/// the project where its folder is now.
 fn seen(store: &Store, mut filter: ListFilter, who: &Who) -> Result<ListFilter> {
     if filter.view.scopes == Scopes::All {
         filter.view.scopes = store.view_of(who)?;
     }
+    filter.view.project = store.follow(filter.view.project)?;
     Ok(filter)
 }
 
@@ -1328,6 +1330,43 @@ mod tests {
                 .remember(moved(), Some(("maybe".into(), "x".into())), &Who::default())
                 .is_err()
         );
+    }
+
+    /// Over HTTP, where no session start says where a project is, a client
+    /// that names its old path reads and saves where it is now.
+    #[test]
+    fn a_project_named_by_its_old_path_is_read_and_saved_where_it_is() {
+        let store = store();
+        let dir = std::fs::canonicalize(crate::store::scratch("delias-mcp-moved")).unwrap();
+        let new = dir.display().to_string();
+        let backend = Backend::Direct(store.clone(), Arc::new(None));
+        let in_old = |content: &str| {
+            let mut m = NewMemory::new(content);
+            (m.source, m.project) = ("mcp".into(), Some("/gone/app".into()));
+            m
+        };
+        let who = Who::default();
+        backend
+            .remember(in_old("the cache is warmed at boot"), None, &who)
+            .unwrap();
+        store.lock().unwrap().relocate("/gone/app", &new).unwrap();
+
+        let again = || in_old("the cache is warmed at boot");
+        let known = backend.remember(again(), None, &who).unwrap();
+        assert_eq!(known["status"], "duplicate");
+        // As for one whose folder moved while its words were being checked.
+        let known = crate::extract::remember(&mut store.lock().unwrap(), again(), None);
+        assert_eq!(known.unwrap().summary().unwrap()["status"], "duplicate");
+        let filter = || ListFilter {
+            view: View::in_project("/gone/app"),
+            ..Default::default()
+        };
+        for found in [
+            backend.recall("cache", filter(), &who).unwrap(),
+            backend.list(filter(), &who).unwrap(),
+        ] {
+            assert_eq!(found["memories"][0]["project"], new, "{found}");
+        }
     }
 
     /// A shim started in a repository that was then moved, a link left at

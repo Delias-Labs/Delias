@@ -7,6 +7,7 @@
 //! the cursor never lands mid-line, never goes backwards silently, and a daemon
 //! that was down catches up on the next start.
 
+use crate::project::Moves;
 use crate::store::{Cursor, Store};
 use crate::transcript::{Entry, parse_chunk};
 use std::collections::HashSet;
@@ -1496,6 +1497,7 @@ fn ingest_window(
                     .zip(&flags)
                     .filter(|(_, m)| !**m)
                     .map(|(e, _)| e),
+                &s.moves()?,
             );
             let queued =
                 enqueue_outside_pause(&s, &path_str, &session, agent, start, entries, &flags)?;
@@ -1524,7 +1526,8 @@ fn ingest_window(
         }
     }
 
-    offer_typed(&path_str, start, &buf, entries.iter());
+    let moves = store.lock().unwrap().moves()?;
+    offer_typed(&path_str, start, &buf, entries.iter(), &moves);
     let end = start + consumed as u64;
     let session = entries
         .iter()
@@ -1591,8 +1594,9 @@ fn offer_typed<'a>(
     start: u64,
     buf: &[u8],
     entries: impl Iterator<Item = &'a (usize, Entry)>,
+    moves: &Moves,
 ) {
-    crate::retell::offer(typed_in(path, start, buf, entries));
+    crate::retell::offer(typed_in(path, start, buf, entries, moves));
 }
 
 /// The typed sentences of these entries, each pointing at the start of its
@@ -1603,6 +1607,7 @@ fn typed_in<'a>(
     start: u64,
     buf: &[u8],
     entries: impl Iterator<Item = &'a (usize, Entry)>,
+    moves: &Moves,
 ) -> Vec<crate::retell::Said> {
     entries
         .flat_map(|(end, e)| {
@@ -1610,7 +1615,7 @@ fn typed_in<'a>(
                 .iter()
                 .rposition(|b| *b == b'\n')
                 .map_or(0, |i| i + 1);
-            crate::retell::said_in(e, path, start + line_at as u64)
+            crate::retell::said_in(e, path, start + line_at as u64, moves)
         })
         .collect()
 }
@@ -1704,6 +1709,7 @@ fn enqueue_batches(
     let mut batch_from = 0usize;
     let mut chars = 0usize;
     let mut queued = 0usize;
+    let moves = store.moves()?;
 
     for (i, (line_end, entry)) in entries.iter().enumerate() {
         chars += entry.text.chars().count();
@@ -1715,7 +1721,7 @@ fn enqueue_batches(
         store.enqueue_after(
             "extract",
             &job_payload(
-                path_str, session, agent, cursor_at, batch_end, &batch, force,
+                path_str, session, agent, cursor_at, batch_end, &batch, force, &moves,
             ),
             settled_at(&batch),
         )?;
@@ -1730,7 +1736,9 @@ fn enqueue_batches(
         if force || end - cursor_at > MAX_PENDING_BYTES {
             store.enqueue_after(
                 "extract",
-                &job_payload(path_str, session, agent, cursor_at, end, &leftover, true),
+                &job_payload(
+                    path_str, session, agent, cursor_at, end, &leftover, true, &moves,
+                ),
                 settled_at(&leftover),
             )?;
             queued += leftover.len();
@@ -1784,6 +1792,7 @@ fn job_payload(
     end: u64,
     entries: &[&Entry],
     forced: bool,
+    moves: &Moves,
 ) -> serde_json::Value {
     serde_json::json!({
         "path": path,
@@ -1801,7 +1810,7 @@ fn job_payload(
         "project": entries
             .iter()
             .find_map(|e| e.cwd.clone())
-            .map(|c| crate::project::resolve_str(&c)),
+            .map(|c| moves.resolve(&c)),
         "has_summary": entries.iter().any(|e| e.is_summary),
         "forced": forced,
         // When the batch was said — its latest line. Only a later statement
@@ -3493,7 +3502,13 @@ mod tests {
         let user = r#"{"type":"user","uuid":"u1","sessionId":"s1","cwd":"/w","timestamp":"2026-11-01T10:00:00Z","message":{"role":"user","content":"never push to main without asking me"}}"#;
         let buf = format!("{agent}\n{user}\n");
         let (_, entries) = parse_chunk(buf.as_bytes());
-        let said = typed_in("/t.jsonl", 100, buf.as_bytes(), entries.iter());
+        let said = typed_in(
+            "/t.jsonl",
+            100,
+            buf.as_bytes(),
+            entries.iter(),
+            &Moves::default(),
+        );
         assert_eq!(said.len(), 1);
         assert_eq!(
             said[0].source_ref,
@@ -3596,6 +3611,35 @@ mod tests {
         let text = crate::extract::conversation_for(job).unwrap();
         assert!(text.contains("user: we deploy through GitHub Actions"));
         assert_eq!(text.matches("GitHub Actions").count(), 1);
+    }
+
+    /// A line that names a folder by its old path is about where it is now,
+    /// and not about the repository both paths are inside: for extraction, for
+    /// the archive and for what notices a rule said twice.
+    #[test]
+    fn a_line_from_before_a_move_names_the_folder_where_it_is_now() {
+        let f = Fixture::new();
+        let around = crate::store::scratch("delias-around");
+        std::fs::create_dir_all(around.join(".git")).unwrap();
+        std::fs::create_dir_all(around.join("new/.git")).unwrap();
+        let around = canonical(&around).to_string_lossy().into_owned();
+        let (old, new) = (format!("{around}/old"), format!("{around}/new"));
+        f.store.lock().unwrap().relocate(&old, &new).unwrap();
+        let line = serde_json::json!({
+            "type": "user", "uuid": "m1", "sessionId": "s1", "cwd": format!("{old}/src"),
+            "timestamp": "2026-11-01T10:00:00Z",
+            "message": {"role": "user", "content": "never push to main without asking me"},
+        });
+        f.append_raw(&format!("{line}\n"));
+        f.ingest(true);
+        assert_eq!(f.queued()[0]["project"], new);
+        while crate::archive::run_next(&f.store).unwrap() {}
+        let sizes = f.store.lock().unwrap().project_sizes().unwrap();
+        assert_eq!(sizes, [(new.clone(), 0, 1)]);
+        let offered = crate::retell::OFFERED.lock().unwrap();
+        let path = canonical(&f.path).to_string_lossy().to_string();
+        let said = offered.iter().find(|s| s.source_ref.contains(&path));
+        assert_eq!(said.unwrap().project, new);
     }
 
     #[test]
