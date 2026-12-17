@@ -1317,6 +1317,7 @@ fn ingest_window(
     let inode = file_id(&meta);
     let size = meta.len();
     let codex = codex_session(path);
+    let by_a_person = codex.as_ref().is_none_or(|c| c.typed);
 
     let mut prior = store.lock().unwrap().cursor(&path.to_string_lossy())?;
     if prior.is_none() && spelled != path.as_path() {
@@ -1495,7 +1496,7 @@ fn ingest_window(
                 entries
                     .iter()
                     .zip(&flags)
-                    .filter(|(_, m)| !**m)
+                    .filter(|(_, m)| by_a_person && !**m)
                     .map(|(e, _)| e),
                 &s.moves()?,
             );
@@ -1527,7 +1528,8 @@ fn ingest_window(
     }
 
     let moves = store.lock().unwrap().moves()?;
-    offer_typed(&path_str, start, &buf, entries.iter(), &moves);
+    let typed = entries.iter().filter(|_| by_a_person);
+    offer_typed(&path_str, start, &buf, typed, &moves);
     let end = start + consumed as u64;
     let session = entries
         .iter()
@@ -3640,6 +3642,27 @@ mod tests {
         let path = canonical(&f.path).to_string_lossy().to_string();
         let said = offered.iter().find(|s| s.source_ref.contains(&path));
         assert_eq!(said.unwrap().project, new);
+    }
+
+    /// A rule said twice is one a person typed twice: a script may say the
+    /// same words to `codex exec` at every run.
+    #[test]
+    fn what_a_script_tells_codex_is_not_offered_as_the_user_s_rule() {
+        let offered = |source: &str| {
+            let f = Fixture::new();
+            let meta = CODEX_META.replace(r#""source":"cli""#, &format!(r#""source":"{source}""#));
+            f.append_raw(&format!("{meta}\n"));
+            f.append_raw(&codex(
+                "user_message",
+                "never push to main without asking me",
+            ));
+            f.ingest(true);
+            let path = canonical(&f.path).to_string_lossy().to_string();
+            let offered = crate::retell::OFFERED.lock().unwrap();
+            offered.iter().any(|s| s.source_ref.contains(&path))
+        };
+        assert!(offered("cli"));
+        assert!(!offered("exec"));
     }
 
     #[test]

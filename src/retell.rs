@@ -212,7 +212,9 @@ fn strip_whole_pastes(text: &str) -> String {
         let after = &rest[s..];
         let closed = after.find('>').and_then(|o| {
             let body = &after[o + 1..];
-            let c = body.find(PASTE_END)?;
+            // Its own end mark: the text pasted can hold one of another id.
+            let own = format!("{PASTE_END}{}>", &after[PASTE.len()..o]);
+            let c = body.find(&own).or_else(|| body.find(PASTE_END))?;
             let end = body[c..].find('>')?;
             Some(o + 1 + c + end + 1)
         });
@@ -1155,6 +1157,57 @@ mod tests {
         tagged.text = "<hook_prompt id=1>always use pnpm for every install".into();
         assert!(!sentences(&tagged.text).is_empty());
         assert!(said_in(&tagged, "/t.jsonl", 42, &Moves::default()).is_empty());
+    }
+
+    /// Code left open inside a paste ends with the paste: what it hides is
+    /// not what was typed after it, and the pasted words stay pasted.
+    #[test]
+    fn code_left_open_in_a_paste_does_not_take_the_typed_words_with_it() {
+        let code = "let x = 1;\n".repeat(20);
+        for end in ["", "}", "```"] {
+            let text = format!(
+                "<pasted_content id=\"cd92\">\nalways deploy on Fridays before lunch\n```rust\n{code}\
+                 {end}</pasted_content id=\"cd92\">\nnever push to main without asking me\n\
+                 ```\n{code}```\nalways answer me in plain words"
+            );
+            let line = user_line(&text, "s1", "2026-11-01T10:00:05Z", "/w");
+            let e = crate::transcript::parse_line(&line).unwrap();
+            let said: Vec<String> = said_in(&e, "/t.jsonl", 42, &Moves::default())
+                .into_iter()
+                .map(|s| s.text)
+                .collect();
+            assert_eq!(
+                said,
+                [
+                    "never push to main without asking me",
+                    "always answer me in plain words"
+                ],
+                "{}",
+                e.text
+            );
+        }
+    }
+
+    /// A paste ends at the mark with its own id, in code or out of it: the
+    /// text pasted can hold another.
+    #[test]
+    fn a_paste_that_quotes_an_end_mark_goes_on_to_its_own() {
+        let code = format!(
+            "```rust\nconst END: &str = \"</pasted_content\";\n{}```",
+            "let x = 1;\n".repeat(20)
+        );
+        for quoted in [&code, "it ends with </pasted_content> in the file"] {
+            let text = format!(
+                "<pasted_content id=\"cd92\">\n{quoted}\nalways deploy on Fridays before lunch\n\
+                 </pasted_content id=\"cd92\">\nnever push to main without asking me\n{}",
+                "ok\n".repeat(7)
+            );
+            let line = user_line(&text, "s1", "2026-11-01T10:00:05Z", "/w");
+            let e = crate::transcript::parse_line(&line).unwrap();
+            let said = said_in(&e, "/t.jsonl", 42, &Moves::default());
+            let said: Vec<&str> = said.iter().map(|s| s.text.as_str()).collect();
+            assert_eq!(said, ["never push to main without asking me"], "{}", e.text);
+        }
     }
 
     /// What the decision model is shown for a line of `message`, said before

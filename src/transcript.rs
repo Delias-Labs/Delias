@@ -486,12 +486,28 @@ fn whole(text: &str, _: Role) -> Option<String> {
 }
 
 /// Replace long fenced blocks with a one-line marker, keeping short ones — a
-/// three-line snippet is often the decision itself.
+/// three-line snippet is often the decision itself. A block left open in a
+/// paste ends with the paste, so that the mark of its end and what was typed
+/// after it stay.
 fn fold_code_blocks(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut lines = text.lines();
+    // The end mark of the paste being read, with its own id: pasted text can
+    // hold one without.
+    let mut paste_end: Option<String> = None;
+    let ends = |end: &Option<String>, line: &str| end.as_ref().is_some_and(|e| line.contains(e));
+    let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
-        if !line.trim_start().starts_with("```") {
+        let ended = ends(&paste_end, line);
+        if ended {
+            paste_end = None;
+        } else if let Some((id, _)) = line
+            .trim_start()
+            .strip_prefix("<pasted_content")
+            .and_then(|rest| rest.split_once('>'))
+        {
+            paste_end = Some(format!("</pasted_content{id}>"));
+        }
+        if ended || !line.trim_start().starts_with("```") {
             out.push_str(line);
             out.push('\n');
             continue;
@@ -499,7 +515,7 @@ fn fold_code_blocks(text: &str) -> String {
         let lang = line.trim().trim_start_matches('`').trim();
         let mut body = Vec::new();
         let mut closed = false;
-        for l in lines.by_ref() {
+        while let Some(l) = lines.next_if(|l| !ends(&paste_end, l)) {
             if l.trim_start().starts_with("```") {
                 closed = true;
                 break;
