@@ -532,6 +532,9 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     // install that asked it would register Codex for a mode the user is no
     // longer in, and say so on screen.
     let client = ApiClient::new(config);
+    // Asked while it can still answer: the next one starts without what is
+    // missing just now.
+    let ran_on = client.get("/api/status").unwrap_or_default()["extraction"]["provider"].take();
     stop_daemon(config, &client);
     // While the daemon is down, so nothing greets in between. Only a store
     // that exists: a fresh one has no greeting to forget.
@@ -542,18 +545,31 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
         crate::watcher::forget_first_greeting(&store).ok();
     }
     let daemon = client.ensure_daemon();
+    // Which may have moved the home of an install from before the rename.
+    let config = &Config::load();
+    // Held like the local model below: a choice that could not be saved is
+    // reported, and what is left of the install is still done.
+    let settled = settle_compute(config, &client, ran_on.as_str());
     let writes = agent_writes_on(config);
     let codex = install_codex(config, &exe, writes)?;
     daemon?;
     println!("· daemon running on {}", config.base_url());
     // Held like history below: optional, and must not skip what follows.
     let local = offer_local_embeddings(&client);
+    let (compute, note) = match &settled {
+        Ok(settled) => settled.clone(),
+        Err(_) => (crate::llm::Compute::None, None),
+    };
+    let settled = settled.map(drop);
     if after_update {
         println!(
             "\n· updated to {}. Agent sessions open now keep the old version until restarted.",
             env!("CARGO_PKG_VERSION")
         );
-        return local;
+        if let Some(said) = note.or(through_claude_code(config, &compute, None)) {
+            println!("{said}");
+        }
+        return settled.and(local);
     }
     if codex {
         println!(
@@ -570,12 +586,21 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
         }
         println!("To stop it being asked:  delias setup --agent-writes false");
     }
-    match crate::llm::Compute::detect(config.saved_compute()) {
-        crate::llm::Compute::None => {
+    match (&compute, through_claude_code(config, &compute, None)) {
+        (crate::llm::Compute::None, _) => {
             println!("\nOne thing left — extraction needs a model:\n");
+            if let Some(note) = note {
+                println!("{note}\n");
+            }
             print_choices(writes != Some(false));
         }
-        found => println!("\n· extraction ready via {}", found.label()),
+        (_, Some(said)) => println!("\n{said}"),
+        (found, None) => {
+            println!("\n· extraction ready via {}", found.label());
+            if let Some(note) = note {
+                println!("{note}");
+            }
+        }
     }
 
     // Before the last word, because it is the step that uses everything
@@ -585,7 +610,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     // not optional, and offering to distil history is. Letting the optional
     // one's error skip the necessary one leaves the user on a machine where
     // the hooks are registered, the tools are not, and nothing has said so.
-    let history = offer_history(config).and(local);
+    let history = offer_history(config, &compute);
 
     // And this is the last word, under everything else, because it is the
     // one step that is not optional. A hook reaches a session that is
@@ -598,14 +623,157 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     println!("and nothing it works on can be saved. Sessions are captured");
     println!("either way, so nothing said meanwhile is lost.");
     println!("─────────────────────────────────────────────────────────────\n");
-    history
+    settled.and(history).and(local)
+}
+
+/// What extracts now, and what to tell a user for whom nothing does. The one
+/// place the user's Claude Code is chosen without being asked for: by
+/// `install` and plain `setup`, where nothing else is found, it is signed in
+/// to a plan, and nobody turned it off. Saved, so that the daemon need not
+/// choose: one that starts while Claude Code is signed out, slow or too old
+/// has it all the same, and waits. The daemon is then started over with it.
+///
+/// The store is not opened here but asked about: a second process opening it
+/// beside a daemon that is migrating it can leave it unopenable.
+///
+/// `ran_on`: what the daemon before this one extracted with.
+///
+/// Known limit: one from before `compute_found` that was not running, did not
+/// answer, or had itself started without its model leaves nothing to ask. Claude Code is
+/// then chosen over a local model that is down or a key this shell lacks.
+fn settle_compute(
+    config: &Config,
+    client: &ApiClient,
+    ran_on: Option<&str>,
+) -> Result<(crate::llm::Compute, Option<String>)> {
+    use crate::claude_code::{DEFAULT_MODEL, LOGIN_DEADLINE, Why, usable};
+    use crate::llm::Compute;
+
+    let unreadable = config.unreadable_compute().then(|| unreadable(config));
+    let found = Compute::detect(config);
+    if found != Compute::None {
+        return Ok((found, unreadable));
+    }
+    // Not saved, or it would have been found.
+    if let Some(was) = ran_on.filter(|was| !was.starts_with("Claude Code")) {
+        client
+            .post("/api/compute-found", &json!({ "provider": was }))
+            .context("keeping what extraction ran on")?;
+    }
+    if unreadable.is_some() || config.claude_code() == Some(false) {
+        return Ok((Compute::None, unreadable));
+    }
+    let Ok(mut status) = client.get("/api/status") else {
+        return Ok((
+            Compute::None,
+            Some("The daemon did not answer, so no model was chosen: run `delias setup`.".into()),
+        ));
+    };
+    let extraction = status["extraction"].take();
+    if extraction["provider"].is_string() {
+        // A key or a local model of the daemon's that this shell does not see.
+        return Ok((Compute::None, None));
+    }
+    // A local model that is down, or a key this shell does not have, is not
+    // the same as none: whoever extracts with one may have meant their
+    // sessions to go nowhere else.
+    if let Some(was) = extraction["last_found"].as_str() {
+        return Ok((
+            Compute::None,
+            Some(format!(
+                "Extraction last ran on {was}, which is not here now. Start it, or export its\n\
+                 key, and run `delias setup`. To use your Claude Code instead:\n\
+                 delias setup --claude-code"
+            )),
+        ));
+    }
+    let asked_for = config.claude_code() == Some(true);
+    match usable(&config.home, asked_for, LOGIN_DEADLINE) {
+        Ok(_) => {}
+        // Signing in is the first of the choices already.
+        Err(Why::SignedOut | Why::Missing) => return Ok((Compute::None, None)),
+        Err(why) => return Ok((Compute::None, Some(why.reason().into()))),
+    }
+    let compute = Compute::ClaudeCode {
+        model: DEFAULT_MODEL.into(),
+    };
+    config
+        .save_claude_code(&compute, false, std::io::stdin().is_terminal())
+        .context("choosing your Claude Code for extraction")?;
+    stop_daemon(config, client);
+    client.ensure_daemon()?;
+    Ok((compute, None))
+}
+
+/// For a config file whose `extraction` nobody can read.
+fn unreadable(config: &Config) -> String {
+    format!(
+        "{} says what extracts in a way Delias cannot read (\"extraction\"), so nothing was\n\
+         chosen in its place. Correct it there, or replace it: delias setup --key <KEY>",
+        config.config_path().display()
+    )
+}
+
+/// What a lot of calls did to one plan, for a question that has to be
+/// answered before any of them is made. README, "What it costs".
+const PLAN_MEASURED: &str = "166 calls moved a Team plan's five-hour window from 36% to 38%; \
+                             a smaller plan moves more";
+
+/// What extracting through Claude Code means for whoever pays for it, or why
+/// it waits, and how to stop it; `None` when something else extracts. `held`
+/// is what the daemon said about waiting, which the login alone may not tell.
+fn through_claude_code(
+    config: &Config,
+    compute: &crate::llm::Compute,
+    held: Option<String>,
+) -> Option<String> {
+    let crate::llm::Compute::ClaudeCode { model } = compute else {
+        return None;
+    };
+    use crate::claude_code::{LOGIN_DEADLINE, Login, usable};
+    // One login for everything Delias follows, whichever account a session
+    // itself ran on.
+    let codex = std::fs::read_to_string(Config::codex_home().join("hooks.json"))
+        .is_ok_and(|t| t.contains("delias"));
+    let sessions = match codex {
+        true => "sessions, Codex's too,",
+        false => "sessions",
+    };
+    let asked_for = config.claude_code() == Some(true);
+    let login = usable(&config.home, asked_for, LOGIN_DEADLINE);
+    let held = match &login {
+        Err(why) => Some(format!("For now it waits: {}", why.reason())),
+        Ok(_) => held,
+    };
+    let mut said = match held {
+        Some(held) => format!(
+            "· Delias is set to read your {sessions} through your own Claude Code ({model}).\n  \
+             {held}."
+        ),
+        None => format!(
+            "· Delias reads your {sessions} through your own Claude Code ({model}). {}.",
+            match login {
+                Ok(Login::Billed) =>
+                    "It is signed in\n  with a key or an account that may be billed per call, so \
+                     each call may cost money",
+                _ =>
+                    "It spends your\n  Claude plan's limits, and stops at 80% of them until they \
+                     reset",
+            }
+        ),
+    };
+    if asked_for {
+        said += "\n  You said yes to more than a plan: it is used also when it is signed in with a \
+                 key\n  billed per call, and also when it does not say how much of the plan is used.";
+    }
+    Some(said + "\n  To turn it off: delias setup --claude-code false")
 }
 
 /// Everything other memory tools do only going forward, Delias can also do
 /// backwards: the transcripts are already on this machine. That is the whole
 /// difference between a first session that knows the project and one that is
 /// empty — so it is worth asking properly rather than doing it silently.
-fn offer_history(config: &Config) -> Result<()> {
+fn offer_history(config: &Config, compute: &crate::llm::Compute) -> Result<()> {
     let (sessions, bytes) = crate::watcher::history_size();
     if sessions == 0 {
         return Ok(());
@@ -626,14 +794,23 @@ fn offer_history(config: &Config) -> Result<()> {
     println!("\n  Delias can distil them now, so your next session starts knowing your");
     println!("  projects instead of starting empty. Counting what that would take…");
     let calls = crate::watcher::history_calls();
-    // Half README's per-call figure: a history is a backlog, and a backlog
-    // goes out through the batch API where the key has one.
-    println!(
-        "  About {calls} calls: ${:.2} on Anthropic's default model at batch (half) price,",
-        calls as f64 * 0.0038 / 2.0
-    );
-    println!("  a tenth of that on OpenAI's, nothing on Google's free tier — and nothing at");
-    println!("  all until a model is connected, since without one the queue simply waits.\n");
+    if matches!(compute, crate::llm::Compute::ClaudeCode { .. }) {
+        println!(
+            "  About {calls} calls through your Claude Code, against your Claude plan's limits, or"
+        );
+        println!("  billed one by one if it is signed in with a key.");
+        println!("  Measured once: {PLAN_MEASURED}.");
+        println!("  Past 80% of a limit Delias stops, and goes on once it resets.\n");
+    } else {
+        // Half README's per-call figure: a history is a backlog, and a
+        // backlog goes out through the batch API where the key has one.
+        println!(
+            "  About {calls} calls: ${:.2} on Anthropic's default model at batch (half) price,",
+            calls as f64 * 0.0038 / 2.0
+        );
+        println!("  a tenth of that on OpenAI's, nothing on Google's free tier — and nothing at");
+        println!("  all until a model is connected, since without one the queue simply waits.\n");
+    }
 
     if !confirm("  Distil these past sessions?")? {
         println!("\n· leaving history alone; new sessions are captured from here on");
@@ -679,7 +856,7 @@ fn set_history(config: &Config, distil: bool) -> Result<()> {
     let queued = out["queued"].as_u64().unwrap_or(0);
     println!("\n· queued {queued} entries from your history");
 
-    match crate::llm::Compute::detect(config.saved_compute()) {
+    match crate::llm::Compute::detect(config) {
         crate::llm::Compute::None => {
             println!("  Nothing is distilled until a model is connected — the queue waits.");
             println!("  Connect one with `delias setup`.\n");
@@ -1055,15 +1232,45 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
     // Bound rather than detected twice: with no key in the environment this
     // probes every local runtime's port, and doctor would pay for it once per
     // line that wanted the answer.
-    let compute = crate::llm::Compute::detect(config.saved_compute());
-    match &compute {
-        crate::llm::Compute::None => {
+    let compute = crate::llm::Compute::detect(config);
+    // What the running daemon extracts with, which is what matters, and what
+    // its calls ran into. Detecting finds only what it would start with now.
+    let running = client.get("/api/status").unwrap_or_default()["extraction"].take();
+    let has_model = running["provider"].is_string();
+    match (&compute, running["provider"].as_str()) {
+        (_, Some(provider)) if running["ready"] == false => {
+            let until = running["paused_until"].as_i64();
+            // A limit resets by itself; everything else needs the user.
+            problems += usize::from(until.is_none());
+            println!(
+                "· extraction     {provider} — waiting{}: {}",
+                until.map_or(String::new(), |t| format!(" until {}", iso(t))),
+                running["reason"].as_str().unwrap_or_default()
+            );
+        }
+        (crate::llm::Compute::None, None) => {
             problems += 1;
             println!("· extraction     no model connected — run `delias setup`");
         }
-        found => println!("· extraction     {}", found.label()),
+        // No daemon to ask: what it would start with.
+        (found, None) if running.is_null() => println!("· extraction     {}", found.label()),
+        (found, None) => {
+            problems += 1;
+            println!(
+                "· extraction     no model connected; {} is here since the daemon started — run \
+                 `delias setup` to use it",
+                found.label()
+            );
+        }
+        (crate::llm::Compute::ClaudeCode { .. }, Some(provider)) if provider == compute.label() => {
+            println!(
+                "· extraction     {provider} — your own Claude Code, on its login and its \
+                 limits; to turn it off: delias setup --claude-code false"
+            )
+        }
+        (_, Some(provider)) => println!("· extraction     {provider}"),
     }
-    print_steering(config, !matches!(compute, crate::llm::Compute::None));
+    print_steering(config, has_model);
     if let Ok(status) = client.get("/api/status") {
         let secs = |key: &str, default: u64| {
             let ms = status[key].as_u64().unwrap_or(default);
@@ -1306,7 +1513,7 @@ pub fn local_embeddings(config: &Config, on: bool) -> Result<()> {
         let mut out = client.post("/api/local-embeddings", &body)?;
         if out["restart"].as_bool() == Some(true) {
             // Loaded in this daemon, so in use: the files go once it is not.
-            restart_daemon(config);
+            restart_daemon(config, &crate::llm::Compute::None);
             out = client.post("/api/local-embeddings", &body)?;
         }
         if out["stopping"].as_bool() == Some(true) {
@@ -2541,7 +2748,7 @@ fn steering(config: &Config, key: &str, model: Option<&str>) -> Result<()> {
         // The same distinction doctor draws: promising a fallback that is not
         // connected would mislead exactly the person the README sends here,
         // who set this key *because* they have no model of their own.
-        match crate::llm::Compute::detect(config.saved_compute()) {
+        match crate::llm::Compute::detect(config) {
             crate::llm::Compute::None => println!(
                 "The steering check will ask {}, and nothing is behind it: connect a \
                  model and it becomes the fallback.",
@@ -2565,7 +2772,7 @@ fn steering(config: &Config, key: &str, model: Option<&str>) -> Result<()> {
              the moment: the memory's text is sent."
         );
     }
-    restart_daemon(config);
+    restart_daemon(config, &crate::llm::Compute::None);
     Ok(())
 }
 
@@ -2583,6 +2790,8 @@ pub fn setup(
     steering_key: Option<String>,
     steering_model: Option<String>,
 ) -> Result<()> {
+    use crate::llm::{Compute, PROVIDERS};
+
     if let Some(on) = local_embeddings {
         return self::local_embeddings(config, on);
     }
@@ -2613,8 +2822,6 @@ pub fn setup(
         }
         return self::agent_writes(config, on);
     }
-    use crate::llm::{Compute, PROVIDERS};
-
     if let Some(key) = key {
         // Providers issue distinctively-shaped keys, so the right one can
         // usually be inferred rather than asked for.
@@ -2634,37 +2841,134 @@ pub fn setup(
             }
         };
         config.save_compute(&compute)?;
-        println!("· extraction will use {}", compute.label());
-        println!("· saved to {}", config.config_path().display());
-        // A model skipped for the brief as too slow may not be the one
-        // connected now: the next session start tries this one.
-        if config.db_path().exists()
-            && let Ok(store) = crate::store::Store::open(&config.db_path())
-        {
-            store.meta_delete(crate::daemon::BRIEF_SLOW_UNTIL).ok();
-        }
-        restart_daemon(config);
-        // A provider with no embeddings needs the local model as much as a
-        // first install does.
-        return offer_local_embeddings(&ApiClient::new(config));
+        return connect(config, &compute);
     }
 
-    match Compute::detect(config.saved_compute()) {
-        Compute::None => {
-            // Whether the agent is being asked is a fact about the store, and
-            // only the daemon can read it. Asked while it is down, the answer
-            // would be a guess — printed as a statement about what the user
-            // has already got.
-            ApiClient::new(config).ensure_daemon().ok();
-            print_choices(agent_writes_on(config) != Some(false));
-            Ok(())
-        }
-        found => {
-            println!("Extraction is already connected: {}", found.label());
-            println!("\nTo change it: delias setup --key <KEY> [--model <MODEL>]");
-            Ok(())
-        }
+    let client = ApiClient::new(config);
+    client.ensure_daemon()?;
+    let (found, note) = settle_compute(config, &client, None)?;
+    if let Some(note) = note {
+        println!("{note}\n");
     }
+    let extraction = || client.get("/api/status").unwrap_or_default()["extraction"].take();
+    // Why a model that is connected is not asked.
+    let held = |e: &serde_json::Value| {
+        let reason = e["reason"].as_str().filter(|_| e["provider"].is_string());
+        reason.map(str::to_string)
+    };
+    let mut running = extraction();
+    let was = held(&running);
+    // Started before this was here, or waiting for something: both end at a
+    // start, after which the next call finds a limit that still stands. Not
+    // where this command finds nothing: a daemon with a key or a model of its
+    // own would lose it.
+    if found != Compute::None && (running["provider"] != found.label() || was.is_some()) {
+        restart_daemon(config, &found);
+        running = extraction();
+    }
+    let waits = match (held(&running), was) {
+        (Some(why), _) => Some(format!("For now it waits: {why}")),
+        (None, Some(why)) => Some(format!(
+            "It was waiting: {why}.\n  It looks again now, and `delias doctor` says what it finds"
+        )),
+        (None, None) => None,
+    };
+    let Some(provider) = running["provider"].as_str() else {
+        // Whether the agent is being asked is a fact about the store, and
+        // only the daemon can read it. Asked while it is down, the answer
+        // would be a guess — printed as a statement about what the user
+        // has already got.
+        print_choices(agent_writes_on(config) != Some(false));
+        return Ok(());
+    };
+    if let Some(said) = through_claude_code(config, &found, waits) {
+        println!("{said}");
+        println!("\nTo change it:");
+        println!("  another model of Claude's     delias setup --claude-code --model <MODEL>");
+        println!("  a key                         delias setup --key <KEY> [--model <MODEL>]");
+        println!(
+            "  a model on this machine       start it, then: delias setup --claude-code false"
+        );
+        return Ok(());
+    }
+    println!("Extraction is connected: {provider}");
+    println!("\nTo change it: delias setup --key <KEY> [--model <MODEL>]");
+    Ok(())
+}
+
+/// Start the daemon over with what was just saved to extract.
+fn connect(config: &Config, compute: &crate::llm::Compute) -> Result<()> {
+    println!("· extraction will use {}", compute.label());
+    println!("· saved to {}", config.config_path().display());
+    restart_daemon(config, compute);
+    let client = ApiClient::new(config);
+    // A model skipped for the brief as too slow may not be the one connected
+    // now: the next session start tries this one.
+    client.post("/api/brief", &json!({})).ok();
+    // A provider with no embeddings needs the local model as much as a
+    // first install does.
+    offer_local_embeddings(&client)
+}
+
+/// Extract through the user's own Claude Code whatever it is signed in with,
+/// or never (`setup --claude-code`). Remembered either way. With a model
+/// named, only the model is, where a plan pays for it.
+pub fn claude_code(config: &Config, on: bool, model: Option<String>) -> Result<()> {
+    use crate::llm::Compute;
+    if !on {
+        if model.is_some() {
+            anyhow::bail!("--model names what extracts, and --claude-code false turns it off");
+        }
+        config.refuse_claude_code()?;
+        println!("· Delias no longer extracts through your Claude Code");
+        let left = Compute::detect(config);
+        restart_daemon(config, &left);
+        match left {
+            Compute::None => {
+                println!(
+                    "· no model is left to extract with: your sessions are still captured and"
+                );
+                println!("  wait, and your agent still saves what it is asked to");
+                println!("  To connect another:  delias setup");
+                println!("  To turn it back on:  delias setup --claude-code");
+            }
+            found => println!("· extraction uses {}", found.label()),
+        }
+        return Ok(());
+    }
+    use crate::claude_code::{DEFAULT_MODEL, LOGIN_DEADLINE, Login, Why, login};
+    match crate::claude_code::binary() {
+        Ok(_) => {}
+        Err(Why::Missing) => anyhow::bail!(
+            "no Claude Code found in ~/.local/bin or on PATH; DELIAS_CLAUDE=<full path>, set for \
+             the daemon too, names one somewhere else"
+        ),
+        Err(why) => anyhow::bail!(why.reason()),
+    }
+    if config.unreadable_compute() {
+        anyhow::bail!(unreadable(config));
+    }
+    // Choosing a model is no yes to being billed, unless it takes one to run.
+    let yes = model.is_none() || login(&config.home, LOGIN_DEADLINE) == Ok(Login::Billed);
+    let saved = match config.saved_compute() {
+        None => None,
+        Some(Compute::ClaudeCode { model }) => Some(model),
+        Some(saved) => {
+            println!(
+                "· this replaces {} and its saved key; `delias setup --key <KEY>` puts one back",
+                saved.label()
+            );
+            None
+        }
+    };
+    let compute = Compute::ClaudeCode {
+        model: model.or(saved).unwrap_or_else(|| DEFAULT_MODEL.into()),
+    };
+    config.save_claude_code(&compute, yes, true)?;
+    if let Some(said) = through_claude_code(config, &compute, None) {
+        println!("{said}");
+    }
+    connect(config, &compute)
 }
 
 fn agent_writes(config: &Config, on: bool) -> Result<()> {
@@ -2764,7 +3068,7 @@ pub fn brief(config: &Config, on: bool) -> Result<()> {
             println!("  recall instead, and nothing goes to your model for a brief");
         }
         _ if on => {
-            println!("· on, once an extraction model is connected (delias setup --key <KEY>);");
+            println!("· on, once an extraction model is connected (delias setup);");
             println!("  until then the agent is asked to recall on a session's first message");
         }
         _ => {
@@ -2836,12 +3140,16 @@ fn print_choices(agent_writes: bool) {
         println!("own is the only thing that can turn your sessions into memory. Pick");
         println!("whichever fits:\n");
     }
-    println!("  1. Free Google key — 2 minutes, no card required");
+    println!("  1. Your Claude plan (Pro, Max, Team), through your own Claude Code — no key");
+    println!("     run `claude` and sign in, then: delias setup");
+    println!("     (turned off before, or signed in with a key: delias setup --claude-code,");
+    println!("     which says yes to calls billed one by one as well)\n");
+    println!("  2. Free Google key — 2 minutes, no card required");
     println!("     https://aistudio.google.com/apikey");
     println!("     then: delias setup --key <KEY>\n");
-    println!("  2. A model already on this machine (Ollama, LM Studio)");
+    println!("  3. A model already on this machine (Ollama, LM Studio)");
     println!("     start it and run: delias setup      (it will be found automatically)\n");
-    println!("  3. A key you already have — Anthropic, OpenAI, OpenRouter, Groq");
+    println!("  4. A key you already have — Anthropic, OpenAI, OpenRouter, Groq");
     println!("     delias setup --key <KEY>            (the provider is inferred)\n");
     println!("Until then capture keeps running and the queue waits, so nothing is lost");
     println!("by deciding later.\n");
@@ -2934,10 +3242,16 @@ fn stop_daemon(config: &Config, client: &ApiClient) {
 }
 
 /// Settings are read at startup, so they only take effect after a bounce.
-fn restart_daemon(config: &Config) {
+/// `compute` is what it starts with, as far as the caller says: the queue
+/// drains into a key or a local model, while Claude Code may have to wait.
+fn restart_daemon(config: &Config, compute: &crate::llm::Compute) {
+    use crate::llm::Compute;
     let client = ApiClient::new(config);
     stop_daemon(config, &client);
     match client.ensure_daemon() {
+        Ok(()) if matches!(compute, Compute::None | Compute::ClaudeCode { .. }) => {
+            println!("· daemon restarted")
+        }
         Ok(()) => println!("· daemon restarted; the queued backlog will start draining"),
         Err(e) => println!("· could not restart the daemon: {e}"),
     }

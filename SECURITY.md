@@ -7,8 +7,22 @@ tell us when it gets something wrong.
 ## What the design assumes
 
 - **Everything stays on the machine.** The daemon binds `127.0.0.1` only, the
-  store is an encrypted SQLite file under `~/.delias`, and nothing is sent
-  anywhere except the extraction request to the model provider you configured.
+  store is an encrypted SQLite file under `~/.delias`, and what you said is sent
+  nowhere except to the model that extracts: the provider whose key you have,
+  a model on your machine, or, when `delias install` or `delias setup` finds
+  neither, Anthropic through your own signed-in Claude Code. Every session
+  Delias follows then goes through that one login, Codex's and those of other
+  Claude directories included; a separate account needs a separate install.
+  `delias setup --claude-code false` stops it.
+- **Your Claude login stays with Claude Code.** Delias starts the installed
+  `claude` and asks it who is signed in (`claude auth status`). It never reads
+  the login, a token or the Keychain item that holds them. The conversation is
+  passed on standard input, not on the command line, where other users of the
+  machine could read it.
+- **A conversation cannot have Claude Code open a file.** `claude -p` puts a
+  file named as `@path` in its prompt in place of the name, with every tool
+  turned off too. So every `@` is sent as a different character and put back in
+  the answer, and Claude Code is also told not to attach anything.
 - **A copy of the data directory does not reveal memory.** Every page of the
   store, the search index and the vectors included, is encrypted with AES-256
   in CBC mode, a fresh random IV for every page, under a random 256-bit key

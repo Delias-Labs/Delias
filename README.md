@@ -104,9 +104,10 @@ itself (below), for a quarter to a third less per session (`bench/README.md`, "O
 session"). It costs one call to your extraction model per session start and per
 compaction, 794 to 917 tokens in on `gemini-3.5-flash-lite`, and on a free tier each one
 counts against the provider's daily request limit. The first message waits for it at most
-1.5 seconds; the whole hook took 0.6 to 1.2 seconds with that hosted model. A slower model's
-brief does not hold the message: it goes on without one, and the brief reaches the agent at
-its next step — its next tool call or your next message — once it is ready. A model that has
+1.5 seconds; the whole hook took 0.6 to 1.2 seconds with that hosted model. A slower
+brief, such as one through your Claude Code, does not hold the message: it goes on
+without one, and the brief reaches the agent at its next step — its next tool call or
+your next message — once it is ready. A model that has
 not answered within 60 seconds is given up on, the agent gets the line below at that next
 step instead, and your model is not asked for a brief again for a day (`delias setup
 --brief`, or a new key, tries it again at once); one that fails sooner, such as on a rate limit, is just asked again at the next session start.
@@ -307,13 +308,14 @@ of handing over the least-unrelated rows.
 
 Vectors are computed by whichever model you already connected, in the background. That
 covers Ollama and LM Studio locally as well as the hosted providers, and it means there
-is no second model for Delias to download, version and keep in step. An Anthropic key is
-the exception — there is no embeddings API — so there, and with no key at all, the local
-embedder above does it instead; turned off, recall is keyword-only, and `delias doctor`
-says so rather than leaving you to wonder. A memory is given its vector as soon as it is
-saved, so a recall straight after finds it by meaning too: measured with the local model,
-within 30 ms of the save, and 0.14–0.2 s when the model had to start first. While a large
-backlog is still being embedded, a new memory waits its turn behind it.
+is no second model for Delias to download, version and keep in step. Anthropic has no
+embeddings API, so with an Anthropic key, through your Claude Code, and with no model at
+all, the local embedder above does it instead; turned off, recall is keyword-only, and
+`delias doctor` says so rather than leaving you to wonder. A memory is given its vector
+as soon as it is saved, so a recall straight after finds it by meaning too: measured
+with the local model, within 30 ms of the save, and 0.14–0.2 s when the model had to
+start first. While a large backlog is still being embedded, a new memory waits its turn
+behind it.
 
 **Tuned for code, and adjustable.** The default extraction prompt is written for a
 developer working with a coding agent. If you use your agent for planning, writing or
@@ -321,15 +323,48 @@ research, point `DELIAS_EXTRACT_PROMPT` at your own instructions: measured on or
 conversation, the default keeps almost nothing, because almost nothing in a chat about
 hobbies is a decision about a project.
 
-**Distillation needs a model — any model.** Delias finds one by itself: a key already in
-your environment (Anthropic, Gemini, OpenAI, OpenRouter, Groq) or a model already
-running on your machine (Ollama, LM Studio). If it finds nothing, `delias setup` shows
-the choices, and the cheapest is free:
+**Distillation needs a model, and your Claude Code is enough.** Delias uses the model you
+chose with `delias setup`, or else a key in your environment (Anthropic, Gemini, OpenAI,
+OpenRouter, Groq), or else a model running on your machine (Ollama, LM Studio). If there
+is none of these when `delias install` or `delias setup` runs, and Claude Code is signed
+in to a Pro, Max, Ultra or Team plan, that command chooses your Claude Code. So with
+Claude Code and no key you get extraction, the brief, and the check on memories that
+would send things somewhere. The rest of what a steering key answers (below) still needs
+that key: whether a memory your agent saves repeats or replaces a stored one (without it
+your agent is asked), whether it is only a status note, and whether what you said twice
+is a rule to pin (without it, it waits for you).
 
 ```sh
-delias setup                        # shows what's available, finds local models
-delias setup --key <KEY>            # provider inferred from the key's shape
+delias setup                        # shows what's connected, or finds it
+delias setup --key <KEY>            # a key; provider inferred from its shape
+delias setup --claude-code false    # never Claude Code; a local model is used if one runs
+delias setup --claude-code          # Claude Code, whatever it is signed in with
+delias setup --claude-code --model <MODEL>    # another model of Claude's
 ```
+
+The choice is saved, and stays until you change it with one of these. The daemon never
+chooses Claude Code itself: if the key or local model it last used is missing, Delias
+waits for it. A choice in `config.json` that Delias cannot read is left as it is, and
+`delias setup` names the file. When a plugin or an automatic update chose your Claude
+Code with nobody at a terminal, you are told once, at the end of a turn.
+
+Delias runs your own `claude -p`, one process per call, with no tools, hooks or MCP
+servers, and no session is kept. A conversation is passed as plain text, so an `@file` in
+it is not opened. Claude Code uses its own login, and Delias never reads it. If that
+login is an API key, a gateway, a cloud account or any other plan, calls may cost money,
+so Delias uses it only after `delias setup --claude-code`. That is a lasting yes: it also
+covers a login that changes to a key later, and one that does not say how much of the
+plan is used, where Delias could not stop in time. Picking a model with `--model` on a
+plan is no such yes; with a key it is one, and the command says so.
+
+**One login reads everything.** Every session Delias follows goes through the login its
+daemon runs with: Codex sessions too, and those of other Claude directories. To keep
+sessions under a separate account, give them a separate install with its own `HOME` and
+`DELIAS_PORT`. If you have Codex and no Claude Code, `delias setup` shows the choices, and
+a free Google key is one of them.
+
+Delias looks for `claude` in `~/.local/bin` and then on your PATH. `DELIAS_CLAUDE=<full
+path>`, set where the daemon starts, names another.
 
 **What it costs.** A model sees only what the filter kept — what you and the agent said,
 not the tool traffic in between — cut into portions of 2000 characters, a call each. A
@@ -339,8 +374,28 @@ from one already stored costs a short third, and a memory that names somewhere t
 things costs a fourth while it is checked (see below). Each session start and each
 compaction adds one call for the brief, unless you turned it off (above).
 
-What those tokens cost is your key's business, not ours, and the default model is your
-provider's, not one of ours:
+**Through your Claude Code it costs no money, but it spends your plan's limits.** The
+default model there is `sonnet`. Measured with Sonnet 5.5 on a Team plan: a session of
+240,000 characters was 166 calls and moved the five-hour window from 36% to 38%. The
+weekly window did not move. Claude Code shows whole percents, and other work ran on the
+plan at the same time. Smaller plans have smaller limits, so the share is larger there. A
+call took 5.8 seconds at the median, with about 2,800 tokens read from cache, 1,300
+written to it and 580 out.
+
+Delias stops when either window, or a limit of the model's own, reaches 80%, so the rest
+is yours. The queue then waits and goes on by itself after the reset. Until then a
+session's first message gets the line that asks the agent to recall, not a brief. What
+your agent saves, and what the portion that reached 80% found, is stored without the
+check on where it sends things, unless you have a steering key (below). A portion that
+takes two calls and reaches 80% on the first is read again, from the start, after the
+reset.
+
+The queue also waits, untouched, while Claude Code is signed out, too old, or turned away
+by Anthropic. `delias doctor`, `delias status` and the dashboard say why, and until when
+if that is known. `delias setup` has it look again at once.
+
+With a key, what those tokens cost is your key's business, not ours, and the default
+model is your provider's, not one of ours:
 
 | Your key | What it extracts with | A call |
 |---|---|---|
@@ -348,16 +403,15 @@ provider's, not one of ours:
 | OpenAI | `gpt-5.6-luna` | about a tenth of that |
 | Google | `gemini-3.5-flash-lite` | nothing on the free tier |
 
-The month is then just how much you talk. A heavy day of a quarter of a million
-characters is 125 calls — forty-eight cents on Anthropic's default, five on OpenAI's, and
-nothing at all on Google's free tier — but the size of that day is a guess about you, not
-something measured. Your own figure
-is in `~/.delias/deliasd.log`: every extraction call logs its tokens, so a week of use
-replaces the guess with arithmetic. A line marked `batched=true` was billed at half what
-it says. The short calls above — telling a memory apart from a stored one, and
-checking one that names somewhere to send things — and the brief ride on top unlogged,
-because they carry no marked prefix and a cache that was never asked for would be reported as one
-that failed.
+The month is then just how much you talk. The session of 240,000 characters above, 166
+calls, comes to about $0.63 on Anthropic's default, about six cents on OpenAI's, and
+nothing at all on Google's free tier. How many of those you have in a month is for you
+to say. Your own figure is in `~/.delias/deliasd.log`: every extraction call logs its
+tokens, so a week of use replaces the guess with arithmetic. A line marked `batched=true`
+was billed at half what it says. The short calls above — telling a memory apart from a
+stored one, and checking one that names somewhere to send things — and the brief ride on
+top unlogged, because they carry no marked prefix and a cache that was never asked for
+would be reported as one that failed.
 
 What repeats is the instructions, once per portion, and every provider here bills a
 repeat at a tenth of its price. Anthropic wants them marked, which Delias does; the rest
@@ -366,22 +420,23 @@ Anthropic default loses: Haiku 4.5 caches no prefix below 4096 tokens and ours i
 1750, so `cache_read` staying at zero in that log is expected there, and not a fault.
 
 **A backlog can be charged half.** Distilling the history you already have, or a queue
-that built up while there was no key, goes out through the batch API of the two providers
-Delias speaks that to — Anthropic and OpenAI: the same calls, answered within the day
-instead of within the minute, usually within the hour, at half price. On any other key
-nothing changes, and the queue drains as it always did. If a batch is refused, or goes a
-day without answering, Delias leaves that route alone for a few hours and asks one call at
-a time instead — the memory arrives either way, and the saving is what is given up.
+that built up while there was no key, goes out through the batch API of the two
+providers Delias speaks that to — Anthropic and OpenAI: the same calls, answered within
+the day instead of within the minute, usually within the hour, at half price. On any
+other key, and through your Claude Code, nothing changes, and the queue drains one call
+at a time. If a batch is refused, or goes a day without answering, Delias leaves that
+route alone for a few hours and asks one call at a time instead — the memory arrives
+either way, and the saving is what is given up.
 
 What decides it is how much is waiting: eight portions or more. A session being typed
 makes one at a time into a queue emptied every twenty seconds, so the memory you need now
 is not the memory that waits. A backlog is — including one that builds up behind a long
 session and is flushed in one go.
 
-On a Claude Pro/Max subscription with no API key, a [free Google
-key](https://aistudio.google.com/apikey) takes two minutes and needs no card. With no
-key at all your agent writes the memories itself — that adds nothing to an API bill,
-though it does spend your agent's own tokens.
+On a Claude plan with no API key, your Claude Code does all of this (above). To keep the
+plan for your own work, a [free Google key](https://aistudio.google.com/apikey) takes two
+minutes and needs no card. With no model at all your agent still writes memories itself,
+which spends your agent's own tokens.
 
 **Nothing is lost while you decide.** Capture runs from the first second with zero
 configuration; the queue simply waits and drains once a model is connected.
@@ -549,12 +604,13 @@ That is an economy and nothing else. Without it the check is exactly the same ch
 same rule finds the same memories and the same decision holds them back — and if the
 decision model is slow, unreachable or unclear, the question falls through to your own
 model rather than going unanswered. What a key changes is speed and cost, never whether
-you are protected — as long as a model is connected at all. With no provider of any kind,
-your agent still writes memories and nothing is there to check them, and then a steering
-key is the only thing that would. It does mean the conversation behind a flagged memory
-reaches a second service, which is why nothing here is inferred from your environment: it
-happens when you type that line and not before. `delias doctor` shows which of the two
-is answering, so you can see the check is running — and if you already have a key for the
+you are protected — as long as a model is connected and can be asked. With none, or
+while your Claude Code waits (above), your agent still writes memories and nothing is
+there to check them, and then a steering key is the only thing that would. It does mean
+the conversation behind a flagged memory reaches a second service, which is why nothing
+here is inferred from your environment: it happens when you type that line and not
+before. `delias doctor` shows which of the two is answering, so you can see the check is
+running — and if you already have a key for the
 decision model in your environment, it says that the key you have would make this cheaper
 and quicker here too. That line is the whole of it: presence, never the value, nothing at
 all if you do not already have one, and no key is used until you run the command.
@@ -591,16 +647,23 @@ listed, and one the model did not answer about waits as a candidate unless a sho
 already says it.
 Without the key nothing is sent and every re-telling waits for you.
 
+**What leaves your machine.** With a key, what the filter kept of your conversations goes
+to that key's provider. Through your Claude Code it goes to Anthropic, under the one
+account the daemon's Claude Code is signed in to, whichever account or agent the session
+itself ran on: a Codex session goes there too. `<private>` spans and credentials of a
+known shape are taken out first in both cases. `delias setup --claude-code false` stops
+the second.
+
 **Fully local is a first-class option.** Point Delias at Ollama and — unless you set a
 steering key, which is the one thing that reaches out — no conversation content ever
 leaves your machine. The only other requests it makes on its own carry nothing of yours.
-One is the daily look for a new version (below), which sends the version you run. The other
-is a one-time fetch of the local embedding model from huggingface.co, made only where
-nothing you connected makes vectors — an Anthropic key, no key, or an Ollama with no
-embedding model pulled or not running when you install — and started again if a restart
-interrupts it; `delias setup --local-embeddings false` turns it off. Like any request,
-each shows its server your address: GitHub that this machine runs Delias, Hugging Face
-that it fetched that model.
+One is the daily look for a new version (below), which sends the version you run. The
+other is a one-time fetch of the local embedding model from huggingface.co, made only
+where nothing you connected makes vectors — an Anthropic key, your Claude Code, no
+model, or an Ollama with no embedding model pulled or not running when you install — and
+started again if a restart interrupts it; `delias setup --local-embeddings false` turns
+it off. Like any request, each shows its server your address: GitHub that this machine
+runs Delias, Hugging Face that it fetched that model.
 
 ## Try it
 

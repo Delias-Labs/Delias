@@ -35,6 +35,8 @@ pub struct AppState {
     /// Known limit: in memory, so a restarted daemon says 0 until the next
     /// message, and a message too short to search leaves the last count.
     pub found: Arc<Mutex<std::collections::HashMap<String, usize>>>,
+    /// Claude Code extracts, chosen with nobody there to read that it was.
+    pub unseen_choice: bool,
 }
 
 /// Per session: when its brief call started, which also tells one call from
@@ -59,6 +61,15 @@ pub type LateBriefs =
 /// cost of being wrong that way is a check that times out, fails open and
 /// says so only in the log.
 const SAVE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Meta: the last key or local model a start of the daemon found by itself.
+/// Nothing is saved for one, so this is all that tells "missing today" from
+/// "never had one" (`cli::settle_compute`, which also leaves here what the
+/// daemon before an update ran on).
+const COMPUTE_FOUND: &str = "compute_found";
+
+/// Meta: the user was told that their Claude Code had been chosen.
+const PLAN_TOLD: &str = "claude_code_told";
 
 /// Sessions the indicator's found count is kept for before it starts over.
 const FOUND_KEPT: usize = 1024;
@@ -125,7 +136,10 @@ async fn serve(
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::mpsc::channel::<()>(1);
     // Resolved once at startup: saved settings first, then whatever key or
     // local model the environment already offers.
-    let compute = crate::llm::Compute::detect(config.saved_compute());
+    let compute = crate::llm::Compute::detect(&config);
+    if compute != crate::llm::Compute::None && config.saved_compute().is_none() {
+        store.meta_set(COMPUTE_FOUND, &compute.label())?;
+    }
     let local_off = store
         .meta_get(crate::local_embed::META_KEY)?
         .is_some_and(|v| v == "off");
@@ -148,6 +162,8 @@ async fn serve(
         )),
         late_briefs: Default::default(),
         found: Default::default(),
+        unseen_choice: matches!(compute, crate::llm::Compute::ClaudeCode { .. })
+            && config.claude_code_unseen(),
     };
 
     let app: Router = Router::new()
@@ -173,6 +189,7 @@ async fn serve(
         .route("/api/mcp-ready", post(mcp_ready))
         .route("/api/agent-writes", post(agent_writes))
         .route("/api/brief", post(brief))
+        .route("/api/compute-found", post(compute_found))
         .route("/api/person", post(person))
         .route("/api/local-embeddings", post(local_embeddings))
         .route("/api/updates", post(updates))
@@ -262,7 +279,22 @@ async fn serve(
             }
         })
         .await;
-    std::fs::remove_file(config.pid_path()).ok();
+    crate::claude_code::stop_all();
+    // Whoever stops a daemon waits ten seconds and then starts the next: from
+    // there on the pid file and the running job are the next one's.
+    let me = std::process::id().to_string();
+    if std::fs::read_to_string(config.pid_path()).is_ok_and(|pid| pid == me) {
+        // Before the pid file goes, which is what the next daemon waits for:
+        // what this one was asking is put back for it, rather than left to
+        // look as if still running.
+        if matches!(compute, crate::llm::Compute::ClaudeCode { .. }) {
+            let store = state.store.lock().unwrap();
+            if let Err(e) = store.unclaim_jobs(None) {
+                tracing::warn!("could not put back the job being extracted: {e}");
+            }
+        }
+        std::fs::remove_file(config.pid_path()).ok();
+    }
     result?;
     Ok(())
 }
@@ -369,10 +401,20 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
     counts["extraction"] = match &state.compute {
         crate::llm::Compute::None => serde_json::json!({
             "ready": false,
-            "reason": "no compute connected — run `delias setup` to add a key or \
-                       point at a local model. Capture keeps running meanwhile.",
+            "reason": "no compute connected — run `delias setup` to use your Claude Code, \
+                       add a key or point at a local model. Capture keeps running meanwhile.",
+            "last_found": state.store.lock().unwrap().meta_get(COMPUTE_FOUND).map_err(db)?,
         }),
-        c => serde_json::json!({ "ready": true, "provider": c.label() }),
+        c => match crate::claude_code::held() {
+            None => serde_json::json!({ "ready": true, "provider": c.label() }),
+            Some(held) => serde_json::json!({
+                "ready": false,
+                "provider": c.label(),
+                "reason": held.to_string(),
+                "paused_until": (held.why == crate::claude_code::Why::PlanLimit)
+                    .then_some(held.until),
+            }),
+        },
     };
     Ok(Json(counts))
 }
@@ -668,9 +710,11 @@ async fn save_or_restart(
             })
             .await
             .unwrap_or(false);
-        return Ok(Json(
-            serde_json::json!({ "save": false, "restart_needed": tell }),
-        ));
+        return Ok(Json(serde_json::json!({
+            "save": false,
+            "restart_needed": tell,
+            "plan_spent": body.nudge && plan_worth_telling(state, &resolved),
+        })));
     }
     if !body.ask {
         // The Stop hook's question, and the one place the user reads a line
@@ -679,7 +723,11 @@ async fn save_or_restart(
             .nudge
             .then(|| crate::update::worth_telling(&state.store.lock().unwrap()))
             .flatten();
-        return Ok(Json(serde_json::json!({ "save": false, "update": update })));
+        return Ok(Json(serde_json::json!({
+            "save": false,
+            "update": update,
+            "plan_spent": body.nudge && plan_worth_telling(state, &resolved),
+        })));
     }
     // A switch the agent has not heard of yet goes with the first prompt or
     // tool call after it, whatever its length, and so never later than the
@@ -716,6 +764,22 @@ async fn save_or_restart(
     Ok(Json(
         serde_json::json!({ "save": start.is_some(), "mode_line": news()? }),
     ))
+}
+
+/// Should the user be told now that their Claude plan is being spent? Once
+/// per store, and only where a plugin's install or an automatic update chose
+/// it: at a terminal, `install` and `setup` say so themselves. Not into a
+/// Codex subagent's thread, which nobody reads. Yes only if the record held,
+/// or it would be said at every turn.
+fn plan_worth_telling(state: &AppState, transcript: &std::path::Path) -> bool {
+    if !state.unseen_choice || crate::watcher::is_codex_subagent(transcript) {
+        return false;
+    }
+    let store = state.store.lock().unwrap();
+    matches!(store.meta_get(PLAN_TOLD), Ok(None))
+        && store
+            .meta_set(PLAN_TOLD, &crate::store::now().to_string())
+            .is_ok()
 }
 
 /// The news of a switch `session`'s agent has not heard yet, taken: told
@@ -1846,8 +1910,8 @@ const BRIEF_KEY: &str = "brief";
 
 /// Meta key holding the time (unix seconds) until which the brief is not
 /// asked of the model, because its last call outlived `brief_cap`. Deleted
-/// when `delias setup --key` connects a model, which may be another one.
-pub const BRIEF_SLOW_UNTIL: &str = "brief_slow_until";
+/// when `delias setup` connects a model, which may be another one.
+const BRIEF_SLOW_UNTIL: &str = "brief_slow_until";
 /// How long one call past the cap keeps the model off the brief. A model
 /// that did not answer in a minute once is likely not to the next time
 /// either, and every try is a call their provider bills or counts; a day
@@ -1897,25 +1961,43 @@ fn brief_mode(state: &AppState, store: &Store) -> &'static str {
 
 #[derive(Deserialize)]
 struct BriefBody {
-    on: bool,
+    /// Unset: as it is, for a model just connected.
+    on: Option<bool>,
 }
 
-/// Turn the model-written brief off, or back on (`delias setup --brief`).
+/// Turn the model-written brief off, or back on (`delias setup --brief`), and
+/// unless it is off, try a model skipped as too slow again now.
 async fn brief(
     State(state): State<AppState>,
     Json(body): Json<BriefBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.lock().unwrap();
-    store
-        .meta_set(BRIEF_KEY, if body.on { "on" } else { "off" })
-        .map_err(db)?;
-    // Asked for by name: a model skipped as too slow is tried again now.
-    if body.on {
+    if let Some(on) = body.on {
+        store
+            .meta_set(BRIEF_KEY, if on { "on" } else { "off" })
+            .map_err(db)?;
+    }
+    if body.on != Some(false) {
         store.meta_delete(BRIEF_SLOW_UNTIL).map_err(db)?;
     }
     Ok(Json(
         serde_json::json!({ "brief": brief_mode(&state, &store) }),
     ))
+}
+
+#[derive(Deserialize)]
+struct ComputeFoundBody {
+    provider: String,
+}
+
+/// What the daemon before this one extracted with (`cli::settle_compute`).
+async fn compute_found(
+    State(state): State<AppState>,
+    Json(body): Json<ComputeFoundBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let store = state.store.lock().unwrap();
+    store.meta_set(COMPUTE_FOUND, &body.provider).map_err(db)?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]

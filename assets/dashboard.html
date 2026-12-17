@@ -565,9 +565,13 @@ function emptyMemories(searching) {
   e.append(el("strong", null, "No memories yet"));
   if (state.status && !state.status.extraction?.ready) {
     const p = el("div");
-    p.append(document.createTextNode("Capture is running, but nothing can be distilled until a model is connected. Run "));
-    p.append(el("code", null, "delias setup"));
-    p.append(document.createTextNode("."));
+    if (state.status.extraction.provider) {
+      p.append(document.createTextNode(`Capture is running and the queue waits: ${waitingFor(state.status.extraction)}.`));
+    } else {
+      p.append(document.createTextNode("Capture is running, but nothing can be distilled until a model is connected. Run "));
+      p.append(el("code", null, "delias setup"));
+      p.append(document.createTextNode("."));
+    }
     e.append(p);
   } else if (state.status?.jobs?.batched) {
     e.append(el("div", null, `${state.status.jobs.batched} portion(s) went out as one batch at half price; they come back within the day.`));
@@ -787,7 +791,7 @@ async function loadActivity() {
     if (!status.extraction?.ready) {
       const n = el("div", "note");
       n.append(el("b", null, "Extraction is paused. "));
-      n.append(document.createTextNode(status.extraction?.reason || ""));
+      n.append(document.createTextNode(waitingFor(status.extraction)));
       box.append(n);
     }
 
@@ -867,6 +871,12 @@ async function loadActivity() {
 
 /* ---------- shell ---------- */
 
+// Why nothing is extracted, and until when if that is known.
+function waitingFor(extraction) {
+  const until = extraction?.paused_until;
+  return (extraction?.reason || "") + (until ? ` (until ${new Date(until * 1000).toLocaleString()})` : "");
+}
+
 async function loadStatus() {
   try {
     const [status, health] = await Promise.all([api("/api/status"), api("/api/health")]);
@@ -879,7 +889,8 @@ async function loadStatus() {
       b.textContent = `extracting via ${status.extraction.provider}`;
     } else {
       b.className = "badge attention";
-      b.textContent = "extraction paused — run delias setup";
+      // A model is connected and only waits: its reason says what helps.
+      b.textContent = status.extraction?.provider ? "extraction waiting" : "extraction paused — run delias setup";
     }
 
     const sel = $("#project");

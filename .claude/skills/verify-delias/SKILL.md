@@ -28,7 +28,8 @@ Ready means `up` printed `up: http://127.0.0.1:<port> …`: the daemon answered
 `DELIAS_HOME`, port and a `home/project` directory that plays the user's checkout.
 Set a different `RUN_ID` to run two side by side.
 
-The instance is deliberately bare: no extraction key, no local embedding model,
+The instance is deliberately bare: no extraction key, no Claude Code to extract
+through (`DELIAS_CLAUDE=""`), no local embedding model,
 no update check, no decision-model key: Delias runs with an empty environment apart
 from `PATH`, `TMPDIR`, `TERM`, `LANG`, `USER` and the pinned home and port. So recall is keyword
 only and nothing is extracted from transcripts; memories come from MCP `remember`

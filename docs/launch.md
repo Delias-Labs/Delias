@@ -29,12 +29,12 @@ you just asked, it gets one line; otherwise it says nothing. That last part
 is most of the design.
 
 What it is not: a service. One binary, SQLite file under
-`~/.delias`, daemon bound to localhost. Extraction needs a model — any
-OpenAI-shaped key, a free Gemini key, or Ollama on the same machine — and
-that request is the only one that carries your conversations. Embeddings
-can be fully local (a multilingual model on the CPU, fetched once from Hugging
-Face: 471 MB over the wire, 235 MB kept), and are by default when the
-provider has no embeddings API.
+`~/.delias`, daemon bound to localhost. Extraction needs a model — the Claude
+Code you are already signed in to, any OpenAI-shaped key, a free Gemini key, or
+Ollama on the same machine — and that request is the only one that carries your
+conversations. Embeddings can be fully local (a multilingual model on the CPU,
+fetched once from Hugging Face: 471 MB over the wire, 235 MB kept), and are by
+default when the provider has no embeddings API.
 `<private>…</private>` in a prompt is
 stripped before anything is stored or sent. `delias export` works with the
 daemon stopped and no key at all, because getting your memory out must never
@@ -151,6 +151,17 @@ already downloaded it. An update installed with no terminal, such as an
 automatic one, asks nothing: the download goes ahead and `delias doctor`
 shows it. `delias setup --local-embeddings false` stops using it and
 deletes it.
+
+**With no key, your own Claude Code now extracts.** If the update finds no key
+and no local model, and Claude Code is signed in to a Pro, Max, Ultra or Team
+plan, the new version reads your sessions through it, starting with what is
+already waiting. A key or local model the old version was running on counts as
+found even if it is missing at that moment: Delias then waits for it.
+Extracting this way spends your plan's limits. It stops at 80% of one and goes
+on after the reset. The filtered conversation of every session Delias follows,
+Codex's too, goes to Anthropic under that one login; a separate account needs
+a separate install. An update with no terminal, such as an automatic one, says
+so once at the end of a turn. `delias setup --claude-code false` turns it off.
 
 **With an extraction model, a session starts with a brief.** A session's
 first message, and its first after a compaction, now carry the memories

@@ -65,15 +65,78 @@ impl Config {
     /// "paste your key, then restart the daemon with the right environment" is
     /// not an onboarding step anyone should have to follow.
     pub fn saved_compute(&self) -> Option<crate::llm::Compute> {
-        let raw = std::fs::read_to_string(self.config_path()).ok()?;
-        let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-        serde_json::from_value(v.get("extraction")?.clone()).ok()
+        serde_json::from_value(self.read()["extraction"].take()).ok()
+    }
+
+    /// Whether the file says what extracts in a way nobody can read: edited by
+    /// hand, perhaps, and with a key in it. `delias setup --key` replaces it.
+    pub fn unreadable_compute(&self) -> bool {
+        !self.read()["extraction"].is_null() && self.saved_compute().is_none()
     }
 
     pub fn save_compute(&self, compute: &crate::llm::Compute) -> std::io::Result<()> {
         self.write_config(|root| {
             root["extraction"] = serde_json::to_value(compute).unwrap_or_default();
         })
+    }
+
+    /// What the user said about extracting through their Claude Code
+    /// (`setup --claude-code`): yes, whatever it is signed in with; no; or
+    /// nothing. A Claude Code that `install` chose, or whose model was picked
+    /// on a plan, is saved as the extraction model and nothing more.
+    pub fn claude_code(&self) -> Option<bool> {
+        self.flag("claude_code")
+    }
+
+    /// Keep a no. A Claude Code saved as the extraction model goes with it; a
+    /// key saved there is left alone.
+    pub fn refuse_claude_code(&self) -> std::io::Result<()> {
+        self.write_config(|root| {
+            root["claude_code"] = serde_json::json!(false);
+            if root["extraction"]["provider"] == "claude_code"
+                && let Some(root) = root.as_object_mut()
+            {
+                root.remove("extraction");
+            }
+        })
+    }
+
+    /// Save Claude Code as what extracts, which ends an earlier no. `yes`: the
+    /// user said to use it whatever it is signed in with. `seen`: they were
+    /// there to read that it was chosen.
+    pub fn save_claude_code(
+        &self,
+        compute: &crate::llm::Compute,
+        yes: bool,
+        seen: bool,
+    ) -> std::io::Result<()> {
+        self.write_config(|root| {
+            root["extraction"] = serde_json::to_value(compute).unwrap_or_default();
+            root["claude_code_unseen"] = serde_json::json!(!seen);
+            if yes {
+                root["claude_code"] = serde_json::json!(true);
+            } else if root["claude_code"] == false {
+                root["claude_code"].take();
+            }
+        })
+    }
+
+    /// Whether Claude Code was chosen with nobody there to read it: the user
+    /// is then told in a session.
+    pub fn claude_code_unseen(&self) -> bool {
+        self.flag("claude_code_unseen") == Some(true)
+    }
+
+    fn flag(&self, name: &str) -> Option<bool> {
+        self.read()[name].as_bool()
+    }
+
+    /// The whole file; `Null` when it is not there or is no JSON.
+    fn read(&self) -> serde_json::Value {
+        std::fs::read_to_string(self.config_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
     }
 
     /// The key for the optional decision model that answers the steering
@@ -110,17 +173,15 @@ impl Config {
 
     pub fn save_codex_statusline(&self, on: bool) -> std::io::Result<()> {
         self.write_config(|root| {
-            if root.is_object() {
-                root["codex_statusline"] = serde_json::json!(on);
-            }
+            root["codex_statusline"] = serde_json::json!(on);
         })
     }
 
     pub fn save_steering(&self, key: &str, model: Option<&str>) -> std::io::Result<()> {
         self.write_config(|root| {
             // Replaced whole rather than indexed into: a hand-edited file
-            // whose `steering` is a string, or whose root is an array, would
-            // otherwise panic the command that is trying to fix it.
+            // whose `steering` is a string would otherwise panic the command
+            // that is trying to fix it.
             let mut section = root
                 .get("steering")
                 .filter(|s| s.is_object())
@@ -130,32 +191,33 @@ impl Config {
             if let Some(model) = model {
                 section["model"] = serde_json::json!(model);
             }
-            if root.is_object() {
-                root["steering"] = section;
-            }
-        })?;
-        // `write_config` cannot refuse, so the refusal is here: a root that
-        // is not an object was left untouched above, and saying nothing
-        // would leave the user believing a key is stored that is not.
-        if self.steering_key().is_some() != key.trim().is_empty() {
-            return Ok(());
-        }
-        Err(std::io::Error::other(format!(
-            "could not store the key: {} is not a JSON object",
-            self.config_path().display()
-        )))
+            root["steering"] = section;
+        })
     }
 
     /// Read, change, write back owner-only and atomically. The file holds
     /// API keys, and a reader in the middle of a rename sees one or the
     /// other whole.
+    ///
+    /// A file that is there and is no JSON object is refused, not replaced:
+    /// it is one edited by hand, and a key in it would go with it.
     fn write_config(&self, change: impl FnOnce(&mut serde_json::Value)) -> std::io::Result<()> {
         self.ensure_home()?;
         let path = self.config_path();
-        let mut root: serde_json::Value = std::fs::read_to_string(&path)
+        let text = match std::fs::read_to_string(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
+            Ok(text) if text.trim().is_empty() => "{}".to_string(),
+            text => text?,
+        };
+        let mut root = serde_json::from_str(&text)
             .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| serde_json::json!({}));
+            .filter(serde_json::Value::is_object)
+            .ok_or_else(|| {
+                std::io::Error::other(format!(
+                    "nothing was saved: {} is not a JSON object",
+                    path.display()
+                ))
+            })?;
         change(&mut root);
 
         // Holds an API key, so it is written owner-only and atomically.
@@ -180,9 +242,7 @@ impl Config {
 
     pub fn save_claude_indicator(&self, on: bool) -> std::io::Result<()> {
         self.write_config(|root| {
-            if root.is_object() {
-                root["claude_indicator"] = serde_json::json!(on);
-            }
+            root["claude_indicator"] = serde_json::json!(on);
         })
     }
 

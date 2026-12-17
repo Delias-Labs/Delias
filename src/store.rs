@@ -2796,6 +2796,16 @@ impl Store {
         Ok(())
     }
 
+    /// Put a claimed job back exactly as it was, or every claimed one: it
+    /// never got an answer.
+    pub fn unclaim_jobs(&self, id: Option<i64>) -> rusqlite::Result<usize> {
+        self.conn.execute(
+            "UPDATE jobs SET status='queued', attempts=MAX(attempts - 1, 0), updated_at=?2 \
+             WHERE status='running' AND (?1 IS NULL OR id=?1)",
+            params![id, now()],
+        )
+    }
+
     /// Wind every job's clock back, to reach the paths that only happen
     /// after a day has passed.
     #[cfg(test)]

@@ -93,7 +93,7 @@ pub fn run(event: &str, config: &Config) {
         "session-start" => inject(config),
         "prompt" => on_prompt(config),
         "tool-done" => on_tool_done(config),
-        "stop" => tell_to_restart(config),
+        "stop" => tell_the_user(config),
         _ => nudge(event, config),
     };
     if let Err(e) = result {
@@ -668,11 +668,11 @@ fn report_claude_dir(config: &Config) {
     }
 }
 
-/// When the agent stops in a session that has no memory tools, say once that
-/// restarting it would give them — the only thing this hook still says. The
-/// request to save moved to the prompt hook (see `on_prompt`), so nothing
-/// here blocks.
-fn tell_to_restart(config: &Config) -> anyhow::Result<()> {
+/// When the agent stops, tell the user what they would otherwise not hear:
+/// that a session with no memory tools needs a restart, that a new version is
+/// out, that their Claude plan is being spent. Each once. The request to save
+/// moved to the prompt hook (see `on_prompt`), so nothing here blocks.
+fn tell_the_user(config: &Config) -> anyhow::Result<()> {
     let mut raw = String::new();
     std::io::stdin().read_to_string(&mut raw)?;
     let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
@@ -706,23 +706,31 @@ fn tell_to_restart(config: &Config) -> anyhow::Result<()> {
     // The wording names the fix, not a cause: a session begun before install,
     // a shim from an older binary and an MCP server that failed to start all
     // look the same from here.
-    if body["restart_needed"].as_bool() == Some(true) {
-        println!(
-            "{}",
-            serde_json::json!({
-                "systemMessage": "Delias: your agent cannot save memories from this \
-                                  session. Restart your agent to fix that."
-            })
+    let mut lines = Vec::new();
+    if body["restart_needed"] == true {
+        lines.push(
+            "Delias: your agent cannot save memories from this session. Restart your agent to \
+             fix that."
+                .to_string(),
         );
-    } else if let Some(version) = body["update"].as_str() {
+    }
+    if let Some(version) = body["update"].as_str() {
         // Once per version, decided by the daemon; seen by the user only.
+        lines.push(format!(
+            "Delias {version} is out. To install it: delias update"
+        ));
+    }
+    if body["plan_spent"] == true {
+        lines.push(
+            "Delias makes memories from your sessions through your own Claude Code, which spends \
+             your Claude plan's limits up to 80%; to turn it off: delias setup --claude-code false"
+                .to_string(),
+        );
+    }
+    if !lines.is_empty() {
         println!(
             "{}",
-            serde_json::json!({
-                "systemMessage": format!(
-                    "Delias {version} is out. To install it: delias update"
-                )
-            })
+            serde_json::json!({ "systemMessage": lines.join("\n") })
         );
     }
     Ok(())

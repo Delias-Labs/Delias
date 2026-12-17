@@ -121,7 +121,7 @@ def main():
     home = os.path.abspath(a.home) if a.home else tempfile.mkdtemp(prefix="delias-budgets-")
     reuse = os.path.exists(os.path.join(home, ".delias", "delias.db"))
     env = dict(os.environ, HOME=home, DELIAS_HOME=os.path.join(home, ".delias"), DELIAS_PORT=a.port,
-               DELIAS_LOG="debug", DELIAS_UPDATE_URL="",
+               DELIAS_LOG="debug", DELIAS_UPDATE_URL="", DELIAS_CLAUDE="",
                # The store's key in a file beside it, never in the login Keychain.
                DELIAS_KEY_FILE=os.path.join(home, "key"))
     for k in list(env):

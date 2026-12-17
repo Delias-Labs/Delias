@@ -1541,8 +1541,8 @@ pub fn spawn(
             }
             None => tracing::warn!(
                 "extraction paused: no compute connected. Capture continues and \
-                 the queue drains as soon as a key or a local model appears — \
-                 run `delias setup` to connect one."
+                 the queue drains once there is a model — run `delias setup` to \
+                 connect one."
             ),
         }
         // When to try the cheap route again, once it has not worked. See
@@ -2080,6 +2080,10 @@ pub fn drain_once(
     let mut stored = 0;
     let mut gone = 0;
     loop {
+        // Before the claim, which spends one of the job's attempts.
+        if llm.waiting().is_some() {
+            break;
+        }
         // The claim is its own statement so the guard is dropped before the
         // body runs — holding it across `run_job` deadlocks against the lock
         // that stores the results.
@@ -2097,6 +2101,12 @@ pub fn drain_once(
             Ok(n) => {
                 stored += n;
                 store.lock().unwrap().finish_job(job.id, None)?;
+            }
+            // Turned away for a reason that is not the job's, and that can
+            // last for days: neither an attempt nor a deferral.
+            Err(e) if e.is::<crate::claude_code::Held>() => {
+                store.lock().unwrap().unclaim_jobs(Some(job.id))?;
+                break;
             }
             Err(e) if transient(&e) => {
                 store
@@ -5914,6 +5924,32 @@ mod tests {
             .requeue_interrupted(MAX_DEFERRALS, 0)
             .unwrap();
         assert_eq!(s.lock().unwrap().jobs(None, 10).unwrap()[0].attempts, 0);
+    }
+
+    /// A model that is not to be asked right now is not asked, and no job is
+    /// claimed for it: a claim spends one of the job's attempts.
+    #[test]
+    fn nothing_is_claimed_for_a_model_that_waits() {
+        struct Waits;
+        impl Extractor for Waits {
+            fn extract(&self, _c: &str) -> Result<Vec<Extracted>> {
+                panic!("asked while it waits");
+            }
+            fn waiting(&self) -> Option<crate::claude_code::Held> {
+                Some(crate::claude_code::Held {
+                    why: crate::claude_code::Why::PlanLimit,
+                    until: i64::MAX,
+                    said: String::new(),
+                })
+            }
+            fn describe(&self) -> String {
+                "waits".into()
+            }
+        }
+        let s = Arc::new(Mutex::new(store()));
+        deep_queue(&s, 3);
+        assert_eq!(drain_once(&s, &Waits, None).unwrap(), 0);
+        assert_eq!(statuses(&s), ["queued"; 3]);
     }
 
     /// What retrying cannot fix is parked after exactly MAX_ATTEMPTS tries.

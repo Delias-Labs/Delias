@@ -44,7 +44,8 @@ enum Command {
         #[arg(long)]
         auto: Option<bool>,
     },
-    /// Connect a model for extraction (a key, or one running locally)
+    /// Connect a model for extraction (your Claude Code, a key, or one
+    /// running locally)
     Setup {
         /// API key — the provider is inferred from its shape
         #[arg(short, long)]
@@ -106,6 +107,18 @@ enum Command {
                                     "steering_key", "steering_model", "brief", "person",
                                     "claude_indicator"])]
         codex_statusline: Option<bool>,
+        /// Whether Delias extracts through your own Claude Code (`claude
+        /// -p`), spending the limits of the plan it is signed in to and
+        /// stopping at 80% of them. `install` and plain `setup` choose it when
+        /// you have a Claude plan and neither a key nor a local model. `true`
+        /// is a lasting yes to whatever it is signed in with, also when calls
+        /// are billed one by one or the plan's use is not reported; with
+        /// `--model` on a plan it only picks the model. `false` never uses it
+        #[arg(long, num_args = 0..=1, default_missing_value = "true",
+              conflicts_with_all = ["key", "local_embeddings", "agent_writes", "steering_key",
+                                    "steering_model", "brief", "person", "claude_indicator",
+                                    "codex_statusline"])]
+        claude_code: Option<bool>,
     },
     /// Run the MCP server over stdio (used by agents, not by humans)
     #[command(hide = true)]
@@ -382,6 +395,11 @@ fn main() -> anyhow::Result<()> {
             ..
         } => cli::codex_statusline(&config, on),
         Command::Setup {
+            claude_code: Some(on),
+            model,
+            ..
+        } => cli::claude_code(&config, on, model),
+        Command::Setup {
             key,
             model,
             local_embeddings,
@@ -392,6 +410,7 @@ fn main() -> anyhow::Result<()> {
             person: None,
             claude_indicator: None,
             codex_statusline: None,
+            claude_code: None,
         } => cli::setup(
             &config,
             key,

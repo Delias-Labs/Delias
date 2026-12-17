@@ -1849,8 +1849,10 @@ model's 4096-token cache minimum, so none of it caches.
 conversation is 125 calls: 355k input, 25k output, $0.48, or about **$10 over
 twenty working days**. The only real session measured here was a 65k-character
 stretch (AW2), so a quarter of a million characters a day is an upper guess at
-what heavy use looks like. It is also a floor on the call count rather than the
-whole bill: a job with subagent reports extracts them in a second call,
+what heavy use looks like. Counted since on 240,000 characters of a real session, it
+is 166 calls and not 125, because portions break at whole turns ("Extraction through
+the user's own Claude Code"): about $0.63. It is also a floor on the call count
+rather than the whole bill: a job with subagent reports extracts them in a second call,
 `judge_gray_zone` asks the same model to relate a pair (~380 tokens) once per
 job, and a memory the steering screen flags costs one more — its prompt (~415
 tokens), the batch (~525), the memory, and the user's own turns again, so
@@ -1925,6 +1927,53 @@ Not measured, because it cannot be until someone runs a real backlog through
 it: how often a batch actually lands inside the hour, and what share of the
 prefix reads survive being processed concurrently (Anthropic publishes a
 30–98% range for cache hits in batches, which is wide enough to matter).
+
+### Extraction through the user's own Claude Code (2026-12-17)
+
+With no key, extraction starts the Claude Code already installed and signed in
+(`claude -p`, version 2.1.350 here), so what it spends is the plan's limits. Two
+questions: how much of them, and which model.
+
+**What it spends.** 240,000 characters of a real session, one call per portion,
+the product's prompt and schema, `--safe-mode`, no tools, no session kept, four
+calls at a time, on a Team plan. Claude Code reports both windows in its
+`rate_limit_event`, in whole percents; another session was using the same plan
+meanwhile, so the shares are upper bounds.
+
+| model, portion | calls | memories | five-hour window | median, longest call | at API prices |
+|---|---|---|---|---|---|
+| Haiku 5.5, 2000 | 166 | 323 | 35% to 36% | 6.5 s, 13 s | $0.13 |
+| Haiku 5.5, 8000 | 33 | 169 | 36% to 36% | 12 s, 19 s | $0.07 |
+| Sonnet 5.5, 2000 | 166 | 364 | 36% to 38% | 5.8 s, 63 s | $1.89 |
+
+The seven-day window read 24% before and after. Tokens per call on Sonnet: 2,769
+read from cache, 1,331 written to it, 577 out. Claude Code's own text is about 600
+of them (a one-line prompt with no tools came to 603). The calls left no
+transcript under `~/.claude/projects`.
+
+**Which model.** The second stretch and its 50 questions (see "How much of that
+gap was the portion size"), extraction alone, each row a fresh store built by
+`bench/extract_real.py` with the shim starting `claude` the way the product does.
+All answers shuffled and graded blind by Opus; the first three rows twice, the
+two grades a point apart at most.
+
+| store | memories | correct of 50 | partial | wrong | "I don't know" |
+|---|---|---|---|---|---|
+| Sonnet, 2000 | 81 | **46** | 1 | 2 | 1 |
+| Haiku, 2000 | 75 | 36 | 3 | 6 | 5 |
+| Haiku, 8000 | 48 | 34 | 4 | 1 | 11 |
+| Sonnet, 2000, rerun | 87 | **46** | 1 | 1 | 2 |
+| Haiku, 2000, rerun | 84 | 39 | 5 | 1 | 5 |
+
+Seven to ten answers apart in both rounds, where reruns of one arm here move by
+three to five. So the default is Sonnet in portions of 2000: twice the share of
+the window, and the larger portion that would save it loses memories instead.
+
+What this cannot show. One stretch, one project. A smaller plan has a smaller
+window, so the same session is a larger share of it; how much larger was not
+measured. Between six and fourteen memories per store had landed under a
+subdirectory, because the repository the stretch names has since moved; they were
+put back on the project before the questions.
 
 ### What the extraction prompt was costing (E1, 2026-09-20)
 

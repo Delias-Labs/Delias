@@ -30,6 +30,7 @@ fn command(exe: &Path, home: &Path, env: &[(&str, &str)]) -> Command {
         .env("DELIAS_KEY_FILE", key_file())
         .env("DELIAS_MODEL_URL", "")
         .env("DELIAS_LOCAL_URL", "")
+        .env("DELIAS_CLAUDE", "")
         .env("DELIAS_UPDATE_URL", "")
         .envs(env.iter().copied())
         .stdin(std::process::Stdio::null());

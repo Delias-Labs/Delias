@@ -389,6 +389,7 @@ def main():
               "DELIAS_EMBED_DIMS"):
         env.pop(k, None)
     env["DELIAS_LOCAL_URL"] = ""
+    env["DELIAS_CLAUDE"] = ""
     if not args.answer_only:
         # Already in place when only answering, and the variable need not be.
         os.makedirs(os.path.join(home, ".delias", "models"), exist_ok=True)
