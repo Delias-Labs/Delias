@@ -3775,6 +3775,30 @@ fn a_key_file_that_is_not_a_full_path_is_refused_before_anything_is_made() {
     }
 }
 
+/// Doctor says which plaintext files may be deleted, and never the one the
+/// store is a link to.
+#[test]
+fn doctor_does_not_advise_deleting_the_file_the_store_is_a_link_to() {
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v14/delias.db");
+    let mut open = None;
+    let d = Daemon::start_in(&[], |home| {
+        for name in ["real.db", "copy.db"] {
+            std::fs::copy(&fixture, home.join(name)).unwrap();
+        }
+        std::os::unix::fs::symlink("real.db", home.join("delias.db")).unwrap();
+        // Read through, so the daemon has to leave it in plaintext.
+        let conn = rusqlite::Connection::open(home.join("real.db")).unwrap();
+        conn.query_row("SELECT count(*) FROM memories", [], |_| Ok(()))
+            .unwrap();
+        open = Some(conn);
+    });
+    let (said, _) = d.cli(&["doctor"]);
+    assert!(said.contains("is not encrypted yet"), "{said}");
+    assert!(said.contains("copy.db holds memory unencrypted"), "{said}");
+    assert!(!said.contains("real.db"), "{said}");
+}
+
 /// A store an older version left in plaintext is encrypted by the daemon's
 /// first start; export still reads it with the daemon stopped; the key comes
 /// out with `key show` and goes back with `key restore`, which refuses a key

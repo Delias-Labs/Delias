@@ -49,15 +49,17 @@ pub fn unmoved_home(base: &Path) -> Option<PathBuf> {
 /// (`base` given), a `~/.noesis` directory of its own beside `~/.delias`,
 /// made before the move could happen.
 pub fn stranded(home: &Path, base: Option<&Path>) -> Option<PathBuf> {
+    let store = home.join("delias.db");
+    let in_use = |left: &Path| crate::encrypt::holds_store(left, &store);
     let left = home.join(format!("{OLD}.db"));
-    if left.exists() && home.join("delias.db").exists() {
+    if left.exists() && store.exists() && !in_use(&left) {
         return Some(left);
     }
     let old = base?.join(format!(".{OLD}"));
     let elsewhere = std::fs::canonicalize(&old)
         .is_ok_and(|o| o.is_dir() && std::fs::canonicalize(home).map_or(true, |h| h != o));
     let holds_something = std::fs::read_dir(&old).is_ok_and(|mut d| d.next().is_some());
-    (elsewhere && holds_something).then_some(old)
+    (elsewhere && holds_something && !in_use(&old)).then_some(old)
 }
 
 /// The old store in `home`, while there is no new one beside it.

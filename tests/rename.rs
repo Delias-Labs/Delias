@@ -287,6 +287,33 @@ fn doctor_names_an_old_store_that_is_never_read() {
     );
 }
 
+/// Nor does it name one that is read after all, through a link to it.
+#[test]
+fn doctor_does_not_advise_removing_an_old_store_that_is_in_use() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v14/delias.db");
+    for (i, used) in [
+        ".delias/noesis.db",
+        ".delias/backup-before-rename.db",
+        ".noesis/noesis.db",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let home = scratch(&format!("linked-{i}"));
+        let used = home.join(used);
+        for dir in [used.parent().unwrap(), &home.join(".delias")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::copy(&fixture, &used).unwrap();
+        std::os::unix::fs::symlink(&used, home.join(".delias/delias.db")).unwrap();
+        let said = doctor(&home, free_port());
+        assert!(said.contains("· encryption     "), "{said}");
+        for advice in ["never read", "delete it", "remove it"] {
+            assert!(!said.contains(advice), "{}: {said}", used.display());
+        }
+    }
+}
+
 /// `NOESIS_PORT` alone still picks the port; `DELIAS_PORT` beside it wins.
 #[test]
 fn the_old_port_setting_works_and_the_new_one_wins() {

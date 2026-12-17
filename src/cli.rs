@@ -1002,7 +1002,7 @@ fn encryption(config: &Config, check_only: bool) -> usize {
         .flatten()
         .map(|e| e.path())
         .filter(|p| {
-            p.file_name() != db.file_name()
+            !crate::encrypt::holds_store(p, &db)
                 && p.file_name().is_some_and(|n| n != crate::rename::BACKUP)
                 && crate::encrypt::is_plaintext(p)
         })
@@ -1065,7 +1065,7 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
     // After the daemon, which is what carries an old store over.
     let home = Config::load().home;
     let backup = home.join(crate::rename::BACKUP);
-    if backup.exists() {
+    if backup.exists() && !crate::encrypt::holds_store(&backup, &config.db_path()) {
         println!(
             "· old store      {} is a full copy from before the rename, forgotten and discarded \
              memories included, and not encrypted; delete it once everything works",

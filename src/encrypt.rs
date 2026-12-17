@@ -260,6 +260,13 @@ pub fn is_plaintext(path: &Path) -> bool {
         .is_ok_and(|()| &head == b"SQLite format 3\0")
 }
 
+/// Whether the store at `db`, links followed, is the file `path` or in the
+/// directory `path`: what advice to delete something must ask of it first.
+pub fn holds_store(path: &Path, db: &Path) -> bool {
+    path.canonicalize()
+        .is_ok_and(|p| db.canonicalize().is_ok_and(|db| db.starts_with(p)))
+}
+
 /// Open the store at `path`, its key from `place`.
 ///
 /// A new store gets a new key. A store still in plaintext is encrypted first
