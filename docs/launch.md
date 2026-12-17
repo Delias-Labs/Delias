@@ -138,10 +138,12 @@ embedding model making vectors, a sentence you type again in another session,
 or hours later, is kept in your words and listed by `delias rules`. If you set
 a steering key, each re-telling is also sent to the decision model — your
 sentence, your earlier wording of it, and the last 400 characters of the
-agent's message you were answering, whatever it printed — and one it reads as
-a standing rule is shown at every session start of that project from then on;
-one it turns down is not listed. Without a key nothing is sent and each one
-waits for `delias rules --pin`, or `delias rules forget waiting` drops them all.
+agent's message you were answering, whatever it printed, then, for one that
+reads as a rule, the message you typed it in, 2,000 characters of it at most —
+and one it reads as a standing rule of your own is shown at every session
+start of that project from then on; one it turns down is not listed. Without a
+key nothing is sent and each one waits for `delias rules --pin`, or `delias
+rules forget waiting` drops them all.
 
 **Recall by meaning arrives without a provider that makes vectors.** With an
 Anthropic key or no key at all, the update says in one line that a local model

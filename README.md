@@ -511,13 +511,14 @@ cannot tell whether it comes from that one.
 
 **What you have to tell your agent twice stays in front of it.** While the local
 embedding model is what makes vectors, each sentence you type that could be a rule — four
-words or more, not code, not ending in a question mark, and reading to the local model more
-like a set of example rules than like examples of go-aheads, questions and remarks on the
-work — is kept in the store with its vector. No word list is involved, so this is not tied
-to one language. When one means the same as a sentence you typed in another session of the
-same project, or two hours or more earlier, the newer of your two wordings becomes a rule,
-in your words. Every session start of that project — a compaction included — then opens
-with them, newest first, about 6000 characters at most, above the notes:
+words or more, not code, not ending in a question mark, not wholly inside double quotation
+marks, and reading to the local model more like a set of example rules than like examples
+of go-aheads, questions and remarks on the work — is kept in the store with its vector. No
+word list is involved, so this is not tied to one language. When one means the same as a sentence
+you typed in another session of the same project, or two hours or more earlier, the newer of
+your two wordings becomes a rule, in your words. Every session start of that project — a
+compaction included — then opens with them, newest first, about 6000 characters at most,
+above the notes:
 
 ```
 ## Delias rules
@@ -530,22 +531,22 @@ Rules you set, in your words:
 
 Most of what people say twice is not a rule — a question, a complaint about the state of the
 work, a one-off task — so a re-telling is shown only once something says it is one. With a
-decision-model key (below) the model does, for each one it reads as a standing rule, and
-what it turns down is not listed; it can be wrong, and the same thing said again is asked
-about again. Without a key every re-telling waits as a candidate, as does one the model did
-not answer about unless a shown rule already says it: listed, searchable, never shown to a
-session until you pin it. Said again without a key, a candidate takes your newest wording,
-with its time and where you said it, rather than piling up. With the key a shown rule does
-too — even when the new sentence says the opposite, since the local model scores "never push
-to main directly" and "always push to main directly" as the same rule, so what is shown is
-your latest word. Without the key nothing you type changes a shown rule: the newer wording,
-the opposite one included, waits beside it, and pinning it replaces the rule rather than
-adding a second one. A rule stays as it was when the newer sentence is a question, or, with
-the key, when the model does not read it as a standing rule (a one-off, a complaint) or does
-not answer.
-Typed means typed: a `claude -p` or Agent SDK prompt and a suggestion you accepted with a
-key are never kept. A rule you forget does not come back, however often you say it again,
-and neither does one worded much like it, even one that would have changed a shown rule;
+decision-model key (below) the model does, for each one it reads as a standing rule of your
+own, and what it turns down — somebody else's words you pasted, a remark on one occasion —
+is not listed; it can be wrong, and the same thing said again is asked about again. Without
+a key every re-telling waits as a candidate, as does one the model did not answer about
+unless a shown rule already says it: listed, searchable, never shown to a session until you
+pin it. Said again without a key, a candidate takes your newest wording, with its time and
+where you said it, rather than piling up. With the key a shown rule does too — even when the
+new sentence says the opposite, since the local model scores "never push to main directly"
+and "always push to main directly" as the same rule, so what is shown is your latest word.
+Without the key nothing you type changes a shown rule: the newer wording, the opposite one
+included, waits beside it, and pinning it replaces the rule rather than adding a second one.
+A rule stays as it was when the newer sentence is a question, or, with the key, when the
+model does not read it as a standing rule (a one-off, a complaint) or does not answer. Typed
+means typed: a `claude -p` or Agent SDK prompt and a suggestion you accepted with a key are
+never kept. A rule you forget does not come back, however often you say it again, and
+neither does one worded much like it, even one that would have changed a shown rule;
 `delias forget <id> --hard` deletes it, after which it can be noticed anew.
 
 ```sh
@@ -639,13 +640,16 @@ And a fourth, for what you have to tell your agent twice (above). Most of what p
 twice is not a rule — a question, a complaint about the state of the work, a one-off
 task — so with the key each re-told sentence is asked about: what is sent is your
 sentence, your other wording of it, and the last 400 characters of the agent's message you
-were answering, one short request per re-telling. Those 400 characters are whatever the
-agent printed there, read through the same parser, so a credential of a known shape it
-echoed back is redacted (above) but any other secret would be sent with them; nothing said
-while capture was paused is. Only a line read as a standing rule is pinned; the rest is not
-listed, and one the model did not answer about waits as a candidate unless a shown rule
-already says it.
-Without the key nothing is sent and every re-telling waits for you.
+were answering. One that reads as a rule is then asked about once more, within the message
+you typed it in, since a rule you quoted to argue with is not yours: the same is sent again
+with your message, 2,000 characters of it at most. That is one short request per re-telling,
+or two. What goes with your sentence is whatever you or the agent wrote there, read through
+the same parser, so `<private>` spans, pastes your agent marked and the links you typed are
+left out and a credential of a known shape is redacted (above), but any other secret would
+be sent with it; nothing said while capture was paused is. Only a line read both times as a
+standing rule of yours is pinned; the rest is not listed, and one the model did not answer
+about waits as a candidate unless a shown rule already says it. Without the key nothing is
+sent and every re-telling waits for you.
 
 **What leaves your machine.** With a key, what the filter kept of your conversations goes
 to that key's provider. Through your Claude Code it goes to Anthropic, under the one

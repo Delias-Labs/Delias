@@ -295,10 +295,18 @@ pub trait Voucher: Send + Sync {
     }
 
     /// Is `pinned`, a line the user typed again (`other` is how they put it
-    /// the other time), a standing rule, read after the end of the agent's
-    /// message it replied to? `None` when this answerer does not take the
-    /// question, and then the line waits for the user (see `crate::retell`).
-    fn standing_rule(&self, _pinned: &str, _other: &str, _context: &str) -> Result<Option<bool>> {
+    /// the other time), a standing rule of theirs, read within `message`,
+    /// the typed message around it, and after `context`, the end of the
+    /// agent's message that one replied to? `None` when this answerer does
+    /// not take the question, and then the line waits for the user (see
+    /// `crate::retell`).
+    fn standing_rule(
+        &self,
+        _pinned: &str,
+        _other: &str,
+        _message: &str,
+        _context: &str,
+    ) -> Result<Option<bool>> {
         Ok(None)
     }
 
@@ -374,9 +382,15 @@ impl Voucher for Whoever {
         Ok(None)
     }
 
-    fn standing_rule(&self, pinned: &str, other: &str, context: &str) -> Result<Option<bool>> {
+    fn standing_rule(
+        &self,
+        pinned: &str,
+        other: &str,
+        message: &str,
+        context: &str,
+    ) -> Result<Option<bool>> {
         for asked in [&self.first, &self.then].into_iter().flatten() {
-            match asked.standing_rule(pinned, other, context) {
+            match asked.standing_rule(pinned, other, message, context) {
                 Ok(Some(answer)) => return Ok(Some(answer)),
                 Ok(None) => {}
                 Err(e) => tracing::warn!("{} could not answer: {e}", asked.describe()),
@@ -611,6 +625,44 @@ fn rule_state(pinned: &str, other: &str, context: &str) -> String {
     )
 }
 
+/// Whose words a line is, and what about: asked only of a line already read
+/// as a rule, and the only question shown the message around it. Beside the
+/// message the question above turned real rules down as tasks.
+fn own_question() -> serde_json::Value {
+    serde_json::json!({ "own": {
+        "type": "choice",
+        "instructions": "The PINNED line is one sentence of THE USER'S MESSAGE to their AI coding \
+                         agent. Read the whole message. Whose words is the PINNED line, and what \
+                         are they about?",
+        "criteria": {
+            "own": "The user's own words about how the agent must work or what the product must \
+                    be, also when they come with a complaint or a task.",
+            "quoted": "Somebody else's words: something the agent, another agent, a person or a \
+                       document said, quoted or pasted into the message to ask about it, answer \
+                       it or disagree with it.",
+            "once": "The user's own words about something that happened: what the agent or \
+                     somebody did on one occasion, or did without being asked. They do not say \
+                     how it must be from now on.",
+        },
+    }})
+}
+
+fn own_state(pinned: &str, other: &str, message: &str, context: &str) -> String {
+    format!(
+        "AGENT'S PREVIOUS MESSAGE (end):\n…{context}\n\nTHE USER'S MESSAGE:\n{message}\n\n\
+         PINNED:\n{pinned}\n\nOTHER WORDING:\n{other}"
+    )
+}
+
+/// A line is the user's own rule when "own" holds at least this share.
+const OWN_FLOOR: f64 = 0.5;
+
+/// Whether a reply reads the line as the user's own; `None` if unreadable.
+fn own_in(body: &serde_json::Value) -> Option<bool> {
+    let own = body.pointer("/answers/own/probabilities/own")?.as_f64()?;
+    Some(own >= OWN_FLOOR)
+}
+
 /// A line is a rule when "rule" is the likeliest kind and holds at least
 /// this share. Set on a private run whose figures are not published here.
 const RULE_FLOOR: f64 = 0.6;
@@ -629,6 +681,25 @@ fn rule_in(body: &serde_json::Value) -> Option<bool> {
         .filter_map(|v| v.as_f64())
         .fold(f64::MIN, f64::max);
     Some(rule >= top && rule >= RULE_FLOOR)
+}
+
+/// Whether a re-told line is a standing rule of the user's own, put to `ask`:
+/// what kind of line it is, then, only of a rule, whose words it is.
+fn standing_rule_by(
+    ask: impl Fn(String, serde_json::Value) -> Result<serde_json::Value>,
+    pinned: &str,
+    other: &str,
+    message: &str,
+    context: &str,
+) -> Result<Option<bool>> {
+    let kind = ask(rule_state(pinned, other, context), rule_question())?;
+    match rule_in(&kind) {
+        Some(true) => {
+            let state = own_state(pinned, other, message, context);
+            Ok(own_in(&ask(state, own_question())?))
+        }
+        turned_down => Ok(turned_down),
+    }
 }
 
 /// Hold back only what would steer *and* the user did not establish. Either
@@ -699,23 +770,32 @@ impl Voucher for TypedVoucher {
         Ok(answer)
     }
 
-    fn standing_rule(&self, pinned: &str, other: &str, context: &str) -> Result<Option<bool>> {
-        let resp = self
-            .agent
-            .post(TYPED_URL)
-            .header("authorization", format!("Bearer {}", self.key))
-            .header("content-type", "application/json")
-            .send_json(serde_json::json!({
-                "model": self.model,
-                "state": rule_state(pinned, other, context),
-                "questions": rule_question(),
-            }))
-            .context("calling the decision model about a re-told line")?;
-        let body = read_reply(resp, "rule")?;
-        if let Some(n) = body.pointer("/usage/input_tokens").and_then(|v| v.as_u64()) {
-            RULE_TOKENS.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
-        }
-        let answer = rule_in(&body);
+    fn standing_rule(
+        &self,
+        pinned: &str,
+        other: &str,
+        message: &str,
+        context: &str,
+    ) -> Result<Option<bool>> {
+        let ask = |state: String, questions: serde_json::Value| {
+            let resp = self
+                .agent
+                .post(TYPED_URL)
+                .header("authorization", format!("Bearer {}", self.key))
+                .header("content-type", "application/json")
+                .send_json(serde_json::json!({
+                    "model": self.model,
+                    "state": state,
+                    "questions": questions,
+                }))
+                .context("calling the decision model about a re-told line")?;
+            let body = read_reply(resp, "rule")?;
+            if let Some(n) = body.pointer("/usage/input_tokens").and_then(|v| v.as_u64()) {
+                RULE_TOKENS.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+            }
+            anyhow::Ok(body)
+        };
+        let answer = standing_rule_by(ask, pinned, other, message, context)?;
         if answer.is_none() {
             tracing::warn!("the decision model answered in a shape this cannot read");
         }
@@ -2369,6 +2449,56 @@ mod tests {
             rule_state("p", "o", "c"),
             "AGENT'S PREVIOUS MESSAGE (end):\n…c\n\nPINNED:\np\n\nOTHER WORDING:\no"
         );
+    }
+
+    /// A line read as a rule is pinned only when the message around it says it
+    /// is the user's own: quoted words and a remark on one occasion are not,
+    /// an unreadable reply is no answer, and the message of a line that is no
+    /// rule is never sent.
+    #[test]
+    fn a_rule_is_asked_about_again_within_its_message() {
+        let asked = |rule: f64, own: serde_json::Value| {
+            let sent = std::cell::RefCell::new(Vec::new());
+            let answer = standing_rule_by(
+                |state, questions| {
+                    sent.borrow_mut().push(state);
+                    Ok(match questions.get("own") {
+                        Some(_) => serde_json::json!({"answers": {"own": {"probabilities": own}}}),
+                        None => {
+                            serde_json::json!({"answers": {"kind": {"probabilities": {"rule": rule, "task": 1.0 - rule}}}})
+                        }
+                    })
+                },
+                "p",
+                "o",
+                "m",
+                "c",
+            );
+            (answer.unwrap(), sent.into_inner())
+        };
+        let first = "AGENT'S PREVIOUS MESSAGE (end):\n…c\n\nPINNED:\np\n\nOTHER WORDING:\no";
+        let second = "AGENT'S PREVIOUS MESSAGE (end):\n…c\n\nTHE USER'S MESSAGE:\nm\n\nPINNED:\np\n\n\
+                      OTHER WORDING:\no";
+        let both = vec![first.to_string(), second.to_string()];
+        for (own, want) in [
+            (
+                serde_json::json!({"own": 0.6, "quoted": 0.3, "once": 0.1}),
+                Some(true),
+            ),
+            (
+                serde_json::json!({"own": 0.2, "quoted": 0.7, "once": 0.1}),
+                Some(false),
+            ),
+            (
+                serde_json::json!({"own": 0.3, "quoted": 0.1, "once": 0.6}),
+                Some(false),
+            ),
+            (serde_json::json!({}), None),
+        ] {
+            assert_eq!(asked(0.9, own), (want, both.clone()));
+        }
+        let own = serde_json::json!({"own": 1.0});
+        assert_eq!(asked(0.2, own), (Some(false), vec![first.to_string()]));
     }
 
     /// A confident answer is acted on; a hesitant one, an "unsure" or a

@@ -41,9 +41,9 @@ impl Voucher for Counted {
     fn vouches(&self, _: &str, _: &str, _: &str) -> anyhow::Result<Option<bool>> {
         Ok(None)
     }
-    fn standing_rule(&self, p: &str, o: &str, c: &str) -> anyhow::Result<Option<bool>> {
+    fn standing_rule(&self, p: &str, o: &str, m: &str, c: &str) -> anyhow::Result<Option<bool>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        let r = self.inner.standing_rule(p, o, c);
+        let r = self.inner.standing_rule(p, o, m, c);
         match &r {
             Err(_) => self.errors.fetch_add(1, Ordering::SeqCst),
             Ok(None) => self.unreadable.fetch_add(1, Ordering::SeqCst),

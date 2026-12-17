@@ -10,10 +10,12 @@
 //!
 //! Most re-tellings are not rules: questions, complaints about the state of
 //! the work, one-off tasks. With a key for the decision model each one is
-//! asked about, with the end of the agent's message the user was answering,
-//! and only a standing rule is pinned; what it turns down is not listed at
-//! all, and what it did not answer about — like everything, without a key —
-//! waits as a candidate the user approves with `delias rules --pin`.
+//! asked about, with the end of the agent's message the user was answering
+//! and, if it reads as a rule, the typed message around it, and only a
+//! standing rule of the user's own is pinned; what it turns down is not
+//! listed at all, and what it did not answer about — like everything,
+//! without a key — waits as a candidate the user approves with
+//! `delias rules --pin`.
 //! Without a key a shown pin is never changed by what is typed: a re-telling
 //! of it, the reverse of it too, waits beside it, and approving that takes
 //! the pin's place.
@@ -56,6 +58,8 @@ pub struct Said {
     pub session: String,
     pub said_at: i64,
     pub text: String,
+    /// The typed message it stood in, cleaned the same way.
+    pub message: String,
     /// `transcript:<path>#<offset of the line>`, the form evidence reads.
     pub source_ref: String,
 }
@@ -88,12 +92,73 @@ pub enum Seen {
 // ---------------------------------------------------------------- the words
 
 /// The sentences of a typed turn that could be a rule: split, cleaned, and
-/// put through the word rules.
+/// put through the word rules. One wholly inside quotation marks is somebody
+/// else's and is left out.
 pub fn sentences(text: &str) -> Vec<String> {
-    split(&clean(text))
-        .into_iter()
-        .filter(|s| keep(s))
-        .collect()
+    let text = clean(text);
+    let quotes = quoted(&text);
+    let mut from = 0;
+    let mut out = split(&text);
+    out.retain(|s| {
+        // Every part is a stretch of the text, and they come in order.
+        let at = text[from..].find(s).map_or(from, |i| from + i);
+        from = at + s.len();
+        let own = s
+            .char_indices()
+            .any(|(i, c)| c.is_alphanumeric() && !quotes.iter().any(|q| q.contains(&(at + i))));
+        own && keep(s)
+    });
+    out
+}
+
+/// Quotation marks: what opens, and what may close it. Not the apostrophes:
+/// `'em` and `users'` would quote what stands between them.
+const QUOTES: &[(char, &str)] = &[
+    ('"', "\""),
+    ('“', "”"),
+    ('”', "”"),
+    ('„', "“”"),
+    ('‚', "‘’"),
+    ('«', "»"),
+    ('»', "«"),
+    ('‹', "›"),
+    ('「', "」"),
+    ('『', "』"),
+    ('＂', "＂"),
+];
+
+/// The stretches of the text inside quotation marks. A mark opens one only
+/// where no word runs into it, and closes one only where none follows, so an
+/// apostrophe or an inch sign is neither; one never closed opens nothing.
+fn quoted(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut rest = 0;
+    while let Some((at, open, close)) = text[rest..].char_indices().find_map(|(i, c)| {
+        let close = QUOTES.iter().find(|(open, _)| *open == c)?.1;
+        let word_before = text[..rest + i].chars().next_back().is_some_and(wordy);
+        (!word_before).then_some((rest + i, c, close))
+    }) {
+        let inside = at + open.len_utf8();
+        let end = text[inside..].char_indices().find(|(i, c)| {
+            let after = text[inside + i + c.len_utf8()..].chars().next();
+            close.contains(*c) && !after.is_some_and(wordy)
+        });
+        rest = match end {
+            Some((i, c)) => {
+                out.push(inside..inside + i);
+                inside + i + c.len_utf8()
+            }
+            None => inside,
+        };
+    }
+    out
+}
+
+/// A letter or digit of a script that puts spaces between words: one beside a
+/// quotation mark there makes it part of the word. Not Korean, where a
+/// particle follows the closing mark.
+fn wordy(c: char) -> bool {
+    c.is_alphanumeric() && !unspaced(c) && !('가'..='힣').contains(&c)
 }
 
 fn keep(s: &str) -> bool {
@@ -111,16 +176,42 @@ fn clean(text: &str) -> String {
     strip_urls(&t).trim().to_string()
 }
 
+const PASTE: &str = "<pasted_content";
+const PASTE_END: &str = "</pasted_content";
+
+/// The text without what its agent marked as pasted. A long turn arrives with
+/// its middle cut out, and a mark of a paste may have gone with it, so each
+/// half is cleaned alone: in the first a paste never closed runs to the cut,
+/// in the second one never opened runs from it.
 fn strip_pastes(text: &str) -> String {
-    const OPEN: &str = "<pasted_content";
-    const CLOSE: &str = "</pasted_content";
+    let Some((head, tail)) = crate::transcript::halves(text) else {
+        return strip_whole_pastes(text);
+    };
+    let head = strip_whole_pastes(head);
+    let head = head
+        .split_once(PASTE)
+        .map_or(head.as_str(), |(typed, _)| typed);
+    let tail = match tail.split_once(PASTE_END) {
+        Some((pasted, after)) if !pasted.contains(PASTE) => {
+            after.split_once('>').map_or("", |(_, typed)| typed)
+        }
+        _ => tail,
+    };
+    format!(
+        "{head}{}{}",
+        crate::transcript::CUT,
+        strip_whole_pastes(tail)
+    )
+}
+
+fn strip_whole_pastes(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
-    while let Some(s) = rest.find(OPEN) {
+    while let Some(s) = rest.find(PASTE) {
         let after = &rest[s..];
         let closed = after.find('>').and_then(|o| {
             let body = &after[o + 1..];
-            let c = body.find(CLOSE)?;
+            let c = body.find(PASTE_END)?;
             let end = body[c..].find('>')?;
             Some(o + 1 + c + end + 1)
         });
@@ -309,6 +400,7 @@ pub fn said_in(entry: &Entry, path: &str, line_at: u64) -> Vec<Said> {
         return Vec::new();
     };
     let project = crate::project::resolve_str(cwd);
+    let message = clean(&entry.text);
     sentences(&entry.text)
         .into_iter()
         .map(|text| Said {
@@ -316,6 +408,7 @@ pub fn said_in(entry: &Entry, path: &str, line_at: u64) -> Vec<Said> {
             session: entry.session_id.clone(),
             said_at,
             text,
+            message: message.clone(),
             source_ref: format!("transcript:{path}#{line_at}"),
         })
         .collect()
@@ -592,7 +685,7 @@ pub fn observe(
         // The user's latest word wins: a pin holds the sentence just said —
         // its words, its time, where it was said — whatever an earlier
         // wording was, longer or shorter, the same rule or its reverse.
-        let (asked, ruled) = decide(decider, &s.text, &earlier.text, &s.source_ref, &pauses);
+        let (asked, ruled) = decide(decider, s, &earlier.text, &pauses);
         let active = match ruled {
             Some(true) => true,
             // Without a key nothing reaches a session unapproved, and the
@@ -658,19 +751,18 @@ pub fn observe(
 /// without a decision model nothing is.
 fn decide(
     decider: Option<&dyn Voucher>,
-    text: &str,
+    said: &Said,
     other: &str,
-    at: &str,
     pauses: &Pauses,
 ) -> (bool, Option<bool>) {
     let Some(decider) = decider else {
         return (false, None);
     };
-    if is_question(text) {
+    if is_question(&said.text) {
         return (false, Some(false));
     }
-    let context = agent_before(at, pauses).unwrap_or_default();
-    match decider.standing_rule(text, other, &context) {
+    let context = agent_before(&said.source_ref, pauses).unwrap_or_default();
+    match decider.standing_rule(&said.text, other, &said.message, &context) {
         Ok(answer) => (true, answer),
         Err(e) => {
             tracing::warn!("{} could not read a re-told line: {e}", decider.describe());
@@ -782,6 +874,72 @@ mod tests {
         assert_eq!(clean("a <pasted_content x"), "a <pasted_content x");
     }
 
+    /// A paste is left out of a turn so long that its middle was cut, wherever
+    /// the cut falls in it or in its marks, with another paste beside it and
+    /// with a line of its own that looks like the cut.
+    #[test]
+    fn a_paste_that_lost_a_mark_to_the_cut_is_still_left_out() {
+        let paste = |n: usize| {
+            let body = "QQQQ QQQ\n…\n".repeat(n);
+            format!("<pasted_content id=1>{body}</pasted_content id=1>")
+        };
+        let typed = |n: usize| "typed ".repeat(n);
+        for lead in 200..260 {
+            let lead = "x".repeat(lead % 6) + &typed(lead);
+            for text in [
+                format!("{lead}{}{}", paste(200), typed(20)),
+                format!("{lead}{}{}", paste(1), typed(200)),
+                format!("{lead}{}{}{}{}", paste(200), typed(9), paste(9), typed(9)),
+                format!("{lead}{}{}{}", typed(60), paste(200), typed(9)),
+                format!("{}{}{}", typed(9), paste(200), lead),
+            ] {
+                let line = user_line(&text, "s1", "2026-11-01T10:00:00Z", "/w");
+                let entry = crate::transcript::parse_line(&line).unwrap();
+                let got = clean(&entry.text);
+                assert!(!got.contains('Q'), "{text}\n\n{got}");
+                assert!(got.starts_with(&text[..20]), "{got}");
+                assert!(got.ends_with(&typed(9).trim()), "{got}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sentence_inside_quotation_marks_is_somebody_elses() {
+        let own = "Я такого правила не ставил.";
+        for (open, close) in [
+            ("\"", "\""),
+            ("«", "»"),
+            ("“", "”"),
+            ("„", "“"),
+            ("「", "」"),
+        ] {
+            assert_eq!(
+                sentences(&format!(
+                    "{open}But our rule says it: the app never opens the camera by itself. The \
+                     question was closed as a no.{close}\n{own}"
+                )),
+                [own],
+                "{open}{close}"
+            );
+        }
+        assert_eq!(
+            sentences("「永远不要直接提交到主分支。」\n我不同意他的说法。"),
+            ["我不同意他的说法。"]
+        );
+        // A quoted word or label is part of the user's own sentence, and
+        // neither an apostrophe nor a mark never closed quotes anything.
+        for own in [
+            "Always put \"Reviewed by\" at the end.",
+            "\"Beta\" goes into every page title.",
+            "Don't touch the users' files, it's never worth it.",
+            "The 5\" screen must always stay at 60\" from the door.",
+            "\"Never deploy on a Friday.",
+            "\"베타\"는 모든 페이지 제목에 항상 넣어 주세요.",
+        ] {
+            assert_eq!(sentences(own), [own]);
+        }
+    }
+
     #[test]
     fn a_line_long_enough_and_not_code_or_a_question_is_kept_in_any_language() {
         assert!(keep("всегда отвечай мне по-русски"));
@@ -868,6 +1026,7 @@ mod tests {
                     session: session.into(),
                     said_at,
                     text: text.into(),
+                    message: text.into(),
                     source_ref: format!("transcript:/{session}#{said_at}"),
                 };
                 let embed = |t: &[String]| {
@@ -993,6 +1152,70 @@ mod tests {
         assert!(said_in(&tagged, "/t.jsonl", 42).is_empty());
     }
 
+    /// What the decision model is shown for a line of `message`, said before
+    /// in another session in the same words.
+    fn shown(message: &str, line: &str) -> String {
+        struct Keeps(Mutex<Vec<String>>);
+        impl Voucher for Keeps {
+            fn vouches(&self, _: &str, _: &str, _: &str) -> anyhow::Result<Option<bool>> {
+                Ok(None)
+            }
+            fn standing_rule(
+                &self,
+                line: &str,
+                _: &str,
+                message: &str,
+                _: &str,
+            ) -> anyhow::Result<Option<bool>> {
+                self.0.lock().unwrap().push(format!("{line}|{message}"));
+                Ok(Some(false))
+            }
+            fn describe(&self) -> String {
+                "a stub".into()
+            }
+        }
+        let b = Bench::new(&[(line, at(0.0))]);
+        b.say(line, "s0", 1000, None);
+        let typed = user_line(message, "s1", "2026-11-01T10:00:00Z", "/w");
+        let mut said = said_in(
+            &crate::transcript::parse_line(&typed).unwrap(),
+            "/t.jsonl",
+            0,
+        );
+        said.retain(|s| s.text == line);
+        let asked = Keeps(Mutex::default());
+        let embed = |t: &[String]| Ok(t.iter().map(|t| b.vectors[t].clone()).collect());
+        observe(&b.store, &embed, &Gate::default(), Some(&asked), &said).unwrap();
+        asked.0.into_inner().unwrap().join("\n")
+    }
+
+    #[test]
+    fn a_line_is_judged_with_the_message_around_it() {
+        // Another agent's answer, pasted with nothing marking the paste.
+        let pasted = "вот что ответил агент из соседнего окна: Нет, сами снимки не запрещены. \
+                      Открывать камеру можно только по кнопке. Так у вас и сделано.";
+        let line = "Открывать камеру можно только по кнопке.";
+        assert_eq!(shown(pasted, line), format!("{line}|{pasted}"));
+        // A remark about one occasion, inside a longer complaint.
+        let complaint =
+            "опять не то. я не просил сессию про камеру трогать этот файл. верни как было";
+        let line = "я не просил сессию про камеру трогать этот файл.";
+        assert_eq!(shown(complaint, line), format!("{line}|{complaint}"));
+    }
+
+    #[test]
+    fn neither_a_private_span_nor_a_credential_is_in_the_message_shown() {
+        let line = "Always open the camera from its button.";
+        let key = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
+        let got = shown(
+            &format!("my door code is <private>4417 blue</private> and {key} is the token. {line}"),
+            line,
+        );
+        assert!(got.contains("is the token"), "{got}");
+        assert!(!got.contains("4417"), "{got}");
+        assert!(!got.contains(&key), "{got}");
+    }
+
     #[test]
     fn the_agents_last_words_before_a_line_are_its_context() {
         let dir = crate::store::scratch("delias-retell");
@@ -1041,7 +1264,13 @@ mod tests {
         fn vouches(&self, _: &str, _: &str, _: &str) -> anyhow::Result<Option<bool>> {
             Ok(None)
         }
-        fn standing_rule(&self, _: &str, _: &str, _: &str) -> anyhow::Result<Option<bool>> {
+        fn standing_rule(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> anyhow::Result<Option<bool>> {
             self.asked.fetch_add(1, Ordering::SeqCst);
             Ok(self.answer)
         }
@@ -1096,6 +1325,7 @@ mod tests {
                 session: session.into(),
                 said_at,
                 text: text.into(),
+                message: text.into(),
                 source_ref: format!("transcript:/{session}#{said_at}"),
             };
             let embed = |t: &[String]| Ok(t.iter().map(|t| self.vectors[t].clone()).collect());
@@ -1656,6 +1886,7 @@ mod tests {
             session: "s1".into(),
             said_at: now,
             text: "always answer in Russian".into(),
+            message: "always answer in Russian".into(),
             source_ref: format!("transcript:/s1#{now}"),
         };
         assert_eq!(
@@ -1680,7 +1911,13 @@ mod tests {
             fn vouches(&self, _: &str, _: &str, _: &str) -> anyhow::Result<Option<bool>> {
                 Ok(None)
             }
-            fn standing_rule(&self, _: &str, _: &str, _: &str) -> anyhow::Result<Option<bool>> {
+            fn standing_rule(
+                &self,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+            ) -> anyhow::Result<Option<bool>> {
                 self.0
                     .lock()
                     .unwrap()
@@ -1717,7 +1954,13 @@ mod tests {
             fn vouches(&self, _: &str, _: &str, _: &str) -> anyhow::Result<Option<bool>> {
                 Ok(None)
             }
-            fn standing_rule(&self, _: &str, _: &str, _: &str) -> anyhow::Result<Option<bool>> {
+            fn standing_rule(
+                &self,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+            ) -> anyhow::Result<Option<bool>> {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(Some(true))
             }

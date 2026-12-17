@@ -78,7 +78,8 @@ enum Command {
         /// Setting it sends the conversation behind a flagged memory to that
         /// service, and each sentence you re-tell with your earlier wording
         /// of it and the last 400 characters of the agent's message before
-        /// it; `""` takes it back out
+        /// it, and, for one that reads as a rule, the message you typed it
+        /// in; `""` takes it back out
         #[arg(long)]
         steering_key: Option<String>,
         /// Which decision model answers the steering check, when a key for

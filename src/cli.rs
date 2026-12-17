@@ -1411,7 +1411,8 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
                 println!(
                     "                 with your earlier wording of it and the last 400 characters"
                 );
-                println!("                 of the agent's message before it go to it");
+                println!("                 of the agent's message before it go to it, and, if it");
+                println!("                 reads as a rule, the message you typed it in");
             }
             None => println!(
                 "                 no decision-model key, so every re-telling waits for you, \
@@ -3197,7 +3198,8 @@ fn print_steering(config: &Config, has_model: bool) {
         println!("                 The conversation behind a flagged memory, the text of");
         println!("                 each memory your agent saves, and each sentence you re-tell");
         println!("                 with your earlier wording of it and the last 400 characters");
-        println!("                 of the agent's message before it, would go to it.");
+        println!("                 of the agent's message before it, and for one that reads as");
+        println!("                 a rule the message you typed it in, would go to it.");
         println!("                   delias setup --steering-key \"${var}\"");
     }
 }

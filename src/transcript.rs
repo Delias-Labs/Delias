@@ -521,6 +521,16 @@ fn is_noise(text: &str) -> bool {
     prose.trim().chars().count() < 40 && prose.trim() != text.trim()
 }
 
+/// What stands where the middle of a long turn was cut out.
+pub(crate) const CUT: &str = "\n…\n";
+
+/// What was kept of a turn on either side of the cut, if its middle was cut.
+pub(crate) fn halves(text: &str) -> Option<(&str, &str)> {
+    let (at, _) = text.char_indices().nth(HEAD)?;
+    let (head, rest) = text.split_at(at);
+    Some((head, rest.strip_prefix(CUT)?))
+}
+
 fn truncate(text: &str) -> String {
     if text.chars().count() <= MAX_CHARS {
         return text.to_string();
@@ -530,7 +540,7 @@ fn truncate(text: &str) -> String {
         .chars()
         .skip(text.chars().count() - (MAX_CHARS - HEAD))
         .collect();
-    format!("{head}\n…\n{tail}")
+    format!("{head}{CUT}{tail}")
 }
 
 /// Byte offset just past the last complete line, and the entries within, each
