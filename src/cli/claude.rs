@@ -1,0 +1,467 @@
+//! What Delias writes into Claude Code's and Claude Desktop's own files: the MCP
+//! entry, the hooks, the commands and the indicator. What the user wrote stays.
+
+use super::files::{read_json, write_atomic};
+use crate::config::Config;
+use anyhow::{Context, Result};
+use serde_json::json;
+
+/// The commands Claude Code offers as `/delias:<name>`, from
+/// `commands/delias/<name>.md`: name, description, the argument it takes, and
+/// the body. The prompt hook settles the message before a model sees it
+/// (`hook::Typed`); the body is for when the hook could not (no daemon), and
+/// asks the agent to do the same another way.
+pub(super) const COMMANDS: [(&str, &str, &str, &str); 9] = [
+    (
+        "work",
+        "Make this a work session in Delias",
+        "",
+        "Call the delias `session_mode` tool with mode work and say the line it returns.",
+    ),
+    (
+        "personal",
+        "Make this a personal session in Delias",
+        "",
+        "Call the delias `session_mode` tool with mode personal and say the line it returns.",
+    ),
+    (
+        "off",
+        "Make this a no-record session in Delias (reads memory, keeps nothing)",
+        "",
+        "Call the delias `session_mode` tool with mode off and say the line it returns.",
+    ),
+    (
+        "rules",
+        "Show Delias's rules, those pinned and those waiting for you, with ids",
+        "",
+        // Never the list itself: what the agent runs, it reads, and the list
+        // holds candidates waiting from every mode and every project.
+        "Delias could not answer this here. Tell the user to send `/delias:rules` on its own, \
+         or to run `delias rules` in a terminal; do not run it yourself.",
+    ),
+    (
+        "pin",
+        "Pin a waiting Delias rule, by the id /delias:rules shows",
+        "<id>",
+        "Run `delias rules --pin $ARGUMENTS` in a shell and show its output as it is.",
+    ),
+    (
+        "forget",
+        "Drop a pinned or waiting Delias rule, by the id /delias:rules shows, or all waiting",
+        "<id>|waiting",
+        "Run `delias rules forget $ARGUMENTS` in a shell and show its output as it is.",
+    ),
+    (
+        "pause",
+        "Pause Delias, so nothing said from here on is remembered until you resume",
+        "",
+        "Run `delias pause` in a shell and show its output as it is.",
+    ),
+    (
+        "resume",
+        "Resume Delias remembering after a pause",
+        "",
+        "Run `delias resume` in a shell and show its output as it is.",
+    ),
+    (
+        "doctor",
+        "Check Delias and say what is wrong (repairs only from a terminal)",
+        "",
+        "Run `delias doctor --report` in a shell and show its output as it is.",
+    ),
+];
+
+/// Commands as the lines install and doctor print name them.
+pub(super) fn command_names(names: &[&str]) -> String {
+    format!("/delias:{}", names.join(", :"))
+}
+
+/// Write the commands under `claude_dir`, each only where it is missing or
+/// not ours as written; nothing else in `commands/` is touched. Claude Code
+/// reads them when a session starts. Returns the names of those written.
+pub(super) fn install_commands(claude_dir: &std::path::Path) -> Result<Vec<&'static str>> {
+    let dir = claude_dir.join("commands").join("delias");
+    let mut written = Vec::new();
+    for (name, description, argument, body) in COMMANDS {
+        let path = dir.join(format!("{name}.md"));
+        let hint = match argument {
+            "" => String::new(),
+            a => format!("argument-hint: {a}\n"),
+        };
+        // Only the user runs these: the agent pausing every session, or
+        // pinning a rule nobody approved, would go round the hook. A mode it
+        // may choose when told to.
+        let user_only = match crate::mode::Choice::parse(name) {
+            Some(_) => "",
+            None => "disable-model-invocation: true\n",
+        };
+        let body = format!("---\ndescription: {description}\n{hint}{user_only}---\n{body}\n");
+        if std::fs::read_to_string(&path).is_ok_and(|b| b == body) {
+            continue;
+        }
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
+        written.push(name);
+    }
+    Ok(written)
+}
+
+/// The line Claude Code keeps under the prompt (`❖ delias work · 2 found ·
+/// 4 saved`, or `◌ delias down`): a mod that asks the daemon every two
+/// seconds and adds a row under the user's own status line. Claude Code
+/// loads a folder under `skills/` that holds a plugin manifest as a mod, with
+/// no settings to edit, when a session starts.
+const INDICATOR: [(&str, &str); 3] = [
+    (
+        ".claude-plugin/plugin.json",
+        include_str!("../../assets/indicator/.claude-plugin/plugin.json"),
+    ),
+    (
+        "hooks/hooks.json",
+        include_str!("../../assets/indicator/hooks/hooks.json"),
+    ),
+    (
+        "hooks/register.tsx",
+        include_str!("../../assets/indicator/hooks/register.tsx"),
+    ),
+];
+
+/// Where the indicator lives under Claude Code's directory.
+pub const INDICATOR_DIR: &str = "skills/delias-indicator";
+
+/// Write the indicator under `claude_dir`, pointed at `base_url`, each file
+/// only where it is missing or differs. Returns how many were written.
+pub(super) fn install_indicator(claude_dir: &std::path::Path, base_url: &str) -> Result<usize> {
+    let dir = claude_dir.join(INDICATOR_DIR);
+    let mut written = 0;
+    for (name, body) in INDICATOR {
+        let body = body.replace("http://127.0.0.1:5757", base_url);
+        let path = dir.join(name);
+        if std::fs::read_to_string(&path).is_ok_and(|b| b == body) {
+            continue;
+        }
+        let parent = path.parent().unwrap_or(&dir);
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+        std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+/// Put Delias's row in Claude Code, or take it out, and remember the choice,
+/// so install and doctor never put it back after `false`.
+pub fn claude_indicator(config: &Config, on: bool) -> Result<()> {
+    let dir = Config::claude_dir();
+    match on {
+        true => {
+            install_indicator(&dir, &config.base_url())?;
+        }
+        false => match std::fs::remove_dir_all(dir.join(INDICATOR_DIR)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        },
+    }
+    config.save_claude_indicator(on)?;
+    match on {
+        true => println!(
+            "· Claude Code shows Delias's row under the prompt from its next session; \
+             delias setup --claude-indicator false takes it out"
+        ),
+        false => println!(
+            "· Delias's row is out of Claude Code from its next session; install and doctor \
+             leave it that way"
+        ),
+    }
+    Ok(())
+}
+
+/// Add our hook commands to `~/.claude/settings.json`, leaving every other hook
+/// exactly as it was. Returns how many events were added, repointed or rid of
+/// a duplicate.
+pub(super) fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> {
+    let mut root = read_json(path)?;
+    if !root.is_object() {
+        anyhow::bail!("{} is not a JSON object", path.display());
+    }
+    if !root["hooks"].is_null() && !root["hooks"].is_object() {
+        anyhow::bail!(
+            "\"hooks\" in {} is not an object; left as it is",
+            path.display()
+        );
+    }
+    let mut added = 0;
+
+    for (event, _) in crate::hook::EVENTS {
+        let v = &root["hooks"][event];
+        if !v.is_null() && !v.is_array() {
+            anyhow::bail!(
+                "\"hooks.{event}\" in {} is not a list; left as it is",
+                path.display()
+            );
+        }
+    }
+    for (event, subcommand) in crate::hook::EVENTS {
+        // Ours is found by its subcommand and repointed where it stands, so a
+        // moved binary is updated rather than duplicated, and the group it
+        // sits in — a matcher, a user's hook beside it — stays as it was.
+        // A later hook of ours that, once repointed, is the same command
+        // under the same matcher as one already kept would run it twice, so
+        // it goes, and its group with it when it was all the group held.
+        // Anything else stays: a second profile's prefix, another matcher.
+        let mut kept: Vec<(Option<serde_json::Value>, String)> = Vec::new();
+        let mut changed = false;
+        if let Some(groups) = root["hooks"].get_mut(event).and_then(|v| v.as_array_mut()) {
+            groups.retain_mut(|g| {
+                let matcher = g.get("matcher").cloned();
+                // `get_mut`, not indexing: indexing a string or number panics,
+                // and would turn a `null` group into an object.
+                let Some(hooks) = g.get_mut("hooks").and_then(|h| h.as_array_mut()) else {
+                    return true;
+                };
+                let before = hooks.len();
+                hooks.retain_mut(|h| {
+                    let Some(command) = h["command"]
+                        .as_str()
+                        .filter(|_| is_ours(h, subcommand, exe))
+                    else {
+                        return true;
+                    };
+                    let new = repoint(command, exe, subcommand);
+                    let command = new.clone().unwrap_or_else(|| command.to_string());
+                    if kept.iter().any(|(m, c)| *m == matcher && *c == command) {
+                        changed = true;
+                        return false;
+                    }
+                    if let Some(new) = new {
+                        h["command"] = json!(new);
+                        changed = true;
+                    }
+                    kept.push((matcher.clone(), command));
+                    true
+                });
+                before == 0 || !hooks.is_empty()
+            });
+        }
+        if kept.is_empty() {
+            let mut groups = root["hooks"][event].as_array().cloned().unwrap_or_default();
+            let command = format!("{exe} hook {subcommand}");
+            groups.push(json!({ "hooks": [{ "type": "command", "command": command }] }));
+            root["hooks"][event] = json!(groups);
+        }
+        if kept.is_empty() || changed {
+            added += 1;
+        }
+    }
+
+    if added > 0 {
+        write_atomic(path, &root)?;
+    }
+    Ok(added)
+}
+
+/// Claude Code's user settings, both files, and the personal
+/// `.claude/settings.local.json` of every project `.claude.json` lists,
+/// where a "don't ask again" given in a project lands, with permission rules
+/// for the old tools renamed (`rename::adopt_permission_rules`). A file that
+/// is not JSON is left alone. Returns how many rules changed.
+///
+/// Known limit: a project's shared `.claude/settings.json` is checked in, so
+/// it is not touched; docs/launch.md names the rules to rename by hand.
+pub(super) fn rename_permission_rules() -> usize {
+    let dir = Config::claude_dir();
+    let mut files = vec![dir.join("settings.json"), dir.join("settings.local.json")];
+    if let Ok(config) = read_json(&Config::claude_json_path())
+        && let Some(projects) = config["projects"].as_object()
+    {
+        files.extend(
+            projects
+                .keys()
+                .map(std::path::Path::new)
+                .filter(|p| p.is_dir())
+                .map(|p| p.join(".claude").join("settings.local.json")),
+        );
+    }
+    let mut changed = 0;
+    for path in files {
+        let Ok(mut root) = read_json(&path) else {
+            continue;
+        };
+        let n = crate::rename::adopt_permission_rules(&mut root);
+        if n > 0 && write_atomic(&path, &root).is_ok() {
+            changed += n;
+        }
+    }
+    changed
+}
+
+/// Whether a hook runs our `hook <subcommand>`: the word before it, quotes
+/// aside, is `exe` or a program named `delias`. Only the name, not "delias"
+/// anywhere: a user's `delias-notify.sh hook stop` is theirs, and treating
+/// it as ours would repoint it at us. A wrapper (`bash -lc 'delias hook
+/// stop'`) still counts, so it is not run twice by a hook added beside it.
+fn is_ours(hook: &serde_json::Value, subcommand: &str, exe: &str) -> bool {
+    let Some(command) = hook["command"].as_str() else {
+        return false;
+    };
+    let Some(at) = command.find(&format!(" hook {subcommand}")) else {
+        return false;
+    };
+    let program = command[..at]
+        .rsplit(char::is_whitespace)
+        .next()
+        .unwrap_or("")
+        .trim_matches(['"', '\'']);
+    let name = program.rsplit(['/', '\\']).next().unwrap_or("");
+    program == exe || name == "delias" || name == "delias.exe" || crate::rename::is_old_bin(name)
+}
+
+/// A hook command of ours, `[NAME=value ...] <binary> hook <subcommand>[...]`,
+/// with only the binary pointed at `exe`. The leading assignments are the
+/// user's — a second profile's `HOME=... DELIAS_PORT=...` is what sends the
+/// hook to that profile's daemon — and so is anything after the subcommand.
+/// `None` when it already points there, or when the binary is not one plain
+/// word: a wrapper the user wrote around us is theirs to keep.
+pub(super) fn repoint(command: &str, exe: &str, subcommand: &str) -> Option<String> {
+    let rest = after_assignments(command);
+    let prefix = crate::rename::new_assignments(&command[..command.len() - rest.len()]);
+    let at = rest.find(&format!(" hook {subcommand}"))?;
+    let binary = &rest[..at];
+    if binary.is_empty() || binary.contains(char::is_whitespace) {
+        return None;
+    }
+    let new = format!("{prefix}{exe}{}", &rest[at..]);
+    (new != command).then_some(new)
+}
+
+/// `command` past its leading `NAME=value` words, as a shell reads them: a
+/// quoted value may hold spaces. The last word is the program, never an
+/// assignment.
+fn after_assignments(command: &str) -> &str {
+    let mut rest = command.trim_start();
+    loop {
+        let mut quote = None;
+        let end = rest
+            .char_indices()
+            .find(|&(_, c)| match quote {
+                Some(q) => {
+                    if c == q {
+                        quote = None;
+                    }
+                    false
+                }
+                None if c == '\'' || c == '"' => {
+                    quote = Some(c);
+                    false
+                }
+                None => c.is_whitespace(),
+            })
+            .map_or(rest.len(), |(i, _)| i);
+        let assigns = rest[..end].split_once('=').is_some_and(|(name, _)| {
+            name.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
+                && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+        });
+        if !assigns || end == rest.len() {
+            return rest;
+        }
+        rest = rest[end..].trim_start();
+    }
+}
+
+/// Claude Desktop's own settings, which its chat reads (its Code tab reads
+/// Claude Code's). Only where the app is installed, and only on macOS.
+pub(super) fn desktop_config_path() -> Option<std::path::PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let dir = dirs::home_dir()?.join("Library/Application Support/Claude");
+    dir.is_dir().then(|| dir.join("claude_desktop_config.json"))
+}
+
+/// Point the chat's `delias` server at this binary, serving no single
+/// project. Everything else in the file is left as it was. Returns whether
+/// anything changed.
+pub(super) fn register_desktop(path: &std::path::Path, exe: &str) -> Result<bool> {
+    let mut root = read_json(path)?;
+    if !root.is_object() {
+        anyhow::bail!("{} is not a JSON object", path.display());
+    }
+    let args = json!(["mcp", "--no-project"]);
+    match root.get("mcpServers") {
+        None | Some(serde_json::Value::Null) => root["mcpServers"] = json!({}),
+        Some(v) if v.is_object() => {}
+        Some(_) => anyhow::bail!("mcpServers in {} is not an object", path.display()),
+    }
+    let adopted = crate::rename::adopt_mcp_entry(&mut root);
+    match root["mcpServers"].get_mut("delias") {
+        // Only the command and its arguments are ours: an `env` the user
+        // added, or any other key, stays.
+        Some(entry) if entry.is_object() => {
+            if entry["command"] == exe && entry["args"] == args && !adopted {
+                return Ok(false);
+            }
+            entry["command"] = json!(exe);
+            entry["args"] = args;
+        }
+        _ => root["mcpServers"]["delias"] = json!({ "command": exe, "args": args }),
+    }
+    write_atomic(path, &root)?;
+    Ok(true)
+}
+
+pub(super) fn registered_with(path: &std::path::Path, exe: &str) -> Result<bool> {
+    let root = read_json(path)?;
+    Ok(!crate::rename::has_old_mcp_entry(&root)
+        && root
+            .pointer("/mcpServers/delias/command")
+            .and_then(|c| c.as_str())
+            .is_some_and(|c| c == exe))
+}
+
+pub(super) fn register_via_cli(exe: &str) -> bool {
+    let run = |args: &[&str]| {
+        std::process::Command::new("claude")
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    // Drop any stale entry first so re-running install after moving the binary
+    // replaces the path instead of failing on a duplicate name.
+    run(&["mcp", "remove", "--scope", "user", crate::rename::OLD]);
+    run(&["mcp", "remove", "--scope", "user", "delias"]);
+    run(&["mcp", "add", "--scope", "user", "delias", "--", exe, "mcp"])
+}
+
+pub(super) fn register_via_json(path: &std::path::Path, exe: &str) -> Result<()> {
+    let mut root = read_json(path)?;
+    if !root.is_object() {
+        anyhow::bail!("{} is not a JSON object", path.display());
+    }
+    crate::rename::adopt_mcp_entry(&mut root);
+    match root.pointer_mut("/mcpServers/delias") {
+        // An entry already there is repointed, not rewritten: its `env` (a
+        // second profile's HOME and port) and any other key are the user's.
+        Some(entry) if entry.is_object() => {
+            entry["command"] = json!(exe);
+            if entry["args"].get(0).and_then(|a| a.as_str()) != Some("mcp") {
+                entry["args"] = json!(["mcp"]);
+            }
+        }
+        _ => {
+            root["mcpServers"]["delias"] = json!({
+                "type": "stdio",
+                "command": exe,
+                "args": ["mcp"],
+            })
+        }
+    }
+    write_atomic(path, &root)
+}
+
+/// Whether Claude Code's config lists a `delias` server at all. One that is
+/// there is repointed in place: `claude mcp remove` + `add` would write it
+/// anew and drop its `env`.
+pub(super) fn has_mcp_entry(path: &std::path::Path) -> Result<bool> {
+    let root = read_json(path)?;
+    Ok(root.pointer("/mcpServers/delias").is_some() || crate::rename::has_old_mcp_entry(&root))
+}
