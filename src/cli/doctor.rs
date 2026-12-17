@@ -12,6 +12,7 @@ use crate::config::Config;
 use crate::store::iso;
 use anyhow::Result;
 use serde_json::json;
+use std::path::Path;
 
 /// Meta key: doctor has said once how the store is encrypted and how to keep
 /// a copy of its key.
@@ -75,6 +76,13 @@ fn encryption(config: &Config, check_only: bool) -> usize {
     problems
 }
 
+/// What the checks found wrong, and how much of it they repaired.
+#[derive(Default)]
+struct Tally {
+    problems: usize,
+    fixed: usize,
+}
+
 /// Check everything and repair what can be repaired.
 ///
 /// A product that lives inside someone else's tool breaks in ways they cannot
@@ -87,13 +95,73 @@ fn encryption(config: &Config, check_only: bool) -> usize {
 /// opening the store, so nothing reaches for its key; what `/delias:doctor`
 /// shows from inside a session (`hook::doctor_report`).
 pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
-    let mut problems = 0;
-    let mut fixed = 0;
-
     let exe = std::env::current_exe()?;
     let exe = exe.canonicalize().unwrap_or(exe);
     let exe = exe.to_string_lossy().to_string();
+    let tally = &mut Tally::default();
+    let client = ApiClient::new(config);
 
+    old_names();
+    daemon(config, &client, check_only, tally);
+    // After the daemon, which is what carries an old store over.
+    old_stores(config, check_only, tally);
+
+    if check_only {
+        println!(
+            "· setup          not checked from inside a session: `delias doctor` in a \
+             terminal checks and repairs the MCP entry, hooks and commands"
+        );
+    } else {
+        mcp_server(&exe, tally);
+        desktop_chat(&exe, tally);
+        hooks(&exe, tally)?;
+        commands(tally)?;
+        indicator(config, tally)?;
+        permissions(tally);
+    }
+    let writes = agent_writes_on(config);
+    let codex_home = Config::codex_home();
+    agent_writes(config, writes, &codex_home, tally);
+    if codex_home.is_dir() && !check_only {
+        codex(config, &codex_home, &exe, writes, tally)?;
+    }
+
+    let has_model = extraction(config, &client, tally);
+    print_steering(config, has_model);
+    if let Ok(status) = client.get("/api/status") {
+        first_message(&status);
+        updates(&status["updates"]);
+    }
+
+    // Everything below needs the store, which belongs to the daemon.
+    let Ok(report) = client.post("/api/doctor", &json!({ "repair": !check_only })) else {
+        println!("\nCould not reach the daemon for the rest of the checks.");
+        return Ok(());
+    };
+
+    search_index(&report["index"], tally);
+    semantic(&client, &report["semantic"], tally);
+    conversations(&report["archive"], &report["semantic"]);
+    rules(config, &report["rules"]);
+    scope_and_modes(&report);
+    moved(&report["gone"]);
+    transcripts(&report["cursors"]);
+    capture(&client);
+    log(config);
+
+    println!();
+    match (tally.problems, tally.fixed) {
+        (0, _) => println!("Everything checks out."),
+        (p, _) if check_only => println!(
+            "{p} problem(s), listed above; `delias doctor` in a terminal repairs what it can."
+        ),
+        (p, f) if p == f => println!("Fixed {f} problem(s). Nothing left to do."),
+        (p, f) => println!("Fixed {f} of {p} problem(s); the rest are listed above."),
+    }
+    Ok(())
+}
+
+fn old_names() {
     let old_names = crate::rename::old_vars_in_use();
     if !old_names.is_empty() {
         println!(
@@ -101,26 +169,29 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
             old_names.join(", ")
         );
     }
+}
 
-    let client = ApiClient::new(config);
+fn daemon(config: &Config, client: &ApiClient, check_only: bool, tally: &mut Tally) {
     match client.healthy() {
         true => println!("· daemon         running on {}", config.base_url()),
         false if check_only => {
-            problems += 1;
+            tally.problems += 1;
             println!("· daemon         not running");
         }
         false => {
-            problems += 1;
+            tally.problems += 1;
             match client.ensure_daemon() {
                 Ok(()) => {
-                    fixed += 1;
+                    tally.fixed += 1;
                     println!("· daemon         was not running — started");
                 }
                 Err(e) => println!("· daemon         cannot start: {e}"),
             }
         }
     }
-    // After the daemon, which is what carries an old store over.
+}
+
+fn old_stores(config: &Config, check_only: bool, tally: &mut Tally) {
     let home = Config::load().home;
     let backup = home.join(crate::rename::BACKUP);
     if backup.exists() && !crate::encrypt::holds_store(&backup, &config.db_path()) {
@@ -130,13 +201,13 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
             backup.display()
         );
     }
-    problems += encryption(config, check_only);
+    tally.problems += encryption(config, check_only);
     let base = crate::config::var_os("DELIAS_HOME")
         .is_none()
         .then(dirs::home_dir)
         .flatten();
     if let Some(left) = crate::rename::stranded(&home, base.as_deref()) {
-        problems += 1;
+        tally.problems += 1;
         println!(
             "· old store      {} is never read — the store in use is in {}; move what you need, \
              then remove it",
@@ -144,97 +215,107 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
             home.display()
         );
     }
+}
 
-    if check_only {
-        println!(
-            "· setup          not checked from inside a session: `delias doctor` in a \
-             terminal checks and repairs the MCP entry, hooks and commands"
-        );
+fn mcp_server(exe: &str, tally: &mut Tally) {
+    let mcp = Config::claude_json_path();
+    if registered_with(&mcp, exe).unwrap_or(false) {
+        println!("· mcp server     registered");
     } else {
-        let mcp = Config::claude_json_path();
-        if registered_with(&mcp, &exe).unwrap_or(false) {
-            println!("· mcp server     registered");
+        tally.problems += 1;
+        let listed = has_mcp_entry(&mcp).unwrap_or(false);
+        if (!listed && register_via_cli(exe)) || register_via_json(&mcp, exe).is_ok() {
+            tally.fixed += 1;
+            println!("· mcp server     was missing or stale — re-registered");
         } else {
-            problems += 1;
-            let listed = has_mcp_entry(&mcp).unwrap_or(false);
-            if (!listed && register_via_cli(&exe)) || register_via_json(&mcp, &exe).is_ok() {
-                fixed += 1;
-                println!("· mcp server     was missing or stale — re-registered");
-            } else {
-                println!(
-                    "· mcp server     could not be registered in {}",
-                    mcp.display()
-                );
-            }
-        }
-
-        if let Some(desktop) = desktop_config_path() {
-            match register_desktop(&desktop, &exe) {
-                Ok(false) => println!("· desktop chat   registered"),
-                Ok(true) => {
-                    problems += 1;
-                    fixed += 1;
-                    println!(
-                        "· desktop chat   was missing or stale — re-registered; reopen the app"
-                    );
-                }
-                Err(e) => {
-                    problems += 1;
-                    println!("· desktop chat   could not be registered: {e:#}");
-                }
-            }
-        }
-
-        let hooks_path = Config::claude_settings_path();
-        match install_hooks(&hooks_path, &exe)? {
-            0 => println!("· hooks          registered"),
-            n => {
-                problems += 1;
-                fixed += 1;
-                println!("· hooks          {n} needed repair — fixed");
-            }
-        }
-        match install_commands(&Config::claude_dir())?.as_slice() {
-            [] => println!(
-                "· commands       {}",
-                command_names(&COMMANDS.map(|(name, ..)| name))
-            ),
-            written => {
-                problems += 1;
-                fixed += 1;
-                println!(
-                    "· commands       {} needed repair — fixed",
-                    command_names(written)
-                );
-            }
-        }
-        let indicator = (!config.claude_indicator_off())
-            .then(|| install_indicator(&Config::claude_dir(), &config.base_url()))
-            .transpose()?;
-        match indicator {
-            None => println!(
-                "· indicator      off, as you chose — delias setup --claude-indicator true puts it back"
-            ),
-            Some(0) => println!("· indicator      in Claude Code's status line"),
-            _ => {
-                problems += 1;
-                fixed += 1;
-                println!("· indicator      was missing or stale — rewritten (new sessions)");
-            }
-        }
-        if let n @ 1.. = rename_permission_rules() {
-            problems += 1;
-            fixed += 1;
-            println!("· permissions    {n} rule(s) for the old tools renamed to mcp__delias");
+            println!(
+                "· mcp server     could not be registered in {}",
+                mcp.display()
+            );
         }
     }
-    // Reported, not only acted on: the mode spends the agent's own tokens,
-    // and it is what decides whether Codex's remember asks before saving.
-    let writes = agent_writes_on(config);
-    let codex = Config::codex_home();
+}
+
+fn desktop_chat(exe: &str, tally: &mut Tally) {
+    if let Some(desktop) = desktop_config_path() {
+        match register_desktop(&desktop, exe) {
+            Ok(false) => println!("· desktop chat   registered"),
+            Ok(true) => {
+                tally.problems += 1;
+                tally.fixed += 1;
+                println!("· desktop chat   was missing or stale — re-registered; reopen the app");
+            }
+            Err(e) => {
+                tally.problems += 1;
+                println!("· desktop chat   could not be registered: {e:#}");
+            }
+        }
+    }
+}
+
+fn hooks(exe: &str, tally: &mut Tally) -> Result<()> {
+    let hooks_path = Config::claude_settings_path();
+    match install_hooks(&hooks_path, exe)? {
+        0 => println!("· hooks          registered"),
+        n => {
+            tally.problems += 1;
+            tally.fixed += 1;
+            println!("· hooks          {n} needed repair — fixed");
+        }
+    }
+    Ok(())
+}
+
+fn commands(tally: &mut Tally) -> Result<()> {
+    match install_commands(&Config::claude_dir())?.as_slice() {
+        [] => println!(
+            "· commands       {}",
+            command_names(&COMMANDS.map(|(name, ..)| name))
+        ),
+        written => {
+            tally.problems += 1;
+            tally.fixed += 1;
+            println!(
+                "· commands       {} needed repair — fixed",
+                command_names(written)
+            );
+        }
+    }
+    Ok(())
+}
+
+fn indicator(config: &Config, tally: &mut Tally) -> Result<()> {
+    let indicator = (!config.claude_indicator_off())
+        .then(|| install_indicator(&Config::claude_dir(), &config.base_url()))
+        .transpose()?;
+    match indicator {
+        None => println!(
+            "· indicator      off, as you chose — delias setup --claude-indicator true puts it back"
+        ),
+        Some(0) => println!("· indicator      in Claude Code's status line"),
+        _ => {
+            tally.problems += 1;
+            tally.fixed += 1;
+            println!("· indicator      was missing or stale — rewritten (new sessions)");
+        }
+    }
+    Ok(())
+}
+
+fn permissions(tally: &mut Tally) {
+    if let n @ 1.. = rename_permission_rules() {
+        tally.problems += 1;
+        tally.fixed += 1;
+        println!("· permissions    {n} rule(s) for the old tools renamed to mcp__delias");
+    }
+}
+
+/// Reported, not only acted on: the mode spends the agent's own tokens,
+/// and it is what decides whether Codex's remember asks before saving.
+fn agent_writes(config: &Config, writes: Option<bool>, codex: &Path, tally: &mut Tally) {
     match writes {
         Some(true) if !mcp_reached(config) => {
-            problems += 1;
+            tally.problems += 1;
             // The half that asks reaches a session already open; the half
             // that saves arrives only with a new one. Saying so is the
             // difference between an agent that silently never saves and one
@@ -253,40 +334,51 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
         Some(false) => println!("· agent writes   off — only extraction makes memories"),
         None => {}
     }
-    if codex.is_dir() && !check_only {
-        let server = register_codex_mcp(&codex.join("config.toml"), &exe, writes)?;
-        let hooks = install_hooks(&codex.join("hooks.json"), &exe)? > 0;
-        if server || hooks {
-            problems += 1;
-            fixed += 1;
-            println!(
-                "· codex          was missing or stale — re-registered ({})",
-                match hooks {
-                    true => "Codex asks about its hooks at its next start",
-                    false => "new Codex sessions",
-                }
-            );
-        } else {
-            println!("· codex          registered");
-        }
-        match codex_footer_default(config, &codex)? {
-            Footer::Shown => {
-                problems += 1;
-                fixed += 1;
-                println!("· codex footer   was missing — Delias's line added (new Codex sessions)");
-            }
-            Footer::There => println!(
-                "· codex footer   Delias's line — delias setup --codex-statusline false gives \
-                 Codex its own back"
-            ),
-            Footer::Declined => println!(
-                "· codex footer   Codex's own, as you chose — delias setup --codex-statusline \
-                 true shows Delias there"
-            ),
-            Footer::Left(why) => println!("· codex footer   {why}"),
-        }
-    }
+}
 
+fn codex(
+    config: &Config,
+    codex: &Path,
+    exe: &str,
+    writes: Option<bool>,
+    tally: &mut Tally,
+) -> Result<()> {
+    let server = register_codex_mcp(&codex.join("config.toml"), exe, writes)?;
+    let hooks = install_hooks(&codex.join("hooks.json"), exe)? > 0;
+    if server || hooks {
+        tally.problems += 1;
+        tally.fixed += 1;
+        println!(
+            "· codex          was missing or stale — re-registered ({})",
+            match hooks {
+                true => "Codex asks about its hooks at its next start",
+                false => "new Codex sessions",
+            }
+        );
+    } else {
+        println!("· codex          registered");
+    }
+    match codex_footer_default(config, codex)? {
+        Footer::Shown => {
+            tally.problems += 1;
+            tally.fixed += 1;
+            println!("· codex footer   was missing — Delias's line added (new Codex sessions)");
+        }
+        Footer::There => println!(
+            "· codex footer   Delias's line — delias setup --codex-statusline false gives \
+             Codex its own back"
+        ),
+        Footer::Declined => println!(
+            "· codex footer   Codex's own, as you chose — delias setup --codex-statusline \
+             true shows Delias there"
+        ),
+        Footer::Left(why) => println!("· codex footer   {why}"),
+    }
+    Ok(())
+}
+
+/// Returns whether the running daemon has a model.
+fn extraction(config: &Config, client: &ApiClient, tally: &mut Tally) -> bool {
     // Bound rather than detected twice: with no key in the environment this
     // probes every local runtime's port, and doctor would pay for it once per
     // line that wanted the answer.
@@ -299,7 +391,7 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
         (_, Some(provider)) if running["ready"] == false => {
             let until = running["paused_until"].as_i64();
             // A limit resets by itself; everything else needs the user.
-            problems += usize::from(until.is_none());
+            tally.problems += usize::from(until.is_none());
             println!(
                 "· extraction     {provider} — waiting{}: {}",
                 until.map_or(String::new(), |t| format!(" until {}", iso(t))),
@@ -307,13 +399,13 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
             );
         }
         (crate::llm::Compute::None, None) => {
-            problems += 1;
+            tally.problems += 1;
             println!("· extraction     no model connected — run `delias setup`");
         }
         // No daemon to ask: what it would start with.
         (found, None) if running.is_null() => println!("· extraction     {}", found.label()),
         (found, None) => {
-            problems += 1;
+            tally.problems += 1;
             println!(
                 "· extraction     no model connected; {} is here since the daemon started — run \
                  `delias setup` to use it",
@@ -328,79 +420,77 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
         }
         (_, Some(provider)) => println!("· extraction     {provider}"),
     }
-    print_steering(config, has_model);
-    if let Ok(status) = client.get("/api/status") {
-        let secs = |key: &str, default: u64| {
-            let ms = status[key].as_u64().unwrap_or(default);
-            format!("{}", ms as f64 / 1000.0)
-        };
-        match status["brief"].as_str() {
-            Some("model") => println!(
-                "· first message  a brief your extraction model writes, one call per session \
-                 start and compaction; one not ready within {} s follows at the agent's next \
-                 step — to turn it off: delias setup --brief false",
-                secs("brief_budget_ms", 1500)
-            ),
-            Some("off") => println!(
-                "· first message  brief turned off; the agent is asked to recall — \
-                 delias setup --brief turns it back on"
-            ),
-            Some("slow") => println!(
-                "· first message  brief skipped until {}: your extraction model did not answer \
-                 within {} s; the agent is asked to recall instead — delias setup --brief tries \
-                 again now",
-                iso(status["brief_slow_until"].as_i64().unwrap_or(0)),
-                secs("brief_cap_ms", 60_000)
-            ),
-            Some("paused") => println!(
-                "· first message  the agent is asked to recall while capture is paused; \
-                 nothing goes to your model for a brief"
-            ),
-            Some(forced @ ("forced-model" | "forced-line")) => println!(
-                "· first message  {} — DELIAS_BRIEF in the daemon's environment decides, and \
-                 delias setup --brief has no effect while it is set",
-                match forced {
-                    "forced-model" => "a brief your extraction model writes",
-                    _ => "the agent is asked to recall",
-                }
-            ),
-            Some(_) => println!(
-                "· first message  the agent is asked to recall (a brief needs an extraction model)"
-            ),
-            None => {}
-        }
-        let u = &status["updates"];
-        match (u["check"].as_bool(), u["available"].as_str()) {
-            (Some(false), _) => println!(
-                "· updates        not looked for — delias update --daily-check true, or delias update"
-            ),
-            (_, Some(version)) => {
-                println!("· updates        Delias {version} is out — delias update")
-            }
-            (Some(true), None) => println!(
-                "· updates        looked for daily; {} installed by itself",
-                if u["auto"].as_bool() == Some(true) {
-                    "a new version is"
-                } else {
-                    "nothing is"
-                }
-            ),
-            _ => {}
-        }
-    }
+    has_model
+}
 
-    // Everything below needs the store, which belongs to the daemon.
-    let Ok(report) = client.post("/api/doctor", &json!({ "repair": !check_only })) else {
-        println!("\nCould not reach the daemon for the rest of the checks.");
-        return Ok(());
+fn first_message(status: &serde_json::Value) {
+    let secs = |key: &str, default: u64| {
+        let ms = status[key].as_u64().unwrap_or(default);
+        format!("{}", ms as f64 / 1000.0)
     };
+    match status["brief"].as_str() {
+        Some("model") => println!(
+            "· first message  a brief your extraction model writes, one call per session \
+             start and compaction; one not ready within {} s follows at the agent's next \
+             step — to turn it off: delias setup --brief false",
+            secs("brief_budget_ms", 1500)
+        ),
+        Some("off") => println!(
+            "· first message  brief turned off; the agent is asked to recall — \
+             delias setup --brief turns it back on"
+        ),
+        Some("slow") => println!(
+            "· first message  brief skipped until {}: your extraction model did not answer \
+             within {} s; the agent is asked to recall instead — delias setup --brief tries \
+             again now",
+            iso(status["brief_slow_until"].as_i64().unwrap_or(0)),
+            secs("brief_cap_ms", 60_000)
+        ),
+        Some("paused") => println!(
+            "· first message  the agent is asked to recall while capture is paused; \
+             nothing goes to your model for a brief"
+        ),
+        Some(forced @ ("forced-model" | "forced-line")) => println!(
+            "· first message  {} — DELIAS_BRIEF in the daemon's environment decides, and \
+             delias setup --brief has no effect while it is set",
+            match forced {
+                "forced-model" => "a brief your extraction model writes",
+                _ => "the agent is asked to recall",
+            }
+        ),
+        Some(_) => println!(
+            "· first message  the agent is asked to recall (a brief needs an extraction model)"
+        ),
+        None => {}
+    }
+}
 
-    let idx = &report["index"];
+fn updates(u: &serde_json::Value) {
+    match (u["check"].as_bool(), u["available"].as_str()) {
+        (Some(false), _) => println!(
+            "· updates        not looked for — delias update --daily-check true, or delias update"
+        ),
+        (_, Some(version)) => {
+            println!("· updates        Delias {version} is out — delias update")
+        }
+        (Some(true), None) => println!(
+            "· updates        looked for daily; {} installed by itself",
+            if u["auto"].as_bool() == Some(true) {
+                "a new version is"
+            } else {
+                "nothing is"
+            }
+        ),
+        _ => {}
+    }
+}
+
+fn search_index(idx: &serde_json::Value, tally: &mut Tally) {
     let (active, indexed) = (idx["active"].as_i64(), idx["indexed"].as_i64());
     match idx["repaired"].as_i64() {
         Some(n) => {
-            problems += 1;
-            fixed += 1;
+            tally.problems += 1;
+            tally.fixed += 1;
             println!(
                 "· search index   {} of {} memories were missing — rebuilt ({n} indexed)",
                 active.unwrap_or(0) - indexed.unwrap_or(0),
@@ -408,7 +498,7 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
             );
         }
         None if active != indexed => {
-            problems += 1;
+            tally.problems += 1;
             println!(
                 "· search index   out of step ({} indexed for {} memories) — `delias doctor` \
                  in a terminal rebuilds it",
@@ -421,8 +511,9 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
             active.unwrap_or(0)
         ),
     }
+}
 
-    let sem = &report["semantic"];
+fn semantic(client: &ApiClient, sem: &serde_json::Value, tally: &mut Tally) {
     let local = client
         .get("/api/status")
         .ok()
@@ -434,7 +525,7 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
                 "local model downloading in the background; keyword-only until it is in".to_string()
             }
             (_, _, l) if l.starts_with("failed") => {
-                problems += 1;
+                tally.problems += 1;
                 format!("local model {l} — to try again: delias setup --local-embeddings")
             }
             (_, _, "off") => "off — the local model is turned off, so recall is keyword-only. \
@@ -452,8 +543,9 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
         };
         println!("· semantic       {line}");
     }
+}
 
-    let archive = &report["archive"];
+fn conversations(archive: &serde_json::Value, sem: &serde_json::Value) {
     if archive["on"] == false {
         println!(
             "· conversations  not kept, as you chose; `delias setup --archive` keeps them from then on"
@@ -476,8 +568,9 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
         }
         println!("· conversations  {line}");
     }
+}
 
-    let rules = &report["rules"];
+fn rules(config: &Config, rules: &serde_json::Value) {
     let (pinned, waiting) = (
         rules["pinned"].as_i64().unwrap_or(0),
         rules["candidates"].as_i64().unwrap_or(0),
@@ -507,7 +600,9 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
              with the local embedding model"
         );
     }
+}
 
+fn scope_and_modes(report: &serde_json::Value) {
     if let Some(scope) = report["scope"].as_str() {
         println!("· memory scope   {scope}");
     }
@@ -521,9 +616,11 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
         }
         _ => {}
     }
+}
 
-    // Not a fault: projects get deleted. Only their owner knows which moved.
-    let gone = report["gone"].as_array().map_or(&[][..], Vec::as_slice);
+/// Not a fault: projects get deleted. Only their owner knows which moved.
+fn moved(gone: &serde_json::Value) {
+    let gone = gone.as_array().map_or(&[][..], Vec::as_slice);
     if !gone.is_empty() {
         let largest: Vec<&str> = gone.iter().take(3).filter_map(|g| g.as_str()).collect();
         println!(
@@ -533,8 +630,9 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
             largest.join(", ")
         );
     }
+}
 
-    let cur = &report["cursors"];
+fn transcripts(cur: &serde_json::Value) {
     let (followed, missing, ahead) = (
         cur["followed"].as_i64().unwrap_or(0),
         cur["missing"].as_i64().unwrap_or(0),
@@ -550,7 +648,9 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
         print!(", {ahead} replaced since last read");
     }
     println!();
+}
 
+fn capture(client: &ApiClient) {
     if crate::watcher::history_size().0 > 0 {
         let paused = client
             .get("/api/status")
@@ -560,9 +660,11 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
             println!("· capture        PAUSED — nothing is being remembered (`delias resume`)");
         }
     }
+}
 
-    // What the daemon has been complaining about, if anything. The file is
-    // where its stderr goes; the last warnings are the part worth a glance.
+/// What the daemon has been complaining about, if anything. The file is
+/// where its stderr goes; the last warnings are the part worth a glance.
+fn log(config: &Config) {
     let log = config.log_path();
     if let Ok(text) = std::fs::read_to_string(&log) {
         let complaints: Vec<&str> = text
@@ -585,15 +687,4 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
             }
         }
     }
-
-    println!();
-    match (problems, fixed) {
-        (0, _) => println!("Everything checks out."),
-        (p, _) if check_only => println!(
-            "{p} problem(s), listed above; `delias doctor` in a terminal repairs what it can."
-        ),
-        (p, f) if p == f => println!("Fixed {f} problem(s). Nothing left to do."),
-        (p, f) => println!("Fixed {f} of {p} problem(s); the rest are listed above."),
-    }
-    Ok(())
 }
