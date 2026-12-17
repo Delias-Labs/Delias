@@ -408,28 +408,30 @@ Delias looks for `claude` in `~/.local/bin` and then on your PATH. `DELIAS_CLAUD
 path>`, set where the daemon starts, names another.
 
 **What it costs.** A model sees only what the filter kept — what you and the agent said,
-not the tool traffic in between — cut into portions of 2000 characters, a call each. A
-call runs about 2300 to 2900 tokens in and 200 out. Count a little above that: a portion
-carrying a subagent's report is read in a second call, a memory that has to be told apart
-from one already stored costs a short third, and a memory that names somewhere to send
-things costs a fourth while it is checked (see below). Each session start and each
-compaction adds one call for the brief, unless you turned it off (above).
+not the tool traffic in between. A session is read in stretches of up to 40,000
+characters, a call each: as soon as that much has gathered, and what is left once nothing
+was said in it for two hours. A model running on your own machine gets 8,000 at a time,
+because such servers are often started with room for only a few thousand tokens and cut off
+the rest without a word; that size is a judgement, not a measurement. `DELIAS_BATCH_CHARS`
+sets it for any of them. A stretch is read in one more call when it holds a subagent's
+report and when you switched modes in it; telling notes apart from stored ones costs a
+short call, and so does each note that names somewhere to send things (see below). Each
+session start and each compaction adds one call for the brief, unless you turned it off
+(above).
 
 **Through your Claude Code it costs no money, but it spends your plan's limits.** The
-default model there is `sonnet`. Measured with Sonnet 5.5 on a Team plan: a session of
-240,000 characters was 166 calls and moved the five-hour window from 36% to 38%. The
-weekly window did not move. Claude Code shows whole percents, and other work ran on the
-plan at the same time. Smaller plans have smaller limits, so the share is larger there. A
-call took 5.8 seconds at the median, with about 2,800 tokens read from cache, 1,300
-written to it and 580 out.
+default model there is `sonnet`. What a stretch takes of a plan was not measured. In the
+2,000-character portions read before, 166 of its calls, worth $1.89 at API prices, moved a
+Team plan's five-hour window from 36% to 38%. Smaller plans have smaller limits, so the
+share is larger there.
 
 Delias stops when either window, or a limit of the model's own, reaches 80%, so the rest
 is yours. The queue then waits and goes on by itself after the reset. Until then a
 session's first message gets the line that asks the agent to recall, not a brief. What
-your agent saves, and what the portion that reached 80% found, is stored without the
-check on where it sends things, unless you have a steering key (below). A portion that
-takes two calls and reaches 80% on the first is read again, from the start, after the
-reset.
+your agent saves, and what the stretch that reached 80% found, is stored without the
+check on where it sends things, unless you have a steering key (below). A stretch that
+takes several calls and reaches 80% before the last is read again, from the start, after
+the reset.
 
 The queue also waits, untouched, while Claude Code is signed out, too old, or turned away
 by Anthropic. `delias doctor`, `delias status` and the dashboard say why, and until when
@@ -440,24 +442,16 @@ model is your provider's, not one of ours:
 
 | Your key | What it extracts with | A call |
 |---|---|---|
-| Anthropic | `claude-haiku-4-5` | about $0.0038 |
-| OpenAI | `gpt-5.6-luna` | about a tenth of that |
+| Anthropic | `claude-haiku-4-5` | about $0.02 |
+| OpenAI | `gpt-5.6-luna` | about a quarter of that |
 | Google | `gemini-3.5-flash-lite` | nothing on the free tier |
 
-The month is then just how much you talk. The session of 240,000 characters above, 166
-calls, comes to about $0.63 on Anthropic's default, about six cents on OpenAI's, and
-nothing at all on Google's free tier. How many of those you have in a month is for you
-to say. Your own figure is in `~/.delias/deliasd.log`: every extraction call logs its
-tokens, so a week of use replaces the guess with arithmetic. The short calls above —
-telling a memory apart from a stored one, and checking one that names somewhere to send
-things — and the brief ride on top unlogged, because they carry no marked prefix and a
-cache that was never asked for would be reported as one that failed.
-
-What repeats is the instructions, once per portion, and every provider here bills a
-repeat at a tenth of its price. Anthropic wants them marked, which Delias does; the rest
-recognise a repeated prefix themselves and are asked for nothing. It is the one place the
-Anthropic default loses: Haiku 4.5 caches no prefix below 4096 tokens and ours is about
-1750, so `cache_read` staying at zero in that log is expected there, and not a fault.
+These are worked out from published prices, about 15,000 tokens in and 1,300 out for a full
+stretch, not measured on a bill. A session of 240,000 characters is about seven of them:
+$0.14 on Anthropic's default and $0.04 on OpenAI's. How many of those you have in a month is
+for you to say. Your own figure is in `~/.delias/deliasd.log`: every extraction call logs its
+tokens, so a week of use replaces the guess with arithmetic. The short calls above and the
+brief are not logged.
 
 On a Claude plan with no API key, your Claude Code does all of this (above). To keep the
 plan for your own work, a [free Google key](https://aistudio.google.com/apikey) takes two
@@ -472,7 +466,7 @@ day you install them, so the first conversation is as blank as it was before. Yo
 transcripts are already on this machine — Delias offers to distil them at install time,
 so a new session starts knowing your projects. It asks first, with the real numbers in
 front of you, and never reads anything from before the install unless you say yes. The
-queue then works through it one call at a time:
+queue then works through it, one stretch of a session at a time:
 
 ```sh
 delias history              # distil sessions from before the install

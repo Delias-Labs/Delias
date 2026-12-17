@@ -2739,6 +2739,99 @@ impl Store {
             .optional()
     }
 
+    /// Take the queued jobs of one session that are read together: a run of
+    /// them in the order they were said, up to `most` characters, marked
+    /// running. Empty when no session is due.
+    ///
+    /// A session is due once `most` characters of it are queued, or once
+    /// nothing was said in it for `quiet` seconds. A job that says no time
+    /// waits for nothing. "Session" here is one transcript, session and
+    /// project: what is taken together becomes memories of one project.
+    ///
+    /// Jobs that share a call share its fate, so they also share its count:
+    /// all take the highest number of tries and deferrals among them, and
+    /// from then on back off, return and park at the same moment.
+    pub fn claim_stretch(&self, kind: &str, most: usize, quiet: i64) -> rusqlite::Result<Vec<Job>> {
+        let ts = now();
+        let tx = self.conn.unchecked_transaction()?;
+        let first: Option<i64> = tx
+            .query_row(
+                "WITH q AS (SELECT id, run_after IS NULL OR run_after <= ?2 AS due, \
+                     payload->>'$.path' AS path, payload->>'$.session_id' AS session, \
+                     payload->>'$.project' AS project, \
+                     COALESCE(payload->>'$.chars', 0) AS chars, \
+                     MIN(COALESCE(payload->>'$.said_at', 0), created_at) AS said \
+                   FROM jobs WHERE kind = ?1 AND status = 'queued') \
+                 SELECT MIN(CASE WHEN due THEN id END) FROM q \
+                 GROUP BY path, session, project \
+                 HAVING SUM(due * chars) >= ?3 OR (MAX(due) AND MAX(said) <= ?2 - ?4) \
+                 ORDER BY 1 LIMIT 1",
+                params![kind, ts, most as i64, quiet],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(first) = first else {
+            return Ok(Vec::new());
+        };
+        let (mut jobs, mut deferrals, mut chars) = (Vec::new(), 0, 0);
+        {
+            let mut stmt = tx.prepare(
+                "SELECT j.id, j.kind, j.payload, j.attempts, j.last_error, j.created_at, \
+                   j.deferrals, COALESCE(j.payload->>'$.chars', 0) \
+                 FROM jobs j JOIN jobs f ON f.id = ?1 \
+                 WHERE j.kind = f.kind AND j.status = 'queued' \
+                   AND (j.run_after IS NULL OR j.run_after <= ?2) \
+                   AND j.payload->>'$.path' IS f.payload->>'$.path' \
+                   AND j.payload->>'$.session_id' IS f.payload->>'$.session_id' \
+                   AND j.payload->>'$.project' IS f.payload->>'$.project' \
+                 ORDER BY j.payload->>'$.start', j.id",
+            )?;
+            let mut rows = stmt.query(params![first, ts])?;
+            while let Some(r) = rows.next()? {
+                let more = r.get::<_, i64>(7)? as usize;
+                if !jobs.is_empty() && chars + more > most {
+                    break;
+                }
+                chars += more;
+                deferrals = deferrals.max(r.get::<_, i64>(6)?);
+                jobs.push(Job {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    payload: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
+                    status: "running".into(),
+                    attempts: r.get(3)?,
+                    last_error: r.get(4)?,
+                    created_at: r.get(5)?,
+                });
+            }
+        }
+        // Counted with the claim, so a crash mid-call cannot retry for ever.
+        let attempts = jobs.iter().map(|j| j.attempts).max().unwrap_or(0) + 1;
+        for job in &mut jobs {
+            job.attempts = attempts;
+            tx.execute(
+                "UPDATE jobs SET status='running', attempts=?2, deferrals=?3, updated_at=?4 \
+                 WHERE id=?1",
+                params![job.id, attempts, deferrals, ts],
+            )?;
+        }
+        tx.commit()?;
+        Ok(jobs)
+    }
+
+    /// Do one thing to every job of a stretch, or to none of them.
+    pub fn for_each_job(
+        &self,
+        jobs: &[Job],
+        each: impl Fn(&Self, i64) -> rusqlite::Result<()>,
+    ) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for job in jobs {
+            each(self, job.id)?;
+        }
+        tx.commit()
+    }
+
     /// How many jobs of a kind are due right now.
     pub fn due_jobs(&self, kind: &str) -> rusqlite::Result<i64> {
         self.conn.query_row(
@@ -2816,10 +2909,14 @@ impl Store {
         )
     }
 
+    /// As if a job had waited out its time and its session gone quiet.
     #[cfg(test)]
     pub fn make_jobs_due(&self) {
         self.conn
-            .execute("UPDATE jobs SET run_after=NULL", [])
+            .execute(
+                "UPDATE jobs SET run_after=NULL, created_at=created_at - 7200",
+                [],
+            )
             .unwrap();
     }
 
@@ -2967,11 +3064,17 @@ impl Store {
         rows.collect()
     }
 
-    /// Put a parked job back in the queue, clearing its backoff.
+    /// Put a parked job back in the queue, clearing its backoff, with every
+    /// other parked one of its transcript: they were read, and parked, as one
+    /// stretch (`claim_stretch`).
     pub fn retry_job(&self, id: i64) -> rusqlite::Result<bool> {
         let n = self.conn.execute(
-            "UPDATE jobs SET status='queued', attempts=0, deferrals=0, run_after=NULL, updated_at=?2 \
-             WHERE id=?1 AND status='error'",
+            "WITH retried AS MATERIALIZED (SELECT id, kind, payload->>'$.path' AS path \
+               FROM jobs WHERE id=?1 AND status='error') \
+             UPDATE jobs SET status='queued', attempts=0, deferrals=0, run_after=NULL, updated_at=?2 \
+             FROM retried r \
+             WHERE jobs.status='error' AND jobs.kind=r.kind \
+               AND (jobs.id=r.id OR jobs.payload->>'$.path' = r.path)",
             params![id, now()],
         )?;
         Ok(n > 0)
@@ -3237,6 +3340,33 @@ impl Store {
         }
         tx.commit()?;
         Ok(m)
+    }
+
+    /// What a model about to read more of `session` is shown as already
+    /// stored, newest first: what it left in `scope` before, and the pinned
+    /// rules that hold in `project`. Nothing that is held back from sessions:
+    /// a model that leaves out what it is shown would leave out the user
+    /// saying it themselves, and the held one never reaches anybody.
+    pub fn already_stored(
+        &self,
+        session: Option<&str>,
+        scope: Option<&str>,
+        project: Option<&str>,
+    ) -> rusqlite::Result<Vec<Memory>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {COLS} FROM memories WHERE session_id = ?1 AND status = 'active' \
+               AND scope IS ?2 AND agent NOT IN ({}, '{RETOLD}') ORDER BY rowid DESC",
+            never_pushed_sql()
+        ))?;
+        let mut stored: Vec<Memory> = stmt
+            .query_map(params![session, scope], Memory::from_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        let pins = self.rules(&match project {
+            Some(p) => View::in_project(p),
+            None => View::exactly(None),
+        })?;
+        stored.splice(0..0, pins.into_iter().filter(|p| p.agent == RETOLD));
+        Ok(stored)
     }
 
     /// Current pins and candidates `view` sees, newest re-telling first.

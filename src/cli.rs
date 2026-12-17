@@ -714,11 +714,6 @@ fn unreadable(config: &Config) -> String {
     )
 }
 
-/// What a lot of calls did to one plan, for a question that has to be
-/// answered before any of them is made. README, "What it costs".
-const PLAN_MEASURED: &str = "166 calls moved a Team plan's five-hour window from 36% to 38%; \
-                             a smaller plan moves more";
-
 /// What extracting through Claude Code means for whoever pays for it, or why
 /// it waits, and how to stop it; `None` when something else extracts. `held`
 /// is what the daemon said about waiting, which the login alone may not tell.
@@ -793,21 +788,21 @@ fn offer_history(config: &Config, compute: &crate::llm::Compute) -> Result<()> {
 
     println!("\n  Delias can distil them now, so your next session starts knowing your");
     println!("  projects instead of starting empty. Counting what that would take…");
-    let calls = crate::watcher::history_calls();
+    let calls = crate::watcher::history_calls(compute.stretch_chars());
     if matches!(compute, crate::llm::Compute::ClaudeCode { .. }) {
         println!(
             "  About {calls} calls through your Claude Code, against your Claude plan's limits, or"
         );
         println!("  billed one by one if it is signed in with a key.");
-        println!("  Measured once: {PLAN_MEASURED}.");
+        println!("  How much of it one takes was not measured; a smaller plan has less.");
         println!("  Past 80% of a limit Delias stops, and goes on once it resets.\n");
     } else {
         // README's per-call figure.
         println!(
-            "  About {calls} calls: ${:.2} on Anthropic's default model,",
-            calls as f64 * 0.0038
+            "  About {calls} calls: about ${:.2} on Anthropic's default model,",
+            calls as f64 * 0.02
         );
-        println!("  a tenth of that on OpenAI's, nothing on Google's free tier — and nothing at");
+        println!("  a quarter of that on OpenAI's, nothing on Google's free tier — and nothing at");
         println!("  all until a model is connected, since without one the queue simply waits.\n");
     }
 

@@ -1996,7 +1996,7 @@ fn what_the_agent_saves_when_asked_points_to_the_stretch() {
     );
     let reference = saved["source_ref"].as_str().unwrap_or_default();
     assert!(
-        reference.starts_with("transcript:") && reference.ends_with("#0"),
+        reference.starts_with("transcript:") && reference.contains("sess-ref.jsonl#"),
         "{saved}"
     );
     let id = saved["id"].as_str().unwrap();

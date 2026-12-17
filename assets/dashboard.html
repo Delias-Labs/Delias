@@ -575,7 +575,7 @@ function emptyMemories(searching) {
     }
     e.append(p);
   } else if (state.status?.jobs?.queued) {
-    e.append(el("div", null, `${state.status.jobs.queued} session(s) are queued and will be distilled shortly.`));
+    e.append(el("div", null, `${state.status.jobs.queued} part(s) of your sessions are queued. A session is read once enough was said in it, or two hours after the last line.`));
   } else {
     e.append(el("div", null, "Work a session in Claude Code and they will appear here."));
   }
@@ -856,7 +856,7 @@ async function loadActivity() {
           meta.append(el("span", "sep", "·"));
           // Not a backlog to worry about: text waits in the file until there
           // is enough of it to be worth one extraction call.
-          meta.append(el("span", null, "rest waiting for a full batch"));
+          meta.append(el("span", null, "rest waiting for more of it"));
         }
         if (m) { meta.append(el("span", "sep", "·")); meta.append(el("span", null, `session ${m[2].slice(0, 8)}`)); }
         row.append(meta);

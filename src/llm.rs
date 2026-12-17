@@ -23,8 +23,9 @@ const DEFAULT_MODEL: &str = "claude-haiku-4-5";
 const OPENAI_URL: &str = "https://api.openai.com/v1";
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const API_VERSION: &str = "2023-06-01";
-/// Enough for ~10 memories; the cap is a cost guard, not a quality knob.
-const MAX_TOKENS: u32 = 4096;
+/// Enough for about sixty memories, which a stretch never holds: the most
+/// measured was 18. A cost guard, and an answer cut off by it is lost whole.
+const MAX_TOKENS: u32 = 8192;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Extracted {
@@ -894,6 +895,11 @@ pub trait Extractor: Send + Sync {
         Ok(None)
     }
 
+    /// How much of one session it reads in one call.
+    fn stretch_chars(&self) -> usize {
+        crate::extract::stretch_chars(false)
+    }
+
     /// Why this one is not to be asked right now, if it is not. The queue
     /// looks before it claims a job, so the jobs wait as they are.
     fn waiting(&self) -> Option<crate::claude_code::Held> {
@@ -1039,14 +1045,23 @@ impl Compute {
         }
     }
 
+    /// Five minutes is for the longest call there is, a whole stretch of a
+    /// session and `MAX_TOKENS` of answer.
     pub fn extractor(self) -> Option<Box<dyn Extractor>> {
-        self.extractor_within(std::time::Duration::from_secs(120))
+        self.extractor_within(std::time::Duration::from_secs(300))
+    }
+
+    /// How much of one session this reads in one call.
+    pub fn stretch_chars(&self) -> usize {
+        crate::extract::stretch_chars(
+            matches!(self, Self::OpenAiCompatible { key, .. } if key == LOCAL_KEY),
+        )
     }
 
     /// The same, with a deadline of its own.
     ///
     /// The steering check runs inside a save an agent is waiting on, and
-    /// behind that agent is a person watching a tool call. Two minutes is
+    /// behind that agent is a person watching a tool call. Minutes are
     /// the right patience for a queue draining in the background and the
     /// wrong one here, where the call has to return inside the budget of
     /// whoever is holding the save open. Past that, the honest answer is
@@ -1399,12 +1414,15 @@ pub fn detect_local() -> Option<Compute> {
         return Some(Compute::OpenAiCompatible {
             label: label.into(),
             base_url: base_url.into(),
-            key: "local".into(),
+            key: LOCAL_KEY.into(),
             model: model.to_string(),
         });
     }
     None
 }
+
+/// The key sent to a model found running on this machine, which takes any.
+const LOCAL_KEY: &str = "local";
 
 pub struct Anthropic {
     key: String,
@@ -1752,6 +1770,10 @@ impl Extractor for OpenAiCompatible {
             .and_then(|c| c.as_str())
             .unwrap_or("");
         parse_brief(&decode_leniently(content)?, notes.len()).map(Some)
+    }
+
+    fn stretch_chars(&self) -> usize {
+        crate::extract::stretch_chars(self.key == LOCAL_KEY)
     }
 
     fn extract(&self, conversation: &str) -> Result<Vec<Extracted>> {

@@ -18,37 +18,11 @@ use std::time::Duration;
 /// Quiet period after a write before the file is read, so a burst of appends
 /// becomes one pass.
 const DEBOUNCE: Duration = Duration::from_secs(2);
-/// Enqueue once a session has this much salient text waiting.
-/// Measured, on two stretches of a real coding session answered from the
-/// store afterwards: 24k gave 15–19 memories and 12.8–23.8 F1, 2k gave 69–70
-/// and 27.2–27.8. The sizes between them landed within the noise of each
-/// other. The text costs the same either way; what smaller batches spend is
-/// the system prompt again on every call.
-const BATCH_CHARS: usize = 2_000;
-
-/// How much salient text a batch holds, `DELIAS_BATCH_CHARS` first.
-///
-/// A knob because it is what the size was settled with, and what a later
-/// model or a different kind of session would have to be settled with again:
-/// the difference between 24k and 2k was worth ten points of answering, and
-/// nothing says the same number holds for the next model.
-pub(crate) fn batch_chars() -> usize {
-    static VALUE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *VALUE.get_or_init(|| {
-        match crate::config::var("DELIAS_BATCH_CHARS") {
-            Err(_) => BATCH_CHARS,
-            Ok(v) => match v.trim().parse::<usize>() {
-                Ok(n) if n > 0 => n,
-                // Said out loud: a measurement launched for one size and run
-                // at another is a number recorded against the wrong thing.
-                _ => {
-                    tracing::warn!("DELIAS_BATCH_CHARS={v} is not a size; using {BATCH_CHARS}");
-                    BATCH_CHARS
-                }
-            },
-        }
-    })
-}
+/// Queue a job once a session has this much salient text waiting. Not what
+/// one model call reads, which is a run of these (`Store::claim_stretch`):
+/// this is how finely a pause, a switch of mode and the evidence behind a
+/// memory can be placed.
+const RANGE_CHARS: usize = 2_000;
 /// The most read from a transcript in one pass, and so the largest byte
 /// range a job can name. A transcript is read in windows of this size: a
 /// first pass over a gigabyte of history never holds more than one of them.
@@ -495,16 +469,15 @@ fn process_key(v: &serde_json::Value) -> Option<String> {
 /// not the work that followed it.
 const AGENT_ASK_TTL: i64 = 30 * 60;
 /// How much salient text gathers before the agent is asked: about one
-/// request per five of its replies in real coding sessions. The same size an
-/// extraction batch takes, and for the same reason — a portion this long
-/// keeps the specifics a whole session loses — with one of its own: what
+/// request per five of its replies in real coding sessions. A portion this
+/// long keeps the specifics a whole session loses, and what
 /// follows the last request of a session is never saved, and asking rarely
 /// would leave most short sessions unasked altogether. Measured against 4000
 /// and 6000 (bench/README.md, AW6): both lost nine to eleven answers of 50.
 const AGENT_BATCH_CHARS: usize = 2_000;
 
 /// `AGENT_BATCH_CHARS`, or `DELIAS_AGENT_BATCH_CHARS` when a measurement sets
-/// it — the same knob extraction has in `batch_chars`.
+/// it — the same knob extraction has in `extract::stretch_chars`.
 fn agent_batch_chars() -> usize {
     static VALUE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *VALUE.get_or_init(|| match crate::config::var("DELIAS_AGENT_BATCH_CHARS") {
@@ -588,9 +561,8 @@ pub const AGENT_WRITES_AT_KEY: &str = "agent_writes_at";
 
 /// Whether the agent writing `path` should be asked, now, to save what was
 /// said since it was last asked: once a batch's worth of salient text has
-/// gathered — the same portion an extraction job takes. Asking every turn
-/// would be noise and a cost on the user's subscription; asking once per
-/// portion is the same rhythm extraction has. The mark keeps a running count,
+/// gathered. Asking every turn would be noise and a cost on the user's
+/// subscription. The mark keeps a running count,
 /// so each turn reads only what is new, and it restarts when this says yes:
 /// a portion is asked about once, whatever the agent then does.
 ///
@@ -825,21 +797,20 @@ pub fn history_size() -> (usize, u64) {
     (files.len(), bytes)
 }
 
-/// How many extraction calls distilling every transcript would take, counted
-/// by the same parser and the same portion size the queue uses — not
-/// estimated from bytes, which on one machine was four times too low, the
-/// share of a transcript that is conversation rather than tool output
-/// varying that much between people. Reads everything and queues nothing.
-/// On 2312 transcripts (2026-09-22) it counted 11,026 in 3.2 s where
-/// distilling then queued 11,983. What makes up the difference is not yet
-/// known.
+/// How many extraction calls distilling every transcript would take, at
+/// `most` characters a call, counted by the same parser, the same ranges and
+/// the same packing the queue uses — not estimated from bytes, which on one
+/// machine was four times too low, the share of a transcript that is
+/// conversation rather than tool output varying that much between people.
+/// Reads everything and queues nothing.
 /// Known limit: counts from the start of each file, so after part of the
-/// history was already read it says more than would be queued.
-pub fn history_calls() -> u64 {
-    calls_for(&transcripts(&sources()))
+/// history was already read it says more than would be queued. A second call
+/// for subagents' reports is not counted.
+pub fn history_calls(most: usize) -> u64 {
+    calls_for(&transcripts(&sources()), most)
 }
 
-fn calls_for(paths: &[PathBuf]) -> u64 {
+fn calls_for(paths: &[PathBuf], most: usize) -> u64 {
     let mut calls = 0u64;
     for path in paths {
         let Ok(mut file) = std::fs::File::open(path) else {
@@ -849,7 +820,15 @@ fn calls_for(paths: &[PathBuf]) -> u64 {
             Some(_) => import_end(&mut file).unwrap_or(0),
             None => file.metadata().map(|m| copied_end(path, &m)).unwrap_or(0),
         };
-        let mut chars = 0usize;
+        // What the call being filled holds, and the range being cut.
+        let (mut call, mut chars) = (0usize, 0usize);
+        let mut range = |chars: &mut usize| {
+            if call > 0 && call + *chars > most {
+                calls += 1;
+                call = 0;
+            }
+            call += std::mem::take(chars);
+        };
         loop {
             let mut buf = Vec::new();
             if file.seek(SeekFrom::Start(pos)).is_err()
@@ -860,15 +839,13 @@ fn calls_for(paths: &[PathBuf]) -> u64 {
             let (consumed, entries) = parse_chunk(&buf);
             for (_, e) in &entries {
                 chars += e.text.chars().count();
-                if chars >= batch_chars() {
-                    calls += 1;
-                    chars = 0;
+                if chars >= RANGE_CHARS {
+                    range(&mut chars);
                 }
             }
-            // Each window's remainder is queued as a call of its own, as
-            // `distil_window` does.
-            calls += u64::from(chars > 0);
-            chars = 0;
+            // Each window's remainder is a range of its own, as in
+            // `distil_window`.
+            range(&mut chars);
             if consumed == 0 {
                 // A line longer than a window: stepped over, as distilling does.
                 match (buf.len() as u64 == READ_CAP)
@@ -883,6 +860,7 @@ fn calls_for(paths: &[PathBuf]) -> u64 {
             }
             pos += consumed as u64;
         }
+        calls += u64::from(call > 0);
     }
     calls
 }
@@ -1723,7 +1701,7 @@ fn enqueue_batches(
 
     for (i, (line_end, entry)) in entries.iter().enumerate() {
         chars += entry.text.chars().count();
-        if chars < batch_chars() {
+        if chars < RANGE_CHARS {
             continue;
         }
         let batch_end = start + *line_end as u64;
@@ -2375,6 +2353,16 @@ mod tests {
                 .unwrap()
         }
 
+        /// How many calls of up to `most` characters read what is queued.
+        fn calls(&self, most: usize) -> u64 {
+            let s = self.store.lock().unwrap();
+            s.make_jobs_due();
+            let claim = || s.claim_stretch("extract", most, 0).unwrap();
+            std::iter::repeat_with(claim)
+                .take_while(|jobs| !jobs.is_empty())
+                .count() as u64
+        }
+
         fn queued(&self) -> Vec<serde_json::Value> {
             self.store
                 .lock()
@@ -2506,9 +2494,6 @@ mod tests {
     /// one job holding a megabyte of text — far past a single extraction call.
     #[test]
     fn a_long_backlog_is_cut_into_batches_on_line_boundaries() {
-        if crate::config::var_os("DELIAS_BATCH_CHARS").is_some() {
-            return; // the fixture below is sized for the compiled default
-        }
         let f = Fixture::new();
         let big = "x".repeat(1900); // just under the per-message truncation cap
         for _ in 0..40 {
@@ -2524,7 +2509,7 @@ mod tests {
         );
         for j in &jobs {
             assert!(
-                j["chars"].as_u64().unwrap() < batch_chars() as u64 * 2,
+                j["chars"].as_u64().unwrap() < RANGE_CHARS as u64 * 2,
                 "batch too large: {}",
                 j["chars"]
             );
@@ -2610,8 +2595,8 @@ mod tests {
         assert_eq!(jobs.last().unwrap()["end"].as_u64().unwrap(), f.size());
     }
 
-    /// The number shown before the question is the number the yes queues —
-    /// across windows, where each one's remainder is a call of its own.
+    /// The number shown before the question is the number of calls the yes
+    /// leads to, across windows, each of which ends a range early.
     #[test]
     fn history_is_counted_as_it_will_be_queued() {
         let f = Fixture::with_prior_history();
@@ -2622,9 +2607,10 @@ mod tests {
             n += 1;
         }
         f.ingest(true);
-        let counted = calls_for(std::slice::from_ref(&f.path));
+        let counted = calls_for(std::slice::from_ref(&f.path), 10_000);
         f.allow_history();
-        assert_eq!(counted, f.queued().len() as u64);
+        assert!(counted > 1);
+        assert_eq!(counted, f.calls(10_000));
     }
 
     /// Two agents in one checkout: each session's save points at its own
@@ -2743,15 +2729,10 @@ mod tests {
         f.append_raw(&said("g1", "fork", &now, "and then tried sqlite"));
         f.ingest(true);
         // The count shown before the question is what the yes will queue.
-        let counted = calls_for(std::slice::from_ref(&f.path));
+        let counted = calls_for(std::slice::from_ref(&f.path), 10_000);
         assert!(
             f.allow_history() > 0,
             "the fork's own history was not distilled"
-        );
-        assert_eq!(
-            counted,
-            f.queued().len() as u64,
-            "the count took in the copy"
         );
         for j in &f.queued() {
             assert!(
@@ -2759,6 +2740,7 @@ mod tests {
                 "the copy was distilled again: {j}"
             );
         }
+        assert_eq!(counted, f.calls(10_000), "the count took in the copy");
     }
 
     /// Old lines alone are not a copy: a transcript can be written late, and

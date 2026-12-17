@@ -675,11 +675,12 @@ impl ClaudeCode {
     /// every provider. `None` when Claude Code is not to be asked, which is
     /// what it would be with no model at all.
     ///
-    /// Known limit: so when a portion's own reply reaches `STOP_AT`, what it
-    /// said is stored without the check on where it sends things. And a job
-    /// of two portions (a subagent's report beside the session's own words)
-    /// whose first reply reaches it is put back whole: that reply is dropped
-    /// and paid for again after the reset, one call per limit.
+    /// Known limit: so when a stretch's own reply reaches `STOP_AT`, what it
+    /// said is stored without the check on where it sends things. And a
+    /// stretch of more calls than one (a subagent's report beside the
+    /// session's own words, or a switch of mode in it) that reaches it before
+    /// the last is put back whole: those replies are dropped and paid for
+    /// again after the reset, once per limit.
     fn ask_if_open(&self, system: &str, user: &str) -> Result<Option<Value>> {
         match self.ask(system, user, None) {
             Ok(result) => answer(&result).map(Some),
