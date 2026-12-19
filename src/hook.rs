@@ -124,15 +124,20 @@ fn own_session(payload: &serde_json::Value) -> Option<&str> {
     }
 }
 
+/// What the agent sent the hook; `Null` when it is not JSON.
+fn payload() -> anyhow::Result<serde_json::Value> {
+    let mut raw = String::new();
+    std::io::stdin().read_to_string(&mut raw)?;
+    Ok(serde_json::from_str(&raw).unwrap_or_default())
+}
+
 /// Put what we know about this project in front of the agent before it is
 /// asked anything.
 ///
 /// This is the whole product in one function: the difference between a user
 /// re-explaining their project every morning and an agent that already knows.
 fn inject(config: &Config) -> anyhow::Result<()> {
-    let mut raw = String::new();
-    std::io::stdin().read_to_string(&mut raw)?;
-    let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let payload = payload()?;
     let project = payload
         .get("cwd")
         .and_then(|c| c.as_str())
@@ -278,9 +283,7 @@ pub fn unbriefed<'a>(hits: &'a [crate::store::Hit], brief: &str) -> Vec<&'a crat
 /// out is whatever gathers after the last portion that fell due, less than a
 /// portion by definition.
 fn on_prompt(config: &Config) -> anyhow::Result<()> {
-    let mut raw = String::new();
-    std::io::stdin().read_to_string(&mut raw)?;
-    let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let payload = payload()?;
     let client = ApiClient::new(config).as_hook(in_subagent(&payload));
     if !client.healthy() {
         anyhow::bail!("daemon not running");
@@ -479,9 +482,7 @@ fn doctor_report() -> anyhow::Result<String> {
 /// is done, so it does not interrupt it. Plain stdout would not do: after a
 /// tool call it goes to the debug log, not to the agent.
 fn on_tool_done(config: &Config) -> anyhow::Result<()> {
-    let mut raw = String::new();
-    std::io::stdin().read_to_string(&mut raw)?;
-    let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let payload = payload()?;
     // A subagent's tool call carries the main session's transcript and its own
     // `agent_id`. Asked there, the request would land with an agent that never
     // saw the conversation, take the main agent's portion, and save under its
@@ -592,15 +593,10 @@ pub(crate) fn both_agree(score: f64) -> bool {
 }
 
 fn render_recall(hits: &[&crate::store::Hit]) -> String {
-    if hits.is_empty() {
-        return String::new();
-    }
-    let mut out = String::from("## Delias recall\n\nFrom earlier sessions, relevant to this:\n");
-    for h in hits {
-        out.push_str(&format!("\n- {}", h.memory.content));
-    }
-    out.push('\n');
-    out
+    render_brief(
+        "## Delias recall\n\nFrom earlier sessions, relevant to this:",
+        hits.iter().map(|h| h.memory.content.as_str()),
+    )
 }
 
 /// Render memories as the block the agent sees.
@@ -674,9 +670,7 @@ fn report_claude_dir(config: &Config) {
 /// out, that their Claude plan is being spent. Each once. The request to save
 /// moved to the prompt hook (see `on_prompt`), so nothing here blocks.
 fn tell_the_user(config: &Config) -> anyhow::Result<()> {
-    let mut raw = String::new();
-    std::io::stdin().read_to_string(&mut raw)?;
-    let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let payload = payload()?;
     let transcript = payload
         .get("transcript_path")
         .and_then(|p| p.as_str())
@@ -738,9 +732,7 @@ fn tell_the_user(config: &Config) -> anyhow::Result<()> {
 }
 
 fn nudge(event: &str, config: &Config) -> anyhow::Result<()> {
-    let mut raw = String::new();
-    std::io::stdin().read_to_string(&mut raw)?;
-    let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let payload = payload()?;
 
     let transcript = payload
         .get("transcript_path")
@@ -757,7 +749,6 @@ fn nudge(event: &str, config: &Config) -> anyhow::Result<()> {
         "/api/ingest",
         &serde_json::json!({
             "path": transcript,
-            "session_id": payload.get("session_id").and_then(|s| s.as_str()),
             "reason": event,
         }),
     )?;
@@ -873,6 +864,15 @@ mod tests {
         let hits: Vec<Hit> = (0..6).map(|_| hit(2.0 / 61.0)).collect();
         assert_eq!(agreed(&hits).len(), RECALL_SPEAK);
         assert_eq!(render_recall(&[]), "");
+    }
+
+    #[test]
+    fn recalled_memories_render_as_one_block() {
+        let (a, b) = (hit(0.5), hit(0.4));
+        assert_eq!(
+            render_recall(&[&a, &b]),
+            "## Delias recall\n\nFrom earlier sessions, relevant to this:\n\n- x\n- x\n"
+        );
     }
 
     #[test]
