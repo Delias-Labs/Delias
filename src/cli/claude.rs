@@ -162,7 +162,7 @@ pub fn claude_indicator(config: &Config, on: bool) -> Result<()> {
             _ => {}
         },
     }
-    config.save_claude_indicator(on)?;
+    config.save_flag("claude_indicator", on)?;
     match on {
         true => println!(
             "· Claude Code shows Delias's row under the prompt from its next session; \

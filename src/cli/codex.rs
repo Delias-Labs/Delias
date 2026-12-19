@@ -426,7 +426,7 @@ pub fn codex_statusline(config: &Config, on: bool) -> Result<()> {
         if on {
             anyhow::bail!("no Codex here: {} does not exist", home.display());
         }
-        config.save_codex_statusline(false)?;
+        config.save_flag("codex_statusline", false)?;
         println!(
             "· no Codex here yet; once there is, install and doctor leave its footer as its own"
         );
@@ -441,7 +441,7 @@ pub fn codex_statusline(config: &Config, on: bool) -> Result<()> {
     if text != read {
         write_text_atomic(&path, &text)?;
     }
-    config.save_codex_statusline(on)?;
+    config.save_flag("codex_statusline", on)?;
     match on {
         true => println!(
             "· Codex's footer shows `◆ delias personal · 2 found now · 4 saved this session` \

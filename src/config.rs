@@ -121,36 +121,31 @@ impl Config {
     /// chose, and this one would be a second service receiving their
     /// conversations. It is set by hand or it does not exist.
     pub fn steering_key(&self) -> Option<String> {
-        let raw = std::fs::read_to_string(self.config_path()).ok()?;
-        let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-        let key = v.pointer("/steering/key")?.as_str()?;
-        (!key.is_empty()).then(|| key.to_string())
+        let key = self.read().pointer("/steering/key")?.as_str()?.to_string();
+        (!key.is_empty()).then_some(key)
     }
 
     /// Which decision model to ask; the provider's own default unless the
     /// user named one.
     pub fn steering_model(&self) -> String {
-        std::fs::read_to_string(self.config_path())
-            .ok()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .and_then(|v| Some(v.pointer("/steering/model")?.as_str()?.to_string()))
+        self.read()
+            .pointer("/steering/model")
+            .and_then(|m| m.as_str())
             .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| "jev-latest".into())
+            .unwrap_or("jev-latest")
+            .to_string()
     }
 
     /// Whether the user took Delias out of Codex's footer
     /// (`setup --codex-statusline false`), which install and doctor respect.
     pub fn codex_statusline_off(&self) -> bool {
-        std::fs::read_to_string(self.config_path())
-            .ok()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .is_some_and(|v| v["codex_statusline"] == false)
+        self.flag("codex_statusline") == Some(false)
     }
 
-    pub fn save_codex_statusline(&self, on: bool) -> std::io::Result<()> {
-        self.write_config(|root| {
-            root["codex_statusline"] = serde_json::json!(on);
-        })
+    /// Keep the user's yes or no to one of Delias's rows on screen
+    /// (`claude_indicator`, `codex_statusline`).
+    pub fn save_flag(&self, name: &str, on: bool) -> std::io::Result<()> {
+        self.write_config(|root| root[name] = serde_json::json!(on))
     }
 
     pub fn save_steering(&self, key: &str, model: Option<&str>) -> std::io::Result<()> {
@@ -210,16 +205,7 @@ impl Config {
     /// Whether the user took Delias's row out of Claude Code
     /// (`setup --claude-indicator false`), which install and doctor respect.
     pub fn claude_indicator_off(&self) -> bool {
-        std::fs::read_to_string(self.config_path())
-            .ok()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .is_some_and(|v| v["claude_indicator"] == false)
-    }
-
-    pub fn save_claude_indicator(&self, on: bool) -> std::io::Result<()> {
-        self.write_config(|root| {
-            root["claude_indicator"] = serde_json::json!(on);
-        })
+        self.flag("claude_indicator") == Some(false)
     }
 
     pub fn pid_path(&self) -> PathBuf {
