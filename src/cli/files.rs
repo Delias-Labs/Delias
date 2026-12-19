@@ -28,13 +28,20 @@ pub(super) fn write_text_atomic(path: &std::path::Path, text: &str) -> Result<()
 }
 
 pub(super) fn read_json(path: &std::path::Path) -> Result<serde_json::Value> {
-    match std::fs::read_to_string(path) {
-        Ok(s) if s.trim().is_empty() => Ok(json!({})),
-        Ok(s) => serde_json::from_str(&s)
-            .with_context(|| format!("{} is not valid JSON", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
-        Err(e) => Err(e.into()),
+    let text = read_or_empty(path)?;
+    if text.trim().is_empty() {
+        return Ok(json!({}));
     }
+    serde_json::from_str(&text).with_context(|| format!("{} is not valid JSON", path.display()))
+}
+
+/// `read_json`, refusing a file that is there and is not a JSON object.
+pub(super) fn read_object(path: &std::path::Path) -> Result<serde_json::Value> {
+    let root = read_json(path)?;
+    if !root.is_object() {
+        anyhow::bail!("{} is not a JSON object", path.display());
+    }
+    Ok(root)
 }
 
 /// A file's text, or nothing when it does not exist yet.

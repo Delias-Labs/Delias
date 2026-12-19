@@ -1,7 +1,7 @@
 //! What Delias writes into Claude Code's and Claude Desktop's own files: the MCP
 //! entry, the hooks, the commands and the indicator. What the user wrote stays.
 
-use super::files::{read_json, write_atomic};
+use super::files::{read_json, read_object, write_atomic};
 use crate::config::Config;
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -180,10 +180,7 @@ pub fn claude_indicator(config: &Config, on: bool) -> Result<()> {
 /// exactly as it was. Returns how many events were added, repointed or rid of
 /// a duplicate.
 pub(super) fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> {
-    let mut root = read_json(path)?;
-    if !root.is_object() {
-        anyhow::bail!("{} is not a JSON object", path.display());
-    }
+    let mut root = read_object(path)?;
     if !root["hooks"].is_null() && !root["hooks"].is_object() {
         anyhow::bail!(
             "\"hooks\" in {} is not an object; left as it is",
@@ -347,10 +344,7 @@ pub(super) fn desktop_config_path() -> Option<std::path::PathBuf> {
 /// project. Everything else in the file is left as it was. Returns whether
 /// anything changed.
 pub(super) fn register_desktop(path: &std::path::Path, exe: &str) -> Result<bool> {
-    let mut root = read_json(path)?;
-    if !root.is_object() {
-        anyhow::bail!("{} is not a JSON object", path.display());
-    }
+    let mut root = read_object(path)?;
     let args = json!(["mcp", "--no-project"]);
     match root.get("mcpServers") {
         None | Some(serde_json::Value::Null) => root["mcpServers"] = json!({}),
@@ -395,10 +389,7 @@ pub(super) fn register_via_cli(exe: &str) -> bool {
 }
 
 pub(super) fn register_via_json(path: &std::path::Path, exe: &str) -> Result<()> {
-    let mut root = read_json(path)?;
-    if !root.is_object() {
-        anyhow::bail!("{} is not a JSON object", path.display());
-    }
+    let mut root = read_object(path)?;
     match root.pointer_mut("/mcpServers/delias") {
         // An entry already there is repointed, not rewritten: its `env` (a
         // second profile's HOME and port) and any other key are the user's.
