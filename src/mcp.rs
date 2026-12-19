@@ -435,8 +435,24 @@ fn who_of(
     }
 }
 
-fn joined(e: tokio::task::JoinError) -> ErrorData {
-    ErrorData::internal_error(e.to_string(), None)
+impl DeliasMcp {
+    /// A tool's work: `call` on the backend as `who_of` names the caller, off
+    /// the runtime's thread since the backends block, answered by `say`. A
+    /// failure of the call is the tool's answer, for the model to see.
+    async fn answer<T: Send + 'static>(
+        &self,
+        context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+        session: Option<String>,
+        call: impl FnOnce(&Backend, &Who) -> Result<T> + Send + 'static,
+        say: impl FnOnce(T) -> CallToolResult,
+    ) -> Result<CallToolResult, ErrorData> {
+        let backend = self.backend.clone();
+        let who = who_of(context, session, &backend)?;
+        let done = tokio::task::spawn_blocking(move || call(&backend, &who))
+            .await
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        Ok(done.map_or_else(failed, say))
+    }
 }
 
 /// What `recall` answers: the memories, then what was said.
@@ -454,16 +470,10 @@ fn render_recall(value: &serde_json::Value) -> String {
     out
 }
 
+/// `value` is what a backend answers, `{"memories": [...]}` from both.
 fn render(value: &serde_json::Value, empty: &str) -> String {
-    // Accept both shapes our own code produces: the {"memories": [...]} envelope
-    // and the bare array /api/memories answers with. Tolerating both here makes
-    // a whole class of "silently renders nothing" bugs impossible.
-    let list = if value.is_array() {
-        value
-    } else {
-        &value["memories"]
-    };
-    let memories: Vec<Memory> = serde_json::from_value(list.clone()).unwrap_or_default();
+    let memories: Vec<Memory> =
+        serde_json::from_value(value["memories"].clone()).unwrap_or_default();
     if memories.is_empty() {
         return empty.to_string();
     }
@@ -501,8 +511,6 @@ impl DeliasMcp {
         Parameters(p): Parameters<RecallParams>,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let backend = self.backend.clone();
-        let who = who_of(&context, self.signed().await, &backend)?;
         let filter = ListFilter {
             view: View {
                 project: self.project(p.project),
@@ -519,13 +527,9 @@ impl DeliasMcp {
             ..Default::default()
         };
         let query = p.query;
-        let done = tokio::task::spawn_blocking(move || backend.recall(&query, filter, &who))
-            .await
-            .map_err(joined)?;
-        Ok(match done {
-            Ok(v) => text(render_recall(&v)),
-            Err(e) => failed(e),
-        })
+        let call = move |b: &Backend, who: &Who| b.recall(&query, filter, who);
+        let say = |v: serde_json::Value| text(render_recall(&v));
+        self.answer(&context, self.signed().await, call, say).await
     }
 
     #[tool(
@@ -546,7 +550,6 @@ impl DeliasMcp {
         Parameters(p): Parameters<RememberParams>,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let backend = self.backend.clone();
         let mut new = NewMemory::new(p.content);
         new.kind = p.kind.unwrap_or_else(|| "semantic".into());
         new.subject = p.subject;
@@ -571,32 +574,30 @@ impl DeliasMcp {
             (None, None) => None,
             _ => return Ok(failed("relation and relates_to go together")),
         };
-        let who = who_of(&context, new.session_id.clone(), &backend)?;
-        let done = tokio::task::spawn_blocking(move || backend.remember(new, answer, &who))
-            .await
-            .map_err(joined)?;
-        Ok(match done {
-            Ok(v) if v["status"] == "ask" => text(ask_text(&v["neighbours"])),
-            Ok(v) => {
-                let id = v["id"].as_str().unwrap_or("?");
-                // Said so the agent does not try again, or think it failed.
-                text(
-                    match (v["status"].as_str(), v["replaced"].as_str()) {
-                        (Some("duplicate"), _) => {
-                            format!("Already known; recorded as said again. id={id}")
-                        }
-                        (Some("superseded"), Some(old)) => {
-                            format!("Remembered, replacing the older memory {old}. id={id}")
-                        }
-                        _ => format!("Remembered. id={id}"),
-                    } + &v["note"]
-                        .as_str()
-                        .map(|n| format!("\n{n}"))
-                        .unwrap_or_default(),
-                )
+        let session = new.session_id.clone();
+        let call = move |b: &Backend, who: &Who| b.remember(new, answer, who);
+        let say = |v: serde_json::Value| {
+            if v["status"] == "ask" {
+                return text(ask_text(&v["neighbours"]));
             }
-            Err(e) => failed(e),
-        })
+            let id = v["id"].as_str().unwrap_or("?");
+            // Said so the agent does not try again, or think it failed.
+            text(
+                match (v["status"].as_str(), v["replaced"].as_str()) {
+                    (Some("duplicate"), _) => {
+                        format!("Already known; recorded as said again. id={id}")
+                    }
+                    (Some("superseded"), Some(old)) => {
+                        format!("Remembered, replacing the older memory {old}. id={id}")
+                    }
+                    _ => format!("Remembered. id={id}"),
+                } + &v["note"]
+                    .as_str()
+                    .map(|n| format!("\n{n}"))
+                    .unwrap_or_default(),
+            )
+        };
+        self.answer(&context, session, call, say).await
     }
 
     #[tool(
@@ -626,21 +627,19 @@ impl DeliasMcp {
                 "This chat has no session Delias follows; what it saves is personal.",
             ));
         }
-        let backend = self.backend.clone();
-        let who = who_of(&context, self.signed().await, &backend)?;
-        let session = who.session.clone();
-        let done = tokio::task::spawn_blocking(move || backend.set_mode(who.session, choice))
-            .await
-            .map_err(joined)?;
-        // As the HTTP route does: a parked brief was picked for the old mode.
-        if let (Ok(_), Some(late), Some(session)) = (&done, &self.late, &session) {
-            late.lock().unwrap().remove(session);
-        }
-        Ok(match done {
+        let call = move |b: &Backend, who: &Who| {
+            let line = b.set_mode(who.session.clone(), choice)?;
+            Ok((line, who.session.clone()))
+        };
+        let say = |(line, session): (String, Option<String>)| {
+            // As the HTTP route does: a parked brief was picked for the old mode.
+            if let (Some(late), Some(session)) = (&self.late, &session) {
+                late.lock().unwrap().remove(session);
+            }
             // Its own switch is news to it the hook will not repeat.
-            Ok(line) => text(line),
-            Err(e) => failed(e),
-        })
+            text(line)
+        };
+        self.answer(&context, self.signed().await, call, say).await
     }
 
     #[tool(
@@ -656,16 +655,9 @@ impl DeliasMcp {
         Parameters(p): Parameters<ForgetParams>,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let backend = self.backend.clone();
-        let who = who_of(&context, self.signed().await, &backend)?;
-        let id = p.id;
-        let done = tokio::task::spawn_blocking(move || backend.forget(&id, &who))
-            .await
-            .map_err(joined)?;
-        Ok(match done {
-            Ok(_) => text("Forgotten."),
-            Err(e) => failed(e),
-        })
+        let call = move |b: &Backend, who: &Who| b.forget(&p.id, who);
+        let say = |_| text("Forgotten.");
+        self.answer(&context, self.signed().await, call, say).await
     }
 
     #[tool(
@@ -677,8 +669,6 @@ impl DeliasMcp {
         Parameters(p): Parameters<ListParams>,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let backend = self.backend.clone();
-        let who = who_of(&context, self.signed().await, &backend)?;
         let filter = ListFilter {
             view: View {
                 project: self.project(p.project),
@@ -689,13 +679,9 @@ impl DeliasMcp {
             limit: Some(p.limit.unwrap_or(LIST_DEFAULT)),
             ..Default::default()
         };
-        let done = tokio::task::spawn_blocking(move || backend.list(filter, &who))
-            .await
-            .map_err(joined)?;
-        Ok(match done {
-            Ok(v) => text(render(&v, "Nothing stored yet.")),
-            Err(e) => failed(e),
-        })
+        let call = move |b: &Backend, who: &Who| b.list(filter, who);
+        let say = |v: serde_json::Value| text(render(&v, "Nothing stored yet."));
+        self.answer(&context, self.signed().await, call, say).await
     }
 }
 
@@ -1099,25 +1085,6 @@ mod tests {
         let dir = crate::store::scratch("delias-mcp");
         let db = dir.join(format!("{}.db", uuid::Uuid::now_v7()));
         Arc::new(Mutex::new(Store::open(&db).unwrap()))
-    }
-
-    /// The two backends once disagreed on shape — Direct wrapped the list in
-    /// {"memories": …} while /api/memories answers with a bare array — and
-    /// `list` silently rendered "nothing stored" against a full database.
-    /// Both shapes must now render identically.
-    #[test]
-    fn render_takes_either_shape_the_backends_produce() {
-        let backend = Backend::Direct(store(), Arc::new(None));
-        backend
-            .remember(NewMemory::new("user prefers pnpm"), None, &Who::default())
-            .unwrap();
-
-        let wrapped = backend
-            .list(ListFilter::default(), &Who::default())
-            .unwrap();
-        let bare = wrapped["memories"].clone();
-        assert!(render(&wrapped, "EMPTY").contains("pnpm"));
-        assert_eq!(render(&bare, "EMPTY"), render(&wrapped, "EMPTY"));
     }
 
     #[test]
