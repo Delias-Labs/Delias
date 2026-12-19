@@ -1121,16 +1121,6 @@ fn agent_writes_on(config: &Config) -> Option<bool> {
         .and_then(|s| s["agent_writes"].as_bool())
 }
 
-/// Has any agent with the `remember` tool reached the daemon? See
-/// `watcher::MCP_SEEN_KEY`.
-fn mcp_reached(config: &Config) -> bool {
-    ApiClient::new(config)
-        .get("/api/status")
-        .ok()
-        .and_then(|s| s["mcp_seen"].as_bool())
-        .unwrap_or(false)
-}
-
 /// Point the steering check at a decision model of the user's own.
 ///
 /// A second service that sees the conversation behind a flagged memory, so

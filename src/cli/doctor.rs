@@ -5,7 +5,7 @@ use super::claude::{
     install_indicator, register_desktop, register_via_cli, register_via_json, registered_with,
 };
 use super::codex::{Footer, codex_footer_default, register_codex_mcp};
-use super::{agent_writes_on, mcp_reached, own_exe, print_steering};
+use super::{own_exe, print_steering};
 use crate::api_client::ApiClient;
 use crate::config::Config;
 use crate::store::iso;
@@ -90,16 +90,18 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
         commands(tally)?;
         indicator(config, tally)?;
     }
-    let writes = agent_writes_on(config);
+    // Asked once: what each check below reads of the running daemon.
+    let status = client.get("/api/status").unwrap_or_default();
+    let writes = status["agent_writes"].as_bool();
     let codex_home = Config::codex_home();
-    agent_writes(config, writes, &codex_home, tally);
+    agent_writes(&status, writes, &codex_home, tally);
     if codex_home.is_dir() && !check_only {
         codex(config, &codex_home, &exe, writes, tally)?;
     }
 
-    let has_model = extraction(config, &client, tally);
+    let has_model = extraction(config, &status, tally);
     print_steering(config, has_model);
-    if let Ok(status) = client.get("/api/status") {
+    if status.is_object() {
         first_message(&status);
         updates(&status["updates"]);
     }
@@ -111,13 +113,13 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
     };
 
     search_index(&report["index"], tally);
-    semantic(&client, &report["semantic"], tally);
+    semantic(&status, &report["semantic"], tally);
     conversations(&report["archive"], &report["semantic"]);
     rules(config, &report["rules"]);
     scope_and_modes(&report);
     moved(&report["gone"]);
     transcripts(&report["cursors"]);
-    capture(&client);
+    capture(&status);
     log(config);
 
     println!();
@@ -239,9 +241,11 @@ fn indicator(config: &Config, tally: &mut Tally) -> Result<()> {
 
 /// Reported, not only acted on: the mode spends the agent's own tokens,
 /// and it is what decides whether Codex's remember asks before saving.
-fn agent_writes(config: &Config, writes: Option<bool>, codex: &Path, tally: &mut Tally) {
+/// `status` is the running daemon's, `Null` when there is none.
+fn agent_writes(status: &serde_json::Value, writes: Option<bool>, codex: &Path, tally: &mut Tally) {
     match writes {
-        Some(true) if !mcp_reached(config) => {
+        // See `watcher::MCP_SEEN_KEY`.
+        Some(true) if status["mcp_seen"] != true => {
             tally.problems += 1;
             // The half that asks reaches a session already open; the half
             // that saves arrives only with a new one. Saying so is the
@@ -305,14 +309,14 @@ fn codex(
 }
 
 /// Returns whether the running daemon has a model.
-fn extraction(config: &Config, client: &ApiClient, tally: &mut Tally) -> bool {
+fn extraction(config: &Config, status: &serde_json::Value, tally: &mut Tally) -> bool {
     // Bound rather than detected twice: with no key in the environment this
     // probes every local runtime's port, and doctor would pay for it once per
     // line that wanted the answer.
     let compute = crate::llm::Compute::detect(config);
     // What the running daemon extracts with, which is what matters, and what
     // its calls ran into. Detecting finds only what it would start with now.
-    let running = client.get("/api/status").unwrap_or_default()["extraction"].take();
+    let running = &status["extraction"];
     let has_model = running["provider"].is_string();
     match (&compute, running["provider"].as_str()) {
         (_, Some(provider)) if running["ready"] == false => {
@@ -440,14 +444,10 @@ fn search_index(idx: &serde_json::Value, tally: &mut Tally) {
     }
 }
 
-fn semantic(client: &ApiClient, sem: &serde_json::Value, tally: &mut Tally) {
-    let local = client
-        .get("/api/status")
-        .ok()
-        .and_then(|s| s["local_embeddings"].as_str().map(str::to_string))
-        .unwrap_or_default();
+fn semantic(status: &serde_json::Value, sem: &serde_json::Value, tally: &mut Tally) {
+    let local = status["local_embeddings"].as_str().unwrap_or_default();
     if let (Some(e), Some(t)) = (sem["embedded"].as_i64(), sem["total"].as_i64()) {
-        let line = match (e, t, local.as_str()) {
+        let line = match (e, t, local) {
             (_, _, "downloading") => {
                 "local model downloading in the background; keyword-only until it is in".to_string()
             }
@@ -577,15 +577,9 @@ fn transcripts(cur: &serde_json::Value) {
     println!();
 }
 
-fn capture(client: &ApiClient) {
-    if crate::watcher::history_size().0 > 0 {
-        let paused = client
-            .get("/api/status")
-            .map(|s| s["capture_paused"].as_bool().unwrap_or(false))
-            .unwrap_or(false);
-        if paused {
-            println!("· capture        PAUSED — nothing is being remembered (`delias resume`)");
-        }
+fn capture(status: &serde_json::Value) {
+    if status["capture_paused"] == true && crate::watcher::history_size().0 > 0 {
+        println!("· capture        PAUSED — nothing is being remembered (`delias resume`)");
     }
 }
 
