@@ -196,10 +196,10 @@ fn a_past_conversation_is_given_to_another_session_until_it_is_discarded() {
 
     let mut shim = Shim::start(&d, &[]);
     let mut recall = || {
-        let answer = shim.ask(serde_json::json!({
-            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"_meta": modern_meta(), "name": "recall", "arguments":
-                {"query": "when does the walrus eat?", "project": "/test/project"}}}));
+        let answer = shim.tool(
+            "recall",
+            serde_json::json!({"query": "when does the walrus eat?", "project": "/test/project"}),
+        );
         let text = &answer["result"]["content"][0]["text"];
         text.as_str().unwrap_or_default().to_string()
     };

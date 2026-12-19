@@ -401,6 +401,11 @@ struct Shim {
     child: Child,
     to: std::process::ChildStdin,
     from: std::io::BufReader<std::process::ChildStdout>,
+    /// The id of the last request `hello` or `tool` sent.
+    sent: u64,
+    /// What each `tool` call carries as `_meta`: the newer revision's, until
+    /// `hello` greets the shim the older way, whose calls carry none.
+    meta: Option<serde_json::Value>,
 }
 
 impl Shim {
@@ -429,7 +434,38 @@ impl Shim {
             to: child.stdin.take().unwrap(),
             from: std::io::BufReader::new(child.stdout.take().unwrap()),
             child,
+            sent: 0,
+            meta: Some(modern_meta()),
         }
+    }
+
+    /// The older revision's handshake, by a client named `client`: the answer
+    /// to `initialize`, then the notification that follows it.
+    fn hello(&mut self, client: &str) -> serde_json::Value {
+        self.sent += 1;
+        self.meta = None;
+        let answer = self.ask(serde_json::json!({"jsonrpc": "2.0", "id": self.sent,
+            "method": "initialize", "params": {"protocolVersion": "2025-06-18",
+            "capabilities": {}, "clientInfo": {"name": client, "version": "0"}}}));
+        self.tell(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        answer
+    }
+
+    /// Send a notification, which nothing answers.
+    fn tell(&mut self, notification: serde_json::Value) {
+        use std::io::Write;
+        writeln!(self.to, "{notification}").unwrap();
+    }
+
+    /// Call one of the server's tools, under the next id.
+    fn tool(&mut self, name: &str, arguments: serde_json::Value) -> serde_json::Value {
+        self.sent += 1;
+        let mut params = serde_json::json!({"name": name, "arguments": arguments});
+        if let Some(meta) = &self.meta {
+            params["_meta"] = meta.clone();
+        }
+        self.ask(serde_json::json!({"jsonrpc": "2.0", "id": self.sent,
+            "method": "tools/call", "params": params}))
     }
 
     /// Send one request and read the line that answers it.

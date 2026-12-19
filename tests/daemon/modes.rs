@@ -70,26 +70,19 @@ fn a_store_where_no_mode_was_chosen_answers_as_before_and_records_no_mode() {
         assert!(d.hook(event, at(name, extra)).1, "{event}");
     }
     let mut shim = Shim::start(&d, &[]);
-    shim.ask(
-        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-        "protocolVersion": "2025-06-18", "capabilities": {},
-        "clientInfo": {"name": "claude-code", "version": "0"}}}),
-    );
-    for (id, tool, args) in [
+    shim.hello("claude-code");
+    for (tool, args) in [
         (
-            2,
             "remember",
             serde_json::json!({"content": "The staging host is called kestrel."}),
         ),
         (
-            3,
             "recall",
             serde_json::json!({"query": "deploy", "project": "/work/alpha"}),
         ),
-        (4, "list", serde_json::json!({"project": "/work/alpha"})),
+        ("list", serde_json::json!({"project": "/work/alpha"})),
     ] {
-        let answer = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": id,
-            "method": "tools/call", "params": {"name": tool, "arguments": args}}));
+        let answer = shim.tool(tool, args);
         assert_eq!(answer["result"]["isError"], false, "{tool}: {answer}");
     }
     drop(shim);
@@ -141,9 +134,7 @@ fn a_work_session_writes_work() {
         )
         .unwrap();
         let mut shim = Shim::start_as(&d.home, d.port, &[], &[("CLAUDE_CODE_SESSION_ID", session)]);
-        let answer = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": 1,
-            "method": "tools/call", "params": {"name": "remember",
-            "arguments": {"content": content}, "_meta": modern_meta()}}));
+        let answer = shim.tool("remember", serde_json::json!({ "content": content }));
         assert_eq!(answer["result"]["isError"], false, "{answer}");
     };
     saved_by(&work, "The staging cluster is called heron.");
@@ -613,17 +604,14 @@ fn a_work_session_never_sees_personal_memories() {
         &[],
         &[("CLAUDE_CODE_SESSION_ID", work.as_str())],
     );
-    for (n, tool, args) in [
+    for (tool, args) in [
         (
-            1,
             "recall",
             serde_json::json!({"query": "deploys", "project": "/work/a"}),
         ),
-        (2, "list", serde_json::json!({"project": "/work/a"})),
+        ("list", serde_json::json!({"project": "/work/a"})),
     ] {
-        let answer = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": n,
-            "method": "tools/call", "params": {"name": tool, "arguments": args,
-            "_meta": modern_meta()}}));
+        let answer = shim.tool(tool, args);
         let text = answer["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains(WORK) && text.contains(PIN), "{tool}: {text}");
         assert!(
@@ -828,9 +816,7 @@ fn the_mode_is_chosen_from_inside_the_session() {
     assert!(!out.contains("\"continue\""), "{out}");
 
     let ask = |shim: &mut Shim, mode: &str| {
-        let answer = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": 1,
-            "method": "tools/call", "params": {"name": "session_mode",
-            "arguments": {"mode": mode}, "_meta": modern_meta()}}));
+        let answer = shim.tool("session_mode", serde_json::json!({ "mode": mode }));
         answer["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
@@ -1007,13 +993,8 @@ fn in_codex_the_agent_s_own_tools_follow_the_session_its_hooks_named() {
     assert!(out.contains("Delias: work session"), "{out}");
 
     let mut shim = Shim::start(&d, &[]);
-    let mut n = 0;
-    let mut call = |shim: &mut Shim, tool: &str, args: serde_json::Value| {
-        n += 1;
-        let answer = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": n,
-            "method": "tools/call", "params": {"name": tool, "arguments": args,
-            "_meta": modern_meta()}}));
-        answer["result"]["content"][0]["text"]
+    let call = |shim: &mut Shim, tool: &str, args: serde_json::Value| {
+        shim.tool(tool, args)["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
             .to_string()
@@ -1378,9 +1359,7 @@ fn codex_s_footer_shows_delias_unless_declined() {
     let codex_env = [("CODEX_HOME", codex.to_str().unwrap())];
     let listed = |client: &str| {
         let mut shim = Shim::start_as(&d.home, d.port, &[], &codex_env);
-        let hello = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": 1,
-            "method": "initialize", "params": {"protocolVersion": "2025-06-18",
-            "capabilities": {}, "clientInfo": {"name": client, "version": "0"}}}));
+        let hello = shim.hello(client);
         let tools = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": 2,
             "method": "tools/list", "params": {}}));
         let tool = tools["result"]["tools"]
@@ -1460,11 +1439,7 @@ fn codex_s_footer_shows_delias_unless_declined() {
         &[],
         &[codex_env[0], ("CLAUDE_CODE_SESSION_ID", s)],
     );
-    shim.ask(
-        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-        "params": {"protocolVersion": "2025-06-18", "capabilities": {},
-        "clientInfo": {"name": "codex-mcp-client", "version": "0"}}}),
-    );
+    shim.hello("codex-mcp-client");
     use std::io::{BufRead, Write};
     let recall = serde_json::json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
         "params": {"name": "recall", "arguments": {"query": "build"}}});

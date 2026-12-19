@@ -49,7 +49,6 @@ fn an_agent_is_asked_about_a_close_memory_and_its_answer_is_applied() {
 /// environment — so a session's memories can be found, and discarded, as one.
 #[test]
 fn the_mcp_server_signs_what_it_saves_with_its_session() {
-    use std::io::{BufRead, Write};
     let d = Daemon::start();
     // The file Claude Code keeps for the process that starts the shim: only
     // with it is the session in the environment the shim's own.
@@ -63,55 +62,26 @@ fn the_mcp_server_signs_what_it_saves_with_its_session() {
         .unwrap()
     };
     in_session("cccccccc-3333");
-    let mut shim = Command::new(env!("CARGO_BIN_EXE_delias"))
-        .arg("mcp")
-        .env("DELIAS_HOME", &d.home)
-        .env("DELIAS_KEY_FILE", key_file())
-        .env("DELIAS_CLAUDE", "")
-        .env("DELIAS_MODEL_URL", "")
-        .env("DELIAS_PORT", d.port.to_string())
-        .env("HOME", &d.home)
-        .env("CLAUDE_CODE_SESSION_ID", "cccccccc-3333")
-        .env_remove("CLAUDE_CONFIG_DIR")
-        .current_dir(&d.home)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut to = shim.stdin.take().unwrap();
-    let mut from = std::io::BufReader::new(shim.stdout.take().unwrap());
-    let mut say = |v: serde_json::Value| writeln!(to, "{v}").unwrap();
-    let mut hear = || {
-        let mut line = String::new();
-        from.read_line(&mut line).unwrap();
-        line
+    let mut shim = Shim::start_as(
+        &d.home,
+        d.port,
+        &[],
+        &[("CLAUDE_CODE_SESSION_ID", "cccccccc-3333")],
+    );
+    shim.hello("test");
+    let remember = |shim: &mut Shim, content: &str| {
+        shim.tool("remember", serde_json::json!({ "content": content }))
+            .to_string()
     };
-    say(
-        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-        "protocolVersion": "2025-06-18", "capabilities": {},
-        "clientInfo": {"name": "test", "version": "0"}}}),
-    );
-    hear();
-    say(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-    say(
-        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
-        "name": "remember", "arguments": {"content": "The team ships on Thursdays."}}}),
-    );
-    let reply = hear();
+    let reply = remember(&mut shim, "The team ships on Thursdays.");
     assert!(reply.contains("\"id\":2"), "{reply}");
 
     // The process that started the shim moves to another session without
     // restarting it: what is saved next is signed with where it is now.
     in_session("dddddddd-4444");
-    say(
-        serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
-        "name": "remember", "arguments": {"content": "Releases are cut on Mondays."}}}),
-    );
-    let moved = hear();
+    let moved = remember(&mut shim, "Releases are cut on Mondays.");
     assert!(moved.contains("\"id\":3"), "{moved}");
-    let _ = shim.kill();
-    let _ = shim.wait();
+    drop(shim);
 
     let about = d.get("/api/sessions/cccccccc");
     assert_eq!(about["session"], "cccccccc-3333", "{about} after {reply}");
@@ -150,10 +120,10 @@ fn a_shim_claude_code_did_not_start_goes_by_its_process_in_any_locale() {
             ("LC_ALL", "C"),
         ],
     );
-    let answer = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": 1,
-        "method": "tools/call", "params": {"name": "remember",
-        "arguments": {"content": "The billing service deploys on Tuesdays."},
-        "_meta": modern_meta()}}));
+    let answer = shim.tool(
+        "remember",
+        serde_json::json!({"content": "The billing service deploys on Tuesdays."}),
+    );
     assert_eq!(answer["result"]["isError"], false, "{answer}");
     let db = open_store(&d.home.join("delias.db")).conn;
     let session: Option<String> = db
@@ -171,7 +141,6 @@ fn a_shim_claude_code_did_not_start_goes_by_its_process_in_any_locale() {
 /// wherever the app happens to start it.
 #[test]
 fn a_chat_server_with_no_project_saves_globally_and_recalls_everywhere() {
-    use std::io::{BufRead, Write};
     let d = Daemon::start();
     d.post(
         "/api/memories",
@@ -187,50 +156,21 @@ fn a_chat_server_with_no_project_saves_globally_and_recalls_everywhere() {
         r#"{"pid": 1, "sessionId": "x", "startedAt": 1}"#,
     )
     .unwrap();
-    let mut shim = Command::new(env!("CARGO_BIN_EXE_delias"))
-        .args(["mcp", "--no-project"])
-        .env("DELIAS_HOME", &d.home)
-        .env("DELIAS_KEY_FILE", key_file())
-        .env("DELIAS_CLAUDE", "")
-        .env("DELIAS_MODEL_URL", "")
-        .env("DELIAS_PORT", d.port.to_string())
-        .env("HOME", &d.home)
-        .env("DELIAS_UPDATE_URL", "")
-        .env_remove("CLAUDE_CODE_SESSION_ID")
-        .env_remove("CLAUDE_CONFIG_DIR")
-        .current_dir(&d.home)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut to = shim.stdin.take().unwrap();
-    let mut from = std::io::BufReader::new(shim.stdout.take().unwrap());
-    let mut say = |v: serde_json::Value| writeln!(to, "{v}").unwrap();
-    let mut hear = || {
-        let mut line = String::new();
-        from.read_line(&mut line).unwrap();
-        line
-    };
-    say(
-        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-        "protocolVersion": "2025-06-18", "capabilities": {},
-        "clientInfo": {"name": "test", "version": "0"}}}),
-    );
-    hear();
-    say(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-    say(
-        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
-        "name": "recall", "arguments": {"query": "how does payments deploy"}}}),
-    );
-    let found = hear();
-    say(
-        serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
-        "name": "remember", "arguments": {"content": "The user prefers answers in Russian."}}}),
-    );
-    let saved = hear();
-    let _ = shim.kill();
-    let _ = shim.wait();
+    let mut shim = Shim::start(&d, &["--no-project"]);
+    shim.hello("test");
+    let found = shim
+        .tool(
+            "recall",
+            serde_json::json!({"query": "how does payments deploy"}),
+        )
+        .to_string();
+    let saved = shim
+        .tool(
+            "remember",
+            serde_json::json!({"content": "The user prefers answers in Russian."}),
+        )
+        .to_string();
+    drop(shim);
 
     assert!(found.contains("release branch"), "{found}");
     assert!(saved.contains("\"id\":3"), "{saved}");
@@ -362,15 +302,7 @@ fn a_client_that_asks_about_the_new_revision_and_then_initializes_is_served() {
         "protocolVersion": "2025-11-25", "capabilities": {},
         "clientInfo": {"name": "test", "version": "0"}}}));
     assert!(init["result"].is_object(), "{init}");
-    {
-        use std::io::Write;
-        writeln!(
-            shim.to,
-            "{}",
-            serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        )
-        .unwrap();
-    }
+    shim.tell(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let tools = shim.ask(serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}));
     let names = tools["result"]["tools"].to_string();
     assert!(
@@ -478,15 +410,7 @@ fn a_save_through_mcp_is_labelled_by_the_client_that_made_it() {
         "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2025-06-18", "capabilities": {},
         "clientInfo": {"name": "codex-mcp-client", "title": "Codex", "version": "0.172.0"}}}));
-    {
-        use std::io::Write;
-        writeln!(
-            codex.to,
-            "{}",
-            serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        )
-        .unwrap();
-    }
+    codex.tell(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let saved = codex.ask(call(
         2,
         "The ledger service is written in Go.",

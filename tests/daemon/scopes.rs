@@ -555,13 +555,8 @@ fn a_work_session_recalls_what_was_shared_with_it_and_cannot_forget_it() {
         serde_json::json!({"scope": "work:me"}),
     );
     let mut shim = Shim::start_as(&d.home, d.port, &[], &[("CLAUDE_CODE_SESSION_ID", session)]);
-    let mut call = |tool: &str, args: serde_json::Value| {
-        shim.ask(
-            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": tool, "arguments": args, "_meta": modern_meta()}}),
-        )["result"]
-            .to_string()
-    };
+    let mut call =
+        |tool: &str, args: serde_json::Value| shim.tool(tool, args)["result"].to_string();
     let recalled = call(
         "recall",
         serde_json::json!({"query": "staging cluster", "project": "/p"}),
@@ -707,7 +702,6 @@ fn inside_a_project_a_memory_that_replaces_a_global_one_hides_it() {
 /// memory is no longer shown; everywhere else it still is.
 #[test]
 fn an_agents_update_of_a_global_memory_in_other_words_hides_it_in_the_project() {
-    use std::io::{BufRead, Write};
     let d = Daemon::start();
     let english = d.post(
         "/api/memories",
@@ -717,58 +711,21 @@ fn an_agents_update_of_a_global_memory_in_other_words_hides_it_in_the_project() 
         .as_str()
         .unwrap()
         .to_string();
-    let mut shim = Command::new(env!("CARGO_BIN_EXE_delias"))
-        .arg("mcp")
-        .env("DELIAS_HOME", &d.home)
-        .env("DELIAS_KEY_FILE", key_file())
-        .env("DELIAS_CLAUDE", "")
-        .env("DELIAS_MODEL_URL", "")
-        .env("DELIAS_PORT", d.port.to_string())
-        .env("HOME", &d.home)
-        .env_remove("CLAUDE_CODE_SESSION_ID")
-        .current_dir(&d.home)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut to = shim.stdin.take().unwrap();
-    let mut from = std::io::BufReader::new(shim.stdout.take().unwrap());
-    // A request is answered on one line; a notification is not.
-    let mut say = |m: serde_json::Value| {
-        writeln!(to, "{m}").unwrap();
-        let mut line = String::new();
-        if m.get("id").is_some() {
-            from.read_line(&mut line).unwrap();
-        }
-        line
-    };
-    say(
-        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-        "protocolVersion": "2025-06-18", "capabilities": {},
-        "clientInfo": {"name": "test", "version": "0"}}}),
-    );
-    say(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-    let mut remember = |id: u32, arguments: &serde_json::Value| {
-        say(
-            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
-            "name": "remember", "arguments": arguments}}),
-        )
-    };
+    let mut shim = Shim::start(&d, &[]);
+    shim.hello("test");
     let mut save = serde_json::json!({
         "content": "In Hashlock replies to the user are in Russian.",
         "type": "semantic", "subject": "language", "project": "/hashlock",
     });
-    let asked = remember(2, &save);
+    let asked = shim.tool("remember", save.clone()).to_string();
     assert!(
         asked.contains("Not saved yet") && asked.contains(&english),
         "{asked}"
     );
     save["relation"] = "update".into();
     save["relates_to"] = english.clone().into();
-    let saved = remember(3, &save);
-    let _ = shim.kill();
-    let _ = shim.wait();
+    let saved = shim.tool("remember", save).to_string();
+    drop(shim);
     assert!(saved.contains("Remembered. id="), "{saved}");
 
     let ids = |v: &serde_json::Value| -> Vec<String> {
@@ -813,7 +770,6 @@ fn an_agents_update_of_a_global_memory_in_other_words_hides_it_in_the_project() 
 /// memory alone.
 #[test]
 fn a_team_install_writes_personal() {
-    use std::io::{BufRead, Write};
     let d = Daemon::start();
     let before = d.post(
         "/api/memories",
@@ -877,36 +833,15 @@ fn a_team_install_writes_personal() {
     let (out, ok) = d.cli(&["remember", "the linter is clippy"]);
     assert!(ok, "{out}");
     // The MCP server over stdio.
-    let mut shim = Command::new(env!("CARGO_BIN_EXE_delias"))
-        .arg("mcp")
-        .env("DELIAS_HOME", &d.home)
-        .env("DELIAS_KEY_FILE", key_file())
-        .env("DELIAS_CLAUDE", "")
-        .env("DELIAS_PORT", d.port.to_string())
-        .env("HOME", &d.home)
-        .env_remove("CLAUDE_CODE_SESSION_ID")
-        .current_dir(&d.home)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut stdin = shim.stdin.take().unwrap();
-    let mut lines = std::io::BufReader::new(shim.stdout.take().unwrap()).lines();
-    let mut say = |m: serde_json::Value| writeln!(stdin, "{m}").unwrap();
-    say(
-        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}),
-    );
-    lines.next();
-    say(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-    say(
-        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
-        "name": "remember", "arguments": {"content": "The user reviews every migration by hand."}}}),
-    );
-    let heard = lines.next().unwrap().unwrap();
-    let _ = shim.kill();
-    let _ = shim.wait();
+    let mut shim = Shim::start(&d, &[]);
+    shim.hello("t");
+    let heard = shim
+        .tool(
+            "remember",
+            serde_json::json!({"content": "The user reviews every migration by hand."}),
+        )
+        .to_string();
+    drop(shim);
     assert!(heard.contains("\"id\":2"), "{heard}");
     // An export from before labels.
     assert!(
