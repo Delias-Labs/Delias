@@ -57,9 +57,10 @@ keeps something it should not have.
 
 ## Upgrading from a development build
 
-There is nothing to upgrade from: this is the first release. A store written
-by a build from before it is refused, with nothing written to it; open it once
-with a build of commit dfddde3 and this version opens it.
+There is nothing to upgrade from: this is the first release. A store a
+development build left unencrypted or at an older schema is refused, and its
+contents are left as they are; open it once with a build of commit dfddde3
+and this version opens it.
 
 ---
 

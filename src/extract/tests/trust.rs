@@ -388,7 +388,7 @@ fn the_queue_asks_the_ladder_when_it_has_one() {
     );
 }
 
-/// The same memory, vouched for: nothing changes about it.    /// The same memory, vouched for: nothing changes about it. And with no
+/// The same memory, vouched for: nothing changes about it. And with no
 /// provider that takes the question, the prompt's own rule stands — the
 /// same behaviour as before this check existed.
 #[test]
