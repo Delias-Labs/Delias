@@ -41,6 +41,17 @@ fn open_store(db: &std::path::Path) -> delias::store::Store {
     delias::store::Store::open_keyed(db, &delias::encrypt::Place::File(key_file())).unwrap()
 }
 
+/// A store from the last commit before memory scopes (d75ce98), as the last
+/// build that upgraded stores (dfddde3) left it: encrypted under the key beside
+/// it. `golden.json` is what d75ce98 answered on it. Two projects, the global
+/// shelf, a chain of versions, a held memory, a pin and a candidate, a
+/// discarded session that gave back what it replaced, and near misses for
+/// shadowing. Never make the files again: a newer binary would then be
+/// compared with itself.
+fn before_scopes() -> PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/before-scopes")
+}
+
 struct Daemon {
     child: Child,
     port: u16,
@@ -61,6 +72,15 @@ impl Daemon {
     /// `start_with`, on a store `seed` fills before the daemon opens it.
     fn start_seeded(extra: &[(&str, &str)], seed: impl FnOnce(&mut delias::store::Store)) -> Self {
         Self::start_in(extra, |home| seed(&mut open_store(&home.join("delias.db"))))
+    }
+
+    /// On a copy of the store in `before_scopes`, opened with its key.
+    fn start_before_scopes() -> Self {
+        let dir = before_scopes();
+        let key = dir.join("key");
+        Self::start_in(&[("DELIAS_KEY_FILE", key.to_str().unwrap())], |home| {
+            std::fs::copy(dir.join("delias.db"), home.join("delias.db")).unwrap();
+        })
     }
 
     /// `prepare` gets the empty home before the daemon starts in it.
@@ -747,6 +767,49 @@ impl Daemon {
 
     fn config_file(&self) -> String {
         std::fs::read_to_string(self.home.join("config.json")).unwrap_or_default()
+    }
+}
+
+/// Where two answers first differ, as a path of keys and indexes with the
+/// value on each side; `None` when they are equal. Key order is not a
+/// difference, as it is not to `==`.
+fn first_difference(
+    then: &serde_json::Value,
+    now: &serde_json::Value,
+    at: String,
+) -> Option<String> {
+    use serde_json::Value::{Array, Object};
+    match (then, now) {
+        (Object(a), Object(b)) => a
+            .keys()
+            .chain(b.keys().filter(|k| !a.contains_key(*k)))
+            .find_map(|k| {
+                let none = serde_json::Value::Null;
+                let (x, y) = (a.get(k).unwrap_or(&none), b.get(k).unwrap_or(&none));
+                match (a.contains_key(k), b.contains_key(k)) {
+                    (true, true) => first_difference(x, y, format!("{at}.{k}")),
+                    _ => Some(format!("{at}.{k}: then {x}, now {y} (missing on one side)")),
+                }
+            }),
+        (Array(a), Array(b)) => a
+            .iter()
+            .zip(b)
+            .enumerate()
+            .find_map(|(i, (x, y))| first_difference(x, y, format!("{at}[{i}]")))
+            .or_else(|| {
+                (a.len() != b.len())
+                    .then(|| format!("{at}: then {} items, now {}", a.len(), b.len()))
+            }),
+        _ if then == now => None,
+        // A score computed on another CPU can differ in its last digit;
+        // that is rounding, not a changed answer.
+        (serde_json::Value::Number(a), serde_json::Value::Number(b))
+            if matches!((a.as_f64(), b.as_f64()), (Some(x), Some(y))
+                if (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0)) =>
+        {
+            None
+        }
+        _ => Some(format!("{at}: then {then}, now {now}")),
     }
 }
 

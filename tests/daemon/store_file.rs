@@ -2,6 +2,25 @@
 
 use super::*;
 
+/// A store an earlier version wrote answers every request as that version
+/// did, the product's name in the headings aside.
+#[test]
+fn a_store_from_before_scopes_answers_as_it_did_then() {
+    let golden = std::fs::read_to_string(before_scopes().join("golden.json")).unwrap();
+    let golden: Vec<serde_json::Value> = serde_json::from_str(&golden).unwrap();
+    let d = Daemon::start_before_scopes();
+    let mut differ = Vec::new();
+    for entry in &golden {
+        // The dashboard's shelf parameter was called `scope` then.
+        let path = entry["path"].as_str().unwrap().replace("scope=", "shelf=");
+        if let Some(at) = first_difference(&entry["response"], &d.get(&path), String::new()) {
+            differ.push(format!("{path}\n  {at}"));
+        }
+    }
+    assert!(golden.len() >= 17, "the golden lost requests");
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
+
 /// A key file named by a relative path would be a different file in every
 /// directory Delias starts in, so no key and no store is made with one.
 #[test]

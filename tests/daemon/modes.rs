@@ -3,30 +3,22 @@
 
 use super::*;
 
-/// Nothing about session modes shows until someone chooses one. A whole
-/// session through every hook and every MCP tool leaves no mode behind: no
-/// session's mode, no label on what it saved, and the session's opening
-/// context byte for byte what the store gave before it began.
+/// Nothing about session modes shows until someone chooses one. On the store
+/// from before scopes, a whole session through every hook and every MCP tool
+/// answers as before and leaves no mode behind: no session's mode, no label on
+/// what it saved, and the session's opening context byte for byte the golden's.
 #[test]
 fn a_store_where_no_mode_was_chosen_answers_as_before_and_records_no_mode() {
-    let d = Daemon::start_seeded(&[], |s| {
-        for (content, project) in [
-            (
-                "Alpha deploys with the green pipeline.",
-                Some("/work/alpha"),
-            ),
-            ("Alpha's database is postgres.", Some("/work/alpha")),
-            ("Answers are short.", None),
-        ] {
-            let mut m = delias::store::NewMemory::new(content);
-            m.project = project.map(str::to_string);
-            s.insert(m).unwrap();
-        }
-    });
-    let opening = d.get("/api/context?project=%2Fwork%2Falpha")["markdown"]
+    let golden = std::fs::read_to_string(before_scopes().join("golden.json")).unwrap();
+    let golden: Vec<serde_json::Value> = serde_json::from_str(&golden).unwrap();
+    let opening = golden
+        .iter()
+        .find(|e| e["path"] == "/api/context?project=%2Fwork%2Falpha")
+        .unwrap()["response"]["markdown"]
         .as_str()
         .unwrap()
         .to_string();
+    let d = Daemon::start_before_scopes();
     let session = "0a0a0a0a-0000-4000-8000-000000000001";
     let path = d.write_transcript(session, &["We deploy alpha with the blue pipeline now."]);
     let at = |event: &str, extra: serde_json::Value| {
@@ -87,7 +79,10 @@ fn a_store_where_no_mode_was_chosen_answers_as_before_and_records_no_mode() {
     }
     drop(shim);
 
-    let db = open_store(&d.home.join("delias.db")).conn;
+    let key = delias::encrypt::Place::File(before_scopes().join("key"));
+    let db = delias::store::Store::open_keyed(&d.home.join("delias.db"), &key)
+        .unwrap()
+        .conn;
     let keys: Vec<String> = db
         .prepare(
             "SELECT key FROM meta WHERE key LIKE 'session_mode:%' OR key LIKE 'mode_said:%' \
@@ -104,7 +99,7 @@ fn a_store_where_no_mode_was_chosen_answers_as_before_and_records_no_mode() {
             Ok((r.get(0)?, r.get(1)?))
         })
         .unwrap();
-    assert_eq!(rows, 4, "the three seeded and the one remembered");
+    assert_eq!(rows, 20, "the fixture's 19 rows and the one remembered");
     assert_eq!(labelled, 0, "a row was labelled without a mode");
 }
 

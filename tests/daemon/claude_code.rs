@@ -756,7 +756,8 @@ fn choosing_what_extracts_leaves_the_store_to_the_daemon() {
                 std::thread::spawn(move || taken.incoming().for_each(drop));
                 d.cli_with(&[(name, path)], command);
                 assert!(
-                    std::fs::read(&db).unwrap() == *before,
+                    std::fs::read(&db).unwrap() == *before
+                        && !d.home.join("delias.db-wal").exists(),
                     "{command:?} opened the store"
                 );
             });
