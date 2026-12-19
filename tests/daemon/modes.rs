@@ -901,19 +901,8 @@ fn the_mode_is_chosen_from_inside_the_session() {
     std::fs::create_dir_all(&transcripts).unwrap();
     std::fs::write(transcripts.join(format!("{folder}.jsonl")), "{}\n").unwrap();
     let session_in = |dir: &std::path::Path, mode: &str, agent: Option<&str>| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_delias"));
-        cmd.args(["session", mode])
-            .current_dir(dir)
-            .env("DELIAS_HOME", &d.home)
-            .env("DELIAS_KEY_FILE", key_file())
-            .env("DELIAS_CLAUDE", "")
-            .env("DELIAS_MODEL_URL", "")
-            .env("DELIAS_PORT", d.port.to_string())
-            .env("HOME", &d.home)
-            .env_remove("CODEX_HOME")
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("DELIAS_MODE");
+        let mut cmd = delias(&d.home, d.port);
+        cmd.args(["session", mode]).current_dir(dir);
         if let Some(a) = agent {
             cmd.env("CLAUDE_CODE_SESSION_ID", a);
         }

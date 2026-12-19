@@ -9,14 +9,10 @@ fn a_key_file_that_is_not_a_full_path_is_refused_before_anything_is_made() {
     let (home, cwd) = (scratch("delias-relkey"), scratch("delias-relkey-cwd"));
     for value in ["store.key", ""] {
         // `export` opens the store itself and never starts a daemon.
-        let out = Command::new(env!("CARGO_BIN_EXE_delias"))
+        let out = delias(&home, free_port())
             .arg("export")
             .current_dir(&cwd)
-            .env("DELIAS_HOME", &home)
             .env("DELIAS_KEY_FILE", value)
-            .env("DELIAS_CLAUDE", "")
-            .env("DELIAS_PORT", free_port().to_string())
-            .env("HOME", &home)
             .output()
             .unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
@@ -38,13 +34,9 @@ fn the_store_is_in_the_home_directory_unless_told_otherwise() {
     let home = scratch("delias-default-home");
     std::fs::create_dir(home.join(".delias")).unwrap();
     // `export` opens the store itself and never starts a daemon.
-    let out = Command::new(env!("CARGO_BIN_EXE_delias"))
+    let out = delias(&home, free_port())
         .arg("export")
         .env_remove("DELIAS_HOME")
-        .env("DELIAS_KEY_FILE", key_file())
-        .env("DELIAS_CLAUDE", "")
-        .env("DELIAS_PORT", free_port().to_string())
-        .env("HOME", &home)
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
@@ -100,14 +92,9 @@ fn the_key_can_be_kept_and_restored_and_export_reads_the_store_alone() {
     assert_eq!(shown.len(), "delias-key-".len() + 64, "{shown}");
     // Inside a Claude Code session it refuses, and prints no key, unless told.
     let in_agent = |extra: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_delias"))
+        delias(&d.home, d.port)
             .args(["key", "show"])
             .args(extra)
-            .env("DELIAS_HOME", &d.home)
-            .env("DELIAS_KEY_FILE", key_file())
-            .env("DELIAS_CLAUDE", "")
-            .env("DELIAS_PORT", d.port.to_string())
-            .env("HOME", &d.home)
             .env("CLAUDECODE", "1")
             .output()
             .unwrap()
@@ -121,13 +108,8 @@ fn the_key_can_be_kept_and_restored_and_export_reads_the_store_alone() {
     assert!(here.status.success());
     assert_eq!(String::from_utf8_lossy(&here.stdout).trim(), shown);
     let restore = |key: &str| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_delias"))
+        let mut child = delias(&d.home, d.port)
             .args(["key", "restore"])
-            .env("DELIAS_HOME", &d.home)
-            .env("DELIAS_KEY_FILE", key_file())
-            .env("DELIAS_CLAUDE", "")
-            .env("DELIAS_PORT", d.port.to_string())
-            .env("HOME", &d.home)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

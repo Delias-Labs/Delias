@@ -69,37 +69,8 @@ impl Daemon {
         let home = scratch("delias-it");
         prepare(&home);
 
-        let child = Command::new(env!("CARGO_BIN_EXE_delias"))
+        let child = delias(&home, port)
             .args(["daemon", "run"])
-            .env("DELIAS_HOME", &home)
-            .env("DELIAS_KEY_FILE", key_file())
-            .env("DELIAS_CLAUDE", "")
-            // Never download the local embedding model: 471 MB, and online.
-            .env("DELIAS_MODEL_URL", "")
-            .env("DELIAS_PORT", port.to_string())
-            // Point capture at an empty tree so the test never reads the
-            // developer's own transcripts.
-            .env("HOME", &home)
-            .env_remove("CODEX_HOME")
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("DELIAS_MODE")
-            .env_remove("ANTHROPIC_BASE_URL")
-            // Deterministic regardless of whose machine runs the suite: tests
-            // must never spend a real key, and the keyless path is the one
-            // most users are on anyway.
-            .env_remove("ANTHROPIC_API_KEY")
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("GEMINI_API_KEY")
-            .env_remove("GOOGLE_API_KEY")
-            .env_remove("DELIAS_EXTRACT_BASE_URL")
-            // The brief follows the store's switch, not a developer's shell.
-            .env_remove("DELIAS_BRIEF")
-            // Probe no local runtimes: otherwise the suite passes or fails
-            // depending on whether the developer happens to have Ollama up.
-            .env("DELIAS_LOCAL_URL", "")
-            // Nor GitHub, for a new version.
-            .env("DELIAS_UPDATE_URL", "")
             .envs(extra.iter().copied())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -215,6 +186,59 @@ impl Drop for Daemon {
     }
 }
 
+/// The binary as every test here runs it, against `home` and `port`: the
+/// test key, no `claude`, no ambient keys, sessions or modes, and nothing
+/// downloaded or probed. A site adds only the variables it is about.
+fn delias(home: &std::path::Path, port: u16) -> Command {
+    delias_at(
+        std::path::Path::new(env!("CARGO_BIN_EXE_delias")),
+        home,
+        port,
+    )
+}
+
+/// `delias`, run from a copy of the binary at `exe`.
+fn delias_at(exe: &std::path::Path, home: &std::path::Path, port: u16) -> Command {
+    let mut command = Command::new(exe);
+    command
+        .env("DELIAS_HOME", home)
+        .env("DELIAS_KEY_FILE", key_file())
+        .env("DELIAS_CLAUDE", "")
+        // Never download the local embedding model: 471 MB, and online.
+        .env("DELIAS_MODEL_URL", "")
+        .env("DELIAS_PORT", port.to_string())
+        // Point capture at an empty tree so the test never reads the
+        // developer's own transcripts.
+        .env("HOME", home)
+        // Probe no local runtimes: otherwise the suite passes or fails
+        // depending on whether the developer happens to have Ollama up.
+        .env("DELIAS_LOCAL_URL", "")
+        // Nor GitHub, for a new version.
+        .env("DELIAS_UPDATE_URL", "");
+    // Deterministic regardless of whose machine runs the suite: tests must
+    // never spend a real key, and the keyless path is the one most users
+    // are on anyway. The brief follows the store's switch, not a
+    // developer's shell.
+    for name in [
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDECODE",
+        "DELIAS_MODE",
+        "DELIAS_BRIEF",
+        "DELIAS_EMBED_MODEL",
+        "DELIAS_EXTRACT_BASE_URL",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+    ] {
+        command.env_remove(name);
+    }
+    command
+}
+
 fn free_port() -> u16 {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     l.local_addr().unwrap().port()
@@ -235,18 +259,8 @@ impl Daemon {
         envs: &[(&str, &str)],
     ) -> (String, bool) {
         use std::io::Write;
-        let mut child = Command::new(env!("CARGO_BIN_EXE_delias"))
+        let mut child = delias(&self.home, self.port)
             .args(["hook", event])
-            .env("DELIAS_HOME", &self.home)
-            .env("DELIAS_KEY_FILE", key_file())
-            .env("DELIAS_CLAUDE", "")
-            .env("DELIAS_MODEL_URL", "")
-            .env("DELIAS_PORT", self.port.to_string())
-            .env("HOME", &self.home)
-            .env_remove("CODEX_HOME")
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("DELIAS_MODE")
             .envs(envs.iter().copied())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -276,28 +290,10 @@ impl Daemon {
     /// `cli`, with `extra` in its environment and in that of a daemon it
     /// starts.
     fn cli_with(&self, extra: &[(&str, &str)], args: &[&str]) -> (String, bool) {
-        let out = Command::new(env!("CARGO_BIN_EXE_delias"))
+        let out = delias(&self.home, self.port)
             .args(args)
-            .env("DELIAS_HOME", &self.home)
-            .env("DELIAS_KEY_FILE", key_file())
-            .env("DELIAS_CLAUDE", "")
             // Nor is the developer's own Claude Code told of this binary.
             .env("PATH", "/usr/bin:/bin")
-            .env("DELIAS_MODEL_URL", "")
-            .env("DELIAS_PORT", self.port.to_string())
-            .env("HOME", &self.home)
-            .env_remove("CODEX_HOME")
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("CLAUDECODE")
-            .env_remove("DELIAS_MODE")
-            .env_remove("ANTHROPIC_API_KEY")
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("GEMINI_API_KEY")
-            .env_remove("GOOGLE_API_KEY")
-            .env("DELIAS_LOCAL_URL", "")
-            // Nor GitHub, for a new version.
-            .env("DELIAS_UPDATE_URL", "")
             .envs(extra.iter().copied())
             .output()
             .unwrap();
@@ -338,21 +334,10 @@ fn update(d: &Daemon, release: &str, installer: &str, args: &[&str]) -> (String,
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::copy(env!("CARGO_BIN_EXE_delias"), &exe).unwrap();
     }
-    let out = Command::new(&exe)
+    let out = delias_at(&exe, &d.home, d.port)
         .arg("update")
         .args(args)
-        .env("DELIAS_HOME", &d.home)
-        .env("DELIAS_KEY_FILE", key_file())
-        .env("DELIAS_CLAUDE", "")
-        .env("DELIAS_MODEL_URL", "")
-        .env("DELIAS_PORT", d.port.to_string())
-        .env("HOME", &d.home)
         .env("PATH", "/usr/bin:/bin")
-        .env_remove("CODEX_HOME")
-        .env_remove("CLAUDE_CONFIG_DIR")
-        .env_remove("ANTHROPIC_API_KEY")
-        .env_remove("OPENAI_API_KEY")
-        .env("DELIAS_LOCAL_URL", "")
         .env("DELIAS_UPDATE_URL", release)
         .env("DELIAS_INSTALLER_URL", installer)
         .stdin(std::process::Stdio::null())
@@ -379,27 +364,9 @@ impl Daemon {
     /// terminal runs it: stdin closed, no `claude`, no ambient keys, nothing
     /// downloaded. `extra` adds to the environment.
     fn install(&self, extra: &[(&str, &str)]) -> String {
-        let out = Command::new(env!("CARGO_BIN_EXE_delias"))
+        let out = delias(&self.home, self.port)
             .arg("install")
-            .env("DELIAS_HOME", &self.home)
-            .env("DELIAS_KEY_FILE", key_file())
-            .env("DELIAS_CLAUDE", "")
-            .env("DELIAS_MODEL_URL", "")
-            .env("DELIAS_PORT", self.port.to_string())
-            .env("HOME", &self.home)
             .env("PATH", "/usr/bin:/bin")
-            .env_remove("CODEX_HOME")
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("DELIAS_MODE")
-            .env_remove("ANTHROPIC_API_KEY")
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("GEMINI_API_KEY")
-            .env_remove("GOOGLE_API_KEY")
-            .env_remove("DELIAS_EXTRACT_BASE_URL")
-            .env_remove("DELIAS_EMBED_MODEL")
-            .env("DELIAS_LOCAL_URL", "")
-            .env("DELIAS_UPDATE_URL", "")
             .envs(extra.iter().copied())
             .stdin(std::process::Stdio::null())
             .output()
@@ -448,19 +415,9 @@ impl Shim {
 
     /// `start_at`, with these variables in its environment.
     fn start_as(home: &std::path::Path, port: u16, args: &[&str], envs: &[(&str, &str)]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_delias"))
+        let mut child = delias(home, port)
             .arg("mcp")
             .args(args)
-            .env("DELIAS_HOME", home)
-            .env("DELIAS_KEY_FILE", key_file())
-            .env("DELIAS_CLAUDE", "")
-            .env("DELIAS_MODEL_URL", "")
-            .env("DELIAS_PORT", port.to_string())
-            .env("HOME", home)
-            .env("DELIAS_UPDATE_URL", "")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("DELIAS_MODE")
-            .env_remove("CLAUDE_CONFIG_DIR")
             .envs(envs.iter().copied())
             .current_dir(home)
             .stdin(std::process::Stdio::piped())

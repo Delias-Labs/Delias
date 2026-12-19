@@ -124,25 +124,10 @@ fn installing_the_server_again_forgets_the_old_greeting() {
     assert_eq!(d.get("/api/status")["mcp_seen"], true);
 
     let install = || {
-        let out = Command::new(env!("CARGO_BIN_EXE_delias"))
+        let out = delias(&d.home, d.port)
             .arg("install")
-            .env("DELIAS_HOME", &d.home)
-            .env("DELIAS_KEY_FILE", key_file())
-            .env("DELIAS_CLAUDE", "")
-            .env("DELIAS_MODEL_URL", "")
-            .env("DELIAS_PORT", d.port.to_string())
-            .env("HOME", &d.home)
             // No `claude` to call: the entry is written to the file instead.
             .env("PATH", "/usr/bin:/bin")
-            .env_remove("CODEX_HOME")
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("DELIAS_MODE")
-            .env_remove("ANTHROPIC_API_KEY")
-            .env_remove("OPENAI_API_KEY")
-            .env("DELIAS_LOCAL_URL", "")
-            // Nor GitHub, for a new version.
-            .env("DELIAS_UPDATE_URL", "")
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
@@ -169,19 +154,8 @@ fn installing_the_server_again_forgets_the_old_greeting() {
 fn setup_says_what_turning_the_mode_on_changes() {
     let d = Daemon::start();
     let setup = |on: &str| {
-        let out = Command::new(env!("CARGO_BIN_EXE_delias"))
+        let out = delias(&d.home, d.port)
             .args(["setup", "--agent-writes", on])
-            .env("DELIAS_UPDATE_URL", "")
-            .env("DELIAS_HOME", &d.home)
-            .env("DELIAS_KEY_FILE", key_file())
-            .env("DELIAS_CLAUDE", "")
-            .env("DELIAS_MODEL_URL", "")
-            .env("DELIAS_PORT", d.port.to_string())
-            .env("HOME", &d.home)
-            .env_remove("CODEX_HOME")
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("DELIAS_MODE")
             .output()
             .unwrap();
         assert!(
@@ -317,14 +291,8 @@ fn install_with_an_embedding_provider_leaves_local_embeddings_alone() {
 #[test]
 fn setup_local_embeddings_reports_the_download_and_turns_it_off() {
     let d = Daemon::start();
-    let out = Command::new(env!("CARGO_BIN_EXE_delias"))
+    let out = delias(&d.home, d.port)
         .args(["setup", "--local-embeddings"])
-        .env("DELIAS_HOME", &d.home)
-        .env("DELIAS_KEY_FILE", key_file())
-        .env("DELIAS_CLAUDE", "")
-        .env("DELIAS_MODEL_URL", "")
-        .env("DELIAS_PORT", d.port.to_string())
-        .env("HOME", &d.home)
         .output()
         .unwrap();
     assert!(!out.status.success());
@@ -432,24 +400,12 @@ fn a_daemon_that_loses_the_port_starts_no_download() {
         .meta_set(delias::local_embed::META_KEY, "on")
         .unwrap();
     let models = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_delias"))
+    let out = delias(&home, d.port)
         .args(["daemon", "run"])
-        .env("DELIAS_HOME", &home)
-        .env("DELIAS_KEY_FILE", key_file())
-        .env("DELIAS_CLAUDE", "")
         .env(
             "DELIAS_MODEL_URL",
             format!("http://{}", models.local_addr().unwrap()),
         )
-        .env("DELIAS_PORT", d.port.to_string())
-        .env("HOME", &home)
-        .env("DELIAS_LOCAL_URL", "")
-        .env("DELIAS_UPDATE_URL", "")
-        .env_remove("ANTHROPIC_API_KEY")
-        .env_remove("OPENAI_API_KEY")
-        .env_remove("GEMINI_API_KEY")
-        .env_remove("GOOGLE_API_KEY")
-        .env_remove("DELIAS_EXTRACT_BASE_URL")
         .output()
         .unwrap();
     assert!(!out.status.success(), "the second daemon took the port");
@@ -468,23 +424,8 @@ fn the_daemon_outlives_the_terminal_that_started_it() {
     use std::os::unix::process::CommandExt;
     let port = free_port();
     let home = scratch("delias-hup");
-    let cli = Command::new(env!("CARGO_BIN_EXE_delias"))
+    let cli = delias(&home, port)
         .arg("list")
-        .env("DELIAS_HOME", &home)
-        .env("DELIAS_KEY_FILE", key_file())
-        .env("DELIAS_CLAUDE", "")
-        .env("DELIAS_MODEL_URL", "")
-        .env("DELIAS_LOCAL_URL", "")
-        .env("DELIAS_UPDATE_URL", "")
-        .env("DELIAS_PORT", port.to_string())
-        .env("HOME", &home)
-        .env_remove("CODEX_HOME")
-        .env_remove("CLAUDE_CONFIG_DIR")
-        .env_remove("ANTHROPIC_API_KEY")
-        .env_remove("OPENAI_API_KEY")
-        .env_remove("GEMINI_API_KEY")
-        .env_remove("GOOGLE_API_KEY")
-        .env_remove("DELIAS_EXTRACT_BASE_URL")
         .process_group(0)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -593,19 +534,8 @@ fn install_and_doctor_keep_a_second_profile_as_it_was() {
         serde_json::json!({"mcpServers": {"delias": entry("/moved/delias")}}).to_string(),
     )
     .unwrap();
-    let doctor = Command::new(env!("CARGO_BIN_EXE_delias"))
+    let doctor = delias(&d.home, d.port)
         .arg("doctor")
-        .env("DELIAS_HOME", &d.home)
-        .env("DELIAS_KEY_FILE", key_file())
-        .env("DELIAS_CLAUDE", "")
-        .env("DELIAS_MODEL_URL", "")
-        .env("DELIAS_PORT", d.port.to_string())
-        .env("HOME", &d.home)
-        .env_remove("CODEX_HOME")
-        .env_remove("ANTHROPIC_API_KEY")
-        .env_remove("OPENAI_API_KEY")
-        .env("DELIAS_LOCAL_URL", "")
-        .env("DELIAS_UPDATE_URL", "")
         .envs(extra)
         .stdin(std::process::Stdio::null())
         .output()

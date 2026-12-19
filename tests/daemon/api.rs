@@ -522,18 +522,8 @@ fn memory_survives_a_daemon_restart() {
     let home = scratch("delias-restart");
 
     let spawn = || {
-        Command::new(env!("CARGO_BIN_EXE_delias"))
+        delias(&home, port)
             .args(["daemon", "run"])
-            .env("DELIAS_HOME", &home)
-            .env("DELIAS_KEY_FILE", key_file())
-            .env("DELIAS_CLAUDE", "")
-            .env("DELIAS_MODEL_URL", "")
-            .env("DELIAS_PORT", port.to_string())
-            .env("HOME", &home)
-            .env_remove("CODEX_HOME")
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("DELIAS_MODE")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
