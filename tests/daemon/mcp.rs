@@ -225,20 +225,16 @@ fn each_session_saves_against_its_own_stretch_and_can_be_discarded() {
 
     // And it stays discarded: what that session's agent saves after this is
     // refused, out loud.
-    let status = d
-        .agent
-        .post(d.url("/api/memories"))
-        .send_json(serde_json::json!({
+    let (status, _) = d.answer(
+        "POST",
+        "/api/memories",
+        Some(serde_json::json!({
             "content": "Deploys moved to Thursdays.",
             "source": "mcp",
             "project": "/test/project",
             "session_id": "aaaaaaaa-1111",
-        }))
-        .map(|r| r.status().as_u16())
-        .unwrap_or_else(|e| match e {
-            ureq::Error::StatusCode(c) => c,
-            e => panic!("{e}"),
-        });
+        })),
+    );
     assert_eq!(status, 409);
 }
 
@@ -490,15 +486,7 @@ fn discard_refuses_an_id_that_is_not_one_id() {
                 _ => format!("%{b:02X}"),
             })
             .collect();
-        let status = d
-            .agent
-            .delete(d.url(&format!("/api/sessions/{encoded}")))
-            .call()
-            .map(|r| r.status().as_u16())
-            .unwrap_or_else(|e| match e {
-                ureq::Error::StatusCode(c) => c,
-                e => panic!("{e}"),
-            });
+        let (status, _) = d.answer("DELETE", &format!("/api/sessions/{encoded}"), None);
         assert_eq!(status, 400, "the API took {id:?}");
     }
     assert_eq!(discarded(), 0, "a refused id was recorded");

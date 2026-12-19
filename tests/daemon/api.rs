@@ -427,15 +427,7 @@ fn a_memory_held_back_can_be_let_through_from_the_dashboard() {
 fn a_parked_job_can_be_put_back_in_the_queue() {
     let d = Daemon::start();
     // Nothing is parked yet, so the endpoint must say so rather than pretend.
-    let resp = d
-        .agent
-        .post(d.url("/api/jobs/999/retry"))
-        .send_json(serde_json::json!({}));
-    let status = match resp {
-        Ok(r) => r.status().as_u16(),
-        Err(ureq::Error::StatusCode(c)) => c,
-        Err(e) => panic!("unexpected transport error: {e}"),
-    };
+    let (status, _) = d.answer("POST", "/api/jobs/999/retry", Some(serde_json::json!({})));
     assert_eq!(status, 404);
 }
 
@@ -470,15 +462,11 @@ fn ingest_refuses_paths_outside_the_transcript_tree() {
     let outside = d.home.join("secret.jsonl");
     std::fs::write(&outside, "{}\n").unwrap();
 
-    let resp = d
-        .agent
-        .post(d.url("/api/ingest"))
-        .send_json(serde_json::json!({"path": outside}));
-    let status = match resp {
-        Ok(r) => r.status().as_u16(),
-        Err(ureq::Error::StatusCode(c)) => c,
-        Err(e) => panic!("unexpected transport error: {e}"),
-    };
+    let (status, _) = d.answer(
+        "POST",
+        "/api/ingest",
+        Some(serde_json::json!({"path": outside})),
+    );
     assert_eq!(status, 400);
 }
 

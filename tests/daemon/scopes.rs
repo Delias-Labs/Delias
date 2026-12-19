@@ -236,15 +236,11 @@ fn reconcile_never_crosses_scopes() {
     assert_eq!(theirs["memory"]["corroborations"], 0, "{theirs}");
     assert_eq!(theirs["chain"].as_array().unwrap().len(), 1, "{theirs}");
 
-    let status = d
-        .agent
-        .post(d.url(&format!("/api/memories/{id}/supersede")))
-        .send_json(serde_json::json!({ "content": "the deploy day is wednesday" }))
-        .map(|r| r.status().as_u16())
-        .unwrap_or_else(|e| match e {
-            ureq::Error::StatusCode(c) => c,
-            e => panic!("{e}"),
-        });
+    let (status, _) = d.answer(
+        "POST",
+        &format!("/api/memories/{id}/supersede"),
+        Some(serde_json::json!({ "content": "the deploy day is wednesday" })),
+    );
     assert_eq!(status, 409);
     assert_eq!(
         d.get(&format!("/api/memories/{id}"))["memory"]["status"],
