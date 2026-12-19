@@ -2206,11 +2206,7 @@ mod tests {
 
         /// Say yes to history, as the daemon does: returns what was queued.
         fn allow_history(&self) -> usize {
-            self.store
-                .lock()
-                .unwrap()
-                .meta_set(HISTORY_KEY, HISTORY_DISTIL)
-                .unwrap();
+            self.meta(HISTORY_KEY, HISTORY_DISTIL);
             distil_parked(&self.store).unwrap()
         }
 
@@ -2226,6 +2222,16 @@ mod tests {
                 .open(&self.path)
                 .unwrap();
             writeln!(f, "{line}").unwrap();
+        }
+
+        /// A line the user said at `when`, as Claude Code writes one.
+        fn say(&self, when: &str, text: &str) {
+            let id = format!("u{}", N.fetch_add(1, Ordering::SeqCst));
+            self.append_raw(&said(&id, "s1", when, text));
+        }
+
+        fn meta(&self, key: &str, value: &str) {
+            self.store.lock().unwrap().meta_set(key, value).unwrap();
         }
 
         fn append_raw(&self, raw: &str) {
@@ -2543,6 +2549,15 @@ mod tests {
         );
     }
 
+    /// The time now as a transcript writes it, a few milliseconds clear of
+    /// the lines around it.
+    fn just_now() -> String {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let ms = crate::store::now_ms();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        crate::store::iso(ms / 1000).replace('Z', &format!(".{:03}Z", ms % 1000))
+    }
+
     /// A message line as Claude Code writes one, at a given time.
     fn said(id: &str, session: &str, at: &str, text: &str) -> String {
         format!(
@@ -2685,29 +2700,17 @@ mod tests {
     fn the_agent_is_asked_to_save_once_per_portion() {
         let f = Fixture::new();
         let due = |f: &Fixture| agent_save_due(&f.store, &f.path, None).unwrap().is_some();
-        f.store
-            .lock()
-            .unwrap()
-            .meta_set(AGENT_WRITES_KEY, "off")
-            .unwrap();
+        f.meta(AGENT_WRITES_KEY, "off");
         for _ in 0..(AGENT_BATCH_CHARS / 1900 + 1) {
             f.append(&"w".repeat(1900));
         }
         assert!(!due(&f), "silent once turned off");
-        f.store
-            .lock()
-            .unwrap()
-            .meta_set(AGENT_WRITES_KEY, "on")
-            .unwrap();
+        f.meta(AGENT_WRITES_KEY, "on");
         assert!(due(&f));
         assert!(!due(&f), "the same portion is not asked about twice");
         f.append("a short reply");
         assert!(!due(&f), "less than a portion since");
-        f.store
-            .lock()
-            .unwrap()
-            .meta_set(CAPTURE_KEY, "paused")
-            .unwrap();
+        f.meta(CAPTURE_KEY, "paused");
         for _ in 0..(AGENT_BATCH_CHARS / 1900 + 1) {
             f.append(&"w".repeat(1900));
         }
@@ -2720,14 +2723,7 @@ mod tests {
     #[test]
     fn a_portion_never_reaches_back_into_a_no_record_stretch() {
         let f = Fixture::new();
-        let line = |text: &str| {
-            std::thread::sleep(std::time::Duration::from_millis(3));
-            let ms = crate::store::now_ms();
-            std::thread::sleep(std::time::Duration::from_millis(3));
-            let at = crate::store::iso(ms / 1000).replace('Z', &format!(".{:03}Z", ms % 1000));
-            let id = format!("o{}", N.fetch_add(1, Ordering::SeqCst));
-            f.append_raw(&said(&id, "s1", &at, text));
-        };
+        let line = |text: &str| f.say(&just_now(), text);
         let due = || agent_save_due(&f.store, &f.path, Some("s1")).unwrap();
         let switch = |c| {
             f.store.lock().unwrap().set_session_mode("s1", c).unwrap();
@@ -2755,14 +2751,7 @@ mod tests {
     #[test]
     fn a_portion_never_reaches_back_across_a_switch() {
         let f = Fixture::new();
-        let line = |text: &str| {
-            std::thread::sleep(std::time::Duration::from_millis(3));
-            let ms = crate::store::now_ms();
-            std::thread::sleep(std::time::Duration::from_millis(3));
-            let at = crate::store::iso(ms / 1000).replace('Z', &format!(".{:03}Z", ms % 1000));
-            let id = format!("m{}", N.fetch_add(1, Ordering::SeqCst));
-            f.append_raw(&said(&id, "s1", &at, text));
-        };
+        let line = |text: &str| f.say(&just_now(), text);
         let due = || agent_save_due(&f.store, &f.path, Some("s1")).unwrap();
         let switch = |c| {
             f.store.lock().unwrap().set_session_mode("s1", c).unwrap();
@@ -2848,29 +2837,16 @@ mod tests {
     #[test]
     fn a_portion_with_a_paused_stretch_is_not_asked_about() {
         let f = Fixture::new();
-        let line = |when: &str, text: &str| {
-            format!(
-                "{{\"type\":\"user\",\"uuid\":\"u{}\",\"sessionId\":\"s1\",\"timestamp\":\"{when}\",\"message\":{{\"role\":\"user\",\"content\":{}}}}}\n",
-                N.fetch_add(1, Ordering::SeqCst),
-                serde_json::to_string(text).unwrap()
-            )
-        };
-        {
-            let s = f.store.lock().unwrap();
-            s.meta_set(AGENT_WRITES_KEY, "on").unwrap();
-            s.meta_set(PAUSED_AT_KEY, "2026-09-19T10:01:00Z").unwrap();
-            s.meta_set(RESUMED_AT_KEY, "2026-09-19T10:02:00Z").unwrap();
-        }
-        f.append_raw(&line(
-            "2026-09-19T10:01:30.000Z",
-            "the prod password is hunter2",
-        ));
+        f.meta(AGENT_WRITES_KEY, "on");
+        f.meta(PAUSED_AT_KEY, "2026-09-19T10:01:00Z");
+        f.meta(RESUMED_AT_KEY, "2026-09-19T10:02:00Z");
+        f.say("2026-09-19T10:01:30.000Z", "the prod password is hunter2");
         for _ in 0..(AGENT_BATCH_CHARS / 1900 + 1) {
-            f.append_raw(&line("2026-09-19T10:05:00.000Z", &"w".repeat(1900)));
+            f.say("2026-09-19T10:05:00.000Z", &"w".repeat(1900));
         }
         assert!(agent_save_due(&f.store, &f.path, None).unwrap().is_none());
         for _ in 0..(AGENT_BATCH_CHARS / 1900 + 1) {
-            f.append_raw(&line("2026-09-19T10:06:00.000Z", &"w".repeat(1900)));
+            f.say("2026-09-19T10:06:00.000Z", &"w".repeat(1900));
         }
         assert!(
             agent_save_due(&f.store, &f.path, None).unwrap().is_none(),
@@ -2928,22 +2904,14 @@ mod tests {
     /// bytes written while paused are stepped over, not banked.
     fn paused_capture_skips_rather_than_defers() {
         let f = Fixture::new();
-        f.store
-            .lock()
-            .unwrap()
-            .meta_set(CAPTURE_KEY, "paused")
-            .unwrap();
+        f.meta(CAPTURE_KEY, "paused");
         f.append("the production database password is hunter2");
         assert_eq!(f.ingest(true), 0);
         assert_eq!(f.queued().len(), 0);
         assert_eq!(f.cursor().unwrap().offset, f.size());
 
         // Resuming does not go back for it.
-        f.store
-            .lock()
-            .unwrap()
-            .meta_set(CAPTURE_KEY, "active")
-            .unwrap();
+        f.meta(CAPTURE_KEY, "active");
         assert_eq!(f.ingest(true), 0);
         assert_eq!(f.queued().len(), 0);
     }
@@ -2953,18 +2921,10 @@ mod tests {
     #[test]
     fn saying_yes_to_history_does_not_bring_back_a_paused_stretch() {
         let f = Fixture::new();
-        f.store
-            .lock()
-            .unwrap()
-            .meta_set(CAPTURE_KEY, "paused")
-            .unwrap();
+        f.meta(CAPTURE_KEY, "paused");
         f.append("the production database password is hunter2");
         f.ingest(true);
-        f.store
-            .lock()
-            .unwrap()
-            .meta_set(CAPTURE_KEY, "active")
-            .unwrap();
+        f.meta(CAPTURE_KEY, "active");
         assert_eq!(f.allow_history(), 0, "the paused stretch came back");
         assert_eq!(f.ingest(true), 0);
         assert_eq!(f.queued().len(), 0);
@@ -2980,18 +2940,10 @@ mod tests {
         assert_eq!(f.ingest(true), 0, "parked as history");
         f.append("after the install: we deploy with GitHub Actions");
         assert_eq!(f.ingest(true), 1, "current work is read");
-        f.store
-            .lock()
-            .unwrap()
-            .meta_set(CAPTURE_KEY, "paused")
-            .unwrap();
+        f.meta(CAPTURE_KEY, "paused");
         f.append("the production password is hunter2");
         f.ingest(true);
-        f.store
-            .lock()
-            .unwrap()
-            .meta_set(CAPTURE_KEY, "active")
-            .unwrap();
+        f.meta(CAPTURE_KEY, "active");
 
         assert_eq!(f.allow_history(), 1);
         let jobs = f.queued();
@@ -3010,11 +2962,8 @@ mod tests {
     #[test]
     fn history_met_while_paused_is_not_marked() {
         let f = Fixture::with_prior_history();
-        {
-            let s = f.store.lock().unwrap();
-            s.meta_set(HISTORY_KEY, HISTORY_DISTIL).unwrap();
-            s.meta_set(CAPTURE_KEY, "paused").unwrap();
-        }
+        f.meta(HISTORY_KEY, HISTORY_DISTIL);
+        f.meta(CAPTURE_KEY, "paused");
         f.append("the old plan was to deploy with CircleCI");
         assert_eq!(f.ingest(true), 0);
         assert!(f.store.lock().unwrap().parked_history().unwrap().is_empty());
@@ -3025,30 +2974,14 @@ mod tests {
     #[test]
     fn what_was_typed_during_a_pause_is_not_offered_as_a_rule() {
         let f = Fixture::new();
-        let line = |when: &str, text: &str| {
-            format!(
-                "{{\"type\":\"user\",\"uuid\":\"u{}\",\"sessionId\":\"s1\",\"cwd\":\"/tmp/p\",\"timestamp\":\"{when}\",\"message\":{{\"role\":\"user\",\"content\":{}}}}}\n",
-                N.fetch_add(1, Ordering::SeqCst),
-                serde_json::to_string(text).unwrap()
-            )
-        };
-        f.append_raw(&line(
+        f.say(
             "2026-09-19T10:00:00.000Z",
             "always deploy through GitHub Actions",
-        ));
-        f.append_raw(&line(
-            "2026-09-19T10:05:00.000Z",
-            "never use the password hunter2",
-        ));
-        f.append_raw(&line(
-            "2026-09-19T10:20:00.000Z",
-            "always run the tests first",
-        ));
-        {
-            let s = f.store.lock().unwrap();
-            s.meta_set(PAUSED_AT_KEY, "2026-09-19T10:01:00Z").unwrap();
-            s.meta_set(RESUMED_AT_KEY, "2026-09-19T10:10:00Z").unwrap();
-        }
+        );
+        f.say("2026-09-19T10:05:00.000Z", "never use the password hunter2");
+        f.say("2026-09-19T10:20:00.000Z", "always run the tests first");
+        f.meta(PAUSED_AT_KEY, "2026-09-19T10:01:00Z");
+        f.meta(RESUMED_AT_KEY, "2026-09-19T10:10:00Z");
         f.ingest(true);
         let path = canonical(&f.path).to_string_lossy().to_string();
         let offered: Vec<String> = crate::retell::OFFERED
@@ -3072,26 +3005,13 @@ mod tests {
     #[test]
     fn a_pause_keeps_what_came_before_it() {
         let f = Fixture::new();
-        let line = |when: &str, text: &str| {
-            format!(
-                "{{\"type\":\"user\",\"uuid\":\"u{}\",\"sessionId\":\"s1\",\"timestamp\":\"{when}\",\"message\":{{\"role\":\"user\",\"content\":{}}}}}\n",
-                N.fetch_add(1, Ordering::SeqCst),
-                serde_json::to_string(text).unwrap()
-            )
-        };
-        f.append_raw(&line(
+        f.say(
             "2026-09-19T10:00:00.000Z",
             "we deploy through GitHub Actions",
-        ));
-        f.append_raw(&line(
-            "2026-09-19T10:05:00.000Z",
-            "the prod password is hunter2",
-        ));
-        {
-            let s = f.store.lock().unwrap();
-            s.meta_set(PAUSED_AT_KEY, "2026-09-19T10:01:00Z").unwrap();
-            s.meta_set(CAPTURE_KEY, "paused").unwrap();
-        }
+        );
+        f.say("2026-09-19T10:05:00.000Z", "the prod password is hunter2");
+        f.meta(PAUSED_AT_KEY, "2026-09-19T10:01:00Z");
+        f.meta(CAPTURE_KEY, "paused");
         assert_eq!(f.ingest(false), 1);
         let text = crate::extract::conversation_for(&f.queued()[0]).unwrap();
         assert!(
@@ -3106,30 +3026,17 @@ mod tests {
     #[test]
     fn a_pause_keeps_what_came_before_it_across_windows() {
         let f = Fixture::new();
-        let line = |when: &str, text: &str| {
-            format!(
-                "{{\"type\":\"user\",\"uuid\":\"u{}\",\"sessionId\":\"s1\",\"timestamp\":\"{when}\",\"message\":{{\"role\":\"user\",\"content\":{}}}}}\n",
-                N.fetch_add(1, Ordering::SeqCst),
-                serde_json::to_string(text).unwrap()
-            )
-        };
         f.append_raw("");
         while f.size() < READ_CAP * 2 {
-            f.append_raw(&line("2026-09-19T10:00:00.000Z", &"b".repeat(1500)));
+            f.say("2026-09-19T10:00:00.000Z", &"b".repeat(1500));
         }
-        f.append_raw(&line(
+        f.say(
             "2026-09-19T10:00:30.000Z",
             "the last thing said before the pause",
-        ));
-        f.append_raw(&line(
-            "2026-09-19T10:05:00.000Z",
-            "the prod password is hunter2",
-        ));
-        {
-            let s = f.store.lock().unwrap();
-            s.meta_set(PAUSED_AT_KEY, "2026-09-19T10:01:00Z").unwrap();
-            s.meta_set(CAPTURE_KEY, "paused").unwrap();
-        }
+        );
+        f.say("2026-09-19T10:05:00.000Z", "the prod password is hunter2");
+        f.meta(PAUSED_AT_KEY, "2026-09-19T10:01:00Z");
+        f.meta(CAPTURE_KEY, "paused");
         f.ingest(false);
         let text: String = f
             .queued()
@@ -3147,30 +3054,17 @@ mod tests {
     #[test]
     fn a_short_pause_is_kept_even_when_nobody_looked_during_it() {
         let f = Fixture::new();
-        let line = |when: &str, text: &str| {
-            format!(
-                "{{\"type\":\"user\",\"uuid\":\"u{}\",\"sessionId\":\"s1\",\"timestamp\":\"{when}\",\"message\":{{\"role\":\"user\",\"content\":{}}}}}\n",
-                N.fetch_add(1, Ordering::SeqCst),
-                serde_json::to_string(text).unwrap()
-            )
-        };
-        f.append_raw(&line(
+        f.say(
             "2026-09-19T10:00:00.000Z",
             "we deploy through GitHub Actions",
-        ));
-        f.append_raw(&line(
-            "2026-09-19T10:01:30.000Z",
-            "the prod password is hunter2",
-        ));
-        f.append_raw(&line(
+        );
+        f.say("2026-09-19T10:01:30.000Z", "the prod password is hunter2");
+        f.say(
             "2026-09-19T10:03:00.000Z",
             "and staging deploys from develop",
-        ));
-        {
-            let s = f.store.lock().unwrap();
-            s.meta_set(PAUSED_AT_KEY, "2026-09-19T10:01:00Z").unwrap();
-            s.meta_set(RESUMED_AT_KEY, "2026-09-19T10:02:00Z").unwrap();
-        }
+        );
+        f.meta(PAUSED_AT_KEY, "2026-09-19T10:01:00Z");
+        f.meta(RESUMED_AT_KEY, "2026-09-19T10:02:00Z");
         assert_eq!(f.ingest(false), 2);
         let all: String = f
             .queued()
@@ -3189,26 +3083,13 @@ mod tests {
     #[test]
     fn distilled_history_keeps_a_pause_out() {
         let f = Fixture::with_prior_history();
-        let line = |when: &str, text: &str| {
-            format!(
-                "{{\"type\":\"user\",\"uuid\":\"u{}\",\"sessionId\":\"s1\",\"timestamp\":\"{when}\",\"message\":{{\"role\":\"user\",\"content\":{}}}}}\n",
-                N.fetch_add(1, Ordering::SeqCst),
-                serde_json::to_string(text).unwrap()
-            )
-        };
-        f.append_raw(&line(
+        f.say(
             "2026-09-19T10:00:00.000Z",
             "the old plan was to deploy with CircleCI",
-        ));
-        f.append_raw(&line(
-            "2026-09-19T10:01:30.000Z",
-            "the prod password is hunter2",
-        ));
-        {
-            let s = f.store.lock().unwrap();
-            s.meta_set(PAUSED_AT_KEY, "2026-09-19T10:01:00Z").unwrap();
-            s.meta_set(RESUMED_AT_KEY, "2026-09-19T10:02:00Z").unwrap();
-        }
+        );
+        f.say("2026-09-19T10:01:30.000Z", "the prod password is hunter2");
+        f.meta(PAUSED_AT_KEY, "2026-09-19T10:01:00Z");
+        f.meta(RESUMED_AT_KEY, "2026-09-19T10:02:00Z");
         assert_eq!(f.ingest(true), 0, "parked as history");
         assert_eq!(f.allow_history(), 1);
         let text = crate::extract::conversation_for(&f.queued()[0]).unwrap();
