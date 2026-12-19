@@ -22,9 +22,6 @@ use std::time::Duration;
 
 /// The kind of job that writes a stretch of a transcript here.
 pub const JOB: &str = "archive";
-/// The kind that writes what had been read before there was an archive, one
-/// for each transcript (the v20 migration). Run when no `JOB` is due.
-const PAST: &str = "archive_past";
 /// Meta: "off" once the user has turned the archive off, and the unix
 /// millisecond it was turned on again after that.
 pub const KEY: &str = "archive";
@@ -66,7 +63,7 @@ pub fn switch(store: &mut Store, to: bool) -> rusqlite::Result<usize> {
         [],
     )?;
     let gone = tx.execute("DELETE FROM passages", [])?;
-    tx.execute("DELETE FROM jobs WHERE kind IN (?1, ?2)", [JOB, PAST])?;
+    tx.execute("DELETE FROM jobs WHERE kind = ?1", [JOB])?;
     tx.commit()?;
     Ok(gone)
 }
@@ -243,8 +240,8 @@ pub fn counts(store: &Store) -> rusqlite::Result<serde_json::Value> {
     )?;
     let jobs = |status: &str| -> rusqlite::Result<i64> {
         store.conn.query_row(
-            "SELECT COUNT(*) FROM jobs WHERE kind IN (?1, ?2) AND status = ?3",
-            [JOB, PAST, status],
+            "SELECT COUNT(*) FROM jobs WHERE kind = ?1 AND status = ?2",
+            [JOB, status],
             |r| r.get(0),
         )
     };
@@ -394,14 +391,6 @@ fn run_job(store: &Arc<Mutex<Store>>, job: &crate::store::Job) -> Result<()> {
     let path = text("path").context("job has no path")?;
     let end = offset("end").context("job has no end offset")?;
     let mut pos = offset("start").unwrap_or(0);
-    if job.kind == PAST {
-        let inode = job.payload["inode"].as_i64();
-        let session = text("session_id");
-        match crate::watcher::kept_from(store, Path::new(path), (pos, end), inode, session)? {
-            Some(from) => pos = from,
-            None => return Ok(()),
-        }
-    }
     let mut file = std::fs::File::open(path).with_context(|| format!("opening {path}"))?;
     let codex = crate::watcher::codex_session(Path::new(path));
     let agent = match codex {
@@ -511,14 +500,6 @@ fn write(
     if !on(&store) || session.is_some_and(|s| store.session_discarded(s)) {
         return Ok(false);
     }
-    // Said in which mode, nobody knows any more: work may not be told of what
-    // was personal, so none of it is kept.
-    if let Some(s) = session
-        && job.kind == PAST
-        && !store.modes_dated(s)?
-    {
-        return Ok(false);
-    }
     // Every pause, as evidence reads them (`extract::evidence_parts`): a line
     // with no time cannot be placed outside one, so it counts as inside.
     let pauses = crate::watcher::pause_windows(&store);
@@ -609,10 +590,7 @@ fn write(
 pub fn run_next(store: &Arc<Mutex<Store>>) -> Result<bool> {
     let claimed = {
         let store = store.lock().unwrap();
-        match store.claim_job(JOB)? {
-            None => store.claim_job(PAST)?,
-            live => live,
-        }
+        store.claim_job(JOB)?
     };
     let Some(job) = claimed else {
         return Ok(false);
@@ -1684,42 +1662,6 @@ mod tests {
         assert_eq!(passages(&[&reply, &queued])[0].said_at, Some(9));
     }
 
-    /// A session switched before switches were dated: what was personal in it
-    /// cannot be told from what was work, so nothing of before is kept.
-    #[test]
-    fn what_was_said_in_nobody_knows_which_mode_is_not_kept() {
-        let kept = |mode: &str, log: Option<&str>, since: bool| {
-            let s = Said::new("s-undated");
-            s.line(NOON, "user", "a walrus said while personal");
-            crate::watcher::ingest_file(&s.store, &s.path, true).unwrap();
-            {
-                let st = s.store.lock().unwrap();
-                st.meta_set("session_mode:s-undated", mode).unwrap();
-                st.meta_set("forked_from:s-fork", "s-undated").unwrap();
-                if let Some(log) = log {
-                    st.meta_set("mode_log:s-undated", log).unwrap();
-                }
-                let dated = st.modes_dated("s-undated").unwrap();
-                assert_eq!(st.modes_dated("s-fork").unwrap(), dated);
-            }
-            upgrade(&s);
-            if since {
-                s.line(NOON, "user", "a heron said since");
-                s.read();
-            }
-            s.settle();
-            s.text()
-        };
-        for mode in ["work", "personal", "off"] {
-            assert_eq!(kept(mode, None, false), "", "{mode}");
-        }
-        assert_eq!(kept("personal", Some("0 work\n9 personal"), false), "");
-        // What is said from now on is in the mode it is in now.
-        assert!(kept("work", None, true).ends_with("user: a heron said since"));
-        // Dated: each stretch is what it was said in.
-        assert!(kept("work", Some("0 personal\n9 work"), false).contains("walrus"));
-    }
-
     #[test]
     fn a_message_is_given_excerpts_of_other_sessions_only() {
         let s = Said::new("s-other");
@@ -1754,91 +1696,5 @@ mod tests {
         assert!(pushed("s-other").is_empty());
         store.meta_set("forked_from:s-asking", "s-other").unwrap();
         assert!(pushed("s-asking").is_empty());
-    }
-
-    /// The store as it was before there was an archive, opened by this
-    /// version.
-    fn upgrade(s: &Said) {
-        let mut store = s.store.lock().unwrap();
-        store
-            .conn
-            .execute_batch(
-                "DROP TABLE passages_fts; DROP TABLE passages;
-                 DELETE FROM jobs WHERE kind != 'extract'; PRAGMA user_version = 19;",
-            )
-            .unwrap();
-        *store = Store::open(&s.path.with_file_name("t.db")).unwrap();
-    }
-
-    #[test]
-    fn what_was_read_before_there_was_an_archive_is_kept_once() {
-        let s = Said::new("s-before");
-        s.line(NOON, "user", "a walrus from before");
-        s.line(NOON, "assistant", "a pelican from before");
-        crate::watcher::ingest_file(&s.store, &s.path, true).unwrap();
-        upgrade(&s);
-        assert_eq!(s.kept(), [], "nothing is read while the store opens");
-        // Said since: the job of its own reads it, and goes first.
-        s.line(NOON, "user", "a heron since");
-        crate::watcher::ingest_file(&s.store, &s.path, true).unwrap();
-        s.store
-            .lock()
-            .unwrap()
-            .conn
-            .execute("UPDATE jobs SET run_after = NULL", [])
-            .unwrap();
-        assert!(run_next(&s.store).unwrap());
-        assert!(s.text().contains("a heron") && !s.text().contains("walrus"));
-        s.settle();
-        let once = s.kept();
-        let waiting = unembedded(&s.store.lock().unwrap(), 1).unwrap();
-        assert!(waiting[0].1.contains("walrus"), "the latest written first");
-        assert_eq!(
-            [
-                s.indexed("walrus"),
-                s.indexed("pelican"),
-                s.indexed("heron")
-            ],
-            [1, 1, 1]
-        );
-        // The next start does not go over it again.
-        let db = s.path.with_file_name("t.db");
-        *s.store.lock().unwrap() = Store::open(&db).unwrap();
-        s.settle();
-        assert_eq!(s.kept(), once);
-    }
-
-    #[test]
-    fn history_nobody_said_yes_to_stays_unread() {
-        let s = Said::new("s-parked");
-        s.line(NOON, "user", "a walrus before the install");
-        let before = std::fs::metadata(&s.path).unwrap().len();
-        s.line(NOON, "user", "a pelican after it");
-        crate::watcher::ingest_file(&s.store, &s.path, true).unwrap();
-        s.store
-            .lock()
-            .unwrap()
-            .conn
-            .execute(
-                "UPDATE ingest_cursors SET history_end = ?1",
-                [before as i64],
-            )
-            .unwrap();
-        upgrade(&s);
-        s.settle();
-        assert_eq!((s.indexed("walrus"), s.indexed("pelican")), (0, 1));
-    }
-
-    #[test]
-    fn turning_it_off_before_the_past_is_read_leaves_it_unread() {
-        let s = Said::new("s-off-early");
-        s.line(NOON, "user", "a walrus from before");
-        crate::watcher::ingest_file(&s.store, &s.path, true).unwrap();
-        upgrade(&s);
-        assert_eq!(counts(&s.store.lock().unwrap()).unwrap()["queued"], 1);
-        switch(&mut s.store.lock().unwrap(), false).unwrap();
-        switch(&mut s.store.lock().unwrap(), true).unwrap();
-        s.settle();
-        assert_eq!(s.kept(), []);
     }
 }

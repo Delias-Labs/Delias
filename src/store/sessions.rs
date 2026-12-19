@@ -384,19 +384,6 @@ impl Store {
         })
     }
 
-    /// Is it known which mode everything in `session` was said in? Not for
-    /// one switched before switches were dated: what it was then in is all
-    /// that is left of them.
-    pub fn modes_dated(&self, session: &str) -> rusqlite::Result<bool> {
-        if let ModeHistory::Log(log) = self.mode_history(session)? {
-            return Ok(log.first().is_none_or(|(_, m)| *m == SessionMode::DEFAULT));
-        }
-        let chosen = |s: &str| self.meta_get(&format!("{SESSION_MODE}{s}"));
-        let parent = self.meta_get(&format!("{}{session}", crate::watcher::FORKED_FROM))?;
-        Ok(chosen(session)?.is_none()
-            && parent.map(|p| chosen(&p)).transpose()?.flatten().is_none())
-    }
-
     /// The mode `session` was in at `unix_ms`: the last switch at or before
     /// then. A session never switched since the log began is in the mode
     /// `mode_of` gives it, as before.

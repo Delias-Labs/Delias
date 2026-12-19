@@ -63,13 +63,6 @@ impl Daemon {
         Self::start_in(extra, |home| seed(&mut open_store(&home.join("delias.db"))))
     }
 
-    /// On a copy of a store file that nothing but the daemon opens.
-    fn start_on_copy(db: &std::path::Path) -> Self {
-        Self::start_in(&[], |home| {
-            std::fs::copy(db, home.join("delias.db")).unwrap();
-        })
-    }
-
     /// `prepare` gets the empty home before the daemon starts in it.
     fn start_in(extra: &[(&str, &str)], prepare: impl FnOnce(&std::path::Path)) -> Self {
         let port = free_port();
@@ -649,49 +642,6 @@ fn context_of(out: &str) -> String {
         .as_str()
         .unwrap_or_default()
         .to_string()
-}
-
-/// Where two answers first differ, as a path of keys and indexes with the
-/// value on each side; `None` when they are equal. Key order is not a
-/// difference, as it is not to `==`.
-fn first_difference(
-    then: &serde_json::Value,
-    now: &serde_json::Value,
-    at: String,
-) -> Option<String> {
-    use serde_json::Value::{Array, Object};
-    match (then, now) {
-        (Object(a), Object(b)) => a
-            .keys()
-            .chain(b.keys().filter(|k| !a.contains_key(*k)))
-            .find_map(|k| {
-                let none = serde_json::Value::Null;
-                let (x, y) = (a.get(k).unwrap_or(&none), b.get(k).unwrap_or(&none));
-                match (a.contains_key(k), b.contains_key(k)) {
-                    (true, true) => first_difference(x, y, format!("{at}.{k}")),
-                    _ => Some(format!("{at}.{k}: then {x}, now {y} (missing on one side)")),
-                }
-            }),
-        (Array(a), Array(b)) => a
-            .iter()
-            .zip(b)
-            .enumerate()
-            .find_map(|(i, (x, y))| first_difference(x, y, format!("{at}[{i}]")))
-            .or_else(|| {
-                (a.len() != b.len())
-                    .then(|| format!("{at}: then {} items, now {}", a.len(), b.len()))
-            }),
-        _ if then == now => None,
-        // A score computed on another CPU can differ in its last digit;
-        // that is rounding, not a changed answer.
-        (serde_json::Value::Number(a), serde_json::Value::Number(b))
-            if matches!((a.as_f64(), b.as_f64()), (Some(x), Some(y))
-                if (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0)) =>
-        {
-            None
-        }
-        _ => Some(format!("{at}: then {then}, now {now}")),
-    }
 }
 
 impl Daemon {

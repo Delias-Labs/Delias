@@ -2,7 +2,7 @@ mod places;
 mod scopes;
 mod sessions;
 
-use super::schema::MIGRATIONS;
+use super::schema::{BASE, MIGRATIONS};
 use super::*;
 use std::path::Path;
 
@@ -699,52 +699,33 @@ fn a_new_store_has_the_schema_of_its_version() {
     }
 }
 
-/// A copy of the store a v14 binary wrote, taken to `version` by hand.
-fn old_store(dir: &str, version: usize) -> (std::path::PathBuf, Connection) {
-    let path = scratch(dir).join("t.db");
-    let old = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v14/delias.db");
-    std::fs::copy(old, &path).unwrap();
-    let place = crate::encrypt::Place::for_store(&path).unwrap();
-    let conn = crate::encrypt::connect(&path, &place).unwrap();
-    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
-    take_steps(&conn, 14, version);
-    (path, conn)
-}
-
-/// Schema steps after `from` up to `to`, as another process takes them;
-/// v17 is left out, a redaction these stores have nothing for.
-fn take_steps(conn: &Connection, from: usize, to: usize) {
-    for (i, sql) in MIGRATIONS.iter().enumerate().take(to).skip(from) {
-        if i + 1 != 17 {
-            conn.execute_batch(sql).unwrap();
-        }
-    }
-    conn.pragma_update(None, "user_version", to as i64).unwrap();
-}
-
 fn opens_whole(path: &Path) {
     let mut s = Store::open(path).unwrap();
-    assert_eq!(s.export_all().unwrap().len(), 19);
-    let added = s.insert(NewMemory::new("saved after the upgrade")).unwrap();
+    let added = s.insert(NewMemory::new("saved after it opened")).unwrap();
     assert!(s.share(&added.id, "team:core").is_ok());
-    assert_eq!(hits(&s, "upgrade").len(), 1);
+    assert_eq!(hits(&s, "opened").len(), 1);
     assert_eq!(s.fts_drift().unwrap().0, s.fts_drift().unwrap().1);
 }
 
-/// A second process that finds the store old while the first, of this
-/// version or a newer one, is upgrading it waits, finds it done and opens
-/// it, and so does everything after.
+/// A second process that finds the store new while the first, of this
+/// version or a newer one, is making it waits, finds it made and opens it,
+/// and so does everything after.
 #[test]
-fn a_store_two_processes_upgrade_at_once_opens_in_both_and_ever_after() {
-    let ours = MIGRATIONS.len() as i64;
+fn a_store_two_processes_make_at_once_opens_in_both_and_ever_after() {
+    let ours = BASE - 1 + MIGRATIONS.len() as i64;
     for reached in [ours, ours + 1] {
-        let (path, first) = old_store(&format!("delias-race-{reached}"), 16);
+        let path = scratch(&format!("delias-race-{reached}")).join("t.db");
+        let place = crate::encrypt::Place::for_store(&path).unwrap();
+        let first = crate::encrypt::connect(&path, &place).unwrap();
+        first.pragma_update(None, "journal_mode", "WAL").unwrap();
         first.execute_batch("BEGIN IMMEDIATE").unwrap();
         std::thread::scope(|s| {
             let second = s.spawn(|| Store::open(&path).map(drop));
             std::thread::sleep(std::time::Duration::from_millis(500));
-            assert!(!second.is_finished(), "did not wait for the upgrade");
-            take_steps(&first, 16, MIGRATIONS.len());
+            assert!(!second.is_finished(), "did not wait for the other process");
+            for sql in MIGRATIONS {
+                first.execute_batch(sql).unwrap();
+            }
             first.pragma_update(None, "user_version", reached).unwrap();
             first.execute_batch("COMMIT").unwrap();
             second.join().unwrap().unwrap();
@@ -757,16 +738,27 @@ fn a_store_two_processes_upgrade_at_once_opens_in_both_and_ever_after() {
     }
 }
 
-/// What a version that upgraded a store twice at once left: everything in
-/// the file, under the number of a step that can be taken again.
+/// What a development build from before the first release left is refused,
+/// and nothing is written to it.
 #[test]
-fn a_store_whose_version_fell_behind_what_it_holds_opens_again() {
-    for behind in [6, 10, 11, 17] {
-        let (path, conn) = old_store(&format!("delias-behind-{behind}"), MIGRATIONS.len());
-        conn.pragma_update(None, "user_version", behind).unwrap();
-        drop(conn);
-        opens_whole(&path);
-    }
+fn a_store_from_before_the_first_release_is_refused_untouched() {
+    let path = scratch("delias-unreleased").join("t.db");
+    drop(Store::open(&path).unwrap());
+    crate::encrypt::connect(&path, &crate::encrypt::Place::for_store(&path).unwrap())
+        .unwrap()
+        .pragma_update(None, "user_version", 14)
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let err = format!("{:#}", Store::open(&path).err().unwrap());
+    assert!(
+        err.contains("development build from before the first release (schema 14)")
+            && err.contains("dfddde3"),
+        "{err}"
+    );
+    assert!(
+        std::fs::read(&path).unwrap() == before,
+        "the store was written"
+    );
 }
 
 /// Built at run time, so this file carries nothing a scanner would flag.
@@ -854,102 +846,6 @@ fn a_key_in_a_saved_memory_is_stored_redacted() {
 
     assert!(nowhere(&s, &key));
     assert_eq!(s.fts_drift().unwrap().0, s.fts_drift().unwrap().1);
-}
-
-/// A store written before keys were redacted loses them on upgrade, in
-/// every version of every memory, and its search index follows.
-#[test]
-fn upgrading_redacts_keys_stored_before() {
-    let key = fake_key();
-    let dir = scratch("delias-v17");
-    let path = dir.join("t.db");
-    let (current, old) = {
-        let mut s = Store::open(&path).unwrap();
-        let first = s.insert(NewMemory::new("deploys read a key")).unwrap();
-        let current = s
-            .supersede(&first.id, NewMemory::new("deploys read another key"))
-            .unwrap()
-            .unwrap();
-        // As large as the vector a real embedder gives.
-        let vector: Vec<f32> = (0..crate::llm::EMBED_DIMS).map(|i| i as f32).collect();
-        s.set_embedding(&current.id, &vector).unwrap();
-        // Written the way a v16 binary wrote them: the key in the row and
-        // in the index.
-        let rowid: i64 = s
-            .conn
-            .query_row(
-                "SELECT rowid FROM memories WHERE id=?1",
-                [&current.id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        s.conn
-            .execute(
-                "INSERT INTO memories_fts(memories_fts, rowid, content, subject) \
-                 VALUES ('delete', ?1, 'deploys read another key', NULL)",
-                [rowid],
-            )
-            .unwrap();
-        let text = format!("deploys read {key} from CI");
-        s.conn
-            .execute(
-                "UPDATE memories SET content=?1, subject=?2 WHERE id=?3",
-                params![text, format!("ci {key}"), current.id],
-            )
-            .unwrap();
-        fts_add(&s.conn, rowid, &text, Some(&format!("ci {key}"))).unwrap();
-        // Embedded after it was written, as a v16 daemon did.
-        s.set_embedding(&current.id, &vector).unwrap();
-        s.conn
-            .execute(
-                "UPDATE memories SET content=?1 WHERE id=?2",
-                params![format!("deploys once read {key}"), first.id],
-            )
-            .unwrap();
-        for text in [format!("always use {key}"), "always use pnpm".to_string()] {
-            s.conn
-                .execute(
-                    "INSERT INTO user_sentences (project, session, said_at, text, vector) \
-                     VALUES ('p', 's', 1, ?1, x'00')",
-                    [text],
-                )
-                .unwrap();
-        }
-        s.conn.execute("DROP INDEX idx_mem_pins", []).unwrap();
-        s.conn.execute("DROP TABLE memory_audience", []).unwrap();
-        s.conn
-            .execute_batch("DROP TABLE passages_fts; DROP TABLE passages;")
-            .unwrap();
-        s.conn.execute("PRAGMA user_version = 16", []).unwrap();
-        (current.id, first.id)
-    };
-    let s = Store::open(&path).unwrap();
-    let current = s.get(&current).unwrap().unwrap();
-    assert_eq!(
-        current.content,
-        "deploys read [redacted anthropic-key] from CI"
-    );
-    assert_eq!(
-        current.subject.as_deref(),
-        Some("ci [redacted anthropic-key]")
-    );
-    assert_eq!(current.embedded, 0, "its vector was of the old text");
-    assert_eq!(
-        s.get(&old).unwrap().unwrap().content,
-        "deploys once read [redacted anthropic-key]"
-    );
-    assert!(nowhere(&s, &key));
-    assert_eq!(hits(&s, "redacted"), vec![current.content.clone()]);
-    assert_eq!(s.fts_drift().unwrap(), (1, 1));
-    let kept: Vec<String> = s
-        .conn
-        .prepare("SELECT text FROM user_sentences")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(kept, vec!["always use pnpm".to_string()]);
 }
 
 fn seed(s: &mut Store, content: &str, kind: &str, project: Option<&str>, conf: f64) -> Memory {
@@ -1328,30 +1224,6 @@ fn the_injection_query_leaves_out_everything_never_pushed() {
     }
     assert!(!never_pushed("codex"));
     assert!(!never_pushed(""));
-}
-
-/// A job an older version handed to a provider's batch is extracted by
-/// this one: nothing collects batches any more, and left as it was the
-/// stretch it names would never be read.
-#[test]
-fn a_job_an_older_version_left_in_a_batch_goes_back_to_the_queue() {
-    let dir = scratch("delias-batched");
-    let db = dir.join("t.db");
-    {
-        let s = Store::open(&db).unwrap();
-        s.enqueue("extract", &serde_json::json!({"path": "t.jsonl"}))
-            .unwrap();
-        s.claim_job("extract").unwrap().unwrap();
-        s.conn
-            .execute(
-                "UPDATE jobs SET status='batched', batch_ref='msgbatch_1'",
-                [],
-            )
-            .unwrap();
-    }
-    let s = Store::open(&db).unwrap();
-    let job = s.claim_job("extract").unwrap().expect("back in the queue");
-    assert_eq!(job.attempts, 1, "the try spent on the batch was given back");
 }
 
 #[test]

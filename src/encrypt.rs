@@ -971,38 +971,6 @@ mod tests {
         }
     }
 
-    /// A store from before keys were redacted, still in plaintext, is
-    /// redacted on its first open whether it is encrypted then or later.
-    #[test]
-    fn an_old_plaintext_store_is_redacted_whether_or_not_it_is_encrypted_now() {
-        let key = format!("sk-ant-api03-{}", "Zq9xL2mK7vB4".repeat(5));
-        for busy in [false, true] {
-            let db = dir(&format!("redact-{busy}")).join("delias.db");
-            let id = plaintext_store(&db).remove(0);
-            let plain = Connection::open(&db).unwrap();
-            plain
-                .execute(
-                    "UPDATE memories SET content = ?1 WHERE id = ?2",
-                    [format!("ci reads {key}"), id.clone()],
-                )
-                .unwrap();
-            plain.execute("DROP INDEX idx_mem_pins", []).unwrap();
-            plain.execute("DROP TABLE memory_audience", []).unwrap();
-            plain
-                .execute_batch("DROP TABLE passages_fts; DROP TABLE passages;")
-                .unwrap();
-            plain.execute("PRAGMA user_version = 16", []).unwrap();
-            let other = busy.then_some(plain);
-            let store = crate::store::Store::open(&db).unwrap();
-            assert_eq!(is_plaintext(&db), busy);
-            assert_eq!(
-                store.get(&id).unwrap().unwrap().content,
-                "ci reads [redacted anthropic-key]"
-            );
-            drop(other);
-        }
-    }
-
     #[test]
     fn a_copy_left_by_a_stopped_encryption_is_redone_not_trusted() {
         let db = dir("crash").join("delias.db");

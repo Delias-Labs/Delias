@@ -74,11 +74,9 @@ are left alone, and `delias doctor` names them until you delete them.
 
 **Your conversations are kept, word for word.** From the first start of this
 version, what you type and what your agent replies is kept beside the
-memories, in the same encrypted store, for `recall` to search. The transcripts
-Delias had already read are gone through once, in the background, and nothing
-says so on screen; `delias doctor` shows how much is kept. If your provider
-makes vectors, all of it is sent there to be found by meaning, what was said
-before the upgrade too. `delias setup --archive false` stops it and deletes
+memories, in the same encrypted store, for `recall` to search; `delias doctor`
+shows how much is kept. If your provider makes vectors, all of it is sent there
+to be found by meaning. `delias setup --archive false` stops it and deletes
 what is kept.
 
 **Your agent starts writing memories of its own.** A store made before this

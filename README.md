@@ -175,12 +175,6 @@ delias setup --archive false     # stop keeping conversations, and delete all th
 deletes all of it. Memories stay, and the choice stays yours through updates and
 reinstalls. `delias doctor` says how much is kept.
 
-An install that updates to the first version with this goes once, in the background, through
-the transcripts Delias had already read and keeps what was said in them under the same rules;
-history you were not asked about, or said no to, stays unread. So does a session whose mode was
-switched by a build from before switches were dated, since what was personal in it cannot be told
-from what was work.
-
 Your agent finds it through `recall`: the memories first, then up to eight passages of past
 conversations in the same project (in Claude Desktop's chat, which has none, of every project),
 each turn marked as yours or the agent's, under a line saying what they are: what was said then,
@@ -540,11 +534,7 @@ tokens[0]` becomes `token = [redacted secret]` — because telling code from a g
 password by its shape let passwords through; `password: string` and `token = getToken()`
 stay. Each becomes `[redacted <kind>]`, so the memory
 keeps the fact and loses the key — "the release job signs with `[redacted private-key]`". It
-covers what an agent saves through `remember`, before any model is asked about it, and the
-memories of a store from an earlier version, old versions included, the first time the new
-version opens it. It does not reach a copy of the store you made before that, lines an
-earlier version wrote to `deliasd.log`, or the disk under the plaintext store an earlier
-version left, which is deleted once the store is encrypted (below) but not overwritten.
+covers what an agent saves through `remember`, before any model is asked about it.
 The full list of shapes is in `src/secrets.rs`. A key of any other shape, or a short password made of words, is not
 caught: wrap that one. Under any other upper-case name ending in `_KEY`, or
 one with `private` in it, a value is redacted only when it looks generated and is not a
