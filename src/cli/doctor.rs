@@ -362,9 +362,8 @@ fn first_message(status: &serde_json::Value) {
     match status["brief"].as_str() {
         Some("model") => println!(
             "· first message  a brief your extraction model writes, one call per session \
-             start and compaction; one not ready within {} s follows at the agent's next \
-             step — to turn it off: delias setup --brief false",
-            secs("brief_budget_ms", 1500)
+             start and compaction; one not ready in time follows at the agent's next \
+             step — to turn it off: delias setup --brief false"
         ),
         Some("off") => println!(
             "· first message  brief turned off; the agent is asked to recall — \

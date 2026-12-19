@@ -132,10 +132,10 @@ itself (below), for a quarter to a third less per session (`bench/README.md`, "O
 session"). It costs one call to your extraction model per session start and per
 compaction, 794 to 917 tokens in on `gemini-3.5-flash-lite`, and on a free tier each one
 counts against the provider's daily request limit. The first message waits for it at most
-1.5 seconds; the whole hook took 0.6 to 1.2 seconds with that hosted model. A slower
-brief, such as one through your Claude Code, does not hold the message: it goes on
-without one, and the brief reaches the agent at its next step — its next tool call or
-your next message — once it is ready. A model that has
+1.5 seconds; the whole hook took 0.6 to 1.2 seconds with that hosted model. A brief through
+your Claude Code is not waited for at all: the message goes on at once, and the brief
+reaches the agent at its next step — its next tool call or your next message — once it is
+ready, as does a hosted model's that misses the 1.5 seconds. A model that has
 not answered within 60 seconds is given up on, the agent gets the line below at that next
 step instead, and your model is not asked for a brief again for a day (`delias setup
 --brief`, or a new key, tries it again at once); one that fails sooner, such as on a rate limit, is just asked again at the next session start.

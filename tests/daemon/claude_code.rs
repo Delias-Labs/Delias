@@ -42,6 +42,7 @@ cat > stdin
 cat stderr >&2
 case "$*" in *--json-schema*) answer=extraction ;; *) answer=short ;; esac
 [ -e "$answer-hangs" ] && hang
+[ -e "$answer-delay" ] && sleep "$(cat "$answer-delay")"
 cat opening
 [ -e "$answer-hangs" ] && wait
 cat $answer
@@ -831,6 +832,41 @@ fn a_daemon_that_stops_late_leaves_the_next_one_alone() {
     assert_eq!(std::fs::read_to_string(&pid).unwrap_or_default(), "1");
     let store = open_store(&d.home.join("delias.db"));
     assert_eq!(store.jobs(None, 10).unwrap()[0].status, "running");
+}
+
+/// A brief through Claude Code never holds the first message, even one it
+/// would have written within the second and a half a hosted model is waited
+/// for: the message goes on with neither the brief nor the line, and the
+/// brief reaches the agent at its next tool call.
+#[test]
+fn a_brief_through_claude_code_is_not_waited_for() {
+    let claude = FakeClaude::new();
+    claude.write("short-delay", "2");
+    let d = claude.daemon(0);
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "invoice totals use banker's rounding", "project": "/work/demo"}),
+    );
+    let path = d.write_transcript("s1", &["hi"]);
+    let started = Instant::now();
+    let (out, _) = d.hook(
+        "prompt",
+        task("s1", "/work/demo", "fix the invoice rounding bug"),
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "waited for Claude Code: {:?}",
+        started.elapsed()
+    );
+    assert!(!out.contains(NUDGE) && !out.contains(BRIEF), "{out:?}");
+
+    std::thread::sleep(Duration::from_secs(4));
+    let said = context_of(&d.hook("tool-done", tool_done("s1", &path)).0);
+    assert!(
+        said.contains("\n- invoice totals use banker's rounding\n") && !said.contains(NUDGE),
+        "{said:?}"
+    );
+    assert_eq!(claude.calls(), 1, "one call");
 }
 
 /// At 80% of a plan's window nothing more is started, by the queue, a brief

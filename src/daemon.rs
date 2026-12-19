@@ -434,7 +434,6 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
     counts["agent_writes"] = serde_json::json!(crate::watcher::agent_writes(&store));
     counts["brief"] = serde_json::json!(brief_mode(&state, &store));
     counts["brief_slow_until"] = serde_json::json!(brief_slow_until(&store));
-    counts["brief_budget_ms"] = serde_json::json!(brief_budget().as_millis() as u64);
     counts["brief_cap_ms"] = serde_json::json!(brief_cap().as_millis() as u64);
     counts["local_embeddings"] = serde_json::json!(state.local.status(&store).to_string());
     counts["mcp_seen"] = serde_json::json!(crate::watcher::mcp_has_connected(&store));
@@ -1962,13 +1961,21 @@ const BRIEF_CANDIDATES: usize = 30;
 /// `DELIAS_BRIEF_MS` first. Past it the message goes on without a brief, and
 /// the brief follows at the session's next hook (`park_brief`).
 ///
-/// 1.5 s: the whole hook took 0.6 to 1.2 s with a hosted model on the bench
-/// (bench/README.md, "Once per session"), so such a model is not cut off,
-/// and nothing slower holds a message for longer than that. The override is
-/// capped at 6 s, the budget this used to have, so that after
-/// `QUERY_EMBED_WAIT` it stays under the 10 s the prompt hook waits.
-fn brief_budget() -> std::time::Duration {
-    ms_from_env("DELIAS_BRIEF_MS", 1_500).min(std::time::Duration::from_secs(6))
+/// 1.5 s for a hosted model: the whole hook took 0.6 to 1.2 s with one on the
+/// bench (bench/README.md, "Once per session"), so such a model is not cut
+/// off. Not at all through Claude Code, which never made the 1.5 s: in one
+/// real session from 2026-12-17 to 12-19, none of the briefs arrived with the
+/// message and eight arrived late, while eight of the fifteen first messages
+/// after a session start or compaction took 1.6 to 3.8 s in the hook (Claude
+/// Code's own `durationMs`), against a median of 0.3 s for the rest. The
+/// override is capped at 6 s so that after `QUERY_EMBED_WAIT` it stays under
+/// the 10 s the prompt hook waits.
+fn brief_budget(compute: &crate::llm::Compute) -> std::time::Duration {
+    let default = match compute {
+        crate::llm::Compute::ClaudeCode { .. } => 0,
+        _ => 1_500,
+    };
+    ms_from_env("DELIAS_BRIEF_MS", default).min(std::time::Duration::from_secs(6))
 }
 
 /// How long a brief call that missed `brief_budget` may go on in the
@@ -2142,7 +2149,7 @@ async fn brief_for(
             .as_ref()
             .map(|e| e.brief(&task, &offered))
     });
-    match tokio::time::timeout(brief_budget(), &mut call).await {
+    match tokio::time::timeout(brief_budget(&state.compute), &mut call).await {
         Ok(joined) => brief_said(joined, &notes, crate::hook::BRIEF_HEADING),
         Err(_) => {
             park_brief(state, session, call, notes);
@@ -2205,7 +2212,7 @@ fn park_brief(state: &AppState, session: &str, call: BriefCall, notes: Vec<Strin
         late.insert(session.to_string(), (started, None));
     }
     let (state, session) = (state.clone(), session.to_string());
-    let left = brief_cap().saturating_sub(brief_budget());
+    let left = brief_cap().saturating_sub(brief_budget(&state.compute));
     tokio::spawn(async move {
         // Known limit: a call ended at the cap runs on in its thread until the
         // client's own timeout, and is paid for; only its answer is dropped.
@@ -2273,8 +2280,12 @@ async fn search(
             let due = claim_brief(&store, s);
             // A discarded or no-record session's message is not sent
             // anywhere either.
+            // Nor is a Claude Code that is known to be waiting asked: with no
+            // wait for its answer, the refusal would come too late to put
+            // the line in its place.
             let by_model = due
                 && matches!(brief_mode(&state, &store), "model" | "forced-model")
+                && crate::claude_code::held().is_none()
                 && store.keeps(&who)?;
             (due, by_model)
         }
