@@ -5,7 +5,7 @@ use super::claude::{
     install_indicator, register_desktop, register_via_cli, register_via_json, registered_with,
 };
 use super::codex::{Footer, codex_footer_default, register_codex_mcp};
-use super::{agent_writes_on, mcp_reached, print_steering};
+use super::{agent_writes_on, mcp_reached, own_exe, print_steering};
 use crate::api_client::ApiClient;
 use crate::config::Config;
 use crate::store::iso;
@@ -71,9 +71,7 @@ struct Tally {
 /// opening the store, so nothing reaches for its key; what `/delias:doctor`
 /// shows from inside a session (`hook::doctor_report`).
 pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
-    let exe = std::env::current_exe()?;
-    let exe = exe.canonicalize().unwrap_or(exe);
-    let exe = exe.to_string_lossy().to_string();
+    let exe = own_exe()?;
     let tally = &mut Tally::default();
     let client = ApiClient::new(config);
 

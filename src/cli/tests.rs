@@ -810,3 +810,21 @@ fn query_encoding_survives_paths_and_spaces() {
         "?q=two%20words&limit=5"
     );
 }
+
+/// Each question takes the answers it took before the two were one: a bare
+/// Enter is the default, and only the other answer spelled out changes it.
+#[test]
+fn a_question_s_default_holds_unless_the_other_answer_is_given() {
+    for line in ["y\n", "Y\n", " yes \n"] {
+        assert!(answered(line, false), "{line:?}");
+    }
+    for line in ["\n", "n\n", "yes please\n", "YES\n"] {
+        assert!(!answered(line, false), "{line:?}");
+    }
+    for line in ["n\n", "N\n", "no\n"] {
+        assert!(!answered(line, true), "{line:?}");
+    }
+    for line in ["\n", "y\n", "nope\n", "NO\n"] {
+        assert!(answered(line, true), "{line:?}");
+    }
+}

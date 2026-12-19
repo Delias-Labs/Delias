@@ -478,12 +478,20 @@ pub fn session(config: &Config, mode: &str, session: Option<String>) -> Result<(
     Ok(())
 }
 
+/// This binary as hooks and MCP entries name it: its real path, links resolved.
+fn own_exe() -> Result<String> {
+    let exe = std::env::current_exe()?;
+    Ok(exe
+        .canonicalize()
+        .unwrap_or(exe)
+        .to_string_lossy()
+        .to_string())
+}
+
 /// Register the MCP server with Claude Code. Prefers the `claude` CLI (it owns
 /// its config format); falls back to editing ~/.claude.json in place.
 pub fn install(config: &Config, after_update: bool) -> Result<()> {
-    let exe = std::env::current_exe()?;
-    let exe = exe.canonicalize().unwrap_or(exe);
-    let exe = exe.to_string_lossy().to_string();
+    let exe = own_exe()?;
     let path = Config::claude_json_path();
     // No entry at all, as opposed to one pointing at an old path: the server
     // was not there, so sessions opened since an earlier install had no tool,
@@ -821,7 +829,7 @@ fn offer_history(config: &Config, compute: &crate::llm::Compute) -> Result<()> {
         println!("  all until a model is connected, since without one the queue simply waits.\n");
     }
 
-    if !confirm("  Distil these past sessions?")? {
+    if !ask("  Distil these past sessions?", false)? {
         println!("\n· leaving history alone; new sessions are captured from here on");
         println!("  Changed your mind later:  delias history\n");
         set_history(config, false)?;
@@ -1045,7 +1053,7 @@ fn offer_local_embeddings(client: &ApiClient) -> Result<()> {
         "\n· your provider makes no vectors, so recall by meaning downloads a local model in \
          the background\n  ({LOCAL_MODEL_SIZES}). To turn it off: delias setup --local-embeddings false"
     );
-    let yes = !std::io::stdin().is_terminal() || confirm_yes("  Download it?")?;
+    let yes = !std::io::stdin().is_terminal() || ask("  Download it?", true)?;
     client.post("/api/local-embeddings", &json!({ "on": yes }))?;
     if !yes {
         println!("· left off; recall stays keyword-only. Later:  delias setup --local-embeddings");
@@ -1075,24 +1083,24 @@ pub fn capture_report(client: &ApiClient, paused: bool, chat: Option<&str>) -> R
     })
 }
 
-/// A yes/no question with "no" as the answer to a bare Enter.
-fn confirm(question: &str) -> Result<bool> {
+/// A yes/no question, answered by `answered`.
+fn ask(question: &str, default: bool) -> Result<bool> {
     use std::io::Write;
-    print!("{question} [y/N] ");
+    print!("{question} {} ", if default { "[Y/n]" } else { "[y/N]" });
     std::io::stdout().flush()?;
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
-    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
+    Ok(answered(&line, default))
 }
 
-/// A yes/no question with "yes" as the answer to a bare Enter.
-fn confirm_yes(question: &str) -> Result<bool> {
-    use std::io::Write;
-    print!("{question} [Y/n] ");
-    std::io::stdout().flush()?;
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line)?;
-    Ok(!matches!(line.trim(), "n" | "N" | "no"))
+/// `default`, unless `line` is the other answer spelled out.
+fn answered(line: &str, default: bool) -> bool {
+    let other: &[&str] = if default {
+        &["n", "N", "no"]
+    } else {
+        &["y", "Y", "yes"]
+    };
+    default != other.contains(&line.trim())
 }
 
 /// Whether the agent is being asked to save, as a running daemon says;
@@ -1370,13 +1378,7 @@ fn agent_writes(config: &Config, on: bool) -> Result<()> {
     let mut codex_changed = false;
     if codex.is_dir() {
         // The path install writes, or the two would keep rewriting each other.
-        let exe = std::env::current_exe()?;
-        let exe = exe
-            .canonicalize()
-            .unwrap_or(exe)
-            .to_string_lossy()
-            .to_string();
-        if register_codex_mcp(&codex.join("config.toml"), &exe, Some(on))? {
+        if register_codex_mcp(&codex.join("config.toml"), &own_exe()?, Some(on))? {
             codex_changed = true;
             println!(
                 "· Codex: remember {} without asking",
