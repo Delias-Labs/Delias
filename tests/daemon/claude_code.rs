@@ -540,21 +540,6 @@ fn a_model_missing_one_morning_is_not_replaced_by_claude_code() {
         serde_json::Value::Null
     );
 
-    // The same from a version that kept no note of what it ran on: the
-    // update asks it before it stops it.
-    let older = Daemon::start_with(&with_local);
-    open_store(&older.home.join("delias.db"))
-        .meta_delete("compute_found")
-        .unwrap();
-    for command in [&["install", "--after-update"][..], &["setup"][..]] {
-        let (out, ok) = older.cli_with(&[(name, &path)], command);
-        assert!(
-            ok && out.contains("Extraction last ran on local (qwen)"),
-            "{command:?}: {out}"
-        );
-        assert!(!older.config_file().contains("claude_code"), "{command:?}");
-    }
-
     // Back again, it is found; and from Claude Code, the command setup names
     // is the one that leads to it.
     let (out, _) = d.cli_with(&with_local, &["setup"]);

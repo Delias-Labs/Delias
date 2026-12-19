@@ -65,8 +65,7 @@ const SAVE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Meta: the last key or local model a start of the daemon found by itself.
 /// Nothing is saved for one, so this is all that tells "missing today" from
-/// "never had one" (`cli::settle_compute`, which also leaves here what the
-/// daemon before an update ran on).
+/// "never had one" (`cli::settle_compute`).
 const COMPUTE_FOUND: &str = "compute_found";
 
 /// Meta: the user was told that their Claude Code had been chosen.
@@ -215,7 +214,6 @@ async fn serve(
         .route("/api/agent-writes", post(agent_writes))
         .route("/api/brief", post(brief))
         .route("/api/archive", post(archive))
-        .route("/api/compute-found", post(compute_found))
         .route("/api/person", post(person))
         .route("/api/local-embeddings", post(local_embeddings))
         .route("/api/updates", post(updates))
@@ -2009,21 +2007,6 @@ async fn brief(
     Ok(Json(
         serde_json::json!({ "brief": brief_mode(&state, &store) }),
     ))
-}
-
-#[derive(Deserialize)]
-struct ComputeFoundBody {
-    provider: String,
-}
-
-/// What the daemon before this one extracted with (`cli::settle_compute`).
-async fn compute_found(
-    State(state): State<AppState>,
-    Json(body): Json<ComputeFoundBody>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let store = state.store.lock().unwrap();
-    store.meta_set(COMPUTE_FOUND, &body.provider)?;
-    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]

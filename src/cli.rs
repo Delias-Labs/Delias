@@ -555,9 +555,6 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     // install that asked it would register Codex for a mode the user is no
     // longer in, and say so on screen.
     let client = ApiClient::new(config);
-    // Asked while it can still answer: the next one starts without what is
-    // missing just now.
-    let ran_on = client.get("/api/status").unwrap_or_default()["extraction"]["provider"].take();
     stop_daemon(config, &client);
     // While the daemon is down, so nothing greets in between. Only a store
     // that exists: a fresh one has no greeting to forget.
@@ -570,7 +567,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     let daemon = client.ensure_daemon();
     // Held like the local model below: a choice that could not be saved is
     // reported, and what is left of the install is still done.
-    let settled = settle_compute(config, &client, ran_on.as_str());
+    let settled = settle_compute(config, &client);
     let writes = agent_writes_on(config);
     let codex = install_codex(config, &exe, writes)?;
     daemon?;
@@ -657,15 +654,12 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
 /// The store is not opened here but asked about: a second process opening it
 /// beside a daemon that is migrating it can leave it unopenable.
 ///
-/// `ran_on`: what the daemon before this one extracted with.
-///
-/// Known limit: one from before `compute_found` that was not running, did not
-/// answer, or had itself started without its model leaves nothing to ask. Claude Code is
-/// then chosen over a local model that is down or a key this shell lacks.
+/// Known limit: a store whose daemon never started with its model leaves
+/// nothing to ask. Claude Code is then chosen over a local model that is down
+/// or a key this shell lacks.
 fn settle_compute(
     config: &Config,
     client: &ApiClient,
-    ran_on: Option<&str>,
 ) -> Result<(crate::llm::Compute, Option<String>)> {
     use crate::claude_code::{DEFAULT_MODEL, LOGIN_DEADLINE, Why, usable};
     use crate::llm::Compute;
@@ -674,12 +668,6 @@ fn settle_compute(
     let found = Compute::detect(config);
     if found != Compute::None {
         return Ok((found, unreadable));
-    }
-    // Not saved, or it would have been found.
-    if let Some(was) = ran_on.filter(|was| !was.starts_with("Claude Code")) {
-        client
-            .post("/api/compute-found", &json!({ "provider": was }))
-            .context("keeping what extraction ran on")?;
     }
     if unreadable.is_some() || config.claude_code() == Some(false) {
         return Ok((Compute::None, unreadable));
@@ -1234,7 +1222,7 @@ pub fn setup(
 
     let client = ApiClient::new(config);
     client.ensure_daemon()?;
-    let (found, note) = settle_compute(config, &client, None)?;
+    let (found, note) = settle_compute(config, &client)?;
     if let Some(note) = note {
         println!("{note}\n");
     }
