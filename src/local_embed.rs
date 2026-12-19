@@ -33,12 +33,13 @@
 //! every platform. So the daemon stays at 12 MB whether local embeddings are
 //! on or not, and the price is a pipe: about a millisecond a call.
 
-use crate::bert::{BertModel, Config, VocabTable};
+use crate::bert::{BertModel, VocabTable};
 use crate::llm::AnyEmbedder;
 use crate::store::Store;
 use anyhow::{Context, Result};
 use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
+use candle_transformers::models::bert::Config;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -343,7 +344,7 @@ impl Engine {
 
         // (rows, width, hidden) → mean over the real tokens, as e5 specifies.
         let t1 = std::time::Instant::now();
-        let hidden = l.model.forward(&ids, &types, Some(&mask))?;
+        let hidden = l.model.forward(&ids, &types, &mask)?;
         let t_fwd = t1.elapsed();
         let m = mask.to_dtype(hidden.dtype())?.unsqueeze(2)?;
         let summed = hidden.broadcast_mul(&m)?.sum(1)?;
@@ -944,5 +945,101 @@ mod tests {
         );
         assert!(sweden > FLOOR, "and clear the floor: {sweden:.3}");
         assert_eq!(v[0].len(), crate::llm::EMBED_DIMS);
+    }
+
+    /// Proof that a change to the model code computes the same vectors: a
+    /// fixed corpus (scripts, lengths past the token limit, near-empty texts,
+    /// both prefixes) embedded and written to `DELIAS_PARITY_OUT`, then
+    /// compared with an earlier run's file in `DELIAS_PARITY_BASE`.
+    /// `DELIAS_PARITY_MODEL=<model dir> DELIAS_PARITY_OUT=new.bin
+    /// [DELIAS_PARITY_BASE=old.bin] cargo test --release --lib parity -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn parity_of_vectors_across_a_fixed_corpus() {
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} not set"));
+        let mut e = Engine::new(Path::new(&var("DELIAS_PARITY_MODEL"))).unwrap();
+        let sentences = [
+            "Caroline is originally from Sweden",
+            "where did Caroline move from four years ago?",
+            "the team stands up at 10:15 in Berlin time",
+            "deploys go through GitHub Actions — budget $70K by 2024-05-01",
+            "MSRV is 1.92; candle stays on 0.9.2 because 0.10 needs nightly on arm64",
+            "Мелани ходила в поход с детьми за несколько недель до 13 сентября 2023 года.",
+            "Пользователь пишет по-русски, а код и коммиты — на английском.",
+            "日本語のテキストと中文混合，还有emoji 🎨🏕️ and café naïve résumé",
+            "数据库存储在本地，不会发送到任何服务器。",
+            "한국어 문장도 섞여 있습니다",
+            "  leading and   multiple    spaces ",
+            "tabs\tand\nnewlines are whitespace too",
+            "Ünïcödé wïth cömbining marks: e\u{301} vs \u{e9}",
+            "fn main() { println!(\"hello\"); }",
+            "SELECT id FROM memories WHERE scope IS NULL;",
+            "<s> literal </s> in text",
+            "supercalifragilisticexpialidocious antidisestablishmentarianism",
+            "a",
+            "",
+            " ",
+            ".",
+            "\n",
+            "🎉",
+            "1234567890",
+        ];
+        let words = [
+            "memory",
+            "daemon",
+            "search",
+            "vector",
+            "память",
+            "поиск",
+            "记忆",
+            "검색",
+            "rust",
+            "token",
+            "the",
+            "and",
+            "decided",
+            "решили",
+            "because",
+        ];
+        let mut corpus: Vec<String> = sentences.iter().map(|s| s.to_string()).collect();
+        for i in 0..170 {
+            let n = 1 + (i * 7) % 40;
+            let text: Vec<&str> = (0..n)
+                .map(|k| words[(i * 13 + k * 5) % words.len()])
+                .collect();
+            corpus.push(text.join(" "));
+        }
+        for i in 0..12 {
+            // Past MAX_TOKENS, so truncation is exercised too.
+            corpus.push(sentences[i % 12].repeat(10 + i * 15));
+        }
+        assert!(corpus.len() >= 200);
+
+        let mut out = Vec::new();
+        for prefix in [QUERY_PREFIX, PASSAGE_PREFIX] {
+            for v in e.embed(prefix, &corpus).unwrap() {
+                assert_eq!(v.len(), crate::llm::EMBED_DIMS);
+                out.extend(v);
+            }
+        }
+        let bytes: Vec<u8> = out.iter().flat_map(|x| x.to_le_bytes()).collect();
+        std::fs::write(var("DELIAS_PARITY_OUT"), &bytes).unwrap();
+        eprintln!("{} vectors written", out.len() / crate::llm::EMBED_DIMS);
+
+        if let Ok(base) = std::env::var("DELIAS_PARITY_BASE") {
+            let base: Vec<f32> = std::fs::read(base)
+                .unwrap()
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect();
+            assert_eq!(base.len(), out.len(), "a different number of vectors");
+            let worst = base
+                .iter()
+                .zip(&out)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0f32, f32::max);
+            eprintln!("max abs difference {worst:e}");
+            assert!(worst <= 1e-6, "vectors moved by {worst:e}");
+        }
     }
 }
