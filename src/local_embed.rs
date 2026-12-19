@@ -84,11 +84,6 @@ const MAX_TOKENS: usize = 512;
 /// How many texts go through the model at once. See `embed_with`.
 const LOCAL_BATCH: usize = 8;
 
-struct Loaded {
-    model: BertModel,
-    tokenizer: crate::spm::Spm,
-}
-
 pub struct LocalEmbedder {
     dir: PathBuf,
     /// The child process, when one is running. A Mutex rather than a
@@ -183,9 +178,6 @@ impl LocalEmbedder {
         let dir = model_dir(home);
         if !dir.join("model.safetensors").exists() {
             anyhow::bail!("the local embedding model is not downloaded");
-        } else if !dir.join("pieces.tsv").exists() {
-            // Downloaded before the compact tokenizer existed.
-            crate::spm::convert(&dir)?;
         }
         Ok(Self {
             dir,
@@ -291,14 +283,38 @@ pub fn serve_worker(dir: &Path) -> Result<()> {
 
 /// The model itself, in whichever process runs it.
 pub(crate) struct Engine {
-    loaded: Loaded,
+    model: BertModel,
+    tokenizer: crate::spm::Spm,
 }
 
 impl Engine {
     pub(crate) fn new(dir: &Path) -> Result<Self> {
-        Ok(Self {
-            loaded: load_model(dir)?,
-        })
+        let started = std::time::Instant::now();
+        let config: Config = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("config.json")).context("reading config.json")?,
+        )
+        .context("parsing config.json")?;
+        let tokenizer = crate::spm::Spm::load(dir).context("loading the tokenizer")?;
+        // Safe: the file is ours, written whole and renamed into place, and
+        // nothing rewrites it while the daemon runs.
+        let vb = unsafe {
+            VarBuilder::from_mmaped_safetensors(
+                &[dir.join("model.safetensors")],
+                // Weights are f16 on disk and computed in f32: candle 0.9's
+                // f16 path on the CPU returns NaN for every vector, which the
+                // store would save and the search would silently score as
+                // below the floor.
+                DType::F32,
+                &Device::Cpu,
+            )?
+        };
+        let vocab = VocabTable::open(&dir.join("model.safetensors"))?;
+        let model = BertModel::load(vb, &config, vocab).context("loading the model")?;
+        tracing::debug!(
+            "loaded the local embedding model in {:?}",
+            started.elapsed()
+        );
+        Ok(Self { model, tokenizer })
     }
 
     pub(crate) fn embed(&mut self, prefix: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
@@ -318,14 +334,12 @@ impl Engine {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
-        let l = &mut self.loaded;
-
         let device = Device::Cpu;
         let prefixed: Vec<String> = texts.iter().map(|t| format!("{prefix}{t}")).collect();
         let t0 = std::time::Instant::now();
         let encoded: Vec<Vec<u32>> = prefixed
             .iter()
-            .map(|t| l.tokenizer.encode(t, MAX_TOKENS))
+            .map(|t| self.tokenizer.encode(t, MAX_TOKENS))
             .collect();
         let t_tok = t0.elapsed();
         let rows = encoded.len();
@@ -344,7 +358,7 @@ impl Engine {
 
         // (rows, width, hidden) → mean over the real tokens, as e5 specifies.
         let t1 = std::time::Instant::now();
-        let hidden = l.model.forward(&ids, &types, &mask)?;
+        let hidden = self.model.forward(&ids, &types, &mask)?;
         let t_fwd = t1.elapsed();
         let m = mask.to_dtype(hidden.dtype())?.unsqueeze(2)?;
         let summed = hidden.broadcast_mul(&m)?.sum(1)?;
@@ -357,38 +371,6 @@ impl Engine {
         );
         Ok(out.into_iter().map(crate::llm::normalise).collect())
     }
-}
-
-/// Weights are f16 on disk and computed in f32 everywhere: candle 0.9's f16
-/// path on the CPU returns NaN for every vector, which the store would save
-/// and the search would silently score as below the floor.
-fn compute_dtype() -> DType {
-    DType::F32
-}
-
-fn load_model(dir: &Path) -> Result<Loaded> {
-    let started = std::time::Instant::now();
-    let config: Config = serde_json::from_str(
-        &std::fs::read_to_string(dir.join("config.json")).context("reading config.json")?,
-    )
-    .context("parsing config.json")?;
-    let tokenizer = crate::spm::Spm::load(dir).context("loading the tokenizer")?;
-    // Safe: the file is ours, written whole and renamed into place, and
-    // nothing rewrites it while the daemon runs.
-    let vb = unsafe {
-        VarBuilder::from_mmaped_safetensors(
-            &[dir.join("model.safetensors")],
-            compute_dtype(),
-            &Device::Cpu,
-        )?
-    };
-    let vocab = VocabTable::open(&dir.join("model.safetensors"))?;
-    let model = BertModel::load(vb, &config, vocab).context("loading the model")?;
-    tracing::debug!(
-        "loaded the local embedding model in {:?}",
-        started.elapsed()
-    );
-    Ok(Loaded { model, tokenizer })
 }
 
 pub(crate) fn model_dir(home: &Path) -> PathBuf {
@@ -578,18 +560,10 @@ impl LocalModel {
         })
     }
 
-    /// At startup: pick up a download a restart interrupted. A model already
-    /// on disk from before there was a switch counts as a yes, so nobody is
-    /// offered a download of what they have.
+    /// At startup: pick up a download a restart interrupted.
     pub fn resume(self: &Arc<Self>, store: &Store) {
-        match store.meta_get(META_KEY).ok().flatten().as_deref() {
-            Some("on") => self.fetch(),
-            None if matches!(self.embedder.get(), Some(AnyEmbedder::Local(_))) => {
-                if let Err(e) = store.meta_set(META_KEY, "on") {
-                    tracing::warn!("could not record local embeddings as on: {e}");
-                }
-            }
-            _ => {}
+        if store.meta_get(META_KEY).ok().flatten().as_deref() == Some("on") {
+            self.fetch();
         }
     }
 
@@ -766,17 +740,6 @@ mod tests {
         let m = LocalModel::with_base(&home, None, None);
         m.resume(&store);
         assert_eq!(m.status(&store), Status::Unset);
-    }
-
-    #[test]
-    fn a_model_already_on_disk_counts_as_a_yes() {
-        let (home, store) = fixture();
-        fake_model(&home);
-        let local = crate::llm::Compute::None.any_embedder(&home, true);
-        let m = LocalModel::with_base(&home, local, None);
-        m.resume(&store);
-        assert_eq!(store.meta_get(META_KEY).unwrap().as_deref(), Some("on"));
-        assert_eq!(m.status(&store), Status::Ready);
     }
 
     #[test]
