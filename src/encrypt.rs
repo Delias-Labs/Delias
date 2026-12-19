@@ -266,8 +266,8 @@ pub fn refuse_plaintext(path: &Path) -> Result<()> {
     if is_plaintext(path) {
         bail!(
             "{}: this store is not encrypted, so it was written by a development build from \
-             before the first release; open it once with the build that wrote it or a build of \
-             commit dfddde3, then try again",
+             before the first release; open it once with a build of commit dfddde3, then try \
+             again",
             path.display()
         );
     }

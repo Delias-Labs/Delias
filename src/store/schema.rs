@@ -256,8 +256,8 @@ impl Store {
         if (1..BASE).contains(&version) {
             anyhow::bail!(
                 "{}: this store was written by a development build from before the first \
-                 release (schema {version}); open it once with the build that wrote it or a \
-                 build of commit dfddde3, then try again",
+                 release (schema {version}); open it once with a build of commit dfddde3, then \
+                 try again",
                 path.display()
             );
         }
