@@ -155,27 +155,7 @@ impl Store {
         Ok(n)
     }
 
-    /// Keyword and meaning, merged.
-    ///
-    /// Reciprocal rank fusion rather than a weighted sum of scores: bm25 and
-    /// cosine are not on the same scale and never will be, so blending the
-    /// numbers means inventing a conversion rate between them. Blending the
-    /// *positions* needs no such invention — a result both methods rank highly
-    /// wins, and one that only keyword search can find still places.
-    ///
-    /// With no vectors this degrades to exactly the keyword search it replaced.
-    pub fn hybrid_search(
-        &self,
-        query: &str,
-        vector: Option<(&[f32], f32)>,
-        f: &ListFilter,
-    ) -> rusqlite::Result<Vec<Hit>> {
-        let keyword = self.keyword_side(query, f)?;
-        let semantic = self.meaning_side(vector, f)?;
-        self.fuse(keyword, semantic, f)
-    }
-
-    /// The keyword half of `hybrid_search`, deeper than the page so the
+    /// The keyword half of a search (`fuse`), deeper than the page so the
     /// fusion has something to weigh. Separate so a caller can run it while
     /// the query is still being embedded.
     pub fn keyword_side(&self, query: &str, f: &ListFilter) -> rusqlite::Result<Vec<Hit>> {
@@ -200,7 +180,15 @@ impl Store {
             .transpose()
     }
 
-    /// The rest of `hybrid_search`, given its two halves.
+    /// Keyword and meaning, merged, given the two halves.
+    ///
+    /// Reciprocal rank fusion rather than a weighted sum of scores: bm25 and
+    /// cosine are not on the same scale and never will be, so blending the
+    /// numbers means inventing a conversion rate between them. Blending the
+    /// *positions* needs no such invention — a result both methods rank highly
+    /// wins, and one that only keyword search can find still places.
+    ///
+    /// With no vectors this degrades to exactly the keyword search it replaced.
     pub fn fuse(
         &self,
         keyword: Vec<Hit>,
@@ -442,17 +430,14 @@ pub(crate) fn fts_terms(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// Two rankings merged by position, best first (`Store::hybrid_search`).
+/// Two rankings merged by position, best first (`Store::fuse`).
 pub(crate) fn by_rank<T: Eq + std::hash::Hash>(
     a: impl IntoIterator<Item = T>,
     b: impl IntoIterator<Item = T>,
 ) -> Vec<(T, f64)> {
     const K: f64 = 60.0; // the usual damping: rank 1 is worth ~1.6× rank 10
     let mut fused: std::collections::HashMap<T, f64> = std::collections::HashMap::new();
-    for (rank, id) in a.into_iter().enumerate() {
-        *fused.entry(id).or_default() += 1.0 / (K + rank as f64 + 1.0);
-    }
-    for (rank, id) in b.into_iter().enumerate() {
+    for (rank, id) in a.into_iter().enumerate().chain(b.into_iter().enumerate()) {
         *fused.entry(id).or_default() += 1.0 / (K + rank as f64 + 1.0);
     }
     let mut ranked: Vec<(T, f64)> = fused.into_iter().collect();

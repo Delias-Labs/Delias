@@ -157,15 +157,7 @@ pub fn gray_question(store: &Store, new: &NewMemory) -> Result<Option<crate::sto
     if candidate.confidence >= MIN_CONFIDENCE {
         // Only its own scope: an answer about another's memory could not act.
         let scope = store.scope_of(new)?;
-        let filter = ListFilter {
-            view: View {
-                project: new.project.clone(),
-                ..Default::default()
-            }
-            .within(scope.clone()),
-            limit: Some(5),
-            ..Default::default()
-        };
+        let filter = ListFilter::near(new.project.clone(), scope.clone(), 5);
         let already_known = store.search(&candidate.content, &filter)?.iter().any(|h| {
             !waiting_retelling(&h.memory) && is_duplicate(&h.memory.content, &candidate.content)
         });

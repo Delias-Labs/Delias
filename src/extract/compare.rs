@@ -107,15 +107,7 @@ pub fn reconcile(
     // Every rule below compares within the scope it will be written in: a
     // memory in another is never confirmed, replaced or filed under.
     let scope = store.scope_of(&new)?;
-    let filter = ListFilter {
-        view: View {
-            project: new.project.clone(),
-            ..Default::default()
-        }
-        .within(scope.clone()),
-        limit: Some(5),
-        ..Default::default()
-    };
+    let filter = ListFilter::near(new.project.clone(), scope.clone(), 5);
 
     // Near-identical wording: the fact is already known. Not a no-op — being
     // said again is the evidence that a single extraction cannot provide, so
@@ -193,27 +185,9 @@ pub fn reconcile(
             && existing.project == new.project
             && existing.scope == scope
             && may_replace(&new, &existing)
+            && let Some(order) = said_order(store, &new, &existing)?
         {
-            match said_order(store, &new, &existing)? {
-                Some(Ordering::Less) => {
-                    let m = store
-                        .record_superseded(new, &existing.id)?
-                        .ok_or_else(|| anyhow::anyhow!("memory vanished mid-supersede"))?;
-                    return Ok(Outcome::Historical(m.id));
-                }
-                None => continue,
-                Some(_) => {}
-            }
-            // Only once it is certain to replace: kept beside the other, a
-            // status note stays held.
-            lift_status_hold(&mut new, &existing);
-            let created = store
-                .supersede(&existing.id, new)?
-                .ok_or_else(|| anyhow::anyhow!("memory vanished mid-supersede"))?;
-            return Ok(Outcome::Superseded {
-                old: existing.id,
-                new: created.id,
-            });
+            return file_or_replace(store, new, existing, order);
         }
     }
     // Same topic, same type, same project, and the same claim — the newer
@@ -240,29 +214,39 @@ pub fn reconcile(
             &View::exactly(new.project.clone()).within(scope),
         )?
         && subject_rule_holds(&new, candidate, verdicts, &existing)
+        && let Some(order) = said_order(store, &new, &existing)?
     {
-        let order = said_order(store, &new, &existing)?;
-        if order == Some(Ordering::Less) {
-            let m = store
-                .record_superseded(new, &existing.id)?
-                .ok_or_else(|| anyhow::anyhow!("memory vanished mid-supersede"))?;
-            return Ok(Outcome::Historical(m.id));
-        }
-        if order.is_some() {
-            lift_status_hold(&mut new, &existing);
-            let id = existing.id.clone();
-            let created = store
-                .supersede(&id, new)?
-                .ok_or_else(|| anyhow::anyhow!("memory vanished mid-supersede"))?;
-            return Ok(Outcome::Superseded {
-                old: id,
-                new: created.id,
-            });
-        }
+        return file_or_replace(store, new, existing, order);
     }
 
     new.confidence = candidate.confidence;
     Ok(Outcome::Created(store.insert(new)?.id))
+}
+
+/// `new`, said in `order` to `existing`, which it is about: said before it,
+/// filed under it as history; otherwise in its place.
+fn file_or_replace(
+    store: &mut Store,
+    mut new: NewMemory,
+    existing: crate::store::Memory,
+    order: Ordering,
+) -> Result<Outcome> {
+    if order == Ordering::Less {
+        let m = store
+            .record_superseded(new, &existing.id)?
+            .ok_or_else(|| anyhow::anyhow!("memory vanished mid-supersede"))?;
+        return Ok(Outcome::Historical(m.id));
+    }
+    // Only once it is certain to replace: kept beside the other, a status
+    // note stays held.
+    lift_status_hold(&mut new, &existing);
+    let created = store
+        .supersede(&existing.id, new)?
+        .ok_or_else(|| anyhow::anyhow!("memory vanished mid-supersede"))?;
+    Ok(Outcome::Superseded {
+        old: existing.id,
+        new: created.id,
+    })
 }
 
 /// May `existing`, found on the candidate's subject and type, be replaced by
@@ -386,15 +370,7 @@ pub(super) fn gray_neighbours(
     project: Option<&str>,
     scope: Option<String>,
 ) -> Result<Vec<crate::store::Memory>> {
-    let filter = ListFilter {
-        view: View {
-            project: project.map(str::to_string),
-            ..Default::default()
-        }
-        .within(scope.clone()),
-        limit: Some(1),
-        ..Default::default()
-    };
+    let filter = ListFilter::near(project.map(str::to_string), scope.clone(), 1);
     let mut near: Vec<crate::store::Memory> = store
         .search(&c.content, &filter)?
         .into_iter()

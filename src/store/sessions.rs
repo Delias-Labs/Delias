@@ -4,7 +4,7 @@
 use super::pins::rewords_key;
 use super::{
     NewMemory, PERSON, RETOLD, RETOLD_CANDIDATE, Scopes, Store, bring_back, chain_rows,
-    indexed_row, now, now_ms,
+    indexed_row, meta_get, meta_set, now, now_ms,
 };
 use crate::mode::{
     Choice, LAST_PROMPT, MODE_LOG, MODES_USED, Mode, PROMPT_SLACK_MS, SESSION_MODE, SessionMode,
@@ -51,10 +51,7 @@ impl Store {
     /// Returns (forgotten, restored).
     pub fn forget_session(&mut self, session: &str) -> rusqlite::Result<(usize, usize)> {
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
-            params![format!("{DISCARDED}{session}"), now().to_string()],
-        )?;
+        meta_set(&tx, &format!("{DISCARDED}{session}"), &now().to_string())?;
         // What the user typed there is no longer something they said before.
         tx.execute("DELETE FROM user_sentences WHERE session=?1", [session])?;
         crate::archive::forget_session(&tx, session)?;
@@ -117,9 +114,8 @@ impl Store {
             let mut strictest = hinted.unwrap_or(SessionMode::DEFAULT);
             for s in &who.among {
                 let m = self.mode_of(&Who {
-                    session: Some(s.clone()),
                     hint: who.hint,
-                    among: Vec::new(),
+                    ..Who::of(s)
                 })?;
                 if m.mode == Mode::Work {
                     strictest.mode = Mode::Work;
@@ -209,9 +205,8 @@ impl Store {
         if who.session.is_none() && !who.among.is_empty() {
             for s in &who.among {
                 let one = Who {
-                    session: Some(s.clone()),
                     hint: who.hint,
-                    among: Vec::new(),
+                    ..Who::of(s)
                 };
                 if self.mode_of(&one)?.mode != Mode::Work {
                     return Ok(None);
@@ -263,11 +258,7 @@ impl Store {
         choice: Choice,
     ) -> rusqlite::Result<SessionMode> {
         let now = now_ms();
-        let before = self.mode_of(&Who {
-            session: Some(session.to_string()),
-            hint: None,
-            among: Vec::new(),
-        })?;
+        let before = self.mode_of(&Who::of(session))?;
         let keeps_less = before.record
             && (choice == Choice::Off || (choice == Choice::Personal && before.mode == Mode::Work));
         let at = match keeps_less {
@@ -292,11 +283,7 @@ impl Store {
         choice: Choice,
         at: i64,
     ) -> rusqlite::Result<SessionMode> {
-        let before = self.mode_of(&Who {
-            session: Some(session.to_string()),
-            hint: None,
-            among: Vec::new(),
-        })?;
+        let before = self.mode_of(&Who::of(session))?;
         let after = before.after(choice);
         let log_key = format!("{MODE_LOG}{session}");
         // The first switch also writes down what came before it, from the
@@ -318,17 +305,9 @@ impl Store {
             false => None,
         };
         let tx = self.conn.transaction()?;
-        let set = "INSERT INTO meta (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value";
-        tx.execute(
-            set,
-            [
-                format!("{SESSION_MODE}{session}"),
-                after.stored().to_string(),
-            ],
-        )?;
+        meta_set(&tx, &format!("{SESSION_MODE}{session}"), after.stored())?;
         if let Some((log, logged)) = log {
-            tx.execute(set, [log_key, log])?;
+            meta_set(&tx, &log_key, &log)?;
             // What the re-telling watch kept from the stretch now logged as
             // keeping nothing goes with the switch, however late it landed:
             // a switch by the agent is logged from before its own call.
@@ -376,11 +355,7 @@ impl Store {
                     })
                     .collect(),
             ),
-            None => ModeHistory::Steady(self.mode_of(&Who {
-                session: Some(session.to_string()),
-                hint: None,
-                among: Vec::new(),
-            })?),
+            None => ModeHistory::Steady(self.mode_of(&Who::of(session))?),
         })
     }
 
@@ -491,16 +466,8 @@ impl Store {
     pub fn set_person(&mut self, name: &str) -> rusqlite::Result<usize> {
         let label = format!("person:{name}");
         let tx = self.conn.transaction()?;
-        let before: Option<String> = tx
-            .query_row("SELECT value FROM meta WHERE key = ?1", [PERSON], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        tx.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [PERSON, name],
-        )?;
+        let before = meta_get(&tx, PERSON)?;
+        meta_set(&tx, PERSON, name)?;
         let mut n = tx.execute(
             "UPDATE memories SET scope = ?1 WHERE scope IS NULL",
             [&label],

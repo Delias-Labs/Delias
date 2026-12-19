@@ -308,6 +308,15 @@ impl Choice {
 }
 
 impl Who {
+    /// `session`, and nothing else known about the caller.
+    pub fn of(session: &str) -> Who {
+        Who {
+            session: Some(session.to_string()),
+            hint: None,
+            among: Vec::new(),
+        }
+    }
+
     /// From a request's headers; `session` named in the request itself wins
     /// over the header. A hook names its session and its agent process, and
     /// that is noted; a caller naming only the process (Codex's shim) acts

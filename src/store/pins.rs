@@ -4,8 +4,8 @@
 use super::search::{decode_vector, dot_bytes, encode_vector};
 use super::sessions::DISCARDED;
 use super::{
-    COLS, Memory, NewMemory, RETOLD, RETOLD_CANDIDATE, Store, View, insert_tx, never_pushed_sql,
-    supersede_rows,
+    COLS, Memory, NewMemory, RETOLD, RETOLD_CANDIDATE, Store, View, insert_tx, meta_get, meta_set,
+    never_pushed_sql, supersede_rows,
 };
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
@@ -213,11 +213,7 @@ impl Store {
         let mut kept: Vec<String> = rewords.to_vec();
         for old in replaces {
             let key = rewords_key(old);
-            let had: Option<String> = tx
-                .query_row("SELECT value FROM meta WHERE key = ?1", [&key], |r| {
-                    r.get(0)
-                })
-                .optional()?;
+            let had = meta_get(&tx, &key)?;
             for pin in had.iter().flat_map(|v| v.split(',')) {
                 if !kept.iter().any(|k| k == pin) {
                     kept.push(pin.to_string());
@@ -227,10 +223,7 @@ impl Store {
         kept.retain(|k| !replaces.contains(k));
         if candidate {
             if !kept.is_empty() {
-                tx.execute(
-                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
-                    params![rewords_key(&m.id), kept.join(",")],
-                )?;
+                meta_set(&tx, &rewords_key(&m.id), &kept.join(","))?;
             }
         } else if let Some(project) = &m.project {
             let pins = current_pins(&tx, project, &kept, &m.id)?;

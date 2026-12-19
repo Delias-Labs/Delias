@@ -27,6 +27,22 @@ pub struct Job {
     pub created_at: i64,
 }
 
+impl Job {
+    /// From the columns id, kind, payload, status, attempts, last_error and
+    /// created_at, in that order.
+    fn from_row(r: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Job {
+            id: r.get(0)?,
+            kind: r.get(1)?,
+            payload: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
+            status: r.get(3)?,
+            attempts: r.get(4)?,
+            last_error: r.get(5)?,
+            created_at: r.get(6)?,
+        })
+    }
+}
+
 impl Store {
     // ---- ingest cursors --------------------------------------------------
     // One row per transcript file: how far we have read, and which file it was.
@@ -149,17 +165,7 @@ impl Store {
                              AND (run_after IS NULL OR run_after <= ?1) ORDER BY id LIMIT 1) \
                  RETURNING id, kind, payload, status, attempts, last_error, created_at",
                 params![now(), kind],
-                |r| {
-                    Ok(Job {
-                        id: r.get(0)?,
-                        kind: r.get(1)?,
-                        payload: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
-                        status: r.get(3)?,
-                        attempts: r.get(4)?,
-                        last_error: r.get(5)?,
-                        created_at: r.get(6)?,
-                    })
-                },
+                Job::from_row,
             )
             .optional()
     }
@@ -201,8 +207,8 @@ impl Store {
         let (mut jobs, mut deferrals, mut chars) = (Vec::new(), 0, 0);
         {
             let mut stmt = tx.prepare(
-                "SELECT j.id, j.kind, j.payload, j.attempts, j.last_error, j.created_at, \
-                   j.deferrals, COALESCE(j.payload->>'$.chars', 0) \
+                "SELECT j.id, j.kind, j.payload, j.status, j.attempts, j.last_error, \
+                   j.created_at, j.deferrals, COALESCE(j.payload->>'$.chars', 0) \
                  FROM jobs j JOIN jobs f ON f.id = ?1 \
                  WHERE j.kind = f.kind AND j.status = 'queued' \
                    AND (j.run_after IS NULL OR j.run_after <= ?2) \
@@ -213,20 +219,15 @@ impl Store {
             )?;
             let mut rows = stmt.query(params![first, ts])?;
             while let Some(r) = rows.next()? {
-                let more = r.get::<_, i64>(7)? as usize;
+                let more = r.get::<_, i64>(8)? as usize;
                 if !jobs.is_empty() && chars + more > most {
                     break;
                 }
                 chars += more;
-                deferrals = deferrals.max(r.get::<_, i64>(6)?);
+                deferrals = deferrals.max(r.get::<_, i64>(7)?);
                 jobs.push(Job {
-                    id: r.get(0)?,
-                    kind: r.get(1)?,
-                    payload: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
                     status: "running".into(),
-                    attempts: r.get(3)?,
-                    last_error: r.get(4)?,
-                    created_at: r.get(5)?,
+                    ..Job::from_row(r)?
                 });
             }
         }
@@ -440,17 +441,7 @@ impl Store {
         sql.push_str(" ORDER BY id LIMIT ?");
         args.push(Value::Integer(limit.clamp(1, 1000)));
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
-            Ok(Job {
-                id: r.get(0)?,
-                kind: r.get(1)?,
-                payload: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
-                status: r.get(3)?,
-                attempts: r.get(4)?,
-                last_error: r.get(5)?,
-                created_at: r.get(6)?,
-            })
-        })?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), Job::from_row)?;
         rows.collect()
     }
 }

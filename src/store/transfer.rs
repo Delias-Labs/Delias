@@ -2,8 +2,7 @@
 
 use super::places::moves;
 use super::search::fts_add;
-use super::{COLS, Memory, NewMemory, Store, get_tx, scope_of};
-use rusqlite::params;
+use super::{COLS, Memory, NewMemory, Store, get_tx, insert_row, scope_of};
 
 impl Store {
     /// Every row, every status, oldest first. Vectors are not included: they
@@ -40,38 +39,26 @@ impl Store {
             }
             // A file exported before credentials were redacted, or written
             // by hand, still lands without them.
-            let content = crate::secrets::scrub(&m.content);
-            let subject = m.subject.as_deref().map(crate::secrets::scrub);
-            tx.execute(
-                &format!(
-                    "INSERT INTO memories ({COLS}) VALUES \
-                     (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)"
-                ),
-                params![
-                    m.id,
-                    m.kind,
-                    content.as_ref(),
-                    subject.as_deref(),
-                    m.project.as_deref().map(|p| moves.follow(p)),
-                    m.agent,
-                    m.session_id,
-                    m.source,
-                    m.source_ref,
-                    m.confidence,
-                    m.status,
-                    m.superseded_by,
-                    m.version,
-                    m.event_at,
-                    m.created_at,
-                    m.updated_at,
-                    0, // re-embedded here, by this store's own model
-                    m.corroborations,
-                    m.said_at.or(Some(m.created_at)),
-                    m.scope.as_ref().or(default.as_ref())
-                ],
-            )?;
+            let row = Memory {
+                content: crate::secrets::scrub(&m.content).into_owned(),
+                subject: m
+                    .subject
+                    .as_deref()
+                    .map(|s| crate::secrets::scrub(s).into_owned()),
+                project: m.project.as_deref().map(|p| moves.follow(p)),
+                embedded: 0, // re-embedded here, by this store's own model
+                said_at: m.said_at.or(Some(m.created_at)),
+                scope: m.scope.clone().or_else(|| default.clone()),
+                ..m.clone()
+            };
+            insert_row(&tx, &row)?;
             if m.status == "active" {
-                fts_add(&tx, tx.last_insert_rowid(), &content, subject.as_deref())?;
+                fts_add(
+                    &tx,
+                    tx.last_insert_rowid(),
+                    &row.content,
+                    row.subject.as_deref(),
+                )?;
             }
             added += 1;
         }

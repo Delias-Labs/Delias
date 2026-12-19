@@ -683,6 +683,22 @@ pub struct ListFilter {
     pub offset: Option<i64>,
 }
 
+impl ListFilter {
+    /// The first `limit` of `project`'s shelves in one `scope`: what a new
+    /// memory there is compared against (`View::within`).
+    pub fn near(project: Option<String>, scope: Option<String>, limit: i64) -> ListFilter {
+        ListFilter {
+            view: View {
+                project,
+                ..Default::default()
+            }
+            .within(scope),
+            limit: Some(limit),
+            ..Default::default()
+        }
+    }
+}
+
 pub struct Store {
     pub conn: Connection,
 }
@@ -1161,9 +1177,7 @@ impl Store {
     /// Small key/value settings that belong to the store rather than to the
     /// config file, because the daemon has to read them on the ingest path.
     pub fn meta_get(&self, key: &str) -> rusqlite::Result<Option<String>> {
-        self.conn
-            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
-            .optional()
+        meta_get(&self.conn, key)
     }
 
     /// Drop every meta key that starts with `prefix`.
@@ -1178,15 +1192,8 @@ impl Store {
     pub fn meta_with_prefix(&self, prefix: &str) -> rusqlite::Result<Vec<String>> {
         let mut q = self
             .conn
-            .prepare("SELECT value FROM meta WHERE key LIKE ?1 ESCAPE '\\'")?;
-        let like = format!(
-            "{}%",
-            prefix
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
-        q.query_map([like], |r| r.get(0))?.collect()
+            .prepare("SELECT value FROM meta WHERE substr(key, 1, length(?1)) = ?1")?;
+        q.query_map([prefix], |r| r.get(0))?.collect()
     }
 
     /// Every meta key that starts with `prefix`.
@@ -1198,12 +1205,7 @@ impl Store {
     }
 
     pub fn meta_set(&self, key: &str, value: &str) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [key, value],
-        )?;
-        Ok(())
+        meta_set(&self.conn, key, value)
     }
 
     pub fn meta_delete(&self, key: &str) -> rusqlite::Result<()> {
@@ -1319,19 +1321,16 @@ impl Store {
 
     pub fn counts(&self) -> rusqlite::Result<serde_json::Value> {
         let mut by_type = serde_json::Map::new();
+        let mut total = 0;
         let mut stmt = self
             .conn
             .prepare("SELECT type, COUNT(*) FROM memories WHERE status='active' GROUP BY type")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         for row in rows {
             let (t, n) = row?;
+            total += n;
             by_type.insert(t, n.into());
         }
-        let total: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM memories WHERE status='active'",
-            [],
-            |r| r.get(0),
-        )?;
         let counted = |status: &str| -> rusqlite::Result<i64> {
             self.conn.query_row(
                 "SELECT COUNT(*) FROM jobs WHERE kind='extract' AND status=?1",
@@ -1434,12 +1433,56 @@ fn scope_of(conn: &Connection, new: &NewMemory) -> rusqlite::Result<Option<Strin
     if new.scope.is_some() {
         return Ok(new.scope.clone());
     }
-    let person: Option<String> = conn
-        .query_row("SELECT value FROM meta WHERE key = ?1", [PERSON], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    Ok(person.map(|name| format!("person:{name}")))
+    Ok(meta_get(conn, PERSON)?.map(|name| format!("person:{name}")))
+}
+
+/// `Store::meta_get` on `conn`, for a transaction already open there.
+fn meta_get(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+        .optional()
+}
+
+/// `Store::meta_set` on `conn`, for a transaction already open there.
+fn meta_set(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [key, value],
+    )?;
+    Ok(())
+}
+
+/// Write `m` as it is, every column of `COLS`.
+fn insert_row(tx: &Connection, m: &Memory) -> rusqlite::Result<()> {
+    tx.execute(
+        &format!(
+            "INSERT INTO memories ({COLS}) VALUES \
+             (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)"
+        ),
+        params![
+            m.id,
+            m.kind,
+            m.content,
+            m.subject,
+            m.project,
+            m.agent,
+            m.session_id,
+            m.source,
+            m.source_ref,
+            m.confidence,
+            m.status,
+            m.superseded_by,
+            m.version,
+            m.event_at,
+            m.created_at,
+            m.updated_at,
+            m.embedded,
+            m.corroborations,
+            m.said_at,
+            m.scope
+        ],
+    )?;
+    Ok(())
 }
 
 fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
@@ -1477,34 +1520,7 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
     // `View::select`.
     let (held_agent, shadows) = (new.held_agent, new.shadows);
     let (said_from, said_by) = (new.said_from, new.said_by);
-    tx.execute(
-        &format!(
-            "INSERT INTO memories ({COLS}) VALUES \
-             (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)"
-        ),
-        params![
-            m.id,
-            m.kind,
-            m.content,
-            m.subject,
-            m.project,
-            m.agent,
-            m.session_id,
-            m.source,
-            m.source_ref,
-            m.confidence,
-            m.status,
-            m.superseded_by,
-            m.version,
-            m.event_at,
-            m.created_at,
-            m.updated_at,
-            m.embedded,
-            m.corroborations,
-            m.said_at,
-            m.scope
-        ],
-    )?;
+    insert_row(tx, &m)?;
     fts_add(tx, tx.last_insert_rowid(), &m.content, m.subject.as_deref())?;
     // After the rowid has been used, not before it. An UPDATE does not move
     // `last_insert_rowid` and there are no triggers here, so the other order
@@ -1617,10 +1633,7 @@ fn context_score(m: &Memory, now: i64) -> f64 {
 }
 
 pub fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
+    now_ms() / 1000
 }
 
 /// Unix milliseconds: a mode switch and the next line said can fall within
