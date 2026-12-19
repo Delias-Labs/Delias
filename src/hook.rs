@@ -602,7 +602,9 @@ const RECALL_SPEAK: usize = 3;
 /// ranker alone scores at most 1/61, and only one found by both can exceed it.
 /// That threshold is the search's own arithmetic rather than a number chosen
 /// by eye, and it is what makes the hook quiet — a memory that merely shares
-/// a word with the prompt does not clear it.
+/// a word with the prompt does not clear it. A message in a language the
+/// memories are not written in is ranked by meaning alone, counted for both
+/// (`Store::fuse`).
 ///
 /// Keyword-only search (no embeddings) scores in bm25 units, which are ≥ 1,
 /// so nothing passes and the hook says nothing. Deliberate: without a second

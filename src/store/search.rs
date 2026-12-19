@@ -14,6 +14,14 @@ pub struct Hit {
     pub score: f64,
 }
 
+/// The keyword half of a search (`Store::keyword_side`).
+pub struct Words {
+    hits: Vec<Hit>,
+    /// Set when the store holds fewer than half of the question's words
+    /// (`Store::reads`): what the ids it names found, and nothing else.
+    named: Option<Vec<Hit>>,
+}
+
 impl Store {
     /// The plan for the rows a keyword recall with this filter may return.
     pub fn explain_allowed(&self, f: &ListFilter) -> rusqlite::Result<String> {
@@ -158,13 +166,67 @@ impl Store {
     /// The keyword half of a search (`fuse`), deeper than the page so the
     /// fusion has something to weigh. Separate so a caller can run it while
     /// the query is still being embedded.
-    pub fn keyword_side(&self, query: &str, f: &ListFilter) -> rusqlite::Result<Vec<Hit>> {
+    pub fn keyword_side(&self, query: &str, f: &ListFilter) -> rusqlite::Result<Words> {
         let limit = f.limit.unwrap_or(30).clamp(1, 200);
         let wide = ListFilter {
             limit: Some(limit * 3),
             ..f.clone()
         };
-        self.search(query, &wide)
+        // Of a question in another language only what is written the same in
+        // every language is looked for by word: an id, a commit.
+        let named = match self.reads(query)? {
+            true => None,
+            false => {
+                let ids: String = words(query)
+                    .filter(|w| numbered(w) && w.chars().any(char::is_alphabetic))
+                    .flat_map(|w| [w, " "])
+                    .collect();
+                Some(self.search(&ids, &wide)?)
+            }
+        };
+        Ok(Words {
+            hits: self.search(query, &wide)?,
+            named,
+        })
+    }
+
+    /// Whether the store holds at least half the words of `query`, the
+    /// commonest ones included. A question in a language the memories are
+    /// not written in fails, whichever language that is, and so does one
+    /// made of names nothing was saved under.
+    ///
+    /// Known limit: below `KNOWS_A_LANGUAGE` memories every question reads,
+    /// so one in another language needs both halves to agree, as before.
+    /// Known limit: the words are looked for in every active memory, whatever
+    /// its project or label and held back or not, so a few memories in the
+    /// question's language that its reader is not shown can still make it read.
+    fn reads(&self, query: &str) -> rusqlite::Result<bool> {
+        let few: bool = self.conn.query_row(
+            "SELECT count(*) < ?1 FROM \
+             (SELECT 1 FROM memories WHERE status = 'active' LIMIT ?1)",
+            [KNOWS_A_LANGUAGE],
+            |r| r.get(0),
+        )?;
+        if few {
+            return Ok(true);
+        }
+        let mut held = self
+            .conn
+            .prepare_cached("SELECT 1 FROM memories_fts WHERE memories_fts MATCH ?1 LIMIT 1")?;
+        // A number, an id or a hash is a word of no language, and a pasted
+        // log says its few words over and over: either would make a message
+        // in the store's own language read as another.
+        let mut asked = std::collections::HashSet::new();
+        let mut seen = 0;
+        for word in words(query).filter(|w| !numbered(w)) {
+            if asked.len() == READ_WORDS {
+                break;
+            }
+            if asked.insert(word.to_lowercase()) {
+                seen += usize::from(held.exists([quoted(word)])?);
+            }
+        }
+        Ok(seen * 2 >= asked.len())
     }
 
     /// The meaning half: the nearest vectors, as deep as `keyword_side`.
@@ -189,23 +251,63 @@ impl Store {
     /// wins, and one that only keyword search can find still places.
     ///
     /// With no vectors this degrades to exactly the keyword search it replaced.
+    ///
+    /// A question the store cannot read by word (`Words::named`) is ranked
+    /// by meaning, counted for both halves: its plain words find only what
+    /// shares a name with it by accident, so requiring their vote would hide
+    /// every memory written in another language. An id it names is no
+    /// accident and still votes.
+    /// Known limit: a memory with no vector yet is then found only by an id.
+    /// Measured on 60
+    /// notes of one store asked for in six languages: in the one the rule was
+    /// chosen on, the right note pushed for 31 wordings before and 50 after
+    /// (bench/README.md, "A question in another language").
     pub fn fuse(
         &self,
-        keyword: Vec<Hit>,
+        keyword: Words,
         semantic: Option<Vec<(String, f32)>>,
         f: &ListFilter,
     ) -> rusqlite::Result<Vec<Hit>> {
         let limit = f.limit.unwrap_or(30).clamp(1, 200) as usize;
+        let Words {
+            hits: mut keyword,
+            named,
+        } = keyword;
         let Some(semantic) = semantic else {
-            let mut keyword = keyword;
             keyword.truncate(limit);
             return Ok(keyword);
         };
+        let foreign = named.is_some();
+        let keyword = named.unwrap_or(keyword);
 
-        let mut ranked = by_rank(
-            keyword.iter().map(|h| h.memory.id.clone()),
-            semantic.into_iter().map(|(id, _)| id),
-        );
+        let by_meaning: Vec<String> = semantic.into_iter().map(|(id, _)| id).collect();
+        let by_word = match foreign {
+            true => by_meaning.clone(),
+            false => keyword.iter().map(|h| h.memory.id.clone()).collect(),
+        };
+        let mut ranked = by_rank(by_word, by_meaning);
+        if foreign {
+            // An id or a commit the question names votes for the memory that
+            // holds it. One meaning did not find keeps the last places of the
+            // page for a recall, at the score of one ranking: under anything
+            // pushed unasked (`hook::both_agree`).
+            for (place, hit) in keyword.iter().enumerate() {
+                if let Some((_, score)) = ranked.iter_mut().find(|(id, _)| *id == hit.memory.id) {
+                    *score += 1.0 / (61.0 + place as f64);
+                }
+            }
+            ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            ranked.truncate(limit);
+            let lone: Vec<String> = keyword
+                .iter()
+                .map(|h| &h.memory.id)
+                .filter(|id| !ranked.iter().any(|(had, _)| had == *id))
+                .take(limit / WORD_PLACES)
+                .cloned()
+                .collect();
+            ranked.truncate(limit - lone.len().min(limit));
+            ranked.extend(by_rank(lone, None));
+        }
         ranked.truncate(limit);
 
         // Rows the keyword pass already read are reused; only what semantics
@@ -421,13 +523,41 @@ fn fts_query(raw: &str) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(" OR "))
 }
 
+/// How many memories a store needs before the words it holds tell its
+/// language. Ten of one store's notes held under half the words of most
+/// English questions put to it, fifty of 3%, a hundred of none
+/// (bench/README.md, "A question in another language").
+const KNOWS_A_LANGUAGE: i64 = 100;
+
+/// One place in this many of a page is kept for what only an id found,
+/// when a question in another language is ranked by meaning (`Store::fuse`).
+const WORD_PLACES: usize = 5;
+
+/// How many different words of a question `Store::reads` looks up: its
+/// language shows in the first of them, and a pasted page has thousands.
+const READ_WORDS: usize = 64;
+
 /// The words of a question worth looking for, each quoted for a match.
 pub(crate) fn fts_terms(raw: &str) -> Vec<String> {
+    words(raw)
+        .filter(|t| !STOPWORDS.contains(&t.to_lowercase().as_str()))
+        .map(quoted)
+        .collect()
+}
+
+fn words(raw: &str) -> impl Iterator<Item = &str> {
     raw.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '-')
         .filter(|t| t.chars().any(|c| c.is_alphanumeric()))
-        .filter(|t| !STOPWORDS.contains(&t.to_lowercase().as_str()))
-        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-        .collect()
+}
+
+/// An id, a commit, a number: a word of no language (`Store::reads`).
+fn numbered(word: &str) -> bool {
+    word.chars().any(char::is_numeric)
+}
+
+/// One word as a match for itself and nothing else.
+fn quoted(word: &str) -> String {
+    format!("\"{}\"", word.replace('"', "\"\""))
 }
 
 /// Two rankings merged by position, best first (`Store::fuse`).

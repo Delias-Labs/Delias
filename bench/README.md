@@ -1288,6 +1288,110 @@ others dropped, of eight each:
 Sixteen sentences a language is a small check, written by one person, not a corpus of real
 users in those languages.
 
+## A question in another language (2026-12-19)
+
+A message brings a note by itself only when keyword search and meaning both rank it near the
+top (`hook::both_agree`). Keyword search cannot match across languages, so for a message in
+one language and a note in another it votes on accidents, a shared name or number, or not at all.
+
+Method: 60 English notes of one real store (project and global shelves; the seven pinned
+rules left out, since they are being taken out of the per-message search separately), each
+with the same task written by Claude Haiku in English and in a second language, so cleaner than real
+typing. The notes were copied into a throwaway daemon with the local e5 model, and every
+message went through the real prompt hook of each build. Quietness and precision are on the
+last 300 typed messages of one real session, 289 of them in that second language. Haiku judged every note
+either build pushed for 60 of those (fixed seed), pooled and shuffled so it could not tell
+the builds apart: 16 calls, about 83,000 tokens in (39,000 of them read from cache) and
+17,000 out.
+
+Rules compared first by replaying the daemon's fusion over the same rankings (the replay
+agrees with the real hook on 417 and 419 of 420 messages). Right note pushed of 60, then
+notes pushed per real message in the second language and the share of them that brought anything:
+
+| rule | second language | English | per message | any |
+|---|---|---|---|---|
+| both rankers agree (shipped) | 31 | 60 | 1.88 | 82% |
+| keyword abstains for a note in another script, meaning's top 2 stand | 50 | 60 | 2.16 | 100% |
+| keyword abstains when the store holds under half the message's words, meaning's top 1 | 45 | 60 | 1.31 | 95% |
+| the same, top 2 | 49 | 60 | 1.99 | 97% |
+| the same, meaning's order alone | **51** | **60** | 2.71 | 97% |
+| keyword abstains when its 15 and meaning's 15 share none, top 3 | 32 | 60 | 2.40 | 100% |
+| agreement, or meaning's first | 48 | 60 | 2.31 | 100% |
+
+The script rule was set aside without its merits mattering: German typed at English notes
+shares the Latin script and would still fail. A share of words the store has never held is
+true of any language the memories are not in. Meaning alone was right at rank 1 for 45 of
+the second-language wordings and in its top 3 for 51, so nothing short of three reaches 50.
+
+Through the real hook, shipped against built:
+
+| | shipped | built |
+|---|---|---|
+| right note pushed, second language / English wording | 31 / 60 | **51 / 60** |
+| `recall` (limit 30): right note in the top 5, second language / English | 42 / 60 | **55 / 60** |
+| in the top 30, second language / English | 56 / 60 | 58 / 60 |
+| real second-language messages bringing anything, of 289 | 236 | 279 |
+| notes per real second-language message | 1.88 | 2.71 |
+| judged useful, 60 of those messages | 59 of 120 (49%) | 80 of 160 (50%) |
+
+The English column is 60 in every row, before and after. The rule's numbers were chosen on
+these same 60 notes, so they are in-sample; one store, one person's typing, wording written
+by a model. The share of a message's words the store holds was 0.23 to 0.38 between the
+quartiles for the second-language wordings (57 of 60 under a half) and 0.95 to 1.0 for the English
+(lowest 0.82); for the real second-language messages, 201 of 289 fell under a half. A small store holds few words of any language, so its own language reads as foreign too:
+taking 2, 5, 10, 20, 50 and 100 of these notes at random (20 draws each, whole words without
+the stemmer, so a lower bound), the English wordings fell under a half 98%, 87%, 64%, 26%, 3%
+and 0% of the time. Below 100 memories every question therefore reads, and a question in
+another language needs both halves to agree, as before. An end-to-end test whose store holds
+two memories caught this before it shipped. LoCoMo is English
+asked of English notes and was not rerun: its numbers above stand only as far as its
+questions read as the notes' language, which was not checked.
+
+What ships differs from the "built" column above in three ways, the first two from review
+and the third from measuring the second. Words holding a digit are left out of the share
+and each word counts once, at most 64 of them: a line typed above a pasted log would have
+read as another language, and two task ids and a question mark did, brought three notes
+where the shipped build brought none. What only keyword search finds keeps the last fifth
+of the page at one ranker's score, so a message is never brought it. And of a question in
+another language only the words holding both a letter and a digit, an id or a commit, are
+looked for by word, and they vote: with every word voting the second-language wordings fell from 50 to 41, and
+with none voting a note asked for by its id left the top of the page (5 of 57 in the top 5
+where the shipped build had 23).
+
+Every row again on the build that ships, through the real hook, on the same notes without
+the pinned rules. The task wordings were put into four more languages by Claude Haiku
+(German, Spanish, Chinese, Japanese; 8 calls) and the 289 real messages into English (10
+calls, $0.018), to see what the rule does to someone typing in the notes' own language. The
+last rows ask for 57 notes by an identifier only that note holds.
+
+| | shipped | built |
+|---|---|---|
+| right note brought, of 60: English wording | 60 | 60 |
+| the five other languages | 31, 44, 49, 37, 28 | **50, 56, 57, 37, 29** |
+| `recall`, right note in the top 5: English | 60 | 60 |
+| the five other languages | 41, 53, 54, 51, 51 | 54, 58, 58, 53, 55 |
+| `recall`, in the top 30: the five other languages | 56, 59, 59, 57, 56 | 58, 59, 60, 58, 60 |
+| 289 real messages in another language: notes each, messages with any | 1.88, 236 | 2.72, 278 |
+| the same messages in English: notes each, messages with any | 2.36, 261 | 2.36, 261 |
+| by an identifier, another language: brought, top 5, top 30, of 57 | 5, 23, 57 | 12, 30, 57 |
+| by an identifier, English: brought, top 5, top 30 | 10, 20, 49 | 10, 20, 49 |
+
+No row is under the shipped build's. With no vectors to rank by, the whole question is
+searched by word as before. The last two languages are written without spaces
+between words, so a whole clause is one word to this rule and the product names in it are
+enough for the store to "hold" half: they read as the notes' own language and gain almost
+nothing. The judged row further up is of the build before these three changes, which changed
+the notes of 19 of the 289 real messages (3 of the 60 judged), and was not redone. Translated
+text has no typos and few pasted ids, so the English rows are the clean case.
+
+With the store's seven pinned rules loaded, which are not in English and whose words count
+toward what the store holds, and a session's start before each message, so that what the
+start showed is not brought again: the right note was brought, or already there from the
+start, for 31 of the second-language wordings on the shipped build and 50 on this one, for
+59 of the English ones on both; the real messages in English brought 2.32 and 2.31 notes
+each, 260 of them any on both. Two loads of the same notes give a slightly different start
+block, so single messages differ between runs of this last check where the totals do not.
+
 ## Conversations beside the memories (2026-12-17)
 
 `tests/perf.rs`, `recall_stays_fast_with_an_archive_beside_the_memories`: 10,000 memories, and

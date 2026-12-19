@@ -857,6 +857,118 @@ fn seed(s: &mut Store, content: &str, kind: &str, project: Option<&str>, conf: f
     s.insert(n).unwrap()
 }
 
+/// A question in a language none of the memories is written in is ranked by
+/// meaning alone, both ways round: what keyword search finds for it shares
+/// only a name, and requiring its vote kept the note asked about from being
+/// pushed. A question in the memories' own language still needs both, and so
+/// does every question to a store too small to know its language by.
+#[test]
+fn a_question_in_another_language_is_ranked_by_meaning() {
+    let cases = [
+        (
+            [
+                "Subagents run on opus and every brief starts with the worker file",
+                "The Delias daemon listens on port 5757",
+            ],
+            "¿Con qué modelo trabajan los subagentes de Delias?",
+        ),
+        (
+            [
+                "Los subagentes trabajan con opus y cada encargo empieza por el archivo worker",
+                "El demonio de Delias escucha en el puerto 5757",
+            ],
+            "Which model do the Delias subagents run on?",
+        ),
+    ];
+    let f = ListFilter {
+        limit: Some(5),
+        ..Default::default()
+    };
+    let pushed = |s: &Store, asked: &str, meaning: Vec<(String, f32)>| -> Vec<String> {
+        let words = s.keyword_side(asked, &f).unwrap();
+        s.fuse(words, Some(meaning), &f)
+            .unwrap()
+            .into_iter()
+            .filter(|h| crate::hook::both_agree(h.score))
+            .map(|h| h.memory.content)
+            .collect()
+    };
+    // Enough memories for the store to know its language by (`KNOWS_A_LANGUAGE`).
+    let filled = |filler: &str| {
+        let mut s = store();
+        for i in 0..100 {
+            s.insert(NewMemory::new(format!("{filler} {i}"))).unwrap();
+        }
+        s
+    };
+    let english = "what is kept of an old session is the extract, note";
+    for ((notes, asked), filler) in cases
+        .into_iter()
+        .zip([english, "lo que se guarda de una sesión"])
+    {
+        let mut s = filled(filler);
+        let ids: Vec<String> = notes
+            .iter()
+            .map(|n| s.insert(NewMemory::new(*n)).unwrap().id)
+            .collect();
+        // What the model says: the note about subagents is the one asked about.
+        let meaning = vec![(ids[0].clone(), 0.86), (ids[1].clone(), 0.80)];
+        assert_eq!(
+            pushed(&s, asked, meaning).first().unwrap(),
+            notes[0],
+            "{asked}"
+        );
+    }
+    let mut s = filled(english);
+    let id = s
+        .insert(NewMemory::new("The Delias daemon listens on port 5757"))
+        .unwrap()
+        .id;
+    let asked = "what is the airspeed of an unladen swallow";
+    assert!(pushed(&s, asked, vec![(id.clone(), 0.75)]).is_empty());
+    // A pasted log is no other language: its ids and its one repeated word
+    // do not outvote the sentence typed above it.
+    let log: String = (0..30).map(|i| format!("req{i} 8f3a-{i}c lvl ")).collect();
+    let asked = format!("what is kept of the session {log}");
+    assert!(pushed(&s, &asked, vec![(id.clone(), 0.75)]).is_empty());
+    // And a name only a word can find still answers a question in another
+    // language, without being pushed for it.
+    let commit = s
+        .insert(NewMemory::new("The restart line was pushed as be1f859"))
+        .unwrap()
+        .id;
+    // meaning has more than a page of its own to offer.
+    let near: Vec<(String, f32)> = s
+        .list(&ListFilter::default())
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.id != commit)
+        .take(20)
+        .map(|m| (m.id, 0.75))
+        .collect();
+    let asked = "qué se envió como be1f859 aquella vez";
+    let words = s.keyword_side(asked, &f).unwrap();
+    let found = s.fuse(words, Some(near.clone()), &f).unwrap();
+    assert_eq!(found.len(), 5);
+    assert_eq!(found[0].memory.id, near[0].0);
+    let by_word = found.iter().find(|h| h.memory.id == commit).unwrap();
+    assert!(!crate::hook::both_agree(by_word.score));
+    // With no vectors to rank by, the words are all there is, as before.
+    let words = s
+        .keyword_side("qué se decidió sobre el swallow aquella vez", &f)
+        .unwrap();
+    assert!(s.fuse(words, None, &f).unwrap().is_empty());
+    let words = s
+        .keyword_side("qué puerto escucha el daemon aquella vez", &f)
+        .unwrap();
+    assert_eq!(s.fuse(words, None, &f).unwrap()[0].memory.id, id);
+    // Where meaning finds it too, however far down, the commit named puts it first.
+    let mut both = near.clone();
+    both.push((commit.clone(), 0.74));
+    let words = s.keyword_side(asked, &f).unwrap();
+    assert_eq!(s.fuse(words, Some(both), &f).unwrap()[0].memory.id, commit);
+}
+
 #[test]
 fn search_folds_word_forms() {
     let mut s = store();

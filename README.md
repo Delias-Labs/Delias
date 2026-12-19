@@ -369,6 +369,24 @@ are merged by rank rather than by blending scores, so a memory only keyword sear
 find still places, and asking about something never discussed comes back empty instead
 of handing over the least-unrelated rows.
 
+**Asked in another language.** Keyword search cannot match a question to a note written
+in another language, only a name or a number they happen to share. So when the store holds
+fewer than half the words of what you typed (numbers and ids aside, each word once), meaning
+alone ranks it, for `recall` and for the notes a message brings by itself. An id or a commit
+the question names still votes for the memory that holds it, and one meaning missed keeps a
+place at the end of a `recall` page. A message in the language of your memories still needs
+both to agree, and so does every message until there are 100 memories, too few before that
+to tell a language by. Measured on one store, 60 of its English notes, each asked for by a
+task worded by a model in English and in five other languages: the right note was brought
+for 50, 56, 57, 37 and 29 of the 60 where it had been for 31, 44, 49, 37 and 28, and for all
+60 in English before and after. The two that barely moved are written without spaces
+between words, which this way of telling a language does not see. The price is in how often
+it speaks: 289 real messages in another language brought 2.7 notes each where they had
+brought 1.9, and the same messages put into English brought what they had before, 2.4 each.
+Asked for in another language by an id only one note holds, the note was brought for 12 of
+57 where it had been for 5. The rule was chosen on the first of those languages and on the
+same notes. Details in `bench/README.md`, "A question in another language".
+
 Vectors are computed by whichever model you already connected, in the background. That
 covers Ollama and LM Studio locally as well as the hosted providers, and it means there
 is no second model for Delias to download, version and keep in step. Anthropic has no
@@ -619,9 +637,8 @@ delias rules forget waiting  # remove everything that waits, in every project; s
 Without a key nothing is sent anywhere for this; `<private>` spans and paused stretches
 are never kept, `delias discard` takes a session's sentences with it, and with no local
 model nothing is kept at all — the thresholds are that model's, and another one's scores
-would mean something else. The thresholds were set on one person's Russian and English;
-other languages were checked only on a small hand-written set of rules and remarks in German,
-Spanish, Chinese, Japanese and Arabic (bench/README.md, "Re-told rules in any language").
+would mean something else. The thresholds were set on one person's typing in two languages;
+others were checked only on a small hand-written set of rules and remarks in five more (bench/README.md, "Re-told rules in any language").
 
 **A page your agent read is not a decision you made.** Your agent reads files, pages and
 tool output all day and then tells you what it found — and distillation reads what it

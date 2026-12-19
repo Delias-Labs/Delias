@@ -25,7 +25,8 @@ facts, decisions, events, preferences — where a changed fact *replaces* the
 old one instead of sitting beside it. At the start of the next session, the
 relevant ones are in front of the agent before you type. On every turn after
 that, if a memory both keyword and semantic search rank near the top of what
-you just asked, it gets one line; otherwise it says nothing. That last part
+you just asked (meaning alone, when you write in a language your memories are
+not in), it gets one line; otherwise it says nothing. That last part
 is most of the design.
 
 What it is not: a service. One binary, SQLite file under

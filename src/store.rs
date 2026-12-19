@@ -19,7 +19,7 @@ use pins::rewords_key;
 use places::follow;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
-pub use search::Hit;
+pub use search::{Hit, Words};
 pub(crate) use search::{by_rank, floor_override, fts_terms};
 use search::{fts_add, fts_remove};
 use serde::{Deserialize, Serialize};
