@@ -1375,15 +1375,27 @@ old binary: true for all ten.
 | fact not in store | 0 / 20 | 0 / 20 | 2 | $0.61 |
 
 The three regex misses are all the timestamp case: each answer gives Unix milliseconds and then
-names the ISO date it stands for, which the case's `fail` pattern catches. Bar: the control must
+names the ISO date it stands for, which the case's `fail` pattern then caught (it now catches
+only a quoted ISO string). Bar: the control must
 be at least five below the old arm (it is 19 below) and the new arm at most two below it (one
 below by regex, none by reading). 60 sessions, 300 turns, $1.68 at API prices by Claude Code's
 own count; 1.42 M tokens written to cache, 5.67 M read from it, 0.45 M out.
 
-What this does not show: the distance between the opener and the task is about 6,000 tokens,
-far less than a working session puts between them; on its first message every arm was also
-asked to call `recall` (the line a session without a brief gets), so the agent saw the fact
-twice there; one model.
+**Far apart.** A real session needs a note long after it was shown, so the same cases ran again
+with the filler as tool output: the agent is asked to Read generated Rust files (`--read-files`,
+about 32,000 tokens each) and answer a question about each. Measured from the prompt sizes of the
+API calls, opener and task were 194,000 to 197,000 tokens apart with six Reads (the first five
+cases) and 129,000 to 133,000 with four (the other five). One run, Haiku. Not shown again: 10 of
+10 right by reading (and by regex, with the timestamp case's `fail` narrowed to a quoted ISO
+string), and the agent called `recall` at the task in none of them, so it answered from what it
+had been shown about 130,000 tokens before. Six Reads cost $0.75 a session, so the old arm ran
+on two cases only (four Reads, both right): it cannot score above 10, and the bar, not-again at
+most one below it, needs nothing more. $5.81 for the run: 17 sessions, 82 turns, 1.98 M tokens
+written to cache, 12.39 M read, 0.05 M out.
+
+What this does not show: on its first message every arm was asked to call `recall` (the line a
+session without a brief gets), so the agent saw the fact twice there; one model, Haiku; a fact
+the agent was shown and acted on is not the same as one it only read past.
 
 ## Running it
 

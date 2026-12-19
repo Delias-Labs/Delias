@@ -106,6 +106,19 @@ def fillers(n):
     return out
 
 
+def module(seed, chars=58_000):
+    """A generated Rust file of about 20k tokens: what a Read puts in context."""
+    rnd, out = random.Random(seed), [f"//! Generated module {seed}.\n"]
+    while sum(map(len, out)) < chars:
+        n = len(out)
+        out.append(f"/// Returns the limit for the {rnd.choice(AREAS)} path, variant {n}.\n"
+                   f"pub fn limit_{seed}_{n}(input: &[u64]) -> u64 {{\n"
+                   f"    let base = input.iter().copied().fold({rnd.randint(1, 9)}, |a, b| a.wrapping_add(b));\n"
+                   f"    if base % {rnd.randint(2, 9)} == 0 {{ return {rnd.randint(1000, 999_999)}; }}\n"
+                   f"    {rnd.randint(1000, 999_999)}\n}}\n\n")
+    return "".join(out)
+
+
 def grade(case, answer):
     flags = 0 if case.get("case") else re.I
     return bool(re.search(case["pass"], answer, flags)) and not (
@@ -122,6 +135,8 @@ def main():
     ap.add_argument("--runs", type=int, default=2)
     ap.add_argument("--no-memories", action="store_true")
     ap.add_argument("--only", action="append", default=[])
+    ap.add_argument("--read-files", type=int, default=0,
+                    help="filler as this many Reads of ~20k-token generated files instead of pasted rows")
     ap.add_argument("--dry", action="store_true", help="run the hooks by hand, no model: check what each message is shown")
     ap.add_argument("--cases", default=os.path.join(HERE, "repeat-use-cases.json"))
     a = ap.parse_args()
@@ -142,6 +157,10 @@ def main():
     exe, project = os.path.join(tmp, "delias"), os.path.join(tmp, "project")
     shutil.copy2(a.exe, exe)
     os.makedirs(project)
+    for i in range(a.read_files):
+        os.makedirs(os.path.join(project, "gen"), exist_ok=True)
+        with open(os.path.join(project, "gen", f"m{i}.rs"), "w") as f:
+            f.write(module(i))
     with open(os.path.join(tmp, "key"), "w") as f:
         f.write(os.urandom(32).hex() + "\n")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tmp, "DELIAS_HOME": os.path.join(tmp, ".delias"),
@@ -196,10 +215,11 @@ def main():
         cenv = {k: v for k, v in os.environ.items()
                 if not k.startswith("DELIAS_") and k not in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID")}
         cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-               "--model", a.model, "--no-session-persistence", "--tools", "", "--setting-sources", "project",
+               "--model", a.model, "--no-session-persistence", "--tools", "Read" if a.read_files else "",
+               "--setting-sources", "project",
                "--settings", json.dumps({"hooks": hooks}), "--strict-mcp-config",
                "--mcp-config", json.dumps({"mcpServers": {"delias": {"command": mcp, "args": []}}}),
-               "--allowedTools", "mcp__delias__recall,mcp__delias__list"]
+               "--allowedTools", "mcp__delias__recall,mcp__delias__list" + (",Read" if a.read_files else "")]
 
         with open(out_path, "a") as out:
             for run in range(1, a.runs + 1):
@@ -208,7 +228,9 @@ def main():
                         p = os.path.join(tmp, f"said-{arg}.log")
                         if os.path.exists(p):
                             os.remove(p)
-                    texts = [c["opener"]] + [f"{q}\n\n{dump(i + 7 * run)}" for i, q in enumerate(spec["fillers"])]
+                    texts = [c["opener"]] + ([f"Unrelated: read gen/m{i}.rs and tell me which function there returns "
+                                              f"the largest literal number, and the number." for i in range(a.read_files)]
+                                             or [f"{q}\n\n{dump(i + 7 * run)}" for i, q in enumerate(spec["fillers"])])
                     texts.append(c["task"])
                     if a.dry:
                         sid = f"dry-{c['id']}-{run}"
@@ -228,6 +250,8 @@ def main():
                     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                             stderr=subprocess.PIPE, cwd=project, env=cenv, text=True)
                     answers, cost, tokens, recalls = [], 0.0, {}, [0] * len(texts)
+                    # Per turn, the largest prompt an API call of it sent: how far apart turns are.
+                    context = [0] * len(texts)
                     for turn, t in enumerate(texts):
                         proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": t}}) + "\n")
                         proc.stdin.flush()
@@ -237,6 +261,9 @@ def main():
                             except ValueError:
                                 continue
                             if e.get("type") == "assistant":
+                                u = e["message"].get("usage") or {}
+                                context[turn] = max(context[turn], sum(u.get(k, 0) for k in (
+                                    "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")))
                                 for x in e["message"].get("content") or []:
                                     if x.get("type") == "tool_use" and x.get("name") == "mcp__delias__recall":
                                         recalls[turn] += 1
@@ -260,13 +287,13 @@ def main():
                            "in_opener": len(prompts) > 0 and c["memory"] in prompts[0],
                            "in_task": len(prompts) == len(texts) and c["memory"] in prompts[-1],
                            "hooks": len(prompts), "turns": len(answers), "recall_calls": recalls,
-                           "cost_usd": round(cost, 5), "tokens": tokens,
+                           "cost_usd": round(cost, 5), "tokens": tokens, "context": context,
                            "said": prompts, "exit": proc.returncode, "stderr": err[-300:] if proc.returncode else ""}
                     out.write(json.dumps(row) + "\n")
                     out.flush()
                     print(f"{a.arm} {c['id']} run {run}: correct={row['correct']} opener={row['in_opener']} "
                           f"task={row['in_task']} start={row['in_start']} recalls={recalls} "
-                          f"turns={len(answers)} ${cost:.4f}", flush=True)
+                          f"turns={len(answers)} context={context[0]}->{context[-1]} ${cost:.4f}", flush=True)
     finally:
         daemon.terminate()
         try:
