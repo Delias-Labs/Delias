@@ -37,6 +37,9 @@ const UNKNOWN_SESSION: &str = "Delias cannot tell which session this is, so it c
 /// fails silently, by holding the answer and not returning it.
 const RECALL_DEFAULT: i64 = 30;
 
+/// How many memories `list` returns when the caller does not say.
+const LIST_DEFAULT: i64 = 20;
+
 #[derive(Clone)]
 pub enum Backend {
     /// The daemon's own transport, talking to the store in this process. It
@@ -239,7 +242,7 @@ fn seen(store: &Store, mut filter: ListFilter, who: &Who) -> Result<ListFilter> 
 pub struct RecallParams {
     /// What to look for — keywords or a natural-language question.
     pub query: String,
-    /// Maximum memories to return. Defaults to 8.
+    /// Maximum memories to return. Defaults to 30.
     #[serde(default)]
     pub limit: Option<i64>,
     /// Restrict to one project path. Global memories are always included too.
@@ -683,7 +686,7 @@ impl DeliasMcp {
                 ..Default::default()
             },
             kind: p.kind,
-            limit: Some(p.limit.unwrap_or(20)),
+            limit: Some(p.limit.unwrap_or(LIST_DEFAULT)),
             ..Default::default()
         };
         let done = tokio::task::spawn_blocking(move || backend.list(filter, &who))
@@ -1547,5 +1550,25 @@ mod tests {
             filter_query(&f),
             "&project=%2Ftmp%2Fmy%20project&shelf=only&view=team%3Aa%2Cperson%3Ab%20c&type=semantic&limit=8"
         );
+    }
+
+    /// What a tool's schema promises an agent about its defaults is what the
+    /// handler does: `recall` once said 8 while it returned 30.
+    #[test]
+    fn the_stated_defaults_are_the_ones_used() {
+        let tools = DeliasMcp::tool_router().list_all();
+        let stated = |tool: &str| {
+            let t = tools.iter().find(|t| t.name == tool).unwrap();
+            let said = t.input_schema["properties"]["limit"]["description"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            said.split("Defaults to ")
+                .nth(1)
+                .and_then(|n| n.trim_end_matches('.').parse::<i64>().ok())
+                .unwrap_or_else(|| panic!("{tool}: no default stated in {said:?}"))
+        };
+        assert_eq!(stated("recall"), RECALL_DEFAULT);
+        assert_eq!(stated("list"), LIST_DEFAULT);
     }
 }
