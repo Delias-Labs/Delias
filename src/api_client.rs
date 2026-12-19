@@ -144,11 +144,7 @@ impl ApiClient {
     }
 
     pub fn get(&self, path: &str) -> Result<serde_json::Value> {
-        let resp = self
-            .who(self.agent.get(self.url(path)))
-            .call()
-            .with_context(|| format!("GET {path}"))?;
-        Self::finish(resp, path)
+        self.get_within(path, std::time::Duration::from_secs(5))
     }
 
     /// A GET the caller is willing to wait longer for: the prompt hook's
