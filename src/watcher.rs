@@ -1830,15 +1830,9 @@ fn job_payload(
     })
 }
 
-#[cfg(unix)]
 fn file_id(meta: &std::fs::Metadata) -> Option<i64> {
     use std::os::unix::fs::MetadataExt;
     Some(meta.ino() as i64)
-}
-
-#[cfg(not(unix))]
-fn file_id(_meta: &std::fs::Metadata) -> Option<i64> {
-    None
 }
 
 /// Read every transcript that grew while the daemon was not running.

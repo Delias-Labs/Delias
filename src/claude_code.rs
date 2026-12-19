@@ -12,7 +12,7 @@
 //! are what keep a conversation from being one.
 
 use crate::config::Config;
-use crate::llm::{self, Extracted, Extractor, Relation};
+use crate::llm::{self, Extracted, Extractor};
 use crate::store::now;
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -392,7 +392,6 @@ fn run(
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let (mut child, running) = {
         // Held across the start, so that `stop_all` misses no one.
@@ -467,13 +466,10 @@ fn drain(
 
 /// Kill a group `run` started.
 fn kill_group(group: u32) {
-    #[cfg(unix)]
     // SAFETY: a plain system call; a group already gone is an error ignored.
     unsafe {
         libc::killpg(group as libc::pid_t, libc::SIGKILL);
     }
-    #[cfg(not(unix))]
-    let _ = group;
 }
 
 /// Seconds until it may be asked again, if this reply's account of the plan
@@ -588,7 +584,7 @@ impl ClaudeCode {
 
     /// One question. The run's `result` line, or `Held` when it was not put
     /// or was turned away for a reason that is not its own.
-    fn ask(&self, system: &str, user: &str, schema: Option<&Value>) -> Result<Value> {
+    fn call(&self, system: &str, user: &str, schema: Option<&Value>) -> Result<Value> {
         let started = Instant::now();
         if let Some(held) = self.waiting() {
             return Err(held.into());
@@ -671,29 +667,11 @@ impl ClaudeCode {
             None => anyhow::bail!("Claude Code: {said}"),
         }
     }
-
-    /// The short questions: no schema, the prompt names the shape, as with
-    /// every provider. `None` when Claude Code is not to be asked, which is
-    /// what it would be with no model at all.
-    ///
-    /// Known limit: so when a stretch's own reply reaches `STOP_AT`, what it
-    /// said is stored without the check on where it sends things. And a
-    /// stretch of more calls than one (a subagent's report beside the
-    /// session's own words, or a switch of mode in it) that reaches it before
-    /// the last is put back whole: those replies are dropped and paid for
-    /// again after the reset, once per limit.
-    fn ask_if_open(&self, system: &str, user: &str) -> Result<Option<Value>> {
-        match self.ask(system, user, None) {
-            Ok(result) => answer(&result).map(Some),
-            Err(e) if e.is::<Held>() => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
 }
 
 impl Extractor for ClaudeCode {
     fn extract(&self, conversation: &str) -> Result<Vec<Extracted>> {
-        let result = self.ask(
+        let result = self.call(
             &llm::system_prompt(),
             conversation,
             Some(&llm::MEMORY_SCHEMA),
@@ -702,29 +680,21 @@ impl Extractor for ClaudeCode {
         llm::collect(&answer(&result)?)
     }
 
-    fn relate(&self, pairs: &[(String, String)]) -> Result<Vec<Relation>> {
-        match self.ask_if_open(llm::RELATE_PROMPT, &llm::relate_input(pairs))? {
-            Some(said) => llm::parse_relations(&said, pairs.len()),
-            None => Ok(Vec::new()),
+    /// `None` also when Claude Code is held, which is what it would be with
+    /// no model at all.
+    ///
+    /// Known limit: so when a stretch's own reply reaches `STOP_AT`, what it
+    /// said is stored without the check on where it sends things. And a
+    /// stretch of more calls than one (a subagent's report beside the
+    /// session's own words, or a switch of mode in it) that reaches it before
+    /// the last is put back whole: those replies are dropped and paid for
+    /// again after the reset, once per limit.
+    fn ask(&self, system: &str, input: &str) -> Result<Option<Value>> {
+        match self.call(system, input, None) {
+            Ok(result) => answer(&result).map(Some),
+            Err(e) if e.is::<Held>() => Ok(None),
+            Err(e) => Err(e),
         }
-    }
-
-    fn brief(&self, task: &str, notes: &[String]) -> Result<Option<Vec<usize>>> {
-        self.ask_if_open(llm::BRIEF_PROMPT, &llm::brief_input(task, notes))?
-            .map(|said| llm::parse_brief(&said, notes.len()))
-            .transpose()
-    }
-
-    fn vouches(
-        &self,
-        memory: &str,
-        conversation: &str,
-        said_by_user: &str,
-    ) -> Result<Option<bool>> {
-        let input = llm::vouch_input(memory, conversation, said_by_user);
-        Ok(self
-            .ask_if_open(llm::VOUCH_PROMPT, &input)?
-            .and_then(|said| llm::vouched(&said)))
     }
 
     fn waiting(&self) -> Option<Held> {

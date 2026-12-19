@@ -15,11 +15,12 @@ fn asked_model() -> Option<Box<dyn crate::llm::Extractor>> {
     let var = |name| std::env::var(name).ok();
     let model = var("DELIAS_RELATE_MODEL")?;
     match (var("DELIAS_RELATE_BASE"), var("DELIAS_RELATE_KEY")) {
-        (Some(base), Some(key)) => Some(Box::new(crate::llm::OpenAiCompatible::new(
+        (Some(base), Some(key)) => Some(Box::new(crate::llm::OpenAiCompatible::within(
             "relate".into(),
             base,
             key,
             model,
+            std::time::Duration::from_secs(180),
         ))),
         _ => crate::llm::Compute::ClaudeCode { model }.extractor(),
     }

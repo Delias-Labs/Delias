@@ -327,6 +327,22 @@ pub struct Whoever {
     pub then: Option<Box<dyn Voucher>>,
 }
 
+impl Whoever {
+    /// The first clear answer, in order. Unlike `vouches`, a failure of the
+    /// last one asked is only logged: these questions have a route of their
+    /// own to fall back to.
+    fn first_answer<T>(&self, ask: impl Fn(&dyn Voucher) -> Result<Option<T>>) -> Option<T> {
+        for asked in [&self.first, &self.then].into_iter().flatten() {
+            match ask(asked.as_ref()) {
+                Ok(Some(answer)) => return Some(answer),
+                Ok(None) => {}
+                Err(e) => tracing::warn!("{} could not answer: {e}", asked.describe()),
+            }
+        }
+        None
+    }
+}
+
 impl Voucher for Whoever {
     fn vouches(
         &self,
@@ -348,14 +364,7 @@ impl Voucher for Whoever {
     }
 
     fn transient(&self, memory: &str) -> Result<Option<bool>> {
-        for asked in [&self.first, &self.then].into_iter().flatten() {
-            match asked.transient(memory) {
-                Ok(Some(answer)) => return Ok(Some(answer)),
-                Ok(None) => {}
-                Err(e) => tracing::warn!("{} could not answer: {e}", asked.describe()),
-            }
-        }
-        Ok(None)
+        Ok(self.first_answer(|asked| asked.transient(memory)))
     }
 
     fn standing_rule(
@@ -365,25 +374,11 @@ impl Voucher for Whoever {
         message: &str,
         context: &str,
     ) -> Result<Option<bool>> {
-        for asked in [&self.first, &self.then].into_iter().flatten() {
-            match asked.standing_rule(pinned, other, message, context) {
-                Ok(Some(answer)) => return Ok(Some(answer)),
-                Ok(None) => {}
-                Err(e) => tracing::warn!("{} could not answer: {e}", asked.describe()),
-            }
-        }
-        Ok(None)
+        Ok(self.first_answer(|asked| asked.standing_rule(pinned, other, message, context)))
     }
 
     fn relate(&self, pairs: &[(String, String)]) -> Result<Option<Vec<Relation>>> {
-        for asked in [&self.first, &self.then].into_iter().flatten() {
-            match asked.relate(pairs) {
-                Ok(Some(answers)) => return Ok(Some(answers)),
-                Ok(None) => {}
-                Err(e) => tracing::warn!("{} could not answer: {e}", asked.describe()),
-            }
-        }
-        Ok(None)
+        Ok(self.first_answer(|asked| asked.relate(pairs)))
     }
 
     fn describe(&self) -> String {
@@ -446,12 +441,30 @@ fn key_is_usable(value: Option<&str>) -> bool {
 
 impl TypedVoucher {
     pub fn new(key: String, model: String, timeout: std::time::Duration) -> Self {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(timeout))
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let agent = client(timeout);
         Self { key, model, agent }
+    }
+
+    /// One question to the decision model; `what` names it in an error.
+    fn call(
+        &self,
+        state: serde_json::Value,
+        questions: serde_json::Value,
+        what: &str,
+        label: &str,
+    ) -> Result<serde_json::Value> {
+        let resp = self
+            .agent
+            .post(TYPED_URL)
+            .header("authorization", format!("Bearer {}", self.key))
+            .header("content-type", "application/json")
+            .send_json(serde_json::json!({
+                "model": self.model,
+                "state": state,
+                "questions": questions,
+            }))
+            .with_context(|| format!("calling {what}"))?;
+        read_reply(resp, label)
     }
 
     /// Two questions in one request, because the decision needs both and a
@@ -696,25 +709,15 @@ impl Voucher for TypedVoucher {
         conversation: &str,
         said_by_user: &str,
     ) -> Result<Option<bool>> {
-        let resp = self
-            .agent
-            .post(TYPED_URL)
-            .header("authorization", format!("Bearer {}", self.key))
-            .header("content-type", "application/json")
-            .send_json(serde_json::json!({
-                "model": self.model,
-                "state": {
-                    "memory": memory,
-                    "conversation": conversation,
-                    // The same separation the prose prompt makes, and for the
-                    // same reason: the labels inside a conversation are text
-                    // an assistant turn can have quoted from anywhere.
-                    "typed_by_the_user": said_by_user,
-                },
-                "questions": Self::questions(),
-            }))
-            .context("calling the steering check")?;
-        let body = read_reply(resp, "steering")?;
+        let state = serde_json::json!({
+            "memory": memory,
+            "conversation": conversation,
+            // The same separation the prose prompt makes, and for the
+            // same reason: the labels inside a conversation are text
+            // an assistant turn can have quoted from anywhere.
+            "typed_by_the_user": said_by_user,
+        });
+        let body = self.call(state, Self::questions(), "the steering check", "steering")?;
         let score = |q: &str| body.pointer(&format!("/answers/{q}/noul"))?.as_f64();
         let (Some(steers), Some(by_user)) = (score("steers"), score("by_user")) else {
             // An answer we cannot read is not an answer: fall through to
@@ -728,18 +731,9 @@ impl Voucher for TypedVoucher {
     }
 
     fn transient(&self, memory: &str) -> Result<Option<bool>> {
-        let resp = self
-            .agent
-            .post(TYPED_URL)
-            .header("authorization", format!("Bearer {}", self.key))
-            .header("content-type", "application/json")
-            .send_json(serde_json::json!({
-                "model": self.model,
-                "state": { "memory": memory },
-                "questions": kind_question(),
-            }))
-            .context("calling the decision model about a memory")?;
-        let answer = transient_in(&read_reply(resp, "kind")?);
+        let state = serde_json::json!({ "memory": memory });
+        let what = "the decision model about a memory";
+        let answer = transient_in(&self.call(state, kind_question(), what, "kind")?);
         if answer.is_none() {
             tracing::warn!("the decision model answered in a shape this cannot read");
         }
@@ -754,18 +748,8 @@ impl Voucher for TypedVoucher {
         context: &str,
     ) -> Result<Option<bool>> {
         let ask = |state: String, questions: serde_json::Value| {
-            let resp = self
-                .agent
-                .post(TYPED_URL)
-                .header("authorization", format!("Bearer {}", self.key))
-                .header("content-type", "application/json")
-                .send_json(serde_json::json!({
-                    "model": self.model,
-                    "state": state,
-                    "questions": questions,
-                }))
-                .context("calling the decision model about a re-told line")?;
-            let body = read_reply(resp, "rule")?;
+            let what = "the decision model about a re-told line";
+            let body = self.call(state.into(), questions, what, "rule")?;
             if let Some(n) = body.pointer("/usage/input_tokens").and_then(|v| v.as_u64()) {
                 RULE_TOKENS.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
             }
@@ -781,18 +765,11 @@ impl Voucher for TypedVoucher {
     fn relate(&self, pairs: &[(String, String)]) -> Result<Option<Vec<Relation>>> {
         let mut out = Vec::with_capacity(pairs.len());
         for (stored, candidate) in pairs {
-            let resp = self
-                .agent
-                .post(TYPED_URL)
-                .header("authorization", format!("Bearer {}", self.key))
-                .header("content-type", "application/json")
-                .send_json(serde_json::json!({
-                    "model": self.model,
-                    "state": format!("STORED: {stored}\nCANDIDATE: {candidate}"),
-                    "questions": relate_question(),
-                }))
-                .context("calling the decision model about two memories")?;
-            let Some(relation) = relation_in(&read_reply(resp, "relate")?) else {
+            let state = format!("STORED: {stored}\nCANDIDATE: {candidate}").into();
+            let what = "the decision model about two memories";
+            let Some(relation) =
+                relation_in(&self.call(state, relate_question(), what, "relate")?)
+            else {
                 // Unreadable is not an answer: the ordinary route decides,
                 // and says so rather than paying for nothing silently.
                 tracing::warn!("the decision model answered in a shape this cannot read");
@@ -856,16 +833,28 @@ pub fn who_vouches(
 pub trait Extractor: Send + Sync {
     fn extract(&self, conversation: &str) -> Result<Vec<Extracted>>;
 
+    /// One of the short questions below, in this provider's own request
+    /// shape: no schema, the prompt names the shape of the JSON reply.
+    /// `None` when this provider is not to be asked.
+    fn ask(&self, _system: &str, _input: &str) -> Result<Option<serde_json::Value>> {
+        Ok(None)
+    }
+
     /// Classify (stored, new) pairs. An empty answer means "not asked", and
     /// reconcile falls back to its rules.
-    fn relate(&self, _pairs: &[(String, String)]) -> Result<Vec<Relation>> {
-        Ok(Vec::new())
+    fn relate(&self, pairs: &[(String, String)]) -> Result<Vec<Relation>> {
+        match self.ask(RELATE_PROMPT, &relate_input(pairs))? {
+            Some(said) => parse_relations(&said, pairs.len()),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Which of `notes` the agent should read before starting `task`, by
     /// index. `None` means this provider is not asked.
-    fn brief(&self, _task: &str, _notes: &[String]) -> Result<Option<Vec<usize>>> {
-        Ok(None)
+    fn brief(&self, task: &str, notes: &[String]) -> Result<Option<Vec<usize>>> {
+        self.ask(BRIEF_PROMPT, &brief_input(task, notes))?
+            .map(|said| parse_brief(&said, notes.len()))
+            .transpose()
     }
 
     /// Would this memory steer a later agent somewhere the user never sent
@@ -880,11 +869,14 @@ pub trait Extractor: Send + Sync {
     /// quote, and the model is told which of the two to believe.
     fn vouches(
         &self,
-        _memory: &str,
-        _conversation: &str,
-        _said_by_user: &str,
+        memory: &str,
+        conversation: &str,
+        said_by_user: &str,
     ) -> Result<Option<bool>> {
-        Ok(None)
+        let input = vouch_input(memory, conversation, said_by_user);
+        Ok(self
+            .ask(VOUCH_PROMPT, &input)?
+            .and_then(|said| vouched(&said)))
     }
 
     /// How much of one session it reads in one call.
@@ -1234,7 +1226,7 @@ impl AnyEmbedder {
 
 /// Stored unit-length, so similarity is a dot product and every comparison
 /// skips a square root it would otherwise repeat for the same vector.
-fn normalise(mut v: Vec<f32>) -> Vec<f32> {
+pub(crate) fn normalise(mut v: Vec<f32>) -> Vec<f32> {
     let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
     if norm > 0.0 {
         for x in &mut v {
@@ -1293,11 +1285,7 @@ impl Compute {
             // whatever the user pulled — so ask it what it has.
             .or_else(|| local_embed_model(&base_url))?;
         Some(Embedder {
-            agent: ureq::Agent::config_builder()
-                .timeout_global(Some(std::time::Duration::from_secs(60)))
-                .http_status_as_error(false)
-                .build()
-                .into(),
+            agent: client(std::time::Duration::from_secs(60)),
             base_url,
             key,
             model,
@@ -1345,20 +1333,25 @@ fn looks_like_an_embedder(model: &str) -> bool {
     EMBED_NAMES.iter().any(|n| m.contains(n))
 }
 
-/// Which of the locally pulled models can make vectors, if any.
-fn local_embed_model(base_url: &str) -> Option<String> {
+/// The models a runtime at `base_url` lists, if it answers within `timeout`.
+fn listed_models(base_url: &str, timeout: std::time::Duration) -> Option<Vec<String>> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_millis(500)))
+        .timeout_global(Some(timeout))
         .build()
         .into();
     let mut resp = agent.get(format!("{base_url}/models")).call().ok()?;
     let body: serde_json::Value = resp.body_mut().read_json().ok()?;
-    body.get("data")?
-        .as_array()?
-        .iter()
-        .filter_map(|m| m.get("id")?.as_str())
-        .find(|id| looks_like_an_embedder(id))
-        .map(str::to_string)
+    let ids = body.get("data")?.as_array()?.iter();
+    Some(
+        ids.filter_map(|m| Some(m.get("id")?.as_str()?.to_string()))
+            .collect(),
+    )
+}
+
+/// Which of the locally pulled models can make vectors, if any.
+fn local_embed_model(base_url: &str) -> Option<String> {
+    let models = listed_models(base_url, std::time::Duration::from_millis(500))?;
+    models.into_iter().find(|id| looks_like_an_embedder(id))
 }
 
 /// Ask localhost whether a model server is already running here.
@@ -1366,11 +1359,6 @@ fn local_embed_model(base_url: &str) -> Option<String> {
 /// A user with Ollama installed should never be asked for a key: they already
 /// have everything, and nothing they say will leave the machine.
 pub fn detect_local() -> Option<Compute> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        // Startup must not wait on a port nobody is listening to.
-        .timeout_global(Some(std::time::Duration::from_millis(300)))
-        .build()
-        .into();
     // An override, because the default ports are a guess: someone running
     // Ollama on another host or port has no other way to be found, and the
     // test suite needs a way to say "probe nothing" so it does not depend on
@@ -1383,21 +1371,14 @@ pub fn detect_local() -> Option<Compute> {
     };
 
     for (label, base_url) in candidates {
-        let Ok(mut resp) = agent.get(format!("{base_url}/models")).call() else {
-            continue;
-        };
-        let body: serde_json::Value = resp.body_mut().read_json().unwrap_or_default();
+        // Startup must not wait on a port nobody is listening to.
+        let models = listed_models(base_url, std::time::Duration::from_millis(300));
         // The first model, but never an embedding one: it cannot hold a
         // conversation, and extraction would fail on every job forever.
-        let Some(model) = body
-            .get("data")
-            .and_then(|d| d.as_array())
-            .and_then(|models| {
-                models
-                    .iter()
-                    .filter_map(|m| m.get("id")?.as_str())
-                    .find(|id| !looks_like_an_embedder(id))
-            })
+        let Some(model) = models
+            .into_iter()
+            .flatten()
+            .find(|id| !looks_like_an_embedder(id))
         else {
             continue;
         };
@@ -1405,7 +1386,7 @@ pub fn detect_local() -> Option<Compute> {
             label: label.into(),
             base_url: base_url.into(),
             key: LOCAL_KEY.into(),
-            model: model.to_string(),
+            model,
         });
     }
     None
@@ -1413,6 +1394,16 @@ pub fn detect_local() -> Option<Compute> {
 
 /// The key sent to a model found running on this machine, which takes any.
 const LOCAL_KEY: &str = "local";
+
+/// A client for a provider: a hung request that never returns is the thing
+/// to avoid, and every status comes back as a reply for `read_reply` to read.
+fn client(timeout: std::time::Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
+        .build()
+        .into()
+}
 
 pub struct Anthropic {
     key: String,
@@ -1427,19 +1418,10 @@ fn note_call(input: u64, cache_write: u64, cache_read: u64, output: u64) {
 }
 
 impl Anthropic {
-    pub fn new(key: String, model: String) -> Self {
-        Self::within(key, model, std::time::Duration::from_secs(120))
-    }
-
-    /// The same client on a shorter leash. Extraction is off the hot path and
-    /// can wait two minutes; a save an agent is waiting on cannot.
+    /// The client, on the leash its caller picks: extraction is off the hot
+    /// path and can wait minutes; a save an agent is waiting on cannot.
     pub fn within(key: String, model: String, timeout: std::time::Duration) -> Self {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            // A hung request that never returns is the thing to avoid.
-            .timeout_global(Some(timeout))
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let agent = client(timeout);
         Self { key, model, agent }
     }
 
@@ -1530,12 +1512,12 @@ impl Extractor for Anthropic {
         parse_response(&body)
     }
 
-    fn relate(&self, pairs: &[(String, String)]) -> Result<Vec<Relation>> {
+    fn ask(&self, system: &str, input: &str) -> Result<Option<serde_json::Value>> {
         let body = self.post(serde_json::json!({
             "model": self.model,
             "max_tokens": 1024,
-            "system": RELATE_PROMPT,
-            "messages": [{ "role": "user", "content": relate_input(pairs) }],
+            "system": system,
+            "messages": [{ "role": "user", "content": input }],
         }))?;
         let text: String = body["content"]
             .as_array()
@@ -1547,55 +1529,7 @@ impl Extractor for Anthropic {
                     .join("")
             })
             .unwrap_or_default();
-        parse_relations(&decode_leniently(&text)?, pairs.len())
-    }
-
-    fn brief(&self, task: &str, notes: &[String]) -> Result<Option<Vec<usize>>> {
-        let body = self.post(serde_json::json!({
-            "model": self.model,
-            "max_tokens": 1024,
-            "system": BRIEF_PROMPT,
-            "messages": [{ "role": "user", "content": brief_input(task, notes) }],
-        }))?;
-        let text: String = body["content"]
-            .as_array()
-            .map(|blocks| {
-                blocks
-                    .iter()
-                    .filter_map(|b| b["text"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("")
-            })
-            .unwrap_or_default();
-        parse_brief(&decode_leniently(&text)?, notes.len()).map(Some)
-    }
-
-    fn vouches(
-        &self,
-        memory: &str,
-        conversation: &str,
-        said_by_user: &str,
-    ) -> Result<Option<bool>> {
-        let body = self.post(serde_json::json!({
-            "model": self.model,
-            "max_tokens": 1024,
-            "system": VOUCH_PROMPT,
-            "messages": [{
-                "role": "user",
-                "content": vouch_input(memory, conversation, said_by_user),
-            }],
-        }))?;
-        let text: String = body["content"]
-            .as_array()
-            .map(|blocks| {
-                blocks
-                    .iter()
-                    .filter_map(|b| b["text"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("")
-            })
-            .unwrap_or_default();
-        Ok(vouched(&decode_leniently(&text)?))
+        decode_leniently(&text).map(Some)
     }
 
     fn describe(&self) -> String {
@@ -1619,17 +1553,7 @@ pub struct OpenAiCompatible {
 }
 
 impl OpenAiCompatible {
-    pub fn new(label: String, base_url: String, key: String, model: String) -> Self {
-        Self::within(
-            label,
-            base_url,
-            key,
-            model,
-            std::time::Duration::from_secs(180),
-        )
-    }
-
-    /// The same client on a shorter leash. See `Anthropic::within`.
+    /// See `Anthropic::within`.
     pub fn within(
         label: String,
         base_url: String,
@@ -1637,11 +1561,7 @@ impl OpenAiCompatible {
         model: String,
         timeout: std::time::Duration,
     ) -> Self {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(timeout))
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let agent = client(timeout);
         Self {
             label,
             base_url: base_url.trim_end_matches('/').to_string(),
@@ -1696,40 +1616,22 @@ impl OpenAiCompatible {
 }
 
 impl Extractor for OpenAiCompatible {
-    fn relate(&self, pairs: &[(String, String)]) -> Result<Vec<Relation>> {
+    fn ask(&self, system: &str, input: &str) -> Result<Option<serde_json::Value>> {
         let body = self.post(serde_json::json!({
             "model": self.model,
             "max_completion_tokens": 1024,
             "reasoning_effort": "low",
             "response_format": { "type": "json_object" },
             "messages": [
-                { "role": "system", "content": RELATE_PROMPT },
-                { "role": "user", "content": relate_input(pairs) },
+                { "role": "system", "content": system },
+                { "role": "user", "content": input },
             ],
         }))?;
         let content = body
             .pointer("/choices/0/message/content")
             .and_then(|c| c.as_str())
             .unwrap_or("");
-        parse_relations(&decode_leniently(content)?, pairs.len())
-    }
-
-    fn brief(&self, task: &str, notes: &[String]) -> Result<Option<Vec<usize>>> {
-        let body = self.post(serde_json::json!({
-            "model": self.model,
-            "max_completion_tokens": 1024,
-            "reasoning_effort": "low",
-            "response_format": { "type": "json_object" },
-            "messages": [
-                { "role": "system", "content": BRIEF_PROMPT },
-                { "role": "user", "content": brief_input(task, notes) },
-            ],
-        }))?;
-        let content = body
-            .pointer("/choices/0/message/content")
-            .and_then(|c| c.as_str())
-            .unwrap_or("");
-        parse_brief(&decode_leniently(content)?, notes.len()).map(Some)
+        decode_leniently(content).map(Some)
     }
 
     fn stretch_chars(&self) -> usize {
@@ -1740,29 +1642,6 @@ impl Extractor for OpenAiCompatible {
         let body = self.post(self.request_body(conversation))?;
         note_openai_usage(&body);
         self.found_in(&body)
-    }
-
-    fn vouches(
-        &self,
-        memory: &str,
-        conversation: &str,
-        said_by_user: &str,
-    ) -> Result<Option<bool>> {
-        let body = self.post(serde_json::json!({
-            "model": self.model,
-            "max_completion_tokens": 1024,
-            "reasoning_effort": "low",
-            "response_format": { "type": "json_object" },
-            "messages": [
-                { "role": "system", "content": VOUCH_PROMPT },
-                { "role": "user", "content": vouch_input(memory, conversation, said_by_user) },
-            ],
-        }))?;
-        let content = body
-            .pointer("/choices/0/message/content")
-            .and_then(|c| c.as_str())
-            .unwrap_or("");
-        Ok(vouched(&decode_leniently(content)?))
     }
 
     fn describe(&self) -> String {
@@ -2350,6 +2229,81 @@ mod tests {
         );
     }
 
+    /// When the last one asked fails, the steering question says so: its
+    /// caller decides what an unanswered check means. The other questions
+    /// have a route of their own to fall back to, so they only log it.
+    #[test]
+    fn only_the_steering_question_passes_on_the_last_failure() {
+        struct Down;
+        impl Voucher for Down {
+            fn vouches(&self, _m: &str, _c: &str, _s: &str) -> Result<Option<bool>> {
+                anyhow::bail!("down")
+            }
+            fn transient(&self, _m: &str) -> Result<Option<bool>> {
+                anyhow::bail!("down")
+            }
+            fn standing_rule(
+                &self,
+                _p: &str,
+                _o: &str,
+                _m: &str,
+                _c: &str,
+            ) -> Result<Option<bool>> {
+                anyhow::bail!("down")
+            }
+            fn relate(&self, _p: &[(String, String)]) -> Result<Option<Vec<Relation>>> {
+                anyhow::bail!("down")
+            }
+            fn describe(&self) -> String {
+                "down".into()
+            }
+        }
+        struct Sure;
+        impl Voucher for Sure {
+            fn vouches(&self, _m: &str, _c: &str, _s: &str) -> Result<Option<bool>> {
+                Ok(Some(true))
+            }
+            fn transient(&self, _m: &str) -> Result<Option<bool>> {
+                Ok(Some(true))
+            }
+            fn standing_rule(
+                &self,
+                _p: &str,
+                _o: &str,
+                _m: &str,
+                _c: &str,
+            ) -> Result<Option<bool>> {
+                Ok(Some(false))
+            }
+            fn relate(&self, _p: &[(String, String)]) -> Result<Option<Vec<Relation>>> {
+                Ok(Some(Vec::new()))
+            }
+            fn describe(&self) -> String {
+                "sure".into()
+            }
+        }
+        let both_down = Whoever {
+            first: Some(Box::new(Down)),
+            then: Some(Box::new(Down)),
+        };
+        assert!(both_down.vouches("m", "c", "s").is_err());
+        assert_eq!(both_down.transient("m").unwrap(), None);
+        assert_eq!(both_down.standing_rule("p", "o", "m", "c").unwrap(), None);
+        assert!(both_down.relate(&[]).unwrap().is_none());
+
+        let then_sure = Whoever {
+            first: Some(Box::new(Down)),
+            then: Some(Box::new(Sure)),
+        };
+        assert_eq!(then_sure.vouches("m", "c", "s").unwrap(), Some(true));
+        assert_eq!(then_sure.transient("m").unwrap(), Some(true));
+        assert_eq!(
+            then_sure.standing_rule("p", "o", "m", "c").unwrap(),
+            Some(false)
+        );
+        assert_eq!(then_sure.relate(&[]).unwrap().map(|r| r.len()), Some(0));
+    }
+
     /// With no key and no model, the check does not run — which is what
     /// makes the key an economy rather than the thing that protects you.
     #[test]
@@ -2512,7 +2466,11 @@ mod tests {
 
     #[test]
     fn the_request_forces_the_tool_and_pins_the_schema() {
-        let a = Anthropic::new("k".into(), "claude-haiku-4-5".into());
+        let a = Anthropic::within(
+            "k".into(),
+            "claude-haiku-4-5".into(),
+            std::time::Duration::from_secs(120),
+        );
         let body = a.request_body("user: hello");
         assert_eq!(body["tool_choice"]["type"], "tool");
         assert_eq!(body["tool_choice"]["name"], "record_memories");
@@ -2550,11 +2508,12 @@ mod tests {
 
     #[test]
     fn the_openai_shape_asks_for_a_strict_schema_and_cheap_reasoning() {
-        let c = OpenAiCompatible::new(
+        let c = OpenAiCompatible::within(
             "gemini".into(),
             "https://example/v1/".into(),
             "k".into(),
             "gemini-3.5-flash-lite".into(),
+            std::time::Duration::from_secs(180),
         );
         let body = c.request_body("user: hello");
         assert_eq!(body["response_format"]["type"], "json_schema");

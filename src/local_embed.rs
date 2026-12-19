@@ -355,7 +355,7 @@ impl Engine {
             "embedded {rows} text(s), {width} tokens wide: tokenise {t_tok:?}, forward {t_fwd:?}, total {:?}",
             t0.elapsed()
         );
-        Ok(out.into_iter().map(normalise).collect())
+        Ok(out.into_iter().map(crate::llm::normalise).collect())
     }
 }
 
@@ -484,16 +484,6 @@ impl<R: std::io::Read> std::io::Read for Stoppable<'_, R> {
         }
         self.inner.read(buf)
     }
-}
-
-fn normalise(mut v: Vec<f32>) -> Vec<f32> {
-    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if norm > 0.0 {
-        for x in &mut v {
-            *x /= norm;
-        }
-    }
-    v
 }
 
 /// Where the user stands on the local model, in the store's meta table:
