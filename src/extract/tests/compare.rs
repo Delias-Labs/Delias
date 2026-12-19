@@ -829,14 +829,7 @@ fn a_job_asks_about_its_gray_zone_and_acts_on_the_answer() {
         "{\"type\":\"user\",\"uuid\":\"u\",\"sessionId\":\"s\",\"message\":{\"role\":\"user\",\"content\":\"we moved CI to GitHub Actions\"}}\n",
     )
     .unwrap();
-    let end = std::fs::metadata(&path).unwrap().len();
-    s.lock()
-        .unwrap()
-        .enqueue(
-            "extract",
-            &serde_json::json!({"path": path, "start": 0, "end": end, "project": "/w"}),
-        )
-        .unwrap();
+    queue_whole(&s, &path);
 
     let llm = MockExtractor::returning(vec![candidate(
         "Continuous integration moved to GitHub Actions",
@@ -856,13 +849,7 @@ fn a_job_asks_about_its_gray_zone_and_acts_on_the_answer() {
     old.subject = Some("ci".into());
     old.project = Some("/w".into());
     let old = s2.lock().unwrap().insert(old).unwrap().id;
-    s2.lock()
-        .unwrap()
-        .enqueue(
-            "extract",
-            &serde_json::json!({"path": path, "start": 0, "end": end, "project": "/w"}),
-        )
-        .unwrap();
+    queue_whole(&s2, &path);
     *llm.relations.lock().unwrap() = vec![Relation::Update, Relation::Update, Relation::Update];
     drain_once(&s2, &llm, None).unwrap();
     assert_eq!(

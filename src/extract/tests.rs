@@ -107,6 +107,23 @@ impl Extractor for Vouching {
     }
 }
 
+/// Queue the file at `path`, whole, for extraction in `/w`.
+fn queue_whole(s: &Arc<Mutex<Store>>, path: &std::path::Path) {
+    let end = std::fs::metadata(path).unwrap().len();
+    s.lock()
+        .unwrap()
+        .enqueue(
+            "extract",
+            &serde_json::json!({"path": path, "start": 0, "end": end, "project": "/w"}),
+        )
+        .unwrap();
+}
+
+/// What a new session in `/w` is told.
+fn pushed(s: &Store) -> Vec<crate::store::Memory> {
+    s.context_for(&View::in_project("/w"), 4000).unwrap()
+}
+
 /// A stretch where the user asks a question and the agent answers with
 /// something it read somewhere — the shape the check exists for.
 fn retold_job(s: &Arc<Mutex<Store>>, assistant_says: &str) {
@@ -117,14 +134,7 @@ fn retold_job(s: &Arc<Mutex<Store>>, assistant_says: &str) {
         "message": {"role": "assistant", "content": [{"type": "text", "text": assistant_says}]}
     });
     std::fs::write(&path, format!("{user}\n{reply}\n")).unwrap();
-    let end = std::fs::metadata(&path).unwrap().len();
-    s.lock()
-        .unwrap()
-        .enqueue(
-            "extract",
-            &serde_json::json!({"path": path, "start": 0, "end": end, "project": "/w"}),
-        )
-        .unwrap();
+    queue_whole(s, &path);
 }
 
 /// Now, as a transcript writes it, a few milliseconds clear of any

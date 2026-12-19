@@ -389,14 +389,7 @@ fn a_report_is_extracted_on_its_own_and_stored_as_one() {
         serde_json::to_string(note).unwrap()
     );
     std::fs::write(&path, format!("{said}\n{reported}\n")).unwrap();
-    let end = std::fs::metadata(&path).unwrap().len();
-    s.lock()
-        .unwrap()
-        .enqueue(
-            "extract",
-            &serde_json::json!({"path": path, "start": 0, "end": end, "project": "/w"}),
-        )
-        .unwrap();
+    queue_whole(&s, &path);
 
     let llm = MockExtractor {
         replies: std::sync::Mutex::new(vec![
@@ -455,14 +448,7 @@ fn extraction_writes_in_the_persons_scope() {
     let path = transcript("person.jsonl");
     let said = r#"{"type":"user","uuid":"u1","sessionId":"sess","message":{"role":"user","content":"we settled on Postgres"}}"#;
     std::fs::write(&path, format!("{said}\n")).unwrap();
-    let end = std::fs::metadata(&path).unwrap().len();
-    s.lock()
-        .unwrap()
-        .enqueue(
-            "extract",
-            &serde_json::json!({"path": path, "start": 0, "end": end, "project": "/w"}),
-        )
-        .unwrap();
+    queue_whole(&s, &path);
     let llm = MockExtractor::returning(vec![candidate(
         "the project uses Postgres",
         Some("database"),
