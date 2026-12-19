@@ -23,6 +23,16 @@ fn a_session_is_asked_to_recall_once_and_again_after_a_compaction() {
     };
 
     assert!(!say("s1", "ok").contains(NUDGE), "an acknowledgement");
+    let page = format!("fix the invoice rounding bug {}", "страница ".repeat(5_000));
+    assert!(
+        say("s3", &page).contains(NUDGE),
+        "a message too long for an address"
+    );
+    let page = format!("fix the invoice rounding bug {}", "🦋".repeat(9_000));
+    assert!(
+        say("s4", &page).contains(NUDGE),
+        "and one in the widest characters"
+    );
     let report = "<task-notification>\n<summary>fix the invoice rounding bug</summary>\n</task-notification>";
     assert_eq!(say("s1", report), "", "a background task's report");
     let first = say("s1", "fix the invoice rounding bug");

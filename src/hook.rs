@@ -240,6 +240,14 @@ fn recall(
     {
         return Ok(Default::default());
     }
+    // The search is a GET, and a pasted page would not fit in its address:
+    // the daemon refused such a message outright, so it recalled nothing.
+    // The model that reads the query for meaning stops far short of this.
+    let mut cut = prompt.len().min(QUERY_BYTES);
+    while !prompt.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let prompt = &prompt[..cut];
     let project = payload
         .get("cwd")
         .and_then(|c| c.as_str())
@@ -580,6 +588,10 @@ fn save_due(
 
 /// Below this many words a prompt is an acknowledgement, not a question.
 const MIN_PROMPT_WORDS: usize = 3;
+
+/// How much of a message is searched for: its first bytes, three times as
+/// many once written into an address.
+const QUERY_BYTES: usize = 16_000;
 /// How many memories are asked for, and the most that are ever spoken.
 pub(crate) const RECALL_LIMIT: usize = 5;
 const RECALL_SPEAK: usize = 3;
