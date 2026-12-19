@@ -1206,10 +1206,7 @@ async fn rules(
 #[derive(Deserialize)]
 struct ListQuery {
     project: Option<String>,
-    /// Unset, a list shows `project`'s own shelf. Known limit: also read as
-    /// `scope`, its name until this release, so a dashboard left open across
-    /// the upgrade keeps its shelves; drop it a release later.
-    #[serde(alias = "scope")]
+    /// Unset, a list shows `project`'s own shelf.
     shelf: Option<Shelf>,
     #[serde(rename = "type")]
     kind: Option<String>,
@@ -1863,9 +1860,7 @@ struct SearchQuery {
     q: String,
     project: Option<String>,
     /// For the dashboard's shelves. Unset, search is what recall is — a
-    /// project and the global shelf together. Also read as `scope`, for the
-    /// reason `ListQuery::shelf` gives.
-    #[serde(alias = "scope")]
+    /// project and the global shelf together.
     shelf: Option<Shelf>,
     #[serde(rename = "type")]
     kind: Option<String>,
