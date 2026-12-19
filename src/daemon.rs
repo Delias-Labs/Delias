@@ -1831,6 +1831,7 @@ async fn supersede(
 ) -> ApiResult<(StatusCode, Json<Memory>)> {
     new.validate()
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    new.project = new.project.map(|p| crate::project::named(&p));
     let (who, label) = writer(&state, &headers, new.session_id.clone())?;
     new.scope = label;
     if !state.store.lock().unwrap().keeps(&who)? {

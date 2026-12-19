@@ -452,6 +452,13 @@ fn a_memory_saved_through_a_link_lands_in_the_repository() {
         base.join("repo").display().to_string(),
         "{saved}"
     );
+    // And so is the one that replaces it.
+    let newer = d.post(
+        &format!("/api/memories/{}/supersede", saved["id"].as_str().unwrap()),
+        serde_json::json!({"content": "the cache is warmed on first use", "source": "manual",
+            "project": base.join("old-name").display().to_string()}),
+    );
+    assert_eq!(newer["project"], saved["project"], "{newer}");
 }
 
 /// A session id with a newline or a space in it is not one id: a list pasted
