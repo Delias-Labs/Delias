@@ -222,7 +222,14 @@ fn recall(
     // "yes", "continue", "ok do it": nothing to recall against, and a search
     // for it would only find noise.
     // Nor does it spend the session's brief: the first real message gets it.
-    if prompt.split_whitespace().count() < MIN_PROMPT_WORDS {
+    // The same for what the harness sends in the user's name, a finished
+    // background task above all: nobody asked anything, and a search with a
+    // report's own text finds whatever shares its words.
+    // Known limit: a message the user begins with `<` themselves (a pasted
+    // `<div>`, "<- this is wrong") is taken for the harness's and recalls nothing.
+    if prompt.split_whitespace().count() < MIN_PROMPT_WORDS
+        || !crate::transcript::typed_by_user(prompt)
+    {
         return Ok(Default::default());
     }
     let project = payload

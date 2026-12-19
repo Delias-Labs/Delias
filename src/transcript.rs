@@ -390,9 +390,11 @@ const TYPED_TAGS: &[&str] = &[
 /// Is this user turn the user typing, rather than the harness writing in
 /// their name? See `TYPED_TAGS`.
 ///
-/// Only asked of what the steering check compares against. A turn this
-/// rejects is still read by a model as part of the conversation — it is part
-/// of what happened — it simply cannot vouch for anything.
+/// Asked wherever the user's own word is what counts: what the steering check
+/// compares against, what is offered as their rule, what is searched for
+/// unasked. A turn this rejects is still read by a model as part of the
+/// conversation — it is part of what happened — it simply cannot vouch for
+/// anything.
 pub fn typed_by_user(text: &str) -> bool {
     // Whitespace only: a leading NUL or zero-width space would slip a tag
     // past this, and nothing upstream can produce one — the harness writes

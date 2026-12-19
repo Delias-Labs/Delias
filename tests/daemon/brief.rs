@@ -5,7 +5,8 @@ use super::*;
 /// Without an extraction model, a session's first real message carries one
 /// line asking the agent to recall; no later message does, until a compaction
 /// takes the session's context away. An acknowledgement does not spend it,
-/// and a store with nothing for the message says nothing.
+/// nor does a report the harness sends in the user's name, which is searched
+/// for nothing; and a store with nothing for the message says nothing.
 #[test]
 fn a_session_is_asked_to_recall_once_and_again_after_a_compaction() {
     let d = Daemon::start();
@@ -22,6 +23,8 @@ fn a_session_is_asked_to_recall_once_and_again_after_a_compaction() {
     };
 
     assert!(!say("s1", "ok").contains(NUDGE), "an acknowledgement");
+    let report = "<task-notification>\n<summary>fix the invoice rounding bug</summary>\n</task-notification>";
+    assert_eq!(say("s1", report), "", "a background task's report");
     let first = say("s1", "fix the invoice rounding bug");
     assert!(first.contains(NUDGE), "first message: {first:?}");
     assert!(!first.contains(BRIEF));
