@@ -574,6 +574,131 @@ fn migrate_is_idempotent() {
     Store::open(&path).unwrap();
 }
 
+/// What a store is made of, whatever steps made it: every table, virtual
+/// and shadow ones included, column by column in order; every index and
+/// trigger with its key and condition; the version; and the rows a new store
+/// is given. Stored text is compared only with its whitespace folded, since
+/// `ALTER TABLE ADD COLUMN` writes a table's text differently from `CREATE`.
+fn schema_dump(conn: &Connection) -> String {
+    let fold = |sql: &str| {
+        let words = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+        ["(", ")", ","].iter().fold(words, |s, p| {
+            s.replace(&format!(" {p}"), p).replace(&format!("{p} "), p)
+        })
+    };
+    let rows = |sql: &str| -> Vec<Vec<String>> {
+        let mut st = conn.prepare(sql).unwrap();
+        let n = st.column_count();
+        st.query_map([], |r| {
+            (0..n)
+                .map(|i| {
+                    Ok(match r.get_ref(i)? {
+                        rusqlite::types::ValueRef::Null => "NULL".to_string(),
+                        rusqlite::types::ValueRef::Integer(v) => v.to_string(),
+                        rusqlite::types::ValueRef::Real(v) => v.to_string(),
+                        rusqlite::types::ValueRef::Text(t) => String::from_utf8_lossy(t).into(),
+                        rusqlite::types::ValueRef::Blob(b) => format!("blob {}", b.len()),
+                    })
+                })
+                .collect()
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    };
+    let mut out = vec![format!(
+        "user_version {}",
+        rows("PRAGMA user_version")[0][0]
+    )];
+    for object in rows(
+        "SELECT type, name, tbl_name, coalesce(sql, '') FROM sqlite_master ORDER BY type, name",
+    ) {
+        let [kind, name, table, sql] = &object[..] else {
+            unreachable!()
+        };
+        out.push(format!("{kind} {name} on {table}"));
+        match kind.as_str() {
+            "table" if sql.starts_with("CREATE VIRTUAL") => out.push(format!("  {}", fold(sql))),
+            "table" => {
+                for col in rows(&format!("PRAGMA table_xinfo(\"{name}\")")) {
+                    out.push(format!("  column {}", col.join(" | ")));
+                }
+                for key in rows(&format!("PRAGMA foreign_key_list(\"{name}\")")) {
+                    out.push(format!("  foreign key {}", key[2..].join(" | ")));
+                }
+                // CHECK constraints and WITHOUT ROWID live only in the text.
+                let text = fold(sql);
+                for at in text.match_indices("CHECK") {
+                    let rest = &text[at.0..];
+                    let mut depth = 0;
+                    let end = rest
+                        .char_indices()
+                        .find(|&(_, c)| {
+                            depth += match c {
+                                '(' => 1,
+                                ')' => -1,
+                                _ => 0,
+                            };
+                            c == ')' && depth == 0
+                        })
+                        .map_or(rest.len(), |(i, _)| i + 1);
+                    out.push(format!("  {}", &rest[..end]));
+                }
+                if text.ends_with("WITHOUT ROWID") {
+                    out.push("  WITHOUT ROWID".into());
+                }
+            }
+            "index" => {
+                out.push(format!("  {}", fold(sql)));
+                for col in rows(&format!("PRAGMA index_xinfo(\"{name}\")")) {
+                    out.push(format!("  key {}", col.join(" | ")));
+                }
+            }
+            _ => out.push(format!("  {}", fold(sql))),
+        }
+    }
+    for (key, value) in rows("SELECT key, value FROM meta ORDER BY key")
+        .into_iter()
+        .map(|r| (r[0].clone(), r[1].clone()))
+    {
+        // A moment, which differs from store to store.
+        let value = if value.parse::<i64>().is_ok() {
+            "<number>".into()
+        } else {
+            value
+        };
+        out.push(format!("meta {key} = {value}"));
+    }
+    for row in rows("SELECT kind, status FROM jobs ORDER BY id") {
+        out.push(format!("job {}", row.join(" | ")));
+    }
+    for table in rows(
+        "SELECT name FROM sqlite_master WHERE name LIKE '%\\_config' ESCAPE '\\' ORDER BY name",
+    ) {
+        for row in rows(&format!("SELECT * FROM \"{}\" ORDER BY 1", table[0])) {
+            out.push(format!("{} {}", table[0], row.join(" | ")));
+        }
+    }
+    out.join("\n") + "\n"
+}
+
+/// A new store is the shape every store of this version has. The golden was
+/// written from the store the step-by-step migrations made; a change to the
+/// schema changes it on purpose, with the step that makes the change.
+#[test]
+fn a_new_store_has_the_schema_of_its_version() {
+    let s = store();
+    let dump = schema_dump(&s.conn);
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/schema-v21.txt");
+    if std::fs::read_to_string(&golden).ok().as_deref() != Some(dump.as_str()) {
+        std::fs::write(golden.with_extension("txt.new"), &dump).unwrap();
+        panic!(
+            "the schema differs from {}: see .txt.new beside it",
+            golden.display()
+        );
+    }
+}
+
 /// A copy of the store a v14 binary wrote, taken to `version` by hand.
 fn old_store(dir: &str, version: usize) -> (std::path::PathBuf, Connection) {
     let path = scratch(dir).join("t.db");

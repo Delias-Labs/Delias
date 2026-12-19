@@ -1,0 +1,215 @@
+user_version 21
+index idx_audience_memory on memory_audience
+  CREATE INDEX idx_audience_memory ON memory_audience(memory_id)
+  key 0 | 0 | memory_id | 0 | BINARY | 1
+  key 1 | 1 | scope | 0 | BINARY | 0
+index idx_jobs_status on jobs
+  CREATE INDEX idx_jobs_status ON jobs(status,run_after)
+  key 0 | 3 | status | 0 | BINARY | 1
+  key 1 | 5 | run_after | 0 | BINARY | 1
+  key 2 | -1 | NULL | 0 | BINARY | 0
+index idx_mem_active on memories
+  CREATE INDEX idx_mem_active ON memories(status,project,type)
+  key 0 | 10 | status | 0 | BINARY | 1
+  key 1 | 4 | project | 0 | BINARY | 1
+  key 2 | 1 | type | 0 | BINARY | 1
+  key 3 | -1 | NULL | 0 | BINARY | 0
+index idx_mem_pins on memories
+  CREATE INDEX idx_mem_pins ON memories(status,project,updated_at DESC,scope)WHERE agent = 'retold'
+  key 0 | 10 | status | 0 | BINARY | 1
+  key 1 | 4 | project | 0 | BINARY | 1
+  key 2 | 15 | updated_at | 1 | BINARY | 1
+  key 3 | 21 | scope | 0 | BINARY | 1
+  key 4 | -1 | NULL | 0 | BINARY | 0
+index idx_mem_project_recent on memories
+  CREATE INDEX idx_mem_project_recent ON memories(status,project,updated_at DESC)
+  key 0 | 10 | status | 0 | BINARY | 1
+  key 1 | 4 | project | 0 | BINARY | 1
+  key 2 | 15 | updated_at | 1 | BINARY | 1
+  key 3 | -1 | NULL | 0 | BINARY | 0
+index idx_mem_recent on memories
+  CREATE INDEX idx_mem_recent ON memories(status,updated_at DESC)
+  key 0 | 10 | status | 0 | BINARY | 1
+  key 1 | 15 | updated_at | 1 | BINARY | 1
+  key 2 | -1 | NULL | 0 | BINARY | 0
+index idx_mem_scope on memories
+  CREATE INDEX idx_mem_scope ON memories(status,project,scope)
+  key 0 | 10 | status | 0 | BINARY | 1
+  key 1 | 4 | project | 0 | BINARY | 1
+  key 2 | 21 | scope | 0 | BINARY | 1
+  key 3 | -1 | NULL | 0 | BINARY | 0
+index idx_mem_session on memories
+  CREATE INDEX idx_mem_session ON memories(session_id,status)
+  key 0 | 6 | session_id | 0 | BINARY | 1
+  key 1 | 10 | status | 0 | BINARY | 1
+  key 2 | -1 | NULL | 0 | BINARY | 0
+index idx_mem_shadows on memories
+  CREATE INDEX idx_mem_shadows ON memories(project,shadows,agent,scope)WHERE status = 'active' AND shadows IS NOT NULL
+  key 0 | 4 | project | 0 | BINARY | 1
+  key 1 | 22 | shadows | 0 | BINARY | 1
+  key 2 | 5 | agent | 0 | BINARY | 1
+  key 3 | 21 | scope | 0 | BINARY | 1
+  key 4 | -1 | NULL | 0 | BINARY | 0
+index idx_passages_range on passages
+  CREATE INDEX idx_passages_range ON passages(path,start)
+  key 0 | 6 | path | 0 | BINARY | 1
+  key 1 | 7 | start | 0 | BINARY | 1
+  key 2 | -1 | NULL | 0 | BINARY | 0
+index idx_passages_seen on passages
+  CREATE INDEX idx_passages_seen ON passages(project,scope,session_id,embedding)
+  key 0 | 1 | project | 0 | BINARY | 1
+  key 1 | 4 | scope | 0 | BINARY | 1
+  key 2 | 2 | session_id | 0 | BINARY | 1
+  key 3 | 10 | embedding | 0 | BINARY | 1
+  key 4 | -1 | NULL | 0 | BINARY | 0
+index idx_passages_session on passages
+  CREATE INDEX idx_passages_session ON passages(session_id)
+  key 0 | 2 | session_id | 0 | BINARY | 1
+  key 1 | -1 | NULL | 0 | BINARY | 0
+index idx_passages_unembedded on passages
+  CREATE INDEX idx_passages_unembedded ON passages(id)WHERE embedding IS NULL
+  key 0 | 0 | id | 0 | BINARY | 1
+  key 1 | -1 | NULL | 0 | BINARY | 0
+index idx_sentences_project on user_sentences
+  CREATE INDEX idx_sentences_project ON user_sentences(project,said_at)
+  key 0 | 1 | project | 0 | BINARY | 1
+  key 1 | 3 | said_at | 0 | BINARY | 1
+  key 2 | -1 | NULL | 0 | BINARY | 0
+index sqlite_autoindex_ingest_cursors_1 on ingest_cursors
+  
+  key 0 | 0 | path | 0 | BINARY | 1
+  key 1 | -1 | NULL | 0 | BINARY | 0
+index sqlite_autoindex_memories_1 on memories
+  
+  key 0 | 0 | id | 0 | BINARY | 1
+  key 1 | -1 | NULL | 0 | BINARY | 0
+index sqlite_autoindex_meta_1 on meta
+  
+  key 0 | 0 | key | 0 | BINARY | 1
+  key 1 | -1 | NULL | 0 | BINARY | 0
+index sqlite_autoindex_user_sentences_1 on user_sentences
+  
+  key 0 | 2 | session | 0 | BINARY | 1
+  key 1 | 3 | said_at | 0 | BINARY | 1
+  key 2 | 4 | text | 0 | BINARY | 1
+  key 3 | -1 | NULL | 0 | BINARY | 0
+table fts_vocab on fts_vocab
+  CREATE VIRTUAL TABLE fts_vocab USING fts5vocab('memories_fts','instance')
+table ingest_cursors on ingest_cursors
+  column 0 | path | TEXT | 0 | NULL | 1 | 0
+  column 1 | inode | INTEGER | 0 | NULL | 0 | 0
+  column 2 | offset | INTEGER | 1 | 0 | 0 | 0
+  column 3 | session_id | TEXT | 0 | NULL | 0 | 0
+  column 4 | updated_at | INTEGER | 1 | NULL | 0 | 0
+  column 5 | history_end | INTEGER | 0 | NULL | 0 | 0
+table jobs on jobs
+  column 0 | id | INTEGER | 0 | NULL | 1 | 0
+  column 1 | kind | TEXT | 1 | NULL | 0 | 0
+  column 2 | payload | TEXT | 1 | NULL | 0 | 0
+  column 3 | status | TEXT | 1 | 'queued' | 0 | 0
+  column 4 | attempts | INTEGER | 1 | 0 | 0 | 0
+  column 5 | run_after | INTEGER | 0 | NULL | 0 | 0
+  column 6 | last_error | TEXT | 0 | NULL | 0 | 0
+  column 7 | created_at | INTEGER | 1 | NULL | 0 | 0
+  column 8 | updated_at | INTEGER | 1 | NULL | 0 | 0
+  column 9 | deferrals | INTEGER | 1 | 0 | 0 | 0
+  column 10 | batch_ref | TEXT | 0 | NULL | 0 | 0
+table memories on memories
+  column 0 | id | TEXT | 0 | NULL | 1 | 0
+  column 1 | type | TEXT | 1 | NULL | 0 | 0
+  column 2 | content | TEXT | 1 | NULL | 0 | 0
+  column 3 | subject | TEXT | 0 | NULL | 0 | 0
+  column 4 | project | TEXT | 0 | NULL | 0 | 0
+  column 5 | agent | TEXT | 1 | 'claude-code' | 0 | 0
+  column 6 | session_id | TEXT | 0 | NULL | 0 | 0
+  column 7 | source | TEXT | 1 | NULL | 0 | 0
+  column 8 | source_ref | TEXT | 0 | NULL | 0 | 0
+  column 9 | confidence | REAL | 1 | 0.7 | 0 | 0
+  column 10 | status | TEXT | 1 | 'active' | 0 | 0
+  column 11 | superseded_by | TEXT | 0 | NULL | 0 | 0
+  column 12 | version | INTEGER | 1 | 1 | 0 | 0
+  column 13 | event_at | INTEGER | 0 | NULL | 0 | 0
+  column 14 | created_at | INTEGER | 1 | NULL | 0 | 0
+  column 15 | updated_at | INTEGER | 1 | NULL | 0 | 0
+  column 16 | embedded | INTEGER | 1 | 0 | 0 | 0
+  column 17 | corroborations | INTEGER | 1 | 0 | 0 | 0
+  column 18 | embedding | BLOB | 0 | NULL | 0 | 0
+  column 19 | said_at | INTEGER | 0 | NULL | 0 | 0
+  column 20 | held_agent | TEXT | 0 | NULL | 0 | 0
+  column 21 | scope | TEXT | 0 | NULL | 0 | 0
+  column 22 | shadows | TEXT | 0 | NULL | 0 | 0
+  column 23 | said_from | INTEGER | 0 | NULL | 0 | 0
+  column 24 | said_by | INTEGER | 0 | NULL | 0 | 0
+  foreign key memories | superseded_by | id | NO ACTION | NO ACTION | NONE
+  CHECK(type IN('episodic','semantic','procedural'))
+  CHECK(source IN('extraction','mcp','import','manual'))
+  CHECK(status IN('active','superseded','forgotten'))
+table memories_fts on memories_fts
+  CREATE VIRTUAL TABLE memories_fts USING fts5(content,subject,content='memories',content_rowid='rowid',tokenize='porter unicode61')
+table memories_fts_config on memories_fts_config
+  column 0 | k |  | 1 | NULL | 1 | 0
+  column 1 | v |  | 0 | NULL | 0 | 0
+  WITHOUT ROWID
+table memories_fts_data on memories_fts_data
+  column 0 | id | INTEGER | 0 | NULL | 1 | 0
+  column 1 | block | BLOB | 0 | NULL | 0 | 0
+table memories_fts_docsize on memories_fts_docsize
+  column 0 | id | INTEGER | 0 | NULL | 1 | 0
+  column 1 | sz | BLOB | 0 | NULL | 0 | 0
+table memories_fts_idx on memories_fts_idx
+  column 0 | segid |  | 1 | NULL | 1 | 0
+  column 1 | term |  | 1 | NULL | 2 | 0
+  column 2 | pgno |  | 0 | NULL | 0 | 0
+  WITHOUT ROWID
+table memory_audience on memory_audience
+  column 0 | memory_id | TEXT | 1 | NULL | 2 | 0
+  column 1 | scope | TEXT | 1 | NULL | 1 | 0
+  column 2 | granted_by | TEXT | 1 | NULL | 0 | 0
+  column 3 | granted_at | INTEGER | 1 | NULL | 0 | 0
+  foreign key memories | memory_id | id | NO ACTION | CASCADE | NONE
+  WITHOUT ROWID
+table meta on meta
+  column 0 | key | TEXT | 0 | NULL | 1 | 0
+  column 1 | value | TEXT | 0 | NULL | 0 | 0
+table passages on passages
+  column 0 | id | INTEGER | 0 | NULL | 1 | 0
+  column 1 | project | TEXT | 0 | NULL | 0 | 0
+  column 2 | session_id | TEXT | 0 | NULL | 0 | 0
+  column 3 | agent | TEXT | 1 | NULL | 0 | 0
+  column 4 | scope | TEXT | 0 | NULL | 0 | 0
+  column 5 | said_at | INTEGER | 0 | NULL | 0 | 0
+  column 6 | path | TEXT | 1 | NULL | 0 | 0
+  column 7 | start | INTEGER | 1 | NULL | 0 | 0
+  column 8 | until | INTEGER | 1 | NULL | 0 | 0
+  column 9 | content | TEXT | 1 | NULL | 0 | 0
+  column 10 | embedding | BLOB | 0 | NULL | 0 | 0
+table passages_fts on passages_fts
+  CREATE VIRTUAL TABLE passages_fts USING fts5(content,content='passages',content_rowid='id',tokenize='porter unicode61')
+table passages_fts_config on passages_fts_config
+  column 0 | k |  | 1 | NULL | 1 | 0
+  column 1 | v |  | 0 | NULL | 0 | 0
+  WITHOUT ROWID
+table passages_fts_data on passages_fts_data
+  column 0 | id | INTEGER | 0 | NULL | 1 | 0
+  column 1 | block | BLOB | 0 | NULL | 0 | 0
+table passages_fts_docsize on passages_fts_docsize
+  column 0 | id | INTEGER | 0 | NULL | 1 | 0
+  column 1 | sz | BLOB | 0 | NULL | 0 | 0
+table passages_fts_idx on passages_fts_idx
+  column 0 | segid |  | 1 | NULL | 1 | 0
+  column 1 | term |  | 1 | NULL | 2 | 0
+  column 2 | pgno |  | 0 | NULL | 0 | 0
+  WITHOUT ROWID
+table user_sentences on user_sentences
+  column 0 | id | INTEGER | 0 | NULL | 1 | 0
+  column 1 | project | TEXT | 1 | NULL | 0 | 0
+  column 2 | session | TEXT | 1 | NULL | 0 | 0
+  column 3 | said_at | INTEGER | 1 | NULL | 0 | 0
+  column 4 | text | TEXT | 1 | NULL | 0 | 0
+  column 5 | vector | BLOB | 1 | NULL | 0 | 0
+  column 6 | source_ref | TEXT | 0 | NULL | 0 | 0
+meta agent_writes_at = <number>
+meta history_at = <number>
+memories_fts_config version | 4
+passages_fts_config secure-delete | 1
+passages_fts_config version | 4
