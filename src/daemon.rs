@@ -373,60 +373,35 @@ async fn health() -> Json<serde_json::Value> {
 }
 
 async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
-    let mut counts = {
-        let store = state.store.lock().unwrap();
-        store.counts()?
-    };
-    {
-        let store = state.store.lock().unwrap();
-        counts["projects"] = serde_json::json!(store.projects()?);
-        // How much of the store can be found by meaning yet. A count, not a
-        // page of memories: whoever waits for the vectors to be in needs the
-        // whole store, and reading it through `doctor` would repair the
-        // search index on the way past.
-        let (embedded, total) = store.embedding_coverage()?;
-        counts["memories"]["embedded"] = serde_json::json!(embedded);
-        counts["memories"]["searchable"] = serde_json::json!(total);
-    }
+    let store = state.store.lock().unwrap();
+    let mut counts = store.counts()?;
+    counts["projects"] = serde_json::json!(store.projects()?);
+    // How much of the store can be found by meaning yet. A count, not a
+    // page of memories: whoever waits for the vectors to be in needs the
+    // whole store, and reading it through `doctor` would repair the
+    // search index on the way past.
+    let (embedded, total) = store.embedding_coverage()?;
+    counts["memories"]["embedded"] = serde_json::json!(embedded);
+    counts["memories"]["searchable"] = serde_json::json!(total);
     // A cursor parked at the end of a file looks identical to one that read
     // the whole file. On a page whose job is to show what was taken, that
     // difference has to be stated rather than inferred.
-    counts["history"] = {
-        let store = state.store.lock().unwrap();
-        serde_json::json!(crate::watcher::history_allowed(&store))
-    };
-    counts["archive"] = crate::archive::counts(&state.store.lock().unwrap())?;
-    counts["agent_writes"] = {
-        let store = state.store.lock().unwrap();
-        serde_json::json!(crate::watcher::agent_writes(&store))
-    };
-    {
-        let store = state.store.lock().unwrap();
-        counts["brief"] = serde_json::json!(brief_mode(&state, &store));
-        counts["brief_slow_until"] = serde_json::json!(brief_slow_until(&store));
-        counts["brief_budget_ms"] = serde_json::json!(brief_budget().as_millis() as u64);
-        counts["brief_cap_ms"] = serde_json::json!(brief_cap().as_millis() as u64);
-    }
-    counts["local_embeddings"] = {
-        let store = state.store.lock().unwrap();
-        serde_json::json!(state.local.status(&store).to_string())
-    };
-    counts["mcp_seen"] = {
-        let store = state.store.lock().unwrap();
-        serde_json::json!(crate::watcher::mcp_has_connected(&store))
-    };
-    counts["updates"] = {
-        let store = state.store.lock().unwrap();
-        serde_json::json!({
-            "check": crate::update::check_on(&store),
-            "auto": crate::update::auto_on(&store),
-            "available": crate::update::available(&store),
-        })
-    };
-    counts["capture_paused"] = {
-        let store = state.store.lock().unwrap();
-        serde_json::json!(crate::watcher::capture_paused(&store))
-    };
+    counts["history"] = serde_json::json!(crate::watcher::history_allowed(&store));
+    counts["archive"] = crate::archive::counts(&store)?;
+    counts["agent_writes"] = serde_json::json!(crate::watcher::agent_writes(&store));
+    counts["brief"] = serde_json::json!(brief_mode(&state, &store));
+    counts["brief_slow_until"] = serde_json::json!(brief_slow_until(&store));
+    counts["brief_budget_ms"] = serde_json::json!(brief_budget().as_millis() as u64);
+    counts["brief_cap_ms"] = serde_json::json!(brief_cap().as_millis() as u64);
+    counts["local_embeddings"] = serde_json::json!(state.local.status(&store).to_string());
+    counts["mcp_seen"] = serde_json::json!(crate::watcher::mcp_has_connected(&store));
+    counts["updates"] = serde_json::json!({
+        "check": crate::update::check_on(&store),
+        "auto": crate::update::auto_on(&store),
+        "available": crate::update::available(&store),
+    });
+    counts["capture_paused"] = serde_json::json!(crate::watcher::capture_paused(&store));
+    drop(store);
     counts["extraction"] = match &state.compute {
         crate::llm::Compute::None => serde_json::json!({
             "ready": false,
