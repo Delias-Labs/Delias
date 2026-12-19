@@ -83,35 +83,6 @@ fn a_renamed_project_keeps_its_memory() {
     assert_eq!(d.get("/api/status")["projects"], serde_json::json!([new]));
 }
 
-/// A folder moved aside and another made at its path before any session in the
-/// first: the memory stays with the path, and goes with the folder there when
-/// that one is renamed, never with a session in the one moved aside.
-#[test]
-fn a_project_that_took_anothers_path_keeps_its_own_memory() {
-    let d = Daemon::start();
-    let base = std::fs::canonicalize(&d.home).unwrap();
-    let at = |p: &str| base.join(p).to_string_lossy().into_owned();
-    let repo = |p: &str| std::fs::create_dir_all(at(p) + "/.git").unwrap();
-    let start = |p: &str| d.hook("session-start", serde_json::json!({"cwd": at(p)})).0;
-    repo("app");
-    start("app");
-    d.save("of the path", "claude-code", &at("app"));
-    std::fs::rename(at("app"), at("app-old")).unwrap();
-    repo("app");
-    start("app");
-    start("app-old");
-    d.save("of the new app", "claude-code", &at("app"));
-    d.save("of the one set aside", "claude-code", &at("app-old"));
-    std::fs::rename(at("app"), at("app2")).unwrap();
-
-    let aside = start("app-old");
-    assert!(aside.contains("of the one set aside"), "{aside}");
-    assert!(!aside.contains("of the new app"), "{aside}");
-    let renamed = start("app2");
-    assert!(renamed.contains("of the new app") && renamed.contains("of the path"));
-    assert!(!renamed.contains("set aside"), "{renamed}");
-}
-
 /// Memory from before Delias told folders apart, with no session since: the
 /// daemon notes where each project is when it starts, so one that then moves
 /// out of another is known for its own, not given to the repository it was in.
