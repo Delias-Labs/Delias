@@ -9,11 +9,11 @@ use crate::api_client::{ApiClient, encode};
 use crate::config::Config;
 use crate::store::{Memory, iso};
 use anyhow::{Context, Result};
+pub use claude::claude_indicator;
 use claude::{
     COMMANDS, command_names, desktop_config_path, has_mcp_entry, install_commands, install_hooks,
     install_indicator, register_desktop, register_via_cli, register_via_json, registered_with,
 };
-pub use claude::{INDICATOR_DIR, claude_indicator};
 pub use codex::{codex_statusline, codex_statusline_named};
 use codex::{install_codex, register_codex_mcp};
 pub use doctor::doctor;

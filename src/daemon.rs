@@ -1209,7 +1209,6 @@ struct ListQuery {
     /// Unset: active only; "all": any status; otherwise an exact status.
     status: Option<String>,
     limit: Option<i64>,
-    offset: Option<i64>,
     view: Option<String>,
 }
 
@@ -1232,7 +1231,7 @@ async fn list(
         kind: q.kind,
         status: q.status,
         limit: q.limit,
-        offset: q.offset,
+        offset: None,
     };
     let mut memories = store.list(&filter)?;
     for m in &mut memories {
