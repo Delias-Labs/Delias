@@ -5,7 +5,7 @@ mod files;
 #[cfg(test)]
 mod tests;
 
-use crate::api_client::ApiClient;
+use crate::api_client::{ApiClient, encode};
 use crate::config::Config;
 use crate::store::{Memory, iso};
 use anyhow::{Context, Result};
@@ -40,20 +40,6 @@ fn agent_session() -> Option<String> {
         .filter(|s| !s.trim().is_empty())?;
     let agent = crate::watcher::agent_process()?;
     crate::watcher::claude_session_by_pid(agent.split_once(':')?.0.parse().ok()?)
-}
-
-/// Percent-encode a query-string value (avoids a urlencoding dependency).
-fn encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }
 
 fn query(parts: &[(&str, Option<String>)]) -> String {

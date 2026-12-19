@@ -5,7 +5,7 @@
 //! process and has to go over the daemon's HTTP API — SQLite has one writer
 //! and the daemon owns it.
 
-use crate::api_client::ApiClient;
+use crate::api_client::{ApiClient, encode};
 use crate::config::Config;
 use crate::mode::{Choice, Who};
 use crate::store::{ListFilter, Memory, NewMemory, Scopes, Shelf, Store, View};
@@ -1062,20 +1062,6 @@ pub fn http_service(
         Arc::new(LocalSessionManager::default()),
         Default::default(),
     )
-}
-
-/// Percent-encode a query-string value.
-fn encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }
 
 /// Filter fields as `&k=v` pairs (leading `&`, empty when nothing is set).

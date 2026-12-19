@@ -9,7 +9,7 @@
 //! Every handler exits 0, always. A broken memory layer must never break the
 //! user's agent, and a hook that fails loudly would do exactly that.
 
-use crate::api_client::ApiClient;
+use crate::api_client::{ApiClient, encode};
 use crate::config::Config;
 use std::io::Read;
 
@@ -643,19 +643,6 @@ pub fn render_context(memories: &[crate::store::Memory]) -> String {
         }
     }
     out.push('\n');
-    out
-}
-
-fn encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
     out
 }
 
