@@ -75,11 +75,33 @@ const PLAN_TOLD: &str = "claude_code_told";
 /// Sessions the indicator's found count is kept for before it starts over.
 const FOUND_KEPT: usize = 1024;
 
-type ApiError = (StatusCode, Json<serde_json::Value>);
+/// What a handler answers when it fails: a status and `{"error": …}`.
+struct ApiError(StatusCode, Json<serde_json::Value>);
 type ApiResult<T> = Result<T, ApiError>;
 
+impl axum::response::IntoResponse for ApiError {
+    fn into_response(self) -> axum::response::Response {
+        (self.0, self.1).into_response()
+    }
+}
+
+/// A store error is the daemon's own: logged, and answered as a 500.
+impl From<rusqlite::Error> for ApiError {
+    fn from(e: rusqlite::Error) -> Self {
+        tracing::error!("db error: {e}");
+        err(StatusCode::INTERNAL_SERVER_ERROR, e)
+    }
+}
+
+/// Blocking work of a handler's that panicked.
+impl From<tokio::task::JoinError> for ApiError {
+    fn from(e: tokio::task::JoinError) -> Self {
+        err(StatusCode::INTERNAL_SERVER_ERROR, e)
+    }
+}
+
 fn err(code: StatusCode, msg: impl std::fmt::Display) -> ApiError {
-    (code, Json(serde_json::json!({ "error": msg.to_string() })))
+    ApiError(code, Json(serde_json::json!({ "error": msg.to_string() })))
 }
 
 /// `view=a:b,c:d`: the scopes a reader sees. Unset, every one of them.
@@ -93,13 +115,8 @@ fn scopes(view: Option<&str>) -> ApiResult<Scopes> {
 fn seen_by(store: &Store, who: &Who, view: Option<&str>) -> ApiResult<Scopes> {
     match view {
         Some(_) => scopes(view),
-        None => store.view_of(who).map_err(db),
+        None => store.view_of(who).map_err(ApiError::from),
     }
-}
-
-fn db(e: rusqlite::Error) -> ApiError {
-    tracing::error!("db error: {e}");
-    err(StatusCode::INTERNAL_SERVER_ERROR, e)
 }
 
 pub fn run(config: Config) -> anyhow::Result<()> {
@@ -358,16 +375,16 @@ async fn health() -> Json<serde_json::Value> {
 async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
     let mut counts = {
         let store = state.store.lock().unwrap();
-        store.counts().map_err(db)?
+        store.counts()?
     };
     {
         let store = state.store.lock().unwrap();
-        counts["projects"] = serde_json::json!(store.projects().map_err(db)?);
+        counts["projects"] = serde_json::json!(store.projects()?);
         // How much of the store can be found by meaning yet. A count, not a
         // page of memories: whoever waits for the vectors to be in needs the
         // whole store, and reading it through `doctor` would repair the
         // search index on the way past.
-        let (embedded, total) = store.embedding_coverage().map_err(db)?;
+        let (embedded, total) = store.embedding_coverage()?;
         counts["memories"]["embedded"] = serde_json::json!(embedded);
         counts["memories"]["searchable"] = serde_json::json!(total);
     }
@@ -378,7 +395,7 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
         let store = state.store.lock().unwrap();
         serde_json::json!(crate::watcher::history_allowed(&store))
     };
-    counts["archive"] = crate::archive::counts(&state.store.lock().unwrap()).map_err(db)?;
+    counts["archive"] = crate::archive::counts(&state.store.lock().unwrap())?;
     counts["agent_writes"] = {
         let store = state.store.lock().unwrap();
         serde_json::json!(crate::watcher::agent_writes(&store))
@@ -415,7 +432,7 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
             "ready": false,
             "reason": "no compute connected — run `delias setup` to use your Claude Code, \
                        add a key or point at a local model. Capture keeps running meanwhile.",
-            "last_found": state.store.lock().unwrap().meta_get(COMPUTE_FOUND).map_err(db)?,
+            "last_found": state.store.lock().unwrap().meta_get(COMPUTE_FOUND)?,
         }),
         c => match crate::claude_code::held() {
             None => serde_json::json!({ "ready": true, "provider": c.label() }),
@@ -455,7 +472,7 @@ async fn evidence(
     let seen = scopes(q.view.as_deref())?;
     let memory = {
         let store = state.store.lock().unwrap();
-        store.get(&id).map_err(db)?
+        store.get(&id)?
     }
     .filter(|m| seen.holds(m.scope.as_deref()))
     .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such memory"))?;
@@ -477,8 +494,7 @@ async fn evidence(
         let mut said_in = crate::extract::said_in(&store, mode, session);
         crate::extract::evidence_for(&source_ref, &pauses, &mut said_in)
     })
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .await?
     .map_err(|e| err(StatusCode::NOT_FOUND, e))?;
 
     Ok(Json(
@@ -498,8 +514,7 @@ async fn dashboard() -> axum::response::Html<&'static str> {
 async fn cursors(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.lock().unwrap();
     let rows: Vec<serde_json::Value> = store
-        .cursors()
-        .map_err(db)?
+        .cursors()?
         .into_iter()
         .map(|(path, cursor, updated_at)| {
             // Size alongside offset, so the dashboard can show progress rather
@@ -523,7 +538,7 @@ async fn retry_job(
     Path(id): Path<i64>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.lock().unwrap();
-    if store.retry_job(id).map_err(db)? {
+    if store.retry_job(id)? {
         Ok(Json(serde_json::json!({ "ok": true })))
     } else {
         Err(err(StatusCode::NOT_FOUND, "no parked job with that id"))
@@ -604,9 +619,7 @@ async fn doctor(
             "gone": gone,
         }))
     })
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
-    .map_err(db)?;
+    .await??;
     let mut report = report;
     report["rules"]["noticing"] = crate::retell::noticing(&state.embedder).into();
 
@@ -667,19 +680,13 @@ async fn stop(
 ) -> ApiResult<Json<serde_json::Value>> {
     let late = body.brief.then(|| body.session_id.clone()).flatten();
     if let (true, Some(session)) = (body.prompt, body.session_id.as_deref()) {
-        state
-            .store
-            .lock()
-            .unwrap()
-            .note_prompt(session)
-            .map_err(db)?;
+        state.store.lock().unwrap().note_prompt(session)?;
     }
     let who = Who::from_headers(
         &headers,
         body.session_id.clone(),
         &state.store.lock().unwrap(),
-    )
-    .map_err(db)?;
+    )?;
     let Json(mut reply) = save_or_restart(&state, body, &who).await?;
     if let Some(session) = late {
         reply["brief"] = serde_json::json!(take_late_brief(&state, &session));
@@ -752,11 +759,11 @@ async fn save_or_restart(
     // first request to save in the new mode. Taken after every step that
     // can fail, since a failed reply reaches nobody.
     let news = || match who.session.as_deref() {
-        Some(s) => take_mode_news(&state.store.lock().unwrap(), s, who).map_err(db),
+        Some(s) => take_mode_news(&state.store.lock().unwrap(), s, who).map_err(ApiError::from),
         None => Ok(None),
     };
     // Nothing from a no-record session is kept, so nothing is asked of it.
-    if !state.store.lock().unwrap().keeps(who).map_err(db)? {
+    if !state.store.lock().unwrap().keeps(who)? {
         return Ok(Json(
             serde_json::json!({ "save": false, "mode_line": news()? }),
         ));
@@ -767,18 +774,16 @@ async fn save_or_restart(
     let start = tokio::task::spawn_blocking(move || {
         crate::watcher::agent_save_due(&store, &path, session.as_deref())
     })
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .await?
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     if let (Some(start), Some(cwd)) = (start, body.cwd.as_deref()) {
         let store = state.store.lock().unwrap();
         crate::watcher::record_agent_ask(
             &store,
-            &store.moves().map_err(db)?.resolve(cwd),
+            &store.moves()?.resolve(cwd),
             body.session_id.as_deref(),
             &format!("transcript:{}#{start}", resolved.display()),
-        )
-        .map_err(db)?;
+        )?;
     }
     Ok(Json(
         serde_json::json!({ "save": start.is_some(), "mode_line": news()? }),
@@ -824,7 +829,7 @@ async fn mcp_ready(
     body: Option<Json<serde_json::Value>>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let process = body.as_ref().and_then(|b| b["process"].as_str());
-    crate::watcher::note_mcp_connected(&state.store.lock().unwrap(), process).map_err(db)?;
+    crate::watcher::note_mcp_connected(&state.store.lock().unwrap(), process)?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -842,14 +847,10 @@ async fn updates(
     let store = state.store.lock().unwrap();
     let word = |on: bool| if on { "on" } else { "off" };
     if let Some(on) = body.check {
-        store
-            .meta_set(crate::update::CHECK_KEY, word(on))
-            .map_err(db)?;
+        store.meta_set(crate::update::CHECK_KEY, word(on))?;
     }
     if let Some(on) = body.auto {
-        store
-            .meta_set(crate::update::AUTO_KEY, word(on))
-            .map_err(db)?;
+        store.meta_set(crate::update::AUTO_KEY, word(on))?;
     }
     Ok(Json(serde_json::json!({
         "check": crate::update::check_on(&store),
@@ -875,25 +876,17 @@ async fn agent_writes(
     if body.on && was_off {
         // Marks left from an earlier spell would count what was said while
         // the mode was off, and ask the agent to save it.
-        store
-            .meta_clear_prefix(crate::watcher::AGENT_MARK)
-            .map_err(db)?;
-        store
-            .meta_clear_prefix(crate::watcher::AGENT_ASK)
-            .map_err(db)?;
-        store
-            .meta_set(
-                crate::watcher::AGENT_WRITES_AT_KEY,
-                &crate::store::now().to_string(),
-            )
-            .map_err(db)?;
+        store.meta_clear_prefix(crate::watcher::AGENT_MARK)?;
+        store.meta_clear_prefix(crate::watcher::AGENT_ASK)?;
+        store.meta_set(
+            crate::watcher::AGENT_WRITES_AT_KEY,
+            &crate::store::now().to_string(),
+        )?;
     }
-    store
-        .meta_set(
-            crate::watcher::AGENT_WRITES_KEY,
-            if body.on { "on" } else { "off" },
-        )
-        .map_err(db)?;
+    store.meta_set(
+        crate::watcher::AGENT_WRITES_KEY,
+        if body.on { "on" } else { "off" },
+    )?;
     let extraction = !matches!(state.compute, crate::llm::Compute::None);
     Ok(Json(
         serde_json::json!({ "on": body.on, "was_on": !was_off, "extraction": extraction }),
@@ -912,7 +905,7 @@ async fn archive(
     Json(body): Json<ArchiveBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let mut store = state.store.lock().unwrap();
-    let deleted = crate::archive::switch(&mut store, body.on).map_err(db)?;
+    let deleted = crate::archive::switch(&mut store, body.on)?;
     Ok(Json(
         serde_json::json!({ "on": body.on, "deleted": deleted }),
     ))
@@ -932,11 +925,11 @@ async fn local_embeddings(
 ) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.lock().unwrap();
     if body.on {
-        let status = state.local.turn_on(&store).map_err(db)?;
+        let status = state.local.turn_on(&store)?;
         return Ok(Json(serde_json::json!({ "status": status.to_string() })));
     }
     use crate::local_embed::Off;
-    let (removed, stopping, restart) = match state.local.turn_off(&store).map_err(db)? {
+    let (removed, stopping, restart) = match state.local.turn_off(&store)? {
         Off::Removed(bytes) => (bytes, false, false),
         Off::Stopping => (0, true, false),
         Off::RestartFirst => (0, false, true),
@@ -971,37 +964,27 @@ async fn capture(
         // never recorded (begun before the start was kept; no install is
         // that old) gets no window: guessing its start would either leak or
         // mute everything before it, history included.
-        if store
-            .meta_get(crate::watcher::PAUSED_AT_KEY)
-            .map_err(db)?
-            .is_some()
-        {
+        if store.meta_get(crate::watcher::PAUSED_AT_KEY)?.is_some() {
             let until = crate::store::iso(crate::store::now());
-            store
-                .meta_set(crate::watcher::RESUMED_AT_KEY, &until)
-                .map_err(db)?;
+            store.meta_set(crate::watcher::RESUMED_AT_KEY, &until)?;
             // And kept for good: capture reads forward and never returns to
             // this stretch, but evidence is asked for it long afterwards, and
             // the next pause would otherwise overwrite the only record of it.
-            if let Some(from) = store.meta_get(crate::watcher::PAUSED_AT_KEY).map_err(db)? {
-                crate::watcher::record_pause(&store, &from, &until).map_err(db)?;
+            if let Some(from) = store.meta_get(crate::watcher::PAUSED_AT_KEY)? {
+                crate::watcher::record_pause(&store, &from, &until)?;
             }
         }
     }
     if body.paused && !was_paused {
-        store
-            .meta_set(
-                crate::watcher::PAUSED_AT_KEY,
-                &crate::store::iso(crate::store::now()),
-            )
-            .map_err(db)?;
+        store.meta_set(
+            crate::watcher::PAUSED_AT_KEY,
+            &crate::store::iso(crate::store::now()),
+        )?;
     }
-    store
-        .meta_set(
-            crate::watcher::CAPTURE_KEY,
-            if body.paused { "paused" } else { "active" },
-        )
-        .map_err(db)?;
+    store.meta_set(
+        crate::watcher::CAPTURE_KEY,
+        if body.paused { "paused" } else { "active" },
+    )?;
     Ok(Json(serde_json::json!({ "paused": body.paused })))
 }
 
@@ -1042,8 +1025,7 @@ async fn claude_dir(
             .store
             .lock()
             .unwrap()
-            .meta_set(crate::watcher::CLAUDE_DIRS_KEY, &saved)
-            .map_err(db)?;
+            .meta_set(crate::watcher::CLAUDE_DIRS_KEY, &saved)?;
         tracing::info!("following Claude Code sessions in {}", body.dir);
     }
     Ok(Json(serde_json::json!({ "added": added })))
@@ -1082,8 +1064,7 @@ async fn history(
             Ok(0)
         }
     })
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .await?
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     Ok(Json(serde_json::json!({ "queued": queued })))
@@ -1113,8 +1094,7 @@ async fn ingest(
     let store = state.store.clone();
     let entries =
         tokio::task::spawn_blocking(move || crate::watcher::ingest_file(&store, &resolved, true))
-            .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .await?
             .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     tracing::info!(
@@ -1135,9 +1115,7 @@ async fn jobs(
     Query(q): Query<JobQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.lock().unwrap();
-    let jobs = store
-        .jobs(q.status.as_deref(), q.limit.unwrap_or(50))
-        .map_err(db)?;
+    let jobs = store.jobs(q.status.as_deref(), q.limit.unwrap_or(50))?;
     Ok(Json(serde_json::json!({ "jobs": jobs })))
 }
 
@@ -1165,17 +1143,16 @@ async fn context(
 ) -> ApiResult<Json<serde_json::Value>> {
     let budget = q.budget.unwrap_or(4800).clamp(200, 40_000);
     let mut store = state.store.lock().unwrap();
-    let who = Who::from_headers(&headers, q.session.clone(), &store).map_err(db)?;
+    let who = Who::from_headers(&headers, q.session.clone(), &store)?;
     // The mode the session's environment asks for (`DELIAS_MODE`) becomes
     // its record here, once, so extraction, which never sees that
     // environment, writes in it too. A choice made since wins over it.
     if let (Some(session), Some(hint)) = (who.session.as_deref(), who.hint)
         && store
-            .meta_get(&format!("{}{session}", crate::mode::SESSION_MODE))
-            .map_err(db)?
+            .meta_get(&format!("{}{session}", crate::mode::SESSION_MODE))?
             .is_none()
     {
-        store.set_session_mode(session, hint).map_err(db)?;
+        store.set_session_mode(session, hint)?;
     }
     // Never a reason for a session to start without its memory.
     if let Err(e) = store.arrived(&q.project) {
@@ -1183,28 +1160,23 @@ async fn context(
     }
     let view = View {
         scopes: seen_by(&store, &who, q.view.as_deref())?,
-        ..View::in_project(&store.moves().map_err(db)?.follow(&q.project))
+        ..View::in_project(&store.moves()?.follow(&q.project))
     };
     // What the brief said before the compaction is gone from the agent's
     // context with everything else, so the next message gets one again.
     if let (Some(session), Some("compact")) = (q.session.as_deref(), q.source.as_deref()) {
-        store
-            .meta_delete(&format!("{BRIEF_GIVEN}{session}"))
-            .map_err(db)?;
+        store.meta_delete(&format!("{BRIEF_GIVEN}{session}"))?;
         // A late one too: it was for the task the compaction summed up.
         state.late_briefs.lock().unwrap().remove(session);
     }
-    let mut memories = store.context_for(&view, budget).map_err(db)?;
+    let mut memories = store.context_for(&view, budget)?;
     for m in &mut memories {
         view.scopes.hide_source(m);
     }
     // Once a mode was chosen in this store, every session says which it is
     // in: a line to the user; the agent hears of any mode but the default.
-    let mode = store.mode_of(&who).map_err(db)?;
-    let shown = store
-        .meta_get(crate::mode::MODES_USED)
-        .map_err(db)?
-        .is_some();
+    let mode = store.mode_of(&who)?;
+    let shown = store.meta_get(crate::mode::MODES_USED)?.is_some();
     let told = match mode != crate::mode::SessionMode::DEFAULT {
         true => format!("{}\n\n", mode.agent_line()),
         false => String::new(),
@@ -1216,8 +1188,7 @@ async fn context(
         .rules(&View {
             scopes: scopes(q.view.as_deref())?,
             ..view
-        })
-        .map_err(db)?
+        })?
         .into_iter()
         .filter(|m| m.agent == crate::store::RETOLD)
         .collect();
@@ -1249,11 +1220,11 @@ async fn rules(
 ) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.lock().unwrap();
     let view = View {
-        project: store.follow(q.project).map_err(db)?,
+        project: store.follow(q.project)?,
         scopes: scopes(q.view.as_deref())?,
         ..Default::default()
     };
-    let rules = store.rules(&view).map_err(db)?;
+    let rules = store.rules(&view)?;
     Ok(Json(serde_json::json!({ "rules": rules })))
 }
 
@@ -1282,11 +1253,11 @@ async fn list(
     let store = state.store.lock().unwrap();
     let filter = ListFilter {
         view: View {
-            project: store.follow(q.project).map_err(db)?,
+            project: store.follow(q.project)?,
             shelf: q.shelf.unwrap_or(Shelf::Own),
             scopes: seen_by(
                 &store,
-                &Who::from_headers(&headers, None, &store).map_err(db)?,
+                &Who::from_headers(&headers, None, &store)?,
                 q.view.as_deref(),
             )?,
         },
@@ -1295,7 +1266,7 @@ async fn list(
         limit: q.limit,
         offset: q.offset,
     };
-    let mut memories = store.list(&filter).map_err(db)?;
+    let mut memories = store.list(&filter)?;
     for m in &mut memories {
         filter.view.scopes.hide_source(m);
     }
@@ -1324,8 +1295,8 @@ fn writer(
     session: Option<String>,
 ) -> ApiResult<(Who, Option<String>)> {
     let store = state.store.lock().unwrap();
-    let who = Who::from_headers(headers, session, &store).map_err(db)?;
-    let label = store.label_of(&who).map_err(db)?;
+    let who = Who::from_headers(headers, session, &store)?;
+    let label = store.label_of(&who)?;
     Ok((who, label))
 }
 
@@ -1357,7 +1328,7 @@ async fn create(
     new.scope = label;
     // Said to the agent rather than dropped quietly, so it does not think it
     // saved something, or try again.
-    if !state.store.lock().unwrap().keeps(&who).map_err(db)? {
+    if !state.store.lock().unwrap().keeps(&who)? {
         return Err(err(StatusCode::CONFLICT, not_kept(&state.store, &who)));
     }
     let mut answer = match (body.relation.as_deref(), body.relates_to.as_deref()) {
@@ -1390,14 +1361,13 @@ async fn create(
                 .flatten();
             (new, decided)
         })
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .await?;
         new = prepared;
         answer = answer.or(decided);
     }
     let mut store = state.store.lock().unwrap();
     if new.source != "mcp" {
-        let m = store.insert(new).map_err(db)?;
+        let m = store.insert(new)?;
         return Ok((
             StatusCode::CREATED,
             Json(serde_json::to_value(m).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?),
@@ -1417,8 +1387,7 @@ async fn create(
     }
     let id = summary["id"].as_str().unwrap_or_default();
     let m = store
-        .get(id)
-        .map_err(db)?
+        .get(id)?
         .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "memory vanished"))?;
     let mut body =
         serde_json::to_value(m).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -1444,16 +1413,15 @@ async fn show(
     let seen = &view.scopes;
     let store = state.store.lock().unwrap();
     let mut memory = store
-        .get_in(&view, &id)
-        .map_err(db)?
+        .get_in(&view, &id)?
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such memory"))?;
-    let mut chain = store.chain(&id).map_err(db)?;
+    let mut chain = store.chain(&id)?;
     chain.retain(|m| m.id == id || seen.holds(m.scope.as_deref()));
     for m in chain.iter_mut().chain([&mut memory]) {
         seen.hide_source(m);
     }
     let audience = match seen.holds(memory.scope.as_deref()) {
-        true => store.audience(&id).map_err(db)?,
+        true => store.audience(&id)?,
         false => Vec::new(),
     };
     let mut out = serde_json::json!({ "memory": memory, "chain": chain });
@@ -1483,8 +1451,7 @@ async fn edit(
     }
     let mut store = state.store.lock().unwrap();
     store
-        .edit(&id, body.content, body.subject)
-        .map_err(db)?
+        .edit(&id, body.content, body.subject)?
         .map(Json)
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such memory"))
 }
@@ -1502,11 +1469,11 @@ async fn forget(
     headers: HeaderMap,
 ) -> ApiResult<Json<serde_json::Value>> {
     let mut store = state.store.lock().unwrap();
-    let who = Who::from_headers(&headers, None, &store).map_err(db)?;
-    if store.is_anothers(&who, &id).map_err(db)? {
+    let who = Who::from_headers(&headers, None, &store)?;
+    if store.is_anothers(&who, &id)? {
         return Err(err(StatusCode::CONFLICT, ANOTHERS));
     }
-    if store.forget(&id, q.hard).map_err(db)? {
+    if store.forget(&id, q.hard)? {
         Ok(Json(serde_json::json!({"ok": true, "hard": q.hard})))
     } else {
         Err(err(StatusCode::NOT_FOUND, "no such memory"))
@@ -1529,7 +1496,7 @@ fn one_session(store: &crate::store::Store, id: &str) -> ApiResult<(String, i64)
             "give at least 8 characters of the session id",
         ));
     }
-    let mut found = store.sessions_like(id).map_err(db)?;
+    let mut found = store.sessions_like(id)?;
     // A whole id is that session, even if another happens to start with it.
     if let Some(i) = found.iter().position(|(s, _)| s == id) {
         return Ok(found.swap_remove(i));
@@ -1554,16 +1521,12 @@ async fn session(
 ) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.lock().unwrap();
     let (session, active) = one_session(&store, &id)?;
-    let forked_from = store
-        .meta_get(&format!("{}{session}", crate::watcher::FORKED_FROM))
-        .map_err(db)?;
-    let mode = store
-        .mode_of(&Who {
-            session: Some(session.clone()),
-            ..Default::default()
-        })
-        .map_err(db)?;
-    let passages = crate::archive::of_session(&store, &session).map_err(db)?;
+    let forked_from = store.meta_get(&format!("{}{session}", crate::watcher::FORKED_FROM))?;
+    let mode = store.mode_of(&Who {
+        session: Some(session.clone()),
+        ..Default::default()
+    })?;
+    let passages = crate::archive::of_session(&store, &session)?;
     let discarded = store.session_discarded(&session);
     let mode = match discarded {
         true => "off",
@@ -1583,7 +1546,7 @@ async fn discard_session(
 ) -> ApiResult<Json<serde_json::Value>> {
     let mut store = state.store.lock().unwrap();
     let (session, _) = one_session(&store, &id)?;
-    let (forgotten, restored) = store.forget_session(&session).map_err(db)?;
+    let (forgotten, restored) = store.forget_session(&session)?;
     state.late_briefs.lock().unwrap().remove(&session);
     Ok(Json(serde_json::json!({
         "session": session, "forgotten": forgotten, "restored": restored,
@@ -1599,9 +1562,7 @@ struct LatestQuery {
 /// mode is chosen for when no id is given. See `watcher::newest_session`.
 async fn latest_session(Query(q): Query<LatestQuery>) -> ApiResult<Json<serde_json::Value>> {
     let cwd = q.cwd.clone();
-    let found = tokio::task::spawn_blocking(move || crate::watcher::newest_session(&cwd))
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let found = tokio::task::spawn_blocking(move || crate::watcher::newest_session(&cwd)).await?;
     let (session, agent, written) = found.ok_or_else(|| {
         err(
             StatusCode::NOT_FOUND,
@@ -1620,7 +1581,7 @@ async fn own_session(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let who = Who::from_headers(&headers, None, &state.store.lock().unwrap()).map_err(db)?;
+    let who = Who::from_headers(&headers, None, &state.store.lock().unwrap())?;
     Ok(Json(serde_json::json!({ "session": who.session })))
 }
 
@@ -1639,13 +1600,13 @@ async fn indicator(
     Query(q): Query<IndicatorQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.lock().unwrap();
-    let who = Who::from_headers(&headers, q.session, &store).map_err(db)?;
-    let mode = store.mode_of(&who).map_err(db)?;
+    let who = Who::from_headers(&headers, q.session, &store)?;
+    let mode = store.mode_of(&who)?;
     let kept = mode.record && !store.who_discarded(&who);
     let (found, saved) = match who.session.as_deref() {
         Some(s) => (
             state.found.lock().unwrap().get(s).copied().unwrap_or(0),
-            store.saved_in(s).map_err(db)?,
+            store.saved_in(s)?,
         ),
         None => (0, 0),
     };
@@ -1679,25 +1640,22 @@ async fn session_mode(
         .ok_or_else(|| err(StatusCode::BAD_REQUEST, "mode is personal, work or off"))?;
     let mut store = state.store.lock().unwrap();
     let (session, _) = one_session(&store, &id)?;
-    let before = store
-        .mode_of(&Who {
-            session: Some(session.clone()),
-            ..Default::default()
-        })
-        .map_err(db)?;
+    let before = store.mode_of(&Who {
+        session: Some(session.clone()),
+        ..Default::default()
+    })?;
     // The agent's own tool says so (`told`): see `set_session_mode_by_agent`.
     let mode = match body.told {
         true => store.set_session_mode_by_agent(&session, choice),
         false => store.set_session_mode(&session, choice),
-    }
-    .map_err(db)?;
+    }?;
     if !body.told {
         let key = format!("{}{session}", crate::mode::MODE_NEWS);
-        let passed = match store.meta_get(&key).map_err(db)? {
+        let passed = match store.meta_get(&key)? {
             Some(had) => format!("{had},{}", before.stored()),
             None => before.stored().to_string(),
         };
-        store.meta_set(&key, &passed).map_err(db)?;
+        store.meta_set(&key, &passed)?;
     }
     // A brief still parked was picked from what the old mode saw.
     state.late_briefs.lock().unwrap().remove(&session);
@@ -1725,8 +1683,8 @@ async fn shelf(
     // directory that is gone.
     let project = body.project.filter(|p| !p.trim().is_empty());
     let store = state.store.lock().unwrap();
-    let project = store.follow(project).map_err(db)?;
-    match store.move_to(&id, project.as_deref()).map_err(db)? {
+    let project = store.follow(project)?;
+    match store.move_to(&id, project.as_deref())? {
         true => Ok(Json(serde_json::json!({ "ok": true, "project": project }))),
         false => Err(err(StatusCode::NOT_FOUND, "no such current memory")),
     }
@@ -1764,15 +1722,15 @@ async fn relocate(
         ));
     }
     let store = state.store.lock().unwrap();
-    if !store.holds_project(&from).map_err(db)? {
+    if !store.holds_project(&from)? {
         let mut why = format!("nothing is stored under {from}");
-        let gone = gone(store.project_sizes().map_err(db)?);
+        let gone = gone(store.project_sizes()?);
         if !gone.is_empty() {
             why += &format!("; projects whose folder is gone:\n  {}", gone.join("\n  "));
         }
         return refused(why);
     }
-    let (notes, passages) = store.relocate(&from, &to).map_err(db)?;
+    let (notes, passages) = store.relocate(&from, &to)?;
     Ok(Json(serde_json::json!({
         "from": from, "to": to, "notes": notes, "passages": passages,
     })))
@@ -1822,10 +1780,10 @@ async fn label(
         _ => return Err(err(StatusCode::BAD_REQUEST, "mode is personal or work")),
     };
     let mut store = state.store.lock().unwrap();
-    match store.set_label(&id, mode).map_err(db)? {
+    match store.set_label(&id, mode)? {
         true => Ok(Json(serde_json::json!({
             "ok": true,
-            "scope": store.get(&id).map_err(db)?.and_then(|m| m.scope),
+            "scope": store.get(&id)?.and_then(|m| m.scope),
         }))),
         false => Err(err(
             StatusCode::NOT_FOUND,
@@ -1853,7 +1811,7 @@ async fn share(
 ) -> ApiResult<Json<serde_json::Value>> {
     let with =
         crate::store::Scope::parse(&body.scope).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    let shared = state.store.lock().unwrap().share(&id, &with).map_err(db)?;
+    let shared = state.store.lock().unwrap().share(&id, &with)?;
     let audience = shared.map_err(|why| {
         let code = match why {
             crate::store::NotShared::Gone => StatusCode::NOT_FOUND,
@@ -1872,10 +1830,10 @@ async fn unshare(
 ) -> ApiResult<Json<serde_json::Value>> {
     let with = crate::store::Scope::parse(&q.scope).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     let mut store = state.store.lock().unwrap();
-    if !store.unshare(&id, &with).map_err(db)? {
+    if !store.unshare(&id, &with)? {
         return Err(err(StatusCode::NOT_FOUND, "no such memory"));
     }
-    let audience = store.audience(&id).map_err(db)?;
+    let audience = store.audience(&id)?;
     Ok(Json(serde_json::json!({ "audience": audience })))
 }
 
@@ -1889,7 +1847,7 @@ async fn release(
     Path(id): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let mut store = state.store.lock().unwrap();
-    match store.release(&id).map_err(db)? {
+    match store.release(&id)? {
         true => Ok(Json(serde_json::json!({ "ok": true }))),
         false => Err(err(
             StatusCode::NOT_FOUND,
@@ -1908,24 +1866,19 @@ async fn supersede(
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     let (who, label) = writer(&state, &headers, new.session_id.clone())?;
     new.scope = label;
-    if !state.store.lock().unwrap().keeps(&who).map_err(db)? {
+    if !state.store.lock().unwrap().keeps(&who)? {
         return Err(err(StatusCode::CONFLICT, not_kept(&state.store, &who)));
     }
     let mut store = state.store.lock().unwrap();
-    let scope = store.scope_of(&new).map_err(db)?;
-    if store
-        .get(&id)
-        .map_err(db)?
-        .is_some_and(|old| old.scope != scope)
-    {
+    let scope = store.scope_of(&new)?;
+    if store.get(&id)?.is_some_and(|old| old.scope != scope) {
         return Err(err(
             StatusCode::CONFLICT,
             "that memory is in another scope, and a memory is replaced only from inside its own",
         ));
     }
     store
-        .supersede(&id, new)
-        .map_err(db)?
+        .supersede(&id, new)?
         .map(|m| (StatusCode::CREATED, Json(m)))
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such memory"))
 }
@@ -2078,12 +2031,10 @@ async fn brief(
 ) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.lock().unwrap();
     if let Some(on) = body.on {
-        store
-            .meta_set(BRIEF_KEY, if on { "on" } else { "off" })
-            .map_err(db)?;
+        store.meta_set(BRIEF_KEY, if on { "on" } else { "off" })?;
     }
     if body.on != Some(false) {
-        store.meta_delete(BRIEF_SLOW_UNTIL).map_err(db)?;
+        store.meta_delete(BRIEF_SLOW_UNTIL)?;
     }
     Ok(Json(
         serde_json::json!({ "brief": brief_mode(&state, &store) }),
@@ -2101,7 +2052,7 @@ async fn compute_found(
     Json(body): Json<ComputeFoundBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.lock().unwrap();
-    store.meta_set(COMPUTE_FOUND, &body.provider).map_err(db)?;
+    store.meta_set(COMPUTE_FOUND, &body.provider)?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -2117,12 +2068,7 @@ async fn person(
 ) -> ApiResult<Json<serde_json::Value>> {
     let scope = crate::store::Scope::parse(&format!("person:{}", body.name))
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    let relabelled = state
-        .store
-        .lock()
-        .unwrap()
-        .set_person(&body.name)
-        .map_err(db)?;
+    let relabelled = state.store.lock().unwrap().set_person(&body.name)?;
     Ok(Json(
         serde_json::json!({ "scope": scope, "relabelled": relabelled }),
     ))
@@ -2293,8 +2239,7 @@ async fn search(
         ..sq
     };
     // Due once per session window; written by the model or said as the line.
-    let who = Who::from_headers(&headers, sq.session.clone(), &state.store.lock().unwrap())
-        .map_err(db)?;
+    let who = Who::from_headers(&headers, sq.session.clone(), &state.store.lock().unwrap())?;
     let (brief_due, by_model) = match sq.session.as_deref() {
         Some(s) => {
             let store = state.store.lock().unwrap();
@@ -2303,7 +2248,7 @@ async fn search(
             // anywhere either.
             let by_model = due
                 && matches!(brief_mode(&state, &store), "model" | "forced-model")
-                && store.keeps(&who).map_err(db)?;
+                && store.keeps(&who)?;
             (due, by_model)
         }
         None => (false, false),
@@ -2315,7 +2260,7 @@ async fn search(
         let store = state.store.lock().unwrap();
         (
             seen_by(&store, &who, sq.view.as_deref())?,
-            store.follow(sq.project).map_err(db)?,
+            store.follow(sq.project)?,
         )
     };
     let filter = ListFilter {
@@ -2362,13 +2307,13 @@ async fn search(
         let ask = match (&filter.kind, sq.session.as_deref()) {
             (Some(_), _) => None,
             (None, None) => Some(Ask::recall(&sq.q, &filter.view)),
-            (None, Some(s)) => Some(Ask::for_message(&store, &sq.q, &filter.view, s).map_err(db)?),
+            (None, Some(s)) => Some(Ask::for_message(&store, &sq.q, &filter.view, s)?),
         };
         let conversation = match ask {
-            Some(ask) => Some((ask.by_word(&store).map_err(db)?, ask)),
+            Some(ask) => Some((ask.by_word(&store)?, ask)),
             None => None,
         };
-        let keyword = store.keyword_side(&sq.q, &filter).map_err(db)?;
+        let keyword = store.keyword_side(&sq.q, &filter)?;
         (keyword, conversation)
     };
     let t_keyword = started.elapsed();
@@ -2391,13 +2336,13 @@ async fn search(
     let (mut hits, passages) = {
         let store = state.store.lock().unwrap();
         let vector = vector.as_ref().map(|(v, floor)| (v.as_slice(), *floor));
-        let semantic = store.meaning_side(vector, &filter).map_err(db)?;
-        let hits = store.fuse(keyword, semantic, &filter).map_err(db)?;
+        let semantic = store.meaning_side(vector, &filter)?;
+        let hits = store.fuse(keyword, semantic, &filter)?;
         let passages = match conversation {
             Some((by_word, ask)) => {
-                let found = ask.found(&store, by_word, vector).map_err(db)?;
+                let found = ask.found(&store, by_word, vector)?;
                 match sq.session {
-                    Some(_) => ask.pushed(&store, found).map_err(db)?,
+                    Some(_) => ask.pushed(&store, found)?,
                     None => found,
                 }
             }
@@ -2438,7 +2383,7 @@ async fn search(
     // The user switched this session's mode since its agent last heard:
     // told once, with the next message.
     let mode_line = match sq.session.as_deref() {
-        Some(s) => take_mode_news(&state.store.lock().unwrap(), s, &who).map_err(db)?,
+        Some(s) => take_mode_news(&state.store.lock().unwrap(), s, &who)?,
         None => None,
     };
     tracing::debug!(
