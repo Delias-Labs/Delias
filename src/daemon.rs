@@ -1475,21 +1475,11 @@ async fn edit(
     Path(id): Path<String>,
     Json(body): Json<EditBody>,
 ) -> ApiResult<Json<Memory>> {
-    if body.content.as_ref().is_some_and(|c| c.trim().is_empty()) {
-        return Err(err(StatusCode::BAD_REQUEST, "content must not be empty"));
-    }
-    if body
-        .content
-        .as_ref()
-        .is_some_and(|c| c.chars().count() > crate::store::MAX_CONTENT_CHARS)
-    {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "content is longer than {} characters; save the fact, not the document",
-                crate::store::MAX_CONTENT_CHARS
-            ),
-        ));
+    // A new memory's rules for its content; the rest of it is not edited.
+    if let Some(content) = &body.content {
+        NewMemory::new(content.as_str())
+            .validate()
+            .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     }
     let mut store = state.store.lock().unwrap();
     store

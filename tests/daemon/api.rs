@@ -655,3 +655,45 @@ fn search_can_be_narrowed_to_one_shelf() {
     );
     assert_eq!(found("&shelf=global").len(), 1, "and back");
 }
+
+/// An edit is held to the content rules a new memory is, and a refused one
+/// leaves the memory as it was.
+#[test]
+fn an_edit_with_empty_or_overlong_content_is_refused() {
+    let d = Daemon::start();
+    let id = d.post(
+        "/api/memories",
+        serde_json::json!({"content": "deploys go out on Tuesdays"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = format!("/api/memories/{id}");
+    for (content, said) in [
+        ("  ".to_string(), "content must not be empty".to_string()),
+        (
+            "x".repeat(delias::store::MAX_CONTENT_CHARS + 1),
+            format!(
+                "content is longer than {} characters; save the fact, not the document",
+                delias::store::MAX_CONTENT_CHARS
+            ),
+        ),
+    ] {
+        let (status, body) = d.answer(
+            "PUT",
+            &path,
+            Some(serde_json::json!({ "content": content })),
+        );
+        assert_eq!((status, body["error"].as_str()), (400, Some(said.as_str())));
+    }
+    assert_eq!(
+        d.get(&path)["memory"]["content"],
+        "deploys go out on Tuesdays"
+    );
+    let (status, _) = d.answer(
+        "PUT",
+        &path,
+        Some(serde_json::json!({ "content": "x".repeat(delias::store::MAX_CONTENT_CHARS) })),
+    );
+    assert_eq!(status, 200, "the longest allowed is kept");
+}
