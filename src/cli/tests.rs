@@ -167,24 +167,21 @@ fn installing_hooks_never_removes_someone_elses() {
     );
 }
 
+/// Hooks in a shape Delias does not know are refused and left as they were.
 #[test]
-fn an_event_that_is_not_a_list_is_left_alone() {
-    let path = tmp_config("").with_file_name("settings.json");
-    let raw = r#"{"hooks":{"SessionStart":{"hooks":[{"command":"my-script"}]}}}"#;
-    std::fs::write(&path, raw).unwrap();
-    assert!(install_hooks(&path, "/n").is_err());
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
-}
-
-#[test]
-fn hooks_that_are_not_an_object_are_left_alone() {
-    let path = tmp_config("").with_file_name("settings.json");
-    std::fs::write(&path, r#"{"hooks":[1,2]}"#).unwrap();
-    assert!(install_hooks(&path, "/n").is_err());
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        r#"{"hooks":[1,2]}"#
-    );
+fn hooks_in_a_shape_not_known_are_left_alone() {
+    for (case, raw) in [
+        (
+            "an event that is not a list",
+            r#"{"hooks":{"SessionStart":{"hooks":[{"command":"my-script"}]}}}"#,
+        ),
+        ("hooks that are not an object", r#"{"hooks":[1,2]}"#),
+    ] {
+        let path = tmp_config("").with_file_name("settings.json");
+        std::fs::write(&path, raw).unwrap();
+        assert!(install_hooks(&path, "/n").is_err(), "{case}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw, "{case}");
+    }
 }
 
 /// A header spelled differently is still ours, and nothing after our
@@ -616,81 +613,60 @@ fn the_desktop_chat_entry_keeps_its_env() {
     assert!(!register_desktop(&path, "/bin/delias").unwrap());
 }
 
-/// An `env` written inline in Codex's table survives a moved binary too.
+/// Registering over a table of ours written by hand: what is ours is
+/// replaced whole, the user's keys and tables after it stay, and doing it
+/// again changes nothing.
 #[test]
-fn codex_keeps_an_inline_env_when_repointed() {
-    let path = tmp_config("").with_file_name("config.toml");
-    std::fs::write(
-        &path,
-        "[mcp_servers.delias]\ncommand = \"/old\"\nargs = [\"mcp\"]\nenv = { DELIAS_PORT = \"5758\" }\n",
-    )
-    .unwrap();
-    assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\nenv_vars = [\"DELIAS_MODE\",\"DELIAS_HOME\",\"DELIAS_PORT\",\"DELIAS_KEY_FILE\",\"CODEX_HOME\",\"CLAUDE_CONFIG_DIR\",\"XDG_CONFIG_HOME\"]\n\
-         env = { DELIAS_PORT = \"5758\" }\n"
-    );
-    assert!(!register_codex_mcp(&path, "/n", Some(false)).unwrap());
-}
-
-/// An `args` array spread over lines is replaced whole, not cut after
-/// its first line.
-#[test]
-fn codex_drops_every_line_of_a_multiline_args() {
-    let path = tmp_config("").with_file_name("config.toml");
-    std::fs::write(
-        &path,
-        "[mcp_servers.delias]\ncommand = \"/old\"\nargs = [\n  \"mcp\", # ours\n  \"x]\",\n]\nenv = { DELIAS_PORT = \"5758\" }\n\n[other]\na = [\n 1,\n]\n",
-    )
-    .unwrap();
-    assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
-    let after = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(
-        after,
-        "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\nenv_vars = [\"DELIAS_MODE\",\"DELIAS_HOME\",\"DELIAS_PORT\",\"DELIAS_KEY_FILE\",\"CODEX_HOME\",\"CLAUDE_CONFIG_DIR\",\"XDG_CONFIG_HOME\"]\n\
-         env = { DELIAS_PORT = \"5758\" }\n\n[other]\na = [\n 1,\n]\n"
-    );
-}
-
-/// `"command" = ...` is the same key as `command = ...`: left in, the
-/// table would hold it twice and Codex would refuse the whole file.
-#[test]
-fn codex_replaces_a_quoted_key_of_ours() {
-    let path = tmp_config("").with_file_name("config.toml");
-    std::fs::write(
-        &path,
-        "[mcp_servers.delias]\n\"command\" = \"/old\"\n'args' = [\"mcp\"]\n\"env\" = { A = \"1\" }\n",
-    )
-    .unwrap();
-    assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
-    let after = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(
-        after,
-        "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\nenv_vars = [\"DELIAS_MODE\",\"DELIAS_HOME\",\"DELIAS_PORT\",\"DELIAS_KEY_FILE\",\"CODEX_HOME\",\"CLAUDE_CONFIG_DIR\",\"XDG_CONFIG_HOME\"]\n\
-         \"env\" = { A = \"1\" }\n"
-    );
-}
-
-/// A value of ours that is a multi-line string goes with every line of
-/// it, brackets and quotes inside included, and the user's key after it
-/// stays; a user's multi-line string is kept whole, even a line of it
-/// that reads like a key of ours or a header.
-#[test]
-fn codex_follows_a_multiline_string_to_its_end() {
-    let path = tmp_config("").with_file_name("config.toml");
-    std::fs::write(
-        &path,
-        "[mcp_servers.delias]\nargs = [\"\"\"\nmcp ] \" #\n\"\"\"\"]\nenv = { A = \"1\" }\n\
-         command = \'\'\'\n/old]\n[x]\n\'\'\'\nnote = \'\'\'\ncommand = 1\n[y]\n\'\'\'\nb = 2\n",
-    )
-    .unwrap();
-    assert!(register_codex_mcp(&path, "/n", Some(false)).unwrap());
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\nenv_vars = [\"DELIAS_MODE\",\"DELIAS_HOME\",\"DELIAS_PORT\",\"DELIAS_KEY_FILE\",\"CODEX_HOME\",\"CLAUDE_CONFIG_DIR\",\"XDG_CONFIG_HOME\"]\n\
-         env = { A = \"1\" }\nnote = \'\'\'\ncommand = 1\n[y]\n\'\'\'\nb = 2\n"
-    );
+fn codex_rewrites_its_own_table_and_keeps_the_users_lines() {
+    const OURS: &str = "[mcp_servers.delias]\ncommand = \"/n\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\nenv_vars = [\"DELIAS_MODE\",\"DELIAS_HOME\",\"DELIAS_PORT\",\"DELIAS_KEY_FILE\",\"CODEX_HOME\",\"CLAUDE_CONFIG_DIR\",\"XDG_CONFIG_HOME\"]\n";
+    for (case, before, kept) in [
+        // An `env` written inline in Codex's table survives a moved binary too.
+        (
+            "inline env",
+            "[mcp_servers.delias]\ncommand = \"/old\"\nargs = [\"mcp\"]\nenv = { DELIAS_PORT = \"5758\" }\n",
+            "env = { DELIAS_PORT = \"5758\" }\n",
+        ),
+        // An `args` array spread over lines is replaced whole, not cut after
+        // its first line.
+        (
+            "multi-line args",
+            "[mcp_servers.delias]\ncommand = \"/old\"\nargs = [\n  \"mcp\", # ours\n  \"x]\",\n]\nenv = { DELIAS_PORT = \"5758\" }\n\n[other]\na = [\n 1,\n]\n",
+            "env = { DELIAS_PORT = \"5758\" }\n\n[other]\na = [\n 1,\n]\n",
+        ),
+        // `"command" = ...` is the same key as `command = ...`: left in, the
+        // table would hold it twice and Codex would refuse the whole file.
+        (
+            "quoted keys",
+            "[mcp_servers.delias]\n\"command\" = \"/old\"\n'args' = [\"mcp\"]\n\"env\" = { A = \"1\" }\n",
+            "\"env\" = { A = \"1\" }\n",
+        ),
+        // A value of ours that is a multi-line string goes with every line of
+        // it, brackets and quotes inside included, and the user's key after
+        // it stays; a user's multi-line string is kept whole, even a line of
+        // it that reads like a key of ours or a header.
+        (
+            "multi-line strings",
+            "[mcp_servers.delias]\nargs = [\"\"\"\nmcp ] \" #\n\"\"\"\"]\nenv = { A = \"1\" }\n\
+             command = \'\'\'\n/old]\n[x]\n\'\'\'\nnote = \'\'\'\ncommand = 1\n[y]\n\'\'\'\nb = 2\n",
+            "env = { A = \"1\" }\nnote = \'\'\'\ncommand = 1\n[y]\n\'\'\'\nb = 2\n",
+        ),
+    ] {
+        let path = tmp_config("").with_file_name("config.toml");
+        std::fs::write(&path, before).unwrap();
+        assert!(
+            register_codex_mcp(&path, "/n", Some(false)).unwrap(),
+            "{case}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("{OURS}{kept}"),
+            "{case}"
+        );
+        assert!(
+            !register_codex_mcp(&path, "/n", Some(false)).unwrap(),
+            "{case}"
+        );
+    }
 }
 
 /// A later hook of ours that, repointed, is the same command under the
