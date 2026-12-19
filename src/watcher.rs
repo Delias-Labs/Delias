@@ -2012,38 +2012,6 @@ pub fn spawn(store: Arc<Mutex<Store>>) {
     });
 }
 
-/// The periodic work between events.
-struct Chores {
-    /// Fixed in tests; otherwise read afresh each tick, so a directory a hook
-    /// reports after startup is walked too.
-    sources: Option<Vec<(PathBuf, usize)>>,
-    last: std::time::Instant,
-    every: Duration,
-}
-
-impl Chores {
-    fn new(sources: Option<Vec<(PathBuf, usize)>>, every: Duration) -> Self {
-        Self {
-            sources,
-            last: std::time::Instant::now(),
-            every,
-        }
-    }
-
-    fn run_due(&mut self, store: &Arc<Mutex<Store>>) {
-        if self.last.elapsed() < self.every {
-            return;
-        }
-        self.last = std::time::Instant::now();
-        let walk = self.sources.clone().unwrap_or_else(sources);
-        match flush_idle(store, &walk) {
-            Ok(0) => {}
-            Ok(n) => tracing::info!("flushed {n} entries from sessions that went quiet"),
-            Err(e) => tracing::warn!("idle flush failed: {e}"),
-        }
-    }
-}
-
 fn watch_loop(store: &Arc<Mutex<Store>>) -> anyhow::Result<()> {
     use notify::{RecursiveMode, Watcher};
 
@@ -2063,7 +2031,7 @@ fn watch_loop(store: &Arc<Mutex<Store>>) -> anyhow::Result<()> {
         }
     }
 
-    let mut chores = Chores::new(None, IDLE_TICK);
+    let mut flushed_at = std::time::Instant::now();
     loop {
         // Block until something happens, then keep draining until the writes
         // stop for DEBOUNCE — one pass per burst instead of one per append.
@@ -2088,7 +2056,16 @@ fn watch_loop(store: &Arc<Mutex<Store>>) -> anyhow::Result<()> {
             }
         }
 
-        chores.run_due(store);
+        // Sources read afresh each time, so a directory a hook reports after
+        // startup is walked too.
+        if flushed_at.elapsed() >= IDLE_TICK {
+            flushed_at = std::time::Instant::now();
+            match flush_idle(store, &sources()) {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("flushed {n} entries from sessions that went quiet"),
+                Err(e) => tracing::warn!("idle flush failed: {e}"),
+            }
+        }
     }
 }
 
@@ -3332,16 +3309,16 @@ mod tests {
 
         // Written a minute ago: still a live session, left alone.
         age(60);
-        Chores::new(Some(vec![(root.clone(), 2)]), Duration::ZERO).run_due(&store);
+        flush_idle(&store, &[(root.clone(), 2)]).unwrap();
         assert_eq!(queued(&store), 0, "a live session was flushed");
 
         // Quiet for ten minutes: flushed, small as it is.
         age(600);
-        Chores::new(Some(vec![(root.clone(), 2)]), Duration::ZERO).run_due(&store);
+        flush_idle(&store, &[(root.clone(), 2)]).unwrap();
         assert_eq!(queued(&store), 1, "a quiet short session was never flushed");
 
         // Read to the end now, so the next pass does not flush it again.
-        Chores::new(Some(vec![(root.clone(), 2)]), Duration::ZERO).run_due(&store);
+        flush_idle(&store, &[(root.clone(), 2)]).unwrap();
         assert_eq!(queued(&store), 1);
     }
 
