@@ -6,8 +6,7 @@
 //! directory: in the login Keychain on macOS, in a file under
 //! `$XDG_CONFIG_HOME/delias/keys` elsewhere, or wherever `DELIAS_KEY_FILE`
 //! says. `connect` is the one way any process opens a store; it fetches the
-//! key, makes one for a new store, and encrypts a store left from a version
-//! that did not.
+//! key, and makes one for a new store.
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, ErrorCode};
@@ -260,26 +259,30 @@ pub fn is_plaintext(path: &Path) -> bool {
         .is_ok_and(|()| &head == b"SQLite format 3\0")
 }
 
-/// Whether the store at `db`, links followed, is the file `path` or in the
-/// directory `path`: what advice to delete something must ask of it first.
-pub fn holds_store(path: &Path, db: &Path) -> bool {
-    path.canonicalize()
-        .is_ok_and(|p| db.canonicalize().is_ok_and(|db| db.starts_with(p)))
+/// Refuse the store at `path` if it is not encrypted: only a development
+/// build from before the first release wrote one. It is not opened, so
+/// nothing is written to it, and no key is made for it.
+pub fn refuse_plaintext(path: &Path) -> Result<()> {
+    if is_plaintext(path) {
+        bail!(
+            "{}: this store is not encrypted, so it was written by a development build from \
+             before the first release; open it once with the build that wrote it or a build of \
+             commit dfddde3, then try again",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
-/// Open the store at `path`, its key from `place`.
-///
-/// A new store gets a new key. A store still in plaintext is encrypted first
-/// (`encrypt_in_place`); when that cannot happen now, because another process
-/// has the file open or the copy did not check out, it is opened as it is and
-/// encryption is tried again at the next open.
+/// Open the store at `path`, its key from `place`. A new store gets a new key.
 pub fn connect(path: &Path, place: &Place) -> Result<Connection> {
     cipher_ready();
     if path == Path::new(":memory:") {
         return Ok(Connection::open(path)?);
     }
+    refuse_plaintext(path)?;
     let fresh = std::fs::metadata(path).map_or(true, |m| m.len() == 0);
-    if !fresh && !is_plaintext(path) {
+    if !fresh {
         let key = place.load()?.with_context(|| {
             format!(
                 "{} is encrypted, and its key is not in {place}. {RESTORE}",
@@ -289,43 +292,13 @@ pub fn connect(path: &Path, place: &Place) -> Result<Connection> {
         return open_with(path, &key, place);
     }
     let (_lock, key) = locked_key(path, place)?;
-    if is_plaintext(path) {
-        match encrypt_in_place(path, &key) {
-            Ok(true) => tracing::info!("{} is now encrypted", path.display()),
-            Ok(false) => {
-                tracing::warn!(
-                    "{} is open in another process; it stays unencrypted until the next start",
-                    path.display()
-                );
-                return held_open(path);
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "could not encrypt {}, which stays as it was for now: {e:#}",
-                    path.display()
-                );
-                return held_open(path);
-            }
-        }
-    }
     open_with(path, &key, place)
 }
 
-/// The plaintext store at `path`, held open as far as `encrypt_in_place` can
-/// tell. A connection that has read nothing yet holds no lock, so another
-/// process could encrypt the store and replace the file under it, and none of
-/// its writes would reach the store. One that has read through the
-/// write-ahead log keeps its lock for as long as it is open.
-fn held_open(path: &Path) -> Result<Connection> {
-    let conn = Connection::open(path)?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
-    Ok(conn)
-}
-
 /// The store directory's lock, held while it lives, and the store's key,
-/// made now if there is none. Making a key and encrypting a store happen
-/// once, by one process: a daemon and a command started together would
-/// otherwise each make their own key, and only one of them can be kept.
+/// made now if there is none. Making a key happens once, by one process: a
+/// daemon and a command started together would otherwise each make their
+/// own key, and only one of them can be kept.
 /// The directory is the real file's, so every link to a store takes one lock.
 fn locked_key(path: &Path, place: &Place) -> Result<(std::fs::File, Key)> {
     let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -336,17 +309,6 @@ fn locked_key(path: &Path, place: &Place) -> Result<(std::fs::File, Key)> {
         None => place.create(Key::random()?)?,
     };
     Ok((dir, key))
-}
-
-/// Encrypt the plaintext store at `path` now, saying why not when it cannot
-/// be: `Ok(false)` when another process has it open, an error when the copy
-/// could not be made or did not check out.
-pub fn encrypt_now(path: &Path, place: &Place) -> Result<bool> {
-    let (_lock, key) = locked_key(path, place)?;
-    if !is_plaintext(path) {
-        return Ok(true);
-    }
-    encrypt_in_place(path, &key)
 }
 
 /// What every message about a key that does not open the store ends with.
@@ -378,12 +340,11 @@ fn cipher_ready() {
 fn keyed(path: &Path, key: &Key) -> Result<Connection> {
     cipher_ready();
     let conn = Connection::open(path)?;
-    conn.execute_batch(&format!("PRAGMA key = \"{}\"; {}", key.sql(), cipher("")))?;
+    conn.execute_batch(&format!("PRAGMA key = \"{}\"; {CIPHER}", key.sql()))?;
     Ok(conn)
 }
 
-/// How every page is sealed, for the database `schema` names (`""` for the
-/// main one): AES-256-CBC with a fresh IV per page, and no per-page HMAC.
+/// How every page is sealed: AES-256-CBC with a fresh IV per page, and no per-page HMAC.
 /// A recall reads every vector in view, one page per row, and the HMAC was
 /// most of what that cost: with it (SHA-512 or SHA-256) recall p95 on 50,000
 /// memories was 57 or 48 ms against a 50 ms budget, without it 36, against
@@ -397,12 +358,7 @@ fn keyed(path: &Path, key: &Key) -> Result<Connection> {
 /// Known limit: someone who can write the file can alter pages or put back
 /// older copies of them, page by page, undetected. What this is for is that
 /// a copy cannot be read.
-fn cipher(schema: &str) -> String {
-    format!(
-        "PRAGMA {schema}cipher_compatibility = 4; \
-         PRAGMA {schema}cipher_use_hmac = OFF;"
-    )
-}
+const CIPHER: &str = "PRAGMA cipher_compatibility = 4; PRAGMA cipher_use_hmac = OFF;";
 
 /// Whether `key` opens the encrypted store at `path`.
 pub fn opens(path: &Path, key: &Key) -> bool {
@@ -410,158 +366,6 @@ pub fn opens(path: &Path, key: &Key) -> bool {
         c.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
             .is_ok()
     })
-}
-
-/// Replace the plaintext store at `path` with an encrypted copy, under `key`.
-/// `Ok(false)` when another process has it open, so the copy could miss
-/// what that process writes next.
-///
-/// Safe to stop at any point: until the rename the plaintext store is whole
-/// and the next open starts over; after it, the encrypted one is whole and the
-/// plaintext file is gone. The key is kept before any of this begins, so
-/// there is never an encrypted file without its key.
-///
-/// Known limit: a process of an older version, which takes no lock, could
-/// open the file after the check that nothing has it open and write to the
-/// plaintext file that is then replaced. `install` and `update` stop the old
-/// daemon before anything of the new version opens the store.
-fn encrypt_in_place(path: &Path, key: &Key) -> Result<bool> {
-    // Renamed over a link, the copy would replace the link and leave the
-    // plaintext file it names.
-    let path = &path.canonicalize()?;
-    let tmp = with_suffix(path, ".encrypting");
-    // Cleared before, because a run that was killed leaves its copy, which is
-    // never resumed; and after a failure, because on a full disk what is left
-    // of the copy would keep it full.
-    let clear = || {
-        for suffix in ["", "-journal", "-wal", "-shm"] {
-            std::fs::remove_file(with_suffix(&tmp, suffix)).ok();
-        }
-    };
-    clear();
-    let done = replace_with_copy(path, &tmp, key);
-    if done.is_err() {
-        clear();
-    }
-    done
-}
-
-/// `encrypt_in_place`, the copy made at `tmp`.
-fn replace_with_copy(path: &Path, tmp: &Path, key: &Key) -> Result<bool> {
-    // ATTACH takes a path as text. A name that is not UTF-8 would reach it
-    // altered, naming another, empty database, and the copy of nothing
-    // would then replace the store.
-    let Some(tmp_name) = tmp.to_str() else {
-        bail!("{} is not a UTF-8 path", path.display());
-    };
-    let plain = Connection::open(path)?;
-    // Leaving the write-ahead log is allowed only to the one connection that
-    // has the file open, and folds the log into the file: both are wanted.
-    match plain.query_row("PRAGMA journal_mode = DELETE", [], |r| {
-        r.get::<_, String>(0)
-    }) {
-        Ok(mode) if mode.eq_ignore_ascii_case("delete") => {}
-        Ok(_) => return Ok(false),
-        Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == ErrorCode::DatabaseBusy => {
-            return Ok(false);
-        }
-        Err(e) => return Err(e.into()),
-    }
-    plain.execute(
-        "ATTACH DATABASE ?1 AS enc KEY ?2",
-        [tmp_name, key.sql().as_str()],
-    )?;
-    plain.execute_batch(&cipher("enc."))?;
-    plain.query_row("SELECT sqlcipher_export('enc')", [], |_| Ok(()))?;
-    let version: i64 = plain.query_row("PRAGMA main.user_version", [], |r| r.get(0))?;
-    plain.pragma_update(Some("enc"), "user_version", version)?;
-    plain.execute("DETACH DATABASE enc", [])?;
-    drop(plain);
-    check_copy(path, tmp, key).context("the encrypted copy does not match")?;
-    std::fs::File::open(tmp)?.sync_all()?;
-    // Emptied when the log was left; a stale one would be replayed onto the
-    // encrypted file.
-    for suffix in ["-wal", "-shm"] {
-        std::fs::remove_file(with_suffix(path, suffix)).ok();
-    }
-    std::fs::rename(tmp, path)?;
-    flush_dir(dir_of(path));
-    Ok(true)
-}
-
-/// The encrypted copy at `tmp` holds what the plaintext store holds: it is
-/// sound, every table has as many rows, each memory kept its row number
-/// (which the search index points by), and a search finds the same rows.
-fn check_copy(plain: &Path, tmp: &Path, key: &Key) -> Result<()> {
-    let enc = keyed(tmp, key)?;
-    let sound: String = enc.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
-    if sound != "ok" {
-        bail!("integrity check: {sound}");
-    }
-    let Some(plain_name) = plain.to_str() else {
-        bail!("{} is not a UTF-8 path", plain.display());
-    };
-    enc.execute("ATTACH DATABASE ?1 AS plain KEY ''", [plain_name])?;
-    let tables: Vec<String> = enc
-        .prepare("SELECT name FROM plain.sqlite_master WHERE type = 'table' AND rootpage > 0")?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    // A store always has its memories table: without one, what was compared
-    // is not the store, and every check below would pass on nothing.
-    if !tables.iter().any(|t| t == "memories") {
-        bail!("{} as read holds no memories table", plain.display());
-    }
-    for t in &tables {
-        let count = |schema: &str| -> rusqlite::Result<i64> {
-            enc.query_row(
-                &format!(
-                    "SELECT count(*) FROM {schema}.\"{}\"",
-                    t.replace('"', "\"\"")
-                ),
-                [],
-                |r| r.get(0),
-            )
-        };
-        let (a, b) = (count("plain")?, count("main")?);
-        if a != b {
-            bail!("{t}: {a} rows, {b} in the copy");
-        }
-    }
-    let moved: i64 = enc.query_row(
-        "SELECT count(*) FROM (SELECT rowid, id FROM plain.memories \
-         EXCEPT SELECT rowid, id FROM main.memories)",
-        [],
-        |r| r.get(0),
-    )?;
-    if moved != 0 {
-        bail!("{moved} memories changed row number");
-    }
-    let probe: Option<String> = enc
-        .query_row(
-            "SELECT content FROM plain.memories WHERE status = 'active' \
-             ORDER BY rowid DESC LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .ok();
-    let word = probe.as_deref().and_then(|c| {
-        c.split(|ch: char| !ch.is_alphanumeric())
-            .find(|w| w.chars().count() >= 3)
-            .map(|w| format!("\"{w}\""))
-    });
-    if let Some(word) = word {
-        let found = |schema: &str| -> rusqlite::Result<Vec<i64>> {
-            enc.prepare(&format!(
-                "SELECT rowid FROM {schema}.memories_fts(?1) ORDER BY rowid"
-            ))?
-            .query_map([&word], |r| r.get(0))?
-            .collect()
-        };
-        if found("plain")? != found("main")? {
-            bail!("a search for {word} finds different memories");
-        }
-    }
-    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -816,55 +620,6 @@ mod tests {
         }
     }
 
-    /// A store made by a version without encryption, with something in it
-    /// to search for, and rows deleted so the row numbers have gaps.
-    fn plaintext_store(db: &Path) -> Vec<String> {
-        // Built by the real schema, then taken back to plaintext by hand: the
-        // only way to have a store as an older version left it.
-        let enc = with_suffix(db, ".enc");
-        let mut store = crate::store::Store::open(&enc).unwrap();
-        let mut ids = Vec::new();
-        for i in 0..40 {
-            let m = crate::store::NewMemory::new(format!("postgres replica note {i}"));
-            ids.push(store.insert(m).unwrap().id);
-        }
-        for id in ids.iter().step_by(3) {
-            store.forget(id, true).unwrap();
-        }
-        store
-            .conn
-            .execute(
-                "ATTACH DATABASE ?1 AS plain KEY ''",
-                [db.to_string_lossy().as_ref()],
-            )
-            .unwrap();
-        store
-            .conn
-            .query_row("SELECT sqlcipher_export('plain')", [], |_| Ok(()))
-            .unwrap();
-        let v: i64 = store
-            .conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .unwrap();
-        store
-            .conn
-            .pragma_update(Some("plain"), "user_version", v)
-            .unwrap();
-        drop(store);
-        assert!(is_plaintext(db));
-        let plain = Connection::open(db).unwrap();
-        plain
-            .query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
-            .unwrap();
-        plain
-            .prepare("SELECT id FROM memories WHERE status = 'active' ORDER BY rowid")
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap()
-    }
-
     fn found(store: &crate::store::Store, query: &str) -> Vec<String> {
         let mut ids: Vec<String> = store
             .search(query, &Default::default())
@@ -876,69 +631,14 @@ mod tests {
         ids
     }
 
+    /// Two homes linking to one store take one lock, that of the directory of
+    /// the file the links name: two keys made at once would leave one process
+    /// writing to a store no one can open with the key kept.
     #[test]
-    fn a_plaintext_store_is_encrypted_on_first_open_with_nothing_lost() {
-        let home = dir("migrate");
-        let db = home.join("delias.db");
-        let active = plaintext_store(&db);
-        let before = {
-            let plain = crate::store::Store {
-                conn: Connection::open(&db).unwrap(),
-            };
-            found(&plain, "replica")
-        };
-        assert_eq!(before.len(), active.len());
-
-        let store = crate::store::Store::open(&db).unwrap();
-        assert!(!is_plaintext(&db), "still plaintext after the first open");
-        assert_eq!(found(&store, "replica"), before);
-        let all: i64 = store
-            .conn
-            .query_row("SELECT count(*) FROM memories", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(all as usize, active.len());
-        drop(store);
-        // Nothing is left beside it: no copy, and no log of the plaintext
-        // file (the encrypted one's own log goes when its last user closes).
-        for suffix in ["-wal", "-shm", "-journal", ".encrypting"] {
-            assert!(!with_suffix(&db, suffix).exists(), "{suffix} left behind");
-        }
-        // And without its key it is unreadable.
-        let bare = Connection::open(&db).unwrap();
-        assert!(
-            bare.query_row("SELECT count(*) FROM memories", [], |_| Ok(()))
-                .is_err()
-        );
-    }
-
-    /// The plaintext to get rid of is in the file a link names, not in the link.
-    #[test]
-    fn a_plaintext_store_behind_a_link_is_encrypted_where_it_is() {
-        let (home, elsewhere) = (dir("link"), dir("link-target"));
-        let (link, real) = (home.join("delias.db"), elsewhere.join("real.db"));
-        let active = plaintext_store(&real);
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        for _ in 0..2 {
-            let store = crate::store::Store::open(&link).unwrap();
-            assert!(!is_plaintext(&real), "the file it names is still plaintext");
-            assert_eq!(std::fs::read_link(&link).unwrap(), real);
-            assert_eq!(found(&store, "replica").len(), active.len());
-        }
-        for suffix in ["-wal", "-shm", "-journal", ".encrypting"] {
-            for db in [&link, &real] {
-                let left = with_suffix(db, suffix);
-                assert!(!left.exists(), "{} left behind", left.display());
-            }
-        }
-    }
-
-    /// Two copies made at once would each replace the file the other process
-    /// goes on writing to, and what it saves there is lost.
-    #[test]
-    fn a_plaintext_store_behind_two_links_is_encrypted_by_one_of_them_at_a_time() {
+    fn a_new_store_behind_two_links_is_made_by_one_of_them_at_a_time() {
         let shared = dir("two-links-target");
         let real = shared.join("real.db");
-        let active = plaintext_store(&real);
+        std::fs::File::create(&real).unwrap();
         let place = Place::File(shared.join("key"));
         let [a, b] = ["two-links-a", "two-links-b"].map(|name| {
             let link = dir(name).join("delias.db");
@@ -946,7 +646,6 @@ mod tests {
             link
         });
         let open = |link: &Path| crate::store::Store::open_keyed(link, &place).unwrap();
-        let before = std::fs::read(&real).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let mut through_b = std::thread::scope(|s| {
             let (lock, _) = locked_key(&a, &place).unwrap();
@@ -957,7 +656,11 @@ mod tests {
             });
             let early = rx.recv_timeout(std::time::Duration::from_millis(500));
             assert!(early.is_err(), "opened while the other link held the lock");
-            assert!(std::fs::read(&real).unwrap() == before, "file was touched");
+            assert_eq!(
+                std::fs::metadata(&real).unwrap().len(),
+                0,
+                "file was touched"
+            );
             drop(lock);
             opening.join().unwrap()
         });
@@ -967,49 +670,38 @@ mod tests {
         through_a.insert(note("seen from a")).unwrap();
         through_b.insert(note("seen from b")).unwrap();
         for store in [&through_a, &through_b] {
-            assert_eq!(found(store, "replica").len(), active.len() + 2);
+            assert_eq!(found(store, "replica").len(), 2);
         }
+        assert_eq!(std::fs::read_link(&a).unwrap(), real);
     }
 
+    /// A store a development build left unencrypted is refused as it is: not
+    /// opened, not written to, no key made for it, and not taken for a store
+    /// whose key is wrong.
     #[test]
-    fn a_copy_left_by_a_stopped_encryption_is_redone_not_trusted() {
-        let db = dir("crash").join("delias.db");
-        let active = plaintext_store(&db);
-        // Stopped between the copy and the rename: a copy with nothing in it
-        // (a run that died while writing) beside the untouched store.
-        std::fs::write(with_suffix(&db, ".encrypting"), b"half a copy").unwrap();
-        let store = crate::store::Store::open(&db).unwrap();
-        assert!(!is_plaintext(&db));
-        let n: i64 = store
-            .conn
-            .query_row(
-                "SELECT count(*) FROM memories WHERE status = 'active'",
-                [],
-                |r| r.get(0),
-            )
+    fn a_store_that_is_not_encrypted_is_refused_untouched() {
+        let db = dir("plain").join("delias.db");
+        let plain = Connection::open(&db).unwrap();
+        plain
+            .execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE memories (id TEXT);")
             .unwrap();
-        assert_eq!(n as usize, active.len());
-        assert!(!with_suffix(&db, ".encrypting").exists());
-    }
-
-    /// On a full disk a copy left behind would keep the disk full.
-    #[test]
-    fn a_copy_that_could_not_be_finished_is_removed() {
-        let db = dir("failed").join("delias.db");
-        plaintext_store(&db);
-        // Something only the check at the end refuses: a store without its
-        // memories table.
-        Connection::open(&db)
-            .unwrap()
-            .execute_batch("ALTER TABLE memories RENAME TO m;")
-            .unwrap();
-        let err = encrypt_in_place(&db, &Key::random().unwrap()).unwrap_err();
-        assert!(format!("{err:#}").contains("no memories table"), "{err:#}");
+        drop(plain);
         assert!(is_plaintext(&db));
-        for suffix in ["", "-journal", "-wal", "-shm"] {
-            let left = with_suffix(&db, &format!(".encrypting{suffix}"));
-            assert!(!left.exists(), "{} left behind", left.display());
-        }
+        let before = std::fs::read(&db).unwrap();
+        let place = Place::for_store(&db).unwrap();
+        let err = format!("{:#}", crate::store::Store::open(&db).err().unwrap());
+        assert!(
+            err.contains("not encrypted")
+                && err.contains("development build from before the first release")
+                && err.contains("dfddde3")
+                && !err.contains("key restore"),
+            "{err}"
+        );
+        assert!(
+            std::fs::read(&db).unwrap() == before,
+            "the store was written"
+        );
+        assert!(place.load().unwrap().is_none(), "a key was made for it");
     }
 
     /// A store sealed by the first version that encrypted stores (SQLCipher
@@ -1042,154 +734,14 @@ mod tests {
         set(3);
         let (old, new) = (read(), {
             let db = home.join("new.db");
-            plaintext_store(&db);
-            encrypt_in_place(&db, &Key::parse(&hex).unwrap()).map(|_| db)
+            crate::store::Store::open_keyed(&db, &place).map(|store| {
+                drop(store);
+                db
+            })
         });
         set(4);
         assert_eq!(old.unwrap(), "Readable by every later version.");
         assert!(opens(&new.unwrap(), &Key::parse(&hex).unwrap()));
-    }
-
-    #[test]
-    fn a_store_another_process_holds_open_is_left_as_it_is_until_later() {
-        let db = dir("busy").join("delias.db");
-        let active = plaintext_store(&db);
-        let other = Connection::open(&db).unwrap();
-        other
-            .query_row("SELECT count(*) FROM memories", [], |_| Ok(()))
-            .unwrap();
-        let store = crate::store::Store::open(&db).unwrap();
-        assert!(is_plaintext(&db), "encrypted under another reader");
-        drop(store);
-        drop(other);
-        let store = crate::store::Store::open(&db).unwrap();
-        assert!(!is_plaintext(&db));
-        let n: i64 = store
-            .conn
-            .query_row(
-                "SELECT count(*) FROM memories WHERE status = 'active'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(n as usize, active.len());
-    }
-
-    #[test]
-    fn a_copy_that_lost_a_row_or_renumbered_one_is_refused() {
-        let db = dir("check").join("delias.db");
-        plaintext_store(&db);
-        let key = Key::random().unwrap();
-        let copy = |name: &str, tamper: &str| {
-            let tmp = with_suffix(&db, name);
-            let plain = Connection::open(&db).unwrap();
-            plain
-                .execute(
-                    "ATTACH DATABASE ?1 AS enc KEY ?2",
-                    [tmp.to_string_lossy().as_ref(), key.sql().as_str()],
-                )
-                .unwrap();
-            plain.execute_batch(&cipher("enc.")).unwrap();
-            plain
-                .query_row("SELECT sqlcipher_export('enc')", [], |_| Ok(()))
-                .unwrap();
-            plain.execute_batch(tamper).unwrap();
-            drop(plain);
-            check_copy(&db, &tmp, &key)
-        };
-        copy(".same", "").unwrap();
-        let lost = copy(
-            ".lost",
-            "DELETE FROM enc.jobs; DELETE FROM enc.memories WHERE rowid = (SELECT max(rowid) FROM enc.memories);",
-        );
-        assert!(format!("{:#}", lost.unwrap_err()).contains("rows"));
-        let moved = copy(
-            ".moved",
-            "UPDATE enc.memories SET rowid = rowid + 100000 WHERE rowid = (SELECT max(rowid) FROM enc.memories);",
-        );
-        assert!(format!("{:#}", moved.unwrap_err()).contains("row number"));
-    }
-
-    #[test]
-    fn a_copy_checked_against_something_other_than_the_store_is_refused() {
-        let db = dir("elsewhere").join("delias.db");
-        plaintext_store(&db);
-        let key = Key::random().unwrap();
-        let tmp = with_suffix(&db, ".encrypting");
-        let plain = Connection::open(&db).unwrap();
-        plain
-            .execute(
-                "ATTACH DATABASE ?1 AS enc KEY ?2",
-                [tmp.to_str().unwrap(), key.sql().as_str()],
-            )
-            .unwrap();
-        plain.execute_batch(&cipher("enc.")).unwrap();
-        plain
-            .query_row("SELECT sqlcipher_export('enc')", [], |_| Ok(()))
-            .unwrap();
-        drop(plain);
-        // What a path changed on its way to ATTACH opens: an empty database
-        // that is not the store. Nothing in it to differ from, so only the
-        // demand for a memories table stops the copy replacing the store.
-        let other = with_suffix(&db, ".other");
-        let err = check_copy(&other, &tmp, &key).unwrap_err();
-        assert!(format!("{err:#}").contains("no memories table"), "{err:#}");
-        check_copy(&db, &tmp, &key).unwrap();
-    }
-
-    /// Its writes would otherwise be refused, the file under it replaced.
-    #[test]
-    fn a_store_left_in_plaintext_is_not_encrypted_under_whoever_opened_it() {
-        let home = dir("held");
-        let db = home.join("delias.db");
-        plaintext_store(&db);
-        let place = Place::File(home.join("key"));
-        let busy = Connection::open(&db).unwrap();
-        busy.query_row("SELECT count(*) FROM memories", [], |_| Ok(()))
-            .unwrap();
-        // Opened while it could not be encrypted, and not used yet.
-        let first = connect(&db, &place).unwrap();
-        assert!(is_plaintext(&db));
-        drop(busy);
-        let second = crate::store::Store::open_keyed(&db, &place).unwrap();
-        first
-            .execute("INSERT INTO meta (key, value) VALUES ('saved', 'yes')", [])
-            .unwrap();
-        assert_eq!(second.meta_get("saved").unwrap().as_deref(), Some("yes"));
-    }
-
-    /// Only where a file name may be bytes that are not UTF-8; macOS file
-    /// systems refuse such names.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_store_under_a_path_that_is_not_utf8_stays_plaintext_and_whole() {
-        use std::os::unix::ffi::OsStrExt;
-        // Made under a plain name and then renamed: the helper that makes it
-        // passes paths as text itself.
-        let made = dir("not-utf8");
-        let active = plaintext_store(&made.join("delias.db"));
-        let home = made.join(std::ffi::OsStr::from_bytes(b"store-\xff"));
-        let db = home.join("delias.db");
-        std::fs::create_dir(&home).unwrap();
-        std::fs::rename(made.join("delias.db"), &db).unwrap();
-        // The name the path turns into as text, existing too: that is what
-        // lets an ATTACH of the altered path open an empty database rather
-        // than fail.
-        std::fs::create_dir(made.join(home.file_name().unwrap().to_string_lossy().as_ref()))
-            .unwrap();
-        let size = std::fs::metadata(&db).unwrap().len();
-        let store = crate::store::Store::open(&db).unwrap();
-        assert!(is_plaintext(&db), "encrypted through an altered path");
-        assert!(std::fs::metadata(&db).unwrap().len() >= size);
-        let n: i64 = store
-            .conn
-            .query_row(
-                "SELECT count(*) FROM memories WHERE status = 'active'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(n as usize, active.len());
     }
 
     /// A stand-in for the Keychain tool: a shell script with `body`.

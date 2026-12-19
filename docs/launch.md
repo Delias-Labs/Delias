@@ -60,18 +60,6 @@ keeps something it should not have.
 Some things change by themselves, and all are worth knowing before they
 surprise you.
 
-**The store is encrypted.** The first time the new version opens a store an
-earlier one left in plaintext, it makes the store a key, copies it into an
-encrypted file, checks the copy, puts it in place and deletes the plaintext
-file. The key is in your login Keychain on macOS and under
-`~/.config/delias/keys/` elsewhere, never in `~/.delias`. Run
-`delias key show` once and keep what it prints: without it a copy of the
-store cannot be read, by you either. There is no going back to an earlier
-version with the same file: an earlier binary cannot open the encrypted
-store, and the only way back is `delias export` with this version and
-`delias import` with the earlier one. Older plaintext copies in `~/.delias`
-are left alone, and `delias doctor` names them until you delete them.
-
 **Your conversations are kept, word for word.** From the first start of this
 version, what you type and what your agent replies is kept beside the
 memories, in the same encrypted store, for `recall` to search; `delias doctor`

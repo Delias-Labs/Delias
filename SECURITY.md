@@ -35,12 +35,7 @@ tell us when it gets something wrong.
   image holding the data directory without the key. It does not protect
   against a process running as you, which can ask for the key the way Delias
   does, nor, on Linux, against a copy of your whole home directory, which
-  holds the key file too. A store from an earlier version is encrypted the
-  first time the new version opens it, and its plaintext file is deleted;
-  a plaintext copy you made by hand before that is left for you to delete,
-  and `delias doctor` names it. Deleting a file does not overwrite the disk
-  beneath it, so snapshots and backups from before the upgrade still hold
-  plaintext. `delias key show` prints the key for safekeeping; without it
+  holds the key file too. `delias key show` prints the key for safekeeping; without it
   nobody can read the store, you included.
 - **The provider sees what the daemon sends it.** That is the transcript
   chunk being distilled and, where the provider makes vectors, the whole of

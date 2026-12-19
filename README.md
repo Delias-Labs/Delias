@@ -937,11 +937,7 @@ extraction provider's API key in `~/.delias/config.json` beside it does not, it 
 as you entered it. It does not protect against
 anything running as you: any program you run can ask for the key the way Delias does.
 On Linux, a backup of your whole home directory carries the key file with the data, and
-protects nothing. A store made by an earlier version is encrypted the first time the new
-one opens it (where it really is, if `delias.db` is a link), and its plaintext file is
-deleted. A copy you made by hand before that is left alone, and `delias doctor` names
-each one it finds in `~/.delias` itself. Deleting a file does not overwrite the disk
-under it, and a snapshot or backup taken before the upgrade still holds the plaintext.
+protects nothing.
 
 Keep a copy of the key: `delias key show` prints it, and `delias key restore` takes it
 back on a new machine, after restoring the data directory from a backup, or if the

@@ -1773,23 +1773,6 @@ pub fn key_show(config: &Config, here: bool) -> Result<()> {
         anyhow::bail!("there is no store at {} yet", db.display());
     }
     let place = crate::encrypt::Place::for_store(&db)?;
-    // A store still in plaintext is encrypted first, so the key printed is
-    // the one that opens it.
-    if crate::encrypt::is_plaintext(&db) {
-        let done = crate::encrypt::encrypt_now(&db, &place).with_context(|| {
-            format!(
-                "{} is not encrypted yet, and encrypting it now failed",
-                db.display()
-            )
-        })?;
-        if !done {
-            anyhow::bail!(
-                "{} is not encrypted yet: another process has it open. \
-                 Stop the daemon (`delias daemon stop`) and run this again",
-                db.display()
-            );
-        }
-    }
     drop(crate::store::Store::open_keyed(&db, &place)?);
     let key = place.load()?.context("the store has no key")?;
     eprintln!(

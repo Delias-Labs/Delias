@@ -248,7 +248,7 @@ impl Store {
     }
 
     /// Open the store at `path` with its key from `place`: the one way into
-    /// a store, encrypting it first if an older version left it in plaintext.
+    /// a store.
     pub fn open_keyed(path: &Path, place: &crate::encrypt::Place) -> anyhow::Result<Self> {
         let mut conn = crate::encrypt::connect(path, place)?;
         // Before anything is written to it.

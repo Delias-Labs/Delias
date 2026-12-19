@@ -17,21 +17,16 @@ use std::path::Path;
 /// a copy of its key.
 const ENCRYPTION_TOLD: &str = "encryption_told";
 
-/// Doctor's lines on encryption: whether the store is, where its key is
-/// (with how to keep a copy, the first time), and every unencrypted copy of
-/// a store left in the data directory. Returns the problems found.
+/// Doctor's lines on encryption: whether the store is, and where its key is
+/// (with how to keep a copy, the first time). Returns the problems found.
 /// `check_only`: whether, not where the key is: finding out means reaching
 /// for the key, and the line lands in an agent's transcript.
 fn encryption(config: &Config, check_only: bool) -> usize {
     let db = config.db_path();
     let mut problems = 0;
-    if crate::encrypt::is_plaintext(&db) {
+    if let Err(e) = crate::encrypt::refuse_plaintext(&db) {
         problems += 1;
-        println!(
-            "· encryption     {} is not encrypted yet; the daemon encrypts it when it starts \
-             with nothing else holding it open, and its log says why if it could not",
-            db.display()
-        );
+        println!("· encryption     {e:#}");
     } else if db.exists() && check_only {
         println!("· encryption     on");
     } else if db.exists() {
@@ -53,20 +48,6 @@ fn encryption(config: &Config, check_only: bool) -> usize {
                 println!("· encryption     {e:#}");
             }
         }
-    }
-    let mut copies: Vec<_> = std::fs::read_dir(&config.home)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| !crate::encrypt::holds_store(p, &db) && crate::encrypt::is_plaintext(p))
-        .collect();
-    copies.sort();
-    for copy in copies {
-        println!(
-            "· plaintext copy {} holds memory unencrypted; delete it once you no longer need it",
-            copy.display()
-        );
     }
     problems
 }
