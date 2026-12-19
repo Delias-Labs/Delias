@@ -340,24 +340,15 @@ fn a_client_that_goes_straight_to_the_tools_still_turns_save_requests_on() {
 /// over a socket.
 #[test]
 fn a_shim_greets_once_whatever_it_is_asked() {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
     let greetings = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = greetings.clone();
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            if buf[..n].starts_with(b"POST /api/mcp-ready ") {
-                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
-            );
+    let url = stub(move |request| {
+        if request.starts_with("POST /api/mcp-ready ") {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
+        ("200 OK", b"{}".to_vec())
     });
+    let port = url.rsplit(':').next().unwrap().parse().unwrap();
     let home = scratch("delias-it");
     // The agent's process file, so a hello is sent at once rather than after
     // a wait for it, and a second one would land inside the wait below.

@@ -210,21 +210,7 @@ cat $answer
 
 /// A model runtime on this machine, as far as finding one goes.
 fn local_model() -> String {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            let _ = stream.read(&mut [0u8; 8192]);
-            let body = r#"{"data": [{"id": "qwen"}]}"#;
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-        }
-    });
-    url
+    stub(|_| ("200 OK", br#"{"data": [{"id": "qwen"}]}"#.to_vec())) + "/v1"
 }
 
 /// Nobody gave Delias a key, and after `install` a transcript still becomes

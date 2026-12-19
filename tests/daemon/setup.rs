@@ -327,7 +327,6 @@ fn switching_to_a_provider_without_embeddings_turns_local_embeddings_on() {
 /// A stand-in for the model host: the three files a download asks for, the
 /// weights a two-number f32 tensor.
 fn model_host() -> String {
-    use std::io::{Read, Write};
     let mut header = br#"{"w":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}}"#.to_vec();
     while !header.len().is_multiple_of(8) {
         header.push(b' ');
@@ -337,30 +336,17 @@ fn model_host() -> String {
     weights.extend_from_slice(&1.0f32.to_le_bytes());
     weights.extend_from_slice(&2.0f32.to_le_bytes());
     let tokenizer = br#"{"model":{"vocab":[["a",-1.0]]},"normalizer":{"normalizers":[{"type":"Precompiled","precompiled_charsmap":"AAAA"}]}}"#;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let request = String::from_utf8_lossy(&buf[..n]);
-            let path = request.split_whitespace().nth(1).unwrap_or_default();
-            let body: &[u8] = if path.ends_with("/model.safetensors") {
-                &weights
-            } else if path.ends_with("/tokenizer.json") {
-                tokenizer
-            } else {
-                b"{}"
-            };
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = stream.write_all(body);
-        }
-    });
-    url
+    stub(move |request| {
+        let path = request.split_whitespace().nth(1).unwrap_or_default();
+        let body: &[u8] = if path.ends_with("/model.safetensors") {
+            &weights
+        } else if path.ends_with("/tokenizer.json") {
+            tokenizer
+        } else {
+            b"{}"
+        };
+        ("200 OK", body.to_vec())
+    })
 }
 
 /// The f32 to f16 conversion holds the whole model in memory, so it runs in

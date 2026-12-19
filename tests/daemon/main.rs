@@ -304,25 +304,65 @@ impl Daemon {
     }
 }
 
-/// A stand-in for GitHub: answers every request with `body`, for as long as
-/// the test runs.
-fn serve(body: &'static str) -> String {
+/// A stand-in server on a port of its own, for as long as the test runs:
+/// each request, read whole, is answered with the status and body `reply`
+/// gives for its text. One thread per connection, so a slow answer holds up
+/// no other.
+fn stub(reply: impl Fn(&str) -> (&'static str, Vec<u8>) + Send + Sync + 'static) -> String {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
+    let reply = std::sync::Arc::new(reply);
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let mut stream = stream;
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
+        for mut stream in listener.incoming().flatten() {
+            let reply = reply.clone();
+            std::thread::spawn(move || {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 8192];
+                // Headers, then as much body as they announce.
+                loop {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw);
+                    let Some(end) = text.find("\r\n\r\n") else {
+                        continue;
+                    };
+                    let len = text[..end]
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                    if raw.len() >= end + 4 + len {
+                        break;
+                    }
+                }
+                let (status, body) = reply(&String::from_utf8_lossy(&raw));
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(&body);
+            });
         }
     });
     url
+}
+
+/// What a request `stub` was given carries after its headers.
+fn body_of(request: &str) -> &str {
+    request.split_once("\r\n\r\n").map_or("", |(_, body)| body)
+}
+
+/// A stand-in for GitHub: answers every request with `body`.
+fn serve(body: &'static str) -> String {
+    stub(move |_| ("200 OK", body.into()))
 }
 
 /// `delias update` with the release and the installer it would fetch
@@ -512,97 +552,47 @@ fn provider_with(
     delay: Duration,
     embed: Option<fn(&str) -> Vec<f32>>,
 ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let log = log.clone();
-            std::thread::spawn(move || {
-                let mut stream = stream;
-                let mut raw = Vec::new();
-                let mut buf = [0u8; 8192];
-                // Headers, then as much body as they announce.
-                loop {
-                    let Ok(n) = stream.read(&mut buf) else { return };
-                    if n == 0 {
-                        return;
-                    }
-                    raw.extend_from_slice(&buf[..n]);
-                    let text = String::from_utf8_lossy(&raw).to_string();
-                    if let Some(end) = text.find("\r\n\r\n") {
-                        let len = text[..end]
-                            .lines()
-                            .find_map(|l| {
-                                let (k, v) = l.split_once(':')?;
-                                k.eq_ignore_ascii_case("content-length")
-                                    .then(|| v.trim().parse::<usize>().ok())?
-                            })
-                            .unwrap_or(0);
-                        if raw.len() >= end + 4 + len {
-                            break;
-                        }
-                    }
-                }
-                let text = String::from_utf8_lossy(&raw).to_string();
-                if let (true, Some(embed)) = (text.starts_with("POST /v1/embeddings"), embed) {
-                    let body = &text[text.find("\r\n\r\n").unwrap() + 4..];
-                    let req: serde_json::Value = serde_json::from_str(body).unwrap();
-                    let data: Vec<serde_json::Value> = req["input"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|t| serde_json::json!({"embedding": embed(t.as_str().unwrap())}))
-                        .collect();
-                    // No vector for one text is a refusal of all it came with.
-                    let empty = serde_json::json!([]);
-                    let (status, body) = match data.iter().any(|d| d["embedding"] == empty) {
-                        true => (
-                            "400 Bad Request",
-                            serde_json::json!({"error": {"message": "too long"}}),
-                        ),
-                        false => ("200 OK", serde_json::json!({ "data": data })),
-                    };
-                    let body = body.to_string();
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    return;
-                }
-                if text.starts_with("POST /v1/embeddings") {
-                    std::thread::sleep(delay);
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    );
-                    return;
-                }
-                if !text.starts_with("POST /v1/chat/completions") {
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    );
-                    return;
-                }
-                log.lock().unwrap().push(text);
+    let url = stub(move |request| {
+        if request.starts_with("POST /v1/embeddings") {
+            let Some(embed) = embed else {
                 std::thread::sleep(delay);
-                let body = serde_json::json!({
-                    "choices": [{"message": {"role": "assistant", "content": content}}],
-                })
-                .to_string();
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-            });
+                return ("500 Internal Server Error", Vec::new());
+            };
+            let req: serde_json::Value = serde_json::from_str(body_of(request)).unwrap();
+            let data: Vec<serde_json::Value> = req["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| serde_json::json!({"embedding": embed(t.as_str().unwrap())}))
+                .collect();
+            // No vector for one text is a refusal of all it came with.
+            let empty = serde_json::json!([]);
+            return match data.iter().any(|d| d["embedding"] == empty) {
+                true => (
+                    "400 Bad Request",
+                    serde_json::json!({"error": {"message": "too long"}})
+                        .to_string()
+                        .into(),
+                ),
+                false => (
+                    "200 OK",
+                    serde_json::json!({ "data": data }).to_string().into(),
+                ),
+            };
         }
+        if !request.starts_with("POST /v1/chat/completions") {
+            return ("404 Not Found", Vec::new());
+        }
+        log.lock().unwrap().push(request.to_string());
+        std::thread::sleep(delay);
+        let body = serde_json::json!({
+            "choices": [{"message": {"role": "assistant", "content": content}}],
+        });
+        ("200 OK", body.to_string().into())
     });
-    (url, seen)
+    (url + "/v1", seen)
 }
 
 const NUDGE: &str =
@@ -679,9 +669,6 @@ impl Daemon {
 /// A stand-in for a provider's embeddings endpoint: a text's vector counts
 /// its words, so two texts are as close as the words they share.
 fn serve_word_vectors() -> String {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
     let vector = |text: &str| {
         let mut v = vec![0.0f32; 384];
         for word in text.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
@@ -694,57 +681,26 @@ fn serve_word_vectors() -> String {
         }
         v
     };
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            let mut req = Vec::new();
-            let mut buf = [0u8; 4096];
-            let body = loop {
-                let n = stream.read(&mut buf).unwrap_or(0);
-                req.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&req).into_owned();
-                let Some(end) = text.find("\r\n\r\n") else {
-                    if n == 0 {
-                        break String::new();
-                    }
-                    continue;
-                };
-                let len = text[..end]
-                    .lines()
-                    .find_map(|l| {
-                        let l = l.to_lowercase();
-                        l.strip_prefix("content-length:")?
-                            .trim()
-                            .parse::<usize>()
-                            .ok()
-                    })
-                    .unwrap_or(0);
-                if req.len() >= end + 4 + len || n == 0 {
-                    break text[end + 4..].to_string();
-                }
-            };
-            let (status, reply) = match serde_json::from_str::<serde_json::Value>(&body) {
-                Ok(b) if b["input"].is_array() => {
-                    let data: Vec<_> = b["input"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|t| serde_json::json!({ "embedding": vector(t.as_str().unwrap_or_default()) }))
-                        .collect();
-                    ("200 OK", serde_json::json!({ "data": data }).to_string())
-                }
-                _ => (
-                    "404 Not Found",
-                    r#"{"error":{"message":"not here"}}"#.to_string(),
-                ),
-            };
-            let _ = write!(
-                stream,
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                reply.len()
-            );
-        }
-    });
-    url
+    stub(
+        move |request| match serde_json::from_str::<serde_json::Value>(body_of(request)) {
+            Ok(b) if b["input"].is_array() => {
+                let data: Vec<_> = b["input"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| serde_json::json!({ "embedding": vector(t.as_str().unwrap_or_default()) }))
+                    .collect();
+                (
+                    "200 OK",
+                    serde_json::json!({ "data": data }).to_string().into(),
+                )
+            }
+            _ => (
+                "404 Not Found",
+                br#"{"error":{"message":"not here"}}"#.to_vec(),
+            ),
+        },
+    )
 }
 
 impl Daemon {
