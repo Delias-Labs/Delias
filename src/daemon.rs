@@ -931,22 +931,20 @@ async fn capture(
     // not move it forward, or what was typed between the two would count as
     // said before.
     let was_paused = crate::watcher::capture_paused(&store);
-    if !body.paused && was_paused {
-        // The end of the pause, so a line written during it and not yet read
-        // is still skipped after capture resumes. A pause whose start was
-        // never recorded (begun before the start was kept; no install is
-        // that old) gets no window: guessing its start would either leak or
-        // mute everything before it, history included.
-        if store.meta_get(crate::watcher::PAUSED_AT_KEY)?.is_some() {
-            let until = crate::store::iso(crate::store::now());
-            store.meta_set(crate::watcher::RESUMED_AT_KEY, &until)?;
-            // And kept for good: capture reads forward and never returns to
-            // this stretch, but evidence is asked for it long afterwards, and
-            // the next pause would otherwise overwrite the only record of it.
-            if let Some(from) = store.meta_get(crate::watcher::PAUSED_AT_KEY)? {
-                crate::watcher::record_pause(&store, &from, &until)?;
-            }
-        }
+    // The end of the pause, so a line written during it and not yet read is
+    // still skipped after capture resumes. A pause whose start was never
+    // recorded (begun before the start was kept) gets no window: guessing its
+    // start would either leak or mute everything before it, history included.
+    if !body.paused
+        && was_paused
+        && let Some(from) = store.meta_get(crate::watcher::PAUSED_AT_KEY)?
+    {
+        let until = crate::store::iso(crate::store::now());
+        store.meta_set(crate::watcher::RESUMED_AT_KEY, &until)?;
+        // And kept for good: capture reads forward and never returns to
+        // this stretch, but evidence is asked for it long afterwards, and
+        // the next pause would otherwise overwrite the only record of it.
+        crate::watcher::record_pause(&store, &from, &until)?;
     }
     if body.paused && !was_paused {
         store.meta_set(

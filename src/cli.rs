@@ -1783,10 +1783,8 @@ pub fn import(config: &Config, file: std::path::PathBuf) -> Result<()> {
     let text =
         std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
     let doc: serde_json::Value = serde_json::from_str(&text)?;
-    // The envelope, or a bare array of memories: both are accepted, because
-    // the envelope is there to describe the file, not to gate it.
     let rows: Vec<crate::store::Memory> =
-        serde_json::from_value(doc.get("memories").cloned().unwrap_or(doc))
+        serde_json::from_value(doc.get("memories").cloned().unwrap_or_default())
             .context("this is not a Delias export")?;
     let mut store = crate::store::Store::open(&config.db_path())?;
     let added = store.import(&rows)?;
