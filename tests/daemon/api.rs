@@ -174,6 +174,25 @@ fn a_transcript_becomes_a_queued_job() {
     );
 }
 
+/// What `/evidence` hands back for a memory pointing at the start of the
+/// transcript at `path`. It stands in for extraction, which needs a model:
+/// the memory only has to carry a source_ref pointing into the transcript.
+fn evidence_for(d: &Daemon, content: &str, path: &std::path::Path) -> String {
+    let created = d.post(
+        "/api/memories",
+        serde_json::json!({
+            "content": content,
+            "source": "extraction",
+            "source_ref": format!("transcript:{}#0", path.display()),
+        }),
+    );
+    let id = created["id"].as_str().expect("created");
+    d.get(&format!("/api/memories/{id}/evidence"))["text"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
 /// Extraction is lossy, so a memory doubles as an index back into the
 /// conversation it came from. The detail that answers a specific question is
 /// usually exactly what got compressed away.
@@ -189,22 +208,7 @@ fn a_memory_can_hand_back_the_conversation_it_came_from() {
     );
     d.post("/api/ingest", serde_json::json!({"path": path}));
 
-    // Stand in for extraction, which needs a model: the memory only has to
-    // carry a source_ref pointing into the transcript.
-    let created = d.post(
-        "/api/memories",
-        serde_json::json!({
-            "content": "the deploy pipeline runs on GitHub Actions",
-            "source": "extraction",
-            "source_ref": format!("transcript:{}#0", path.display()),
-        }),
-    );
-    let id = created["id"].as_str().expect("created").to_string();
-
-    let text = d.get(&format!("/api/memories/{id}/evidence"))["text"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let text = evidence_for(&d, "the deploy pipeline runs on GitHub Actions", &path);
     assert!(
         text.contains("CircleCI queued for twenty minutes"),
         "the detail extraction dropped is what this is for:\n{text}"
@@ -257,19 +261,7 @@ fn evidence_is_found_behind_a_wall_of_tool_output() {
     body.push('\n');
     std::fs::write(&path, &body).unwrap();
 
-    let created = d.post(
-        "/api/memories",
-        serde_json::json!({
-            "content": "the retry budget is three attempts",
-            "source": "extraction",
-            "source_ref": format!("transcript:{}#0", path.display()),
-        }),
-    );
-    let id = created["id"].as_str().expect("created").to_string();
-    let text = d.get(&format!("/api/memories/{id}/evidence"))["text"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let text = evidence_for(&d, "the retry budget is three attempts", &path);
     assert!(
         text.contains("retry budget at three attempts"),
         "the conversation behind the note was not reached:\n{text:?}"
@@ -313,19 +305,7 @@ fn evidence_stops_at_what_the_pause_covered() {
     .unwrap();
     d.post("/api/capture", serde_json::json!({"paused": true}));
 
-    let created = d.post(
-        "/api/memories",
-        serde_json::json!({
-            "content": "the retry budget is three attempts",
-            "source": "extraction",
-            "source_ref": format!("transcript:{}#0", path.display()),
-        }),
-    );
-    let id = created["id"].as_str().expect("created").to_string();
-    let text = d.get(&format!("/api/memories/{id}/evidence"))["text"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let text = evidence_for(&d, "the retry budget is three attempts", &path);
     assert!(
         text.contains("retry budget"),
         "what came before the pause is still evidence:\n{text:?}"
@@ -362,19 +342,7 @@ fn evidence_steps_over_a_line_too_long_to_read() {
     .to_string();
     std::fs::write(&path, format!("{huge}\n{turn}\n")).unwrap();
 
-    let created = d.post(
-        "/api/memories",
-        serde_json::json!({
-            "content": "the cache is keyed by commit",
-            "source": "extraction",
-            "source_ref": format!("transcript:{}#0", path.display()),
-        }),
-    );
-    let id = created["id"].as_str().expect("created").to_string();
-    let text = d.get(&format!("/api/memories/{id}/evidence"))["text"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let text = evidence_for(&d, "the cache is keyed by commit", &path);
     assert!(
         text.contains("keyed by commit"),
         "the search stopped at the oversized line:\n{text:?}"
