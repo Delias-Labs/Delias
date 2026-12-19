@@ -1316,6 +1316,11 @@ fn ingest_window(
     };
     let inode = file_id(&meta);
     let size = meta.len();
+    let at = |offset, session_id| Cursor {
+        inode,
+        offset,
+        session_id,
+    };
     let codex = codex_session(path);
     let by_a_person = codex.as_ref().is_none_or(|c| c.typed);
 
@@ -1330,14 +1335,10 @@ fn ingest_window(
         }
     }
     if codex.as_ref().is_some_and(|c| c.subagent) {
-        store.lock().unwrap().set_cursor(
-            &path.to_string_lossy(),
-            &Cursor {
-                inode,
-                offset: size,
-                session_id: None,
-            },
-        )?;
+        store
+            .lock()
+            .unwrap()
+            .set_cursor(&path.to_string_lossy(), &at(size, None))?;
         return Ok((0, false));
     }
     let mut start = prior.as_ref().map(|c| c.offset).unwrap_or(0);
@@ -1368,11 +1369,7 @@ fn ingest_window(
     if prior.is_none() && size > 0 {
         let s = store.lock().unwrap();
         if predates_install(&s, &meta) && (capture_paused(&s) || !history_allowed(&s)) {
-            let c = Cursor {
-                inode,
-                offset: size,
-                session_id: None,
-            };
+            let c = at(size, None);
             if capture_paused(&s) {
                 s.set_cursor(&path.to_string_lossy(), &c)?;
             } else {
@@ -1399,14 +1396,10 @@ fn ingest_window(
         if skip > 0 {
             // Recorded now, so a rollout that is nothing but an import is
             // not read in full again every time it is looked at.
-            store.lock().unwrap().set_cursor(
-                &path_str,
-                &Cursor {
-                    inode,
-                    offset: skip,
-                    session_id: codex.as_ref().map(|c| c.id.clone()),
-                },
-            )?;
+            store
+                .lock()
+                .unwrap()
+                .set_cursor(&path_str, &at(skip, codex.as_ref().map(|c| c.id.clone())))?;
             return Ok((0, skip < size));
         }
     }
@@ -1420,14 +1413,7 @@ fn ingest_window(
             {
                 s.meta_set(&format!("{FORKED_FROM}{fork}"), &parent)?;
             }
-            s.set_cursor(
-                &path_str,
-                &Cursor {
-                    inode,
-                    offset: skip,
-                    session_id: None,
-                },
-            )?;
+            s.set_cursor(&path_str, &at(skip, None))?;
             return Ok((0, skip < size));
         }
     }
@@ -1448,11 +1434,7 @@ fn ingest_window(
         );
         store.lock().unwrap().set_cursor(
             &path_str,
-            &Cursor {
-                inode,
-                offset: past,
-                session_id: prior.as_ref().and_then(|c| c.session_id.clone()),
-            },
+            &at(past, prior.as_ref().and_then(|c| c.session_id.clone())),
         )?;
         return Ok((0, true));
     }
@@ -1482,10 +1464,7 @@ fn ingest_window(
             .collect();
         let paused_now = until.is_none();
         if paused_now || flags.iter().any(|m| *m) {
-            let session = entries
-                .iter()
-                .map(|(_, e)| e.session_id.clone())
-                .find(|s| !s.is_empty())
+            let session = first_session(&entries)
                 .or_else(|| prior.as_ref().and_then(|c| c.session_id.clone()));
             let s = store.lock().unwrap();
             let due = settled_at(&entries.iter().map(|(_, e)| e).collect::<Vec<_>>());
@@ -1515,14 +1494,7 @@ fn ingest_window(
             } else {
                 start + consumed as u64
             };
-            s.set_cursor(
-                &path_str,
-                &Cursor {
-                    inode,
-                    offset,
-                    session_id: session,
-                },
-            )?;
+            s.set_cursor(&path_str, &at(offset, session))?;
             return Ok((queued, capped));
         }
     }
@@ -1531,11 +1503,8 @@ fn ingest_window(
     let typed = entries.iter().filter(|_| by_a_person);
     offer_typed(&path_str, start, &buf, typed, &moves);
     let end = start + consumed as u64;
-    let session = entries
-        .iter()
-        .map(|(_, e)| e.session_id.clone())
-        .find(|s| !s.is_empty())
-        .or_else(|| prior.as_ref().and_then(|c| c.session_id.clone()));
+    let session =
+        first_session(&entries).or_else(|| prior.as_ref().and_then(|c| c.session_id.clone()));
 
     let store = store.lock().unwrap();
 
@@ -1549,14 +1518,7 @@ fn ingest_window(
             let due = settled_at(&kept);
             crate::archive::enqueue(&store, &path_str, &session, agent, (start, end), due)?;
         }
-        store.set_cursor(
-            &path_str,
-            &Cursor {
-                inode,
-                offset: end,
-                session_id: session,
-            },
-        )?;
+        store.set_cursor(&path_str, &at(end, session))?;
         return Ok((0, capped));
     }
 
@@ -1576,16 +1538,15 @@ fn ingest_window(
         let read = entries.iter().map(|(_, e)| e);
         let due = settled_at(&read.collect::<Vec<_>>());
         crate::archive::enqueue(&store, &path_str, &session, agent, (start, cursor_at), due)?;
-        store.set_cursor(
-            &path_str,
-            &Cursor {
-                inode,
-                offset: cursor_at,
-                session_id: session,
-            },
-        )?;
+        store.set_cursor(&path_str, &at(cursor_at, session))?;
     }
     Ok((queued, capped && cursor_at > start))
+}
+
+/// The first session these entries name.
+fn first_session(entries: &[(usize, Entry)]) -> Option<String> {
+    let mut named = entries.iter().map(|(_, e)| &e.session_id);
+    named.find(|s| !s.is_empty()).cloned()
 }
 
 /// Hand what the user typed in these entries to the thread that notices a
@@ -1935,10 +1896,7 @@ fn distil_window(
             e.cwd = c.cwd.clone();
         }
     }
-    let session = entries
-        .iter()
-        .map(|(_, e)| e.session_id.clone())
-        .find(|s| !s.is_empty());
+    let session = first_session(&entries);
     let s = store.lock().unwrap();
     let agent = codex.as_ref().map(|_| "codex");
     crate::archive::enqueue(&s, path_str, &session, agent, (start, *pos), None)?;
