@@ -250,6 +250,8 @@ fn recall(
     let hits: Vec<crate::store::Hit> =
         serde_json::from_value(body["memories"].clone()).unwrap_or_default();
     let brief = body["brief"].as_str().unwrap_or_default().to_string();
+    // What this session was already shown since it started or was compacted.
+    let shown: Vec<String> = serde_json::from_value(body["shown"].clone()).unwrap_or_default();
     // Only for a session that named itself: the daemon then leaves out what
     // was said in it, and answers with excerpts rather than `recall`'s.
     let passages: Vec<crate::archive::Found> = session
@@ -258,7 +260,12 @@ fn recall(
     // A mode the user switched to since the agent last heard goes first.
     let found = [
         body["mode_line"].as_str().unwrap_or_default().to_string(),
-        render_recall(&unbriefed(&hits, &(brief.clone() + late))),
+        render_recall(
+            &unbriefed(&hits, &(brief.clone() + late))
+                .into_iter()
+                .filter(|h| !shown.contains(&h.memory.id))
+                .collect::<Vec<_>>(),
+        ),
         crate::archive::pushed_block(&passages),
     ]
     .into_iter()

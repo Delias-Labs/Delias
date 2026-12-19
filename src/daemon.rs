@@ -36,8 +36,35 @@ pub struct AppState {
     /// Known limit: in memory, so a restarted daemon says 0 until the next
     /// message, and a message too short to search leaves the last count.
     pub found: Arc<Mutex<std::collections::HashMap<String, usize>>>,
+    /// Per session, what the hooks have put in its agent's context since it
+    /// started or was last compacted, so a message does not bring it again.
+    /// Known limit: in memory, so after a restart a line may come once more.
+    pub shown: Arc<Mutex<std::collections::HashMap<String, Shown>>>,
     /// Claude Code extracts, chosen with nobody there to read that it was.
     pub unseen_choice: bool,
+}
+
+/// What one session's agent was shown: memories by their text, so one
+/// edited or replaced since is new, and archive passages by id, whatever
+/// excerpt of them was given. What its start showed is apart, because a
+/// message's search passes over it to the next memory; what an earlier
+/// message brought is only left out.
+#[derive(Default)]
+pub struct Shown {
+    started: std::collections::HashSet<String>,
+    lines: std::collections::HashSet<String>,
+    passages: std::collections::HashSet<i64>,
+}
+
+/// The session's record of what it was shown, made when there is none.
+fn shown_to<'a>(
+    shown: &'a mut std::collections::HashMap<String, Shown>,
+    session: &str,
+) -> &'a mut Shown {
+    if shown.len() >= FOUND_KEPT && !shown.contains_key(session) {
+        shown.clear();
+    }
+    shown.entry(session.to_string()).or_default()
 }
 
 /// Per session: when its brief call started, which also tells one call from
@@ -176,6 +203,7 @@ async fn serve(
         )),
         late_briefs: Default::default(),
         found: Default::default(),
+        shown: Default::default(),
         unseen_choice: matches!(compute, crate::llm::Compute::ClaudeCode { .. })
             && config.claude_code_unseen(),
     };
@@ -1163,12 +1191,23 @@ async fn context(
         .into_iter()
         .filter(|m| m.agent == crate::store::RETOLD)
         .collect();
+    let rules = crate::hook::render_rules(&pins);
+    // The session's context starts over here, but for a resume, which
+    // brings the conversation back with all it was shown.
+    if let Some(session) = q.session.as_deref() {
+        let mut shown = state.shown.lock().unwrap();
+        let shown = shown_to(&mut shown, session);
+        if q.source.as_deref() != Some("resume") {
+            *shown = Shown::default();
+        }
+        let given = pins
+            .iter()
+            .filter(|m| rules.contains(&format!("- {}\n", m.content)))
+            .chain(&memories);
+        shown.started.extend(given.map(|m| m.content.clone()));
+    }
     let mut out = serde_json::json!({
-        "markdown": format!(
-            "{told}{}{}",
-            crate::hook::render_rules(&pins),
-            crate::hook::render_context(&memories)
-        ),
+        "markdown": format!("{told}{rules}{}", crate::hook::render_context(&memories)),
         "memories": memories,
     });
     // Absent rather than null until then: the answer stays as it always was.
@@ -2283,12 +2322,24 @@ async fn search(
         None => None,
     };
     let t_vector = started.elapsed();
+    let fused = filter.limit.unwrap_or(30).clamp(1, 200);
+    // What the session's start showed it, for the prompt hook's search.
+    let at_start = sq.session.as_deref().map(|s| {
+        let shown = state.shown.lock().unwrap();
+        shown.get(s).map(|s| s.started.clone()).unwrap_or_default()
+    });
 
-    let (mut hits, passages) = {
+    let (mut hits, mut passages) = {
         let store = state.store.lock().unwrap();
         let vector = vector.as_ref().map(|(v, floor)| (v.as_slice(), *floor));
         let semantic = store.meaning_side(vector, &filter)?;
-        let hits = store.fuse(keyword, semantic, &filter)?;
+        // Deeper by what the start showed, which is passed over below, so
+        // the next memory takes its slot.
+        let deeper = ListFilter {
+            limit: Some(fused + at_start.as_ref().map_or(0, |a| a.len()) as i64),
+            ..filter.clone()
+        };
+        let hits = store.fuse(keyword, semantic, &deeper)?;
         let passages = match conversation {
             Some((by_word, ask)) => {
                 let found = ask.found(&store, by_word, vector)?;
@@ -2307,29 +2358,44 @@ async fn search(
                 &state,
                 sq.session.as_deref().unwrap_or_default(),
                 &sq.q,
-                &hits,
+                &hits[..hits.len().min(fused as usize)],
                 by_model,
             )
             .await
         }
         false => None,
     };
+    if let Some(at_start) = at_start {
+        hits.retain(|h| !at_start.contains(&h.memory.content));
+    }
     hits.truncate(limit.unwrap_or(30).clamp(1, 200) as usize);
     for h in &mut hits {
         filter.view.scopes.hide_source(&mut h.memory);
     }
     // A session named in the query is the prompt hook's search for the
-    // user's latest message: count what it will put in front of the agent.
+    // user's latest message: what it will put in front of the agent, less
+    // what the session was already shown (`again`, which the hook leaves out
+    // rather than speak a lower-ranked memory in its place), is counted.
+    let mut again = Vec::new();
     if let Some(s) = sq.session.as_deref() {
         let brief = brief.as_deref().unwrap_or_default();
-        let spoken = crate::hook::unbriefed(&hits, brief).len()
-            + brief.lines().filter(|l| l.starts_with("- ")).count()
-            + passages.len();
+        let mut shown = state.shown.lock().unwrap();
+        let shown = shown_to(&mut shown, s);
+        let mut spoken = brief.lines().filter(|l| l.starts_with("- ")).count();
+        for h in crate::hook::unbriefed(&hits, brief) {
+            match shown.lines.insert(h.memory.content.clone()) {
+                true => spoken += 1,
+                false => again.push(h.memory.id.clone()),
+            }
+        }
+        passages.retain(|p| shown.passages.insert(p.id));
+        let briefed = brief.lines().filter_map(|l| l.strip_prefix("- "));
+        shown.lines.extend(briefed.map(str::to_string));
         let mut found = state.found.lock().unwrap();
         if found.len() >= FOUND_KEPT && !found.contains_key(s) {
             found.clear();
         }
-        found.insert(s.to_string(), spoken);
+        found.insert(s.to_string(), spoken + passages.len());
     }
     // The user switched this session's mode since its agent last heard:
     // told once, with the next message.
@@ -2348,6 +2414,9 @@ async fn search(
     }
     if !passages.is_empty() {
         out["passages"] = serde_json::json!(passages);
+    }
+    if !again.is_empty() {
+        out["shown"] = again.into();
     }
     Ok(Json(out))
 }

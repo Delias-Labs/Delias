@@ -696,7 +696,7 @@ const PUSHED: usize = 2;
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Found {
     #[serde(skip)]
-    id: i64,
+    pub(crate) id: i64,
     pub content: String,
     pub said_at: Option<i64>,
     pub score: f64,

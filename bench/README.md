@@ -1348,6 +1348,43 @@ then opened by this one: the daemon answered 280 ms after it was started, and al
 kept, 48,250 passages, 13 s later. Meanwhile a keyword search over HTTP took 1.6 ms at the
 median and 23 ms at worst of 182, and `/api/status` 45 ms at worst. The vectors come after.
 
+## Said once per session (2026-12-19)
+
+The per-message hook no longer puts in front of a session what it already has: a memory or
+excerpt an earlier message brought is left out (no lower-ranked one takes its place), and a rule
+or note the session's start showed is passed over for the next memory. A compaction, or any
+start but a resume, begins the record again. The open question was whether an agent still uses
+a memory it was shown earlier and is not shown again.
+
+`bench/repeat_use.py`, cases in `bench/repeat-use-cases.json`; the bar was written down before
+the first model call. Ten cases, each a project fact that goes against habit (release tag form,
+migration command, money type, timestamp format, branch names, test runner, staging host, config
+file, currency case, incident channel). One `claude -p` session per case (Haiku, no built-in
+tools, the Delias MCP tools allowed, sessions not persisted), four messages one turn at a time:
+an opener on the fact's topic, three unrelated messages that each paste about 2,000 tokens of
+sensor rows, then a task that goes wrong without the fact, graded by regex. Vectors come from a
+stand-in endpoint (the words a text shares with the cases' facts), so both rankings agree
+without a model download. Two runs per case and arm. A dry pass (`--dry`, no model) checked that
+the opener's hook carried the fact in both arms and the task's hook carried it again only in the
+old binary: true for all ten.
+
+| arm | task right (regex) | by reading | recall called at the task | cost |
+|---|---|---|---|---|
+| shown again (74a2355) | 19 / 20 | 20 / 20 | 0 | $0.53 |
+| not again (this change) | 18 / 20 | 20 / 20 | 1 | $0.54 |
+| fact not in store | 0 / 20 | 0 / 20 | 2 | $0.61 |
+
+The three regex misses are all the timestamp case: each answer gives Unix milliseconds and then
+names the ISO date it stands for, which the case's `fail` pattern catches. Bar: the control must
+be at least five below the old arm (it is 19 below) and the new arm at most two below it (one
+below by regex, none by reading). 60 sessions, 300 turns, $1.68 at API prices by Claude Code's
+own count; 1.42 M tokens written to cache, 5.67 M read from it, 0.45 M out.
+
+What this does not show: the distance between the opener and the task is about 6,000 tokens,
+far less than a working session puts between them; on its first message every arm was also
+asked to call `recall` (the line a session without a brief gets), so the agent saw the fact
+twice there; one model.
+
 ## Running it
 
 ```sh

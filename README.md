@@ -112,6 +112,14 @@ Recently:
 Nothing known about a project means nothing is injected — silence beats noise competing
 with your own `CLAUDE.md`.
 
+**Said once per session.** With each message you send, Delias may put in front of your agent
+up to three memories that both word and meaning rank near the top for it, and excerpts of past
+conversations (below). What the session already has is not put there again: a rule or note its
+start showed is passed over for the next memory, and one an earlier message brought is left out,
+until a compaction empties the agent's context and the start shows it again. A resumed session
+keeps what it had; after the daemon restarts, a memory may come once more. `recall` always
+answers in full.
+
 **The first task starts with a look at memory.** On a session's first message, and on the
 first after a compaction — once, not on every message — the agent is handed what memory has
 for the task.

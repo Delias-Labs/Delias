@@ -578,16 +578,27 @@ fn a_work_session_never_sees_personal_memories() {
             .collect()
     };
     let q = "/api/search?q=deploys&project=%2Fwork%2Fa";
-    let mut at_work = found(&format!("{q}&session={work}"));
+    // Sessions whose start showed them nothing: a message's search passes
+    // over what one did.
+    let (fresh_work, fresh) = (id(3), id(4));
+    d.post(
+        &format!("/api/sessions/{fresh_work}/mode"),
+        serde_json::json!({"mode": "work"}),
+    );
+    let mut at_work = found(&format!("{q}&session={fresh_work}"));
     at_work.sort();
     assert_eq!(at_work, [PIN, WORK]);
-    assert!(found(&format!("{q}&session={personal}")).contains(&MINE.to_string()));
+    assert!(
+        found(&format!("{q}&session={work}")).is_empty(),
+        "its start showed both"
+    );
+    assert!(found(&format!("{q}&session={fresh}")).contains(&MINE.to_string()));
     assert!(
         found(q).contains(&MINE.to_string()),
         "no session: as before"
     );
     assert_eq!(
-        found(&format!("{q}&session={personal}&view=work:me")),
+        found(&format!("{q}&session={fresh}&view=work:me")),
         vec![WORK.to_string()],
         "a named view wins over the mode"
     );

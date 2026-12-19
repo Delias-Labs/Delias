@@ -626,3 +626,155 @@ fn delias_commands_typed_in_the_chat_are_settled_by_the_prompt_hook() {
     assert_eq!(index["repaired"], 2, "{index}");
     assert_eq!(store.fts_drift().unwrap(), (2, 2));
 }
+
+/// What a session was shown is not put in front of it again: neither a
+/// memory nor an excerpt a message brought, nor a memory its start carried,
+/// until a compaction takes them out of its context. A resume keeps them;
+/// another session, and `recall`, are given them as before.
+#[test]
+fn a_session_is_not_shown_again_what_it_already_has() {
+    fn embed(text: &str) -> Vec<f32> {
+        let mut v = vec![0.0; 384];
+        v[usize::from(!text.contains("ledger"))] = 1.0;
+        v
+    }
+    let (url, _) = provider_with(r#"{"notes": []}"#, Duration::ZERO, Some(embed));
+    let d = Daemon::start_seeded(
+        &[
+            ("DELIAS_EXTRACT_BASE_URL", &url),
+            ("DELIAS_EXTRACT_API_KEY", "test"),
+            ("DELIAS_EXTRACT_MODEL", "test"),
+            ("DELIAS_EMBED_MODEL", "test-embed"),
+        ],
+        |store| {
+            let mut m = delias::store::NewMemory::new(
+                "the quarterly ledger export reconciles each invoice".to_string(),
+            );
+            m.project = Some("/test/project".into());
+            store.insert(m).unwrap();
+        },
+    );
+    let said = "a5e55105-e000-4000-8000-000000000002";
+    let path = d.write_transcript(said, &["the walrus ledger closes at noon, not at one"]);
+    d.hook(
+        "session-end",
+        serde_json::json!({"transcript_path": path, "session_id": said}),
+    );
+    d.status_when("embedded", |s| {
+        s["archive"]["embedded"] == 1 && s["memories"]["embedded"] == 1
+    });
+    d.cli(&["setup", "--brief", "false"]);
+
+    let ask = |s: &str| {
+        d.hook(
+            "prompt",
+            task(s, "/test/project", "when does the walrus ledger close?"),
+        )
+        .0
+    };
+    let start = |s: &str, source: &str| {
+        d.hook(
+            "session-start",
+            serde_json::json!({"session_id": s, "cwd": "/test/project", "source": source}),
+        )
+        .0
+    };
+    let found = |s: &str| d.get(&format!("/api/indicator?session={s}"))["found"].clone();
+    let (memory, excerpt) = ("quarterly ledger", "at noon");
+    let both = |said: &str| said.contains(memory) && said.contains(excerpt);
+    let neither = |said: &str| !said.contains(memory) && !said.contains(excerpt);
+
+    let first = ask("s1");
+    assert!(both(&first), "{first:?}");
+    assert_eq!(found("s1"), 2);
+    let again = ask("s1");
+    assert!(neither(&again), "shown again: {again:?}");
+    assert_eq!(found("s1"), 0, "nothing new for this message");
+    assert!(both(&ask("s2")), "another session");
+
+    start("s1", "resume");
+    assert!(neither(&ask("s1")), "a resume keeps its context");
+    // The memory is in what a compaction starts with, so only the excerpt
+    // comes again with the message.
+    let compacted = start("s1", "compact");
+    assert!(compacted.contains(memory), "{compacted:?}");
+    let after = ask("s1");
+    assert!(
+        !after.contains(memory) && after.contains(excerpt),
+        "after a compaction: {after:?}"
+    );
+
+    let mut shim = Shim::start(&d, &[]);
+    let answer = shim.tool(
+        "recall",
+        serde_json::json!({"query": "when does the walrus ledger close?", "project": "/test/project"}),
+    );
+    let text = answer["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(both(text), "recall is asked: {text:?}");
+}
+
+/// A rule the session's start showed does not take a slot in a message's
+/// search: the memory ranked below it is spoken instead. A session that
+/// started without it is given the rules, which outrank that memory.
+#[test]
+fn a_rule_the_start_showed_leaves_its_slot_to_the_next_memory() {
+    fn embed(text: &str) -> Vec<f32> {
+        let mut v = vec![0.0; 384];
+        match (text.contains("ledger"), text.contains("rule")) {
+            (true, false) if text.contains("export") => (v[0], v[1]) = (0.9, 0.43),
+            (true, _) => v[0] = 1.0,
+            _ => v[2] = 1.0,
+        }
+        v
+    }
+    let (url, _) = provider_with(r#"{"notes": []}"#, Duration::ZERO, Some(embed));
+    let d = Daemon::start_with(&[
+        ("DELIAS_EXTRACT_BASE_URL", &url),
+        ("DELIAS_EXTRACT_API_KEY", "test"),
+        ("DELIAS_EXTRACT_MODEL", "test"),
+        ("DELIAS_EMBED_MODEL", "test-embed"),
+    ]);
+    let note = "the quarterly ledger export reconciles each invoice against the bank feed and \
+                then writes a summary for the finance team to review";
+    for n in 0..5 {
+        d.post(
+            "/api/memories",
+            serde_json::json!({"content": format!("ledger rule {n}: reconcile ledger first"),
+                "type": "procedural", "agent": "retold", "project": "/work/demo"}),
+        );
+    }
+    d.cli(&["setup", "--brief", "false"]);
+    let ask = |s: &str| {
+        d.hook(
+            "prompt",
+            task(s, "/work/demo", "how do we reconcile the ledger"),
+        )
+        .0
+    };
+
+    let opened = d
+        .hook(
+            "session-start",
+            serde_json::json!({"session_id": "s1", "cwd": "/work/demo", "source": "startup"}),
+        )
+        .0;
+    assert!(opened.contains("ledger rule 4"), "{opened:?}");
+    // Saved after the session began, so not in what its start showed.
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": note, "project": "/work/demo"}),
+    );
+    d.status_when("embedded", |s| s["memories"]["embedded"] == 6);
+    let said = ask("s1");
+    assert!(
+        said.contains("quarterly ledger") && !said.contains("ledger rule"),
+        "{said:?}"
+    );
+    let unstarted = ask("s2");
+    assert!(
+        unstarted.contains("ledger rule") && !unstarted.contains("quarterly ledger"),
+        "the rules outrank it: {unstarted:?}"
+    );
+}
