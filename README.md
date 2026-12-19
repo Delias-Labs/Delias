@@ -110,15 +110,16 @@ Recently:
 ```
 
 Nothing known about a project means nothing is injected — silence beats noise competing
-with your own `CLAUDE.md`.
+with your own `CLAUDE.md`. The block stays within Claude Code's limit of 10,000 characters on
+what a hook adds to context: with many rules, the lowest-ranked notes give way.
 
 **Said once per session.** With each message you send, Delias may put in front of your agent
 up to three memories that both word and meaning rank near the top for it, and excerpts of past
 conversations (below). What the session already has is not put there again: a rule or note its
-start showed is passed over for the next memory, and one an earlier message brought is left out,
-until a compaction empties the agent's context and the start shows it again. A resumed session
-keeps what it had; after the daemon restarts, a memory may come once more. `recall` always
-answers in full.
+start showed is passed over for the next memory, and one an earlier message brought is left out.
+A compaction empties the agent's context and starts this over: the start shows its block again,
+and the next message that finds a memory brings it again. A resumed session keeps what it had;
+after the daemon restarts, a memory may come once more. `recall` always answers in full.
 
 **The first task starts with a look at memory.** On a session's first message, and on the
 first after a compaction — once, not on every message — the agent is handed what memory has

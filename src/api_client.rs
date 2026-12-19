@@ -49,6 +49,10 @@ pub fn open_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+/// How long a request waits for the daemon unless its caller says otherwise:
+/// what a hook can afford between turns.
+pub const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Percent-encode a query-string value (avoids a urlencoding dependency).
 pub fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -66,7 +70,7 @@ pub fn encode(s: &str) -> String {
 impl ApiClient {
     pub fn new(config: &Config) -> Self {
         let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(5)))
+            .timeout_global(Some(WAIT))
             // Read error bodies ourselves so the daemon's message reaches the user.
             .http_status_as_error(false)
             .build()
@@ -144,7 +148,7 @@ impl ApiClient {
     }
 
     pub fn get(&self, path: &str) -> Result<serde_json::Value> {
-        self.get_within(path, std::time::Duration::from_secs(5))
+        self.get_within(path, WAIT)
     }
 
     /// A GET the caller is willing to wait longer for: the prompt hook's
@@ -165,7 +169,7 @@ impl ApiClient {
     }
 
     pub fn post(&self, path: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
-        self.post_within(path, body, std::time::Duration::from_secs(5))
+        self.post_within(path, body, WAIT)
     }
 
     /// A POST the caller is willing to wait longer for.

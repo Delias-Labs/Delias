@@ -53,10 +53,14 @@ pub struct AppState {
 pub struct Shown {
     started: std::collections::HashSet<String>,
     lines: std::collections::HashSet<String>,
+    /// Known limit: by id, so another excerpt of a passage already shown
+    /// is not offered again unasked.
     passages: std::collections::HashSet<i64>,
 }
 
 /// The session's record of what it was shown, made when there is none.
+/// Known limit: past `FOUND_KEPT` sessions every record is dropped at once,
+/// so each session may be shown once more what it has.
 fn shown_to<'a>(
     shown: &'a mut std::collections::HashMap<String, Shown>,
     session: &str,
@@ -65,6 +69,19 @@ fn shown_to<'a>(
         shown.clear();
     }
     shown.entry(session.to_string()).or_default()
+}
+
+/// Was a hook's client, which gives up after `wait`, still there for an
+/// answer that took `took`? Half of its patience, so that what is recorded
+/// as shown was printed: an answer nobody read was shown to no one.
+fn heard(took: std::time::Duration, wait: std::time::Duration) -> bool {
+    took < wait / 2
+}
+
+/// Length as a hook's text is measured: UTF-16 units, never fewer than
+/// characters.
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
 }
 
 /// Per session: when its brief call started, which also tells one call from
@@ -556,6 +573,8 @@ struct IngestBody {
     path: String,
     #[serde(default)]
     reason: Option<String>,
+    #[serde(default)]
+    session: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1075,6 +1094,15 @@ async fn ingest(
     State(state): State<AppState>,
     Json(body): Json<IngestBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    // A compaction takes what the session was shown out of its context.
+    // Cleared here as well as at the start that follows one (`context`),
+    // which not every harness is known to send.
+    // Known limit: Codex is given both hooks, and whether it sends either
+    // around a compaction is not verified; if neither, a compacted Codex
+    // session is not offered again what it lost until the daemon restarts.
+    if let (Some(session), Some("pre-compact")) = (&body.session, body.reason.as_deref()) {
+        state.shown.lock().unwrap().remove(session);
+    }
     let path = std::path::PathBuf::from(&body.path);
     // The path arrives from a hook's stdin. Confine it to the transcript tree
     // so this endpoint can never be talked into reading somewhere else.
@@ -1140,6 +1168,7 @@ async fn context(
     headers: HeaderMap,
     Query(q): Query<ContextQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    let started = std::time::Instant::now();
     let budget = q.budget.unwrap_or(4800).clamp(200, 40_000);
     let mut store = state.store.lock().unwrap();
     let who = Who::from_headers(&headers, q.session.clone(), &store)?;
@@ -1192,22 +1221,30 @@ async fn context(
         .filter(|m| m.agent == crate::store::RETOLD)
         .collect();
     let rules = crate::hook::render_rules(&pins);
+    // The whole block within the hook's cap, less its newline: the notes
+    // give way, lowest ranked first, to the rules and the mode line.
+    let room = (crate::hook::CONTEXT_CAP - 1).saturating_sub(units(&told) + units(&rules));
+    while units(&crate::hook::render_context(&memories)) > room {
+        memories.pop();
+    }
+    let markdown = format!("{told}{rules}{}", crate::hook::render_context(&memories));
     // The session's context starts over here, but for a resume, which
-    // brings the conversation back with all it was shown.
+    // brings the conversation back with all it was shown. What is in the
+    // block is recorded only if the hook was still there to print it.
     if let Some(session) = q.session.as_deref() {
         let mut shown = state.shown.lock().unwrap();
         let shown = shown_to(&mut shown, session);
         if q.source.as_deref() != Some("resume") {
             *shown = Shown::default();
         }
-        let given = pins
-            .iter()
-            .filter(|m| rules.contains(&format!("- {}\n", m.content)))
-            .chain(&memories);
-        shown.started.extend(given.map(|m| m.content.clone()));
+        if heard(started.elapsed(), crate::api_client::WAIT) {
+            let given = pins.iter().chain(&memories);
+            let given = given.filter(|m| markdown.contains(&format!("- {}\n", m.content)));
+            shown.started.extend(given.map(|m| m.content.clone()));
+        }
     }
     let mut out = serde_json::json!({
-        "markdown": format!("{told}{rules}{}", crate::hook::render_context(&memories)),
+        "markdown": markdown,
         "memories": memories,
     });
     // Absent rather than null until then: the answer stays as it always was.
@@ -2376,26 +2413,27 @@ async fn search(
     // user's latest message: what it will put in front of the agent, less
     // what the session was already shown (`again`, which the hook leaves out
     // rather than speak a lower-ranked memory in its place), is counted.
-    let mut again = Vec::new();
+    // `spoken` is recorded as shown last, once nothing can fail.
+    let (mut again, mut spoken) = (Vec::new(), Vec::new());
     if let Some(s) = sq.session.as_deref() {
         let brief = brief.as_deref().unwrap_or_default();
-        let mut shown = state.shown.lock().unwrap();
-        let shown = shown_to(&mut shown, s);
-        let mut spoken = brief.lines().filter(|l| l.starts_with("- ")).count();
+        let shown = state.shown.lock().unwrap();
+        let had = shown.get(s);
         for h in crate::hook::unbriefed(&hits, brief) {
-            match shown.lines.insert(h.memory.content.clone()) {
-                true => spoken += 1,
-                false => again.push(h.memory.id.clone()),
+            let line = &h.memory.content;
+            match had.is_some_and(|had| had.lines.contains(line)) || spoken.contains(line) {
+                true => again.push(h.memory.id.clone()),
+                false => spoken.push(line.clone()),
             }
         }
-        passages.retain(|p| shown.passages.insert(p.id));
+        passages.retain(|p| !had.is_some_and(|had| had.passages.contains(&p.id)));
         let briefed = brief.lines().filter_map(|l| l.strip_prefix("- "));
-        shown.lines.extend(briefed.map(str::to_string));
+        spoken.extend(briefed.map(str::to_string));
         let mut found = state.found.lock().unwrap();
         if found.len() >= FOUND_KEPT && !found.contains_key(s) {
             found.clear();
         }
-        found.insert(s.to_string(), spoken + passages.len());
+        found.insert(s.to_string(), spoken.len() + passages.len());
     }
     // The user switched this session's mode since its agent last heard:
     // told once, with the next message.
@@ -2403,6 +2441,15 @@ async fn search(
         Some(s) => take_mode_news(&state.store.lock().unwrap(), s, &who)?,
         None => None,
     };
+    // Only if the hook was still waiting to print it.
+    if let Some(s) = sq.session.as_deref()
+        && heard(started.elapsed(), crate::hook::SEARCH_WAIT)
+    {
+        let mut shown = state.shown.lock().unwrap();
+        let shown = shown_to(&mut shown, s);
+        shown.lines.extend(spoken);
+        shown.passages.extend(passages.iter().map(|p| p.id));
+    }
     tracing::debug!(
         "search: keyword {t_keyword:?}, vector ready at {t_vector:?}, total {:?}, {} hits",
         started.elapsed(),
@@ -2419,4 +2466,26 @@ async fn search(
         out["shown"] = again.into();
     }
     Ok(Json(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    /// An answer that took half of what the hook's client waits, or more,
+    /// may have been printed by nobody, and is not recorded as shown.
+    #[test]
+    fn a_late_answer_is_not_recorded_as_shown() {
+        let start = crate::api_client::WAIT;
+        assert!(super::heard(Duration::from_millis(40), start));
+        assert!(!super::heard(Duration::from_secs(3), start));
+        assert!(super::heard(
+            Duration::from_secs(4),
+            crate::hook::SEARCH_WAIT
+        ));
+        assert!(!super::heard(
+            Duration::from_secs(6),
+            crate::hook::SEARCH_WAIT
+        ));
+    }
 }

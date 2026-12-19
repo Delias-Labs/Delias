@@ -73,6 +73,12 @@ pub fn render_brief<'a>(heading: &str, notes: impl Iterator<Item = &'a str>) -> 
     format!("{heading}\n{lines}\n")
 }
 
+/// Claude Code's cap on what one hook adds to the agent's context, per
+/// string (plain stdout measured whole): over it, the agent is given a file
+/// path and a preview of the first 2,000 characters instead. The session's
+/// start is assembled by the daemon to fit (`daemon::context`).
+pub const CONTEXT_CAP: usize = 10_000;
+
 /// How long the prompt hook waits for the daemon's search: the query
 /// embedding's deadline (2 s) plus the longest the brief can be waited for
 /// (6 s, `daemon::brief_budget`), both in the daemon, and 2 s for the keyword
@@ -80,7 +86,7 @@ pub fn render_brief<'a>(heading: &str, notes: impl Iterator<Item = &'a str>) -> 
 /// first, because only the daemon knows whether a brief is due (it claims it
 /// under its own lock); cut shorter, a claimed brief would be lost with the
 /// reply. Every other path of the search is bounded by the daemon.
-const SEARCH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const SEARCH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub fn run(event: &str, config: &Config) {
     // Not on the per-turn events: this is a startup chore.
@@ -168,7 +174,9 @@ fn inject(config: &Config) -> anyhow::Result<()> {
     let body = client.get(&path)?;
 
     // Silence for a project we know nothing about: an empty header would
-    // just be noise competing with the user's own CLAUDE.md.
+    // just be noise competing with the user's own CLAUDE.md. Printed as the
+    // daemon assembled it, which leaves room for `println`'s newline under
+    // `CONTEXT_CAP`.
     let md = body["markdown"].as_str().unwrap_or_default();
     match body["system_message"].as_str() {
         // Once a mode was chosen in this store: the line the user sees, and
@@ -764,6 +772,8 @@ fn nudge(event: &str, config: &Config) -> anyhow::Result<()> {
         &serde_json::json!({
             "path": transcript,
             "reason": event,
+            // Before a compaction: the session the prompt hook's search names.
+            "session": own_session(&payload),
         }),
     )?;
     Ok(())

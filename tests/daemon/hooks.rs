@@ -704,6 +704,15 @@ fn a_session_is_not_shown_again_what_it_already_has() {
         "after a compaction: {after:?}"
     );
 
+    // A compaction no start follows, as a harness may send it: the
+    // pre-compact hook alone empties what the session was shown.
+    assert!(neither(&ask("s1")));
+    d.hook(
+        "pre-compact",
+        serde_json::json!({"transcript_path": path, "session_id": "s1"}),
+    );
+    assert!(both(&ask("s1")), "after the pre-compact hook");
+
     let mut shim = Shim::start(&d, &[]);
     let answer = shim.tool(
         "recall",
@@ -777,4 +786,75 @@ fn a_rule_the_start_showed_leaves_its_slot_to_the_next_memory() {
         unstarted.contains("ledger rule") && !unstarted.contains("quarterly ledger"),
         "the rules outrank it: {unstarted:?}"
     );
+}
+
+/// Claude Code replaces a hook's text over 10,000 characters with a file
+/// path and a preview, so a start with a full block of rules gives up notes
+/// to stay under it, and a note it gave up was not shown: a message about
+/// it brings it.
+#[test]
+fn a_full_start_stays_under_the_cap_and_what_it_left_out_comes_later() {
+    /// One direction per note, by its `zqN` token; one for everything else.
+    fn embed(text: &str) -> Vec<f32> {
+        let mut v = vec![0.0; 384];
+        let n = text.split_whitespace().find_map(|w| {
+            let w = w.trim_matches(|c: char| !c.is_alphanumeric());
+            w.strip_prefix("zq")?.parse::<usize>().ok()
+        });
+        v[n.map_or(0, |n| n + 1)] = 1.0;
+        v
+    }
+    let (url, _) = provider_with(r#"{"notes": []}"#, Duration::ZERO, Some(embed));
+    const NOTES: usize = 36;
+    let d = Daemon::start_seeded(
+        &[
+            ("DELIAS_EXTRACT_BASE_URL", &url),
+            ("DELIAS_EXTRACT_API_KEY", "test"),
+            ("DELIAS_EXTRACT_MODEL", "test"),
+            ("DELIAS_EMBED_MODEL", "test-embed"),
+        ],
+        |store| {
+            // About 5,800 characters of rules and 4,700 of notes: each fits
+            // its own budget, the two together do not fit the cap.
+            let rule = "keep the reviewers informed before merging anything large. ".repeat(8);
+            for n in 0..12 {
+                let mut m = delias::store::NewMemory::new(format!("ruleset {n}: {rule}"));
+                (m.kind, m.agent) = ("procedural".into(), "retold".into());
+                m.project = Some("/test/project".into());
+                store.insert(m).unwrap();
+            }
+            let note = "the build cache lives on the second volume of the runner. ".repeat(2);
+            for n in 0..NOTES {
+                let mut m = delias::store::NewMemory::new(format!("note zq{n} {note}"));
+                m.project = Some("/test/project".into());
+                store.insert(m).unwrap();
+            }
+        },
+    );
+    d.status_when("embedded", |s| s["memories"]["embedded"] == 12 + NOTES);
+    d.cli(&["setup", "--brief", "false"]);
+
+    let (started, _) = d.hook(
+        "session-start",
+        serde_json::json!({"session_id": "s1", "cwd": "/test/project", "source": "startup"}),
+    );
+    assert!(started.contains("ruleset 11"), "{started:?}");
+    assert!(
+        started.chars().count() <= 10_000,
+        "{} characters",
+        started.chars().count()
+    );
+    let left: Vec<usize> = (0..NOTES)
+        .filter(|n| !started.contains(&format!("zq{n} ")))
+        .collect();
+    assert!(!left.is_empty() && left.len() < NOTES, "{left:?}");
+    let (said, _) = d.hook(
+        "prompt",
+        task(
+            "s1",
+            "/test/project",
+            &format!("what does note zq{} say?", left[0]),
+        ),
+    );
+    assert!(said.contains(&format!("zq{} ", left[0])), "{said:?}");
 }
