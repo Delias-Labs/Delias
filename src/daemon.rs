@@ -2421,22 +2421,20 @@ async fn search(
         filter.view.scopes.hide_source(&mut h.memory);
     }
     // A session named in the query is the prompt hook's search for the
-    // user's latest message: what it will put in front of the agent, less
-    // what the session was already shown (`again`, which the hook leaves out
-    // rather than speak a lower-ranked memory in its place), is counted.
+    // user's latest message: what it will put in front of the agent
+    // (`hook::brought`, given what the session was already shown: `again`,
+    // sent to the hook so it chooses the same) is counted.
     // `spoken` is recorded as shown last, once nothing can fail.
     let (mut again, mut spoken) = (Vec::new(), Vec::new());
     if let Some(s) = sq.session.as_deref() {
         let brief = brief.as_deref().unwrap_or_default();
         let shown = state.shown.lock().unwrap();
         let had = shown.get(s);
-        for h in crate::hook::unbriefed(&hits, brief) {
-            let line = &h.memory.content;
-            match had.is_some_and(|had| had.lines.contains(line)) || spoken.contains(line) {
-                true => again.push(h.memory.id.clone()),
-                false => spoken.push(line.clone()),
-            }
-        }
+        let said =
+            |h: &crate::store::Hit| had.is_some_and(|had| had.lines.contains(&h.memory.content));
+        again.extend(hits.iter().filter(|h| said(h)).map(|h| h.memory.id.clone()));
+        let brought = crate::hook::brought(&hits, brief, said);
+        spoken.extend(brought.into_iter().map(|h| h.memory.content.clone()));
         passages.retain(|p| !had.is_some_and(|had| had.passages.contains(&p.id)));
         let briefed = brief.lines().filter_map(|l| l.strip_prefix("- "));
         spoken.extend(briefed.map(str::to_string));

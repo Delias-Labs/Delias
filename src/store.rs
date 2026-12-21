@@ -19,8 +19,10 @@ use pins::rewords_key;
 use places::follow;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
+#[cfg(test)]
+pub(crate) use search::named_score;
 pub use search::{Hit, Words};
-pub(crate) use search::{by_rank, floor_override, fts_terms};
+pub(crate) use search::{by_rank, floor_override, fts_terms, named_by_id};
 use search::{fts_add, fts_remove};
 use serde::{Deserialize, Serialize};
 pub use sessions::{DISCARDED, ModeHistory};

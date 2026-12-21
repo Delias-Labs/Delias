@@ -318,10 +318,10 @@ impl Store {
         } = keyword;
         let first = |ranked: &mut Vec<(String, f64)>| {
             ranked.retain(|(id, _)| !named.iter().any(|h| h.memory.id == *id));
-            let ahead = named.iter().enumerate().map(|(place, h)| {
-                let score = 3.0 / 61.0 + 1.0 / (61.0 + place as f64);
-                (h.memory.id.clone(), score)
-            });
+            let ahead = named
+                .iter()
+                .enumerate()
+                .map(|(place, h)| (h.memory.id.clone(), named_score(place)));
             ranked.splice(0..0, ahead);
             ranked.truncate(limit);
         };
@@ -593,6 +593,24 @@ const KNOWS_A_LANGUAGE: i64 = 100;
 /// (`Store::named`), and how many different ids of a question are looked up.
 const NAMES_AT_MOST: usize = 3;
 const NAMED_IDS: usize = 8;
+
+/// The most a memory no named id brought can score in `Store::fuse`: both
+/// rankings' first place, and on a question in another language an id's own
+/// vote on top. Every memory a named id brought scores above it.
+const AGREED_AT_MOST: f64 = 3.0 / 61.0;
+
+/// The score of the memory in this place among those the question's rare
+/// ids hold (`Store::fuse`): above all the rest, and pushed (`hook::both_agree`).
+pub(crate) fn named_score(place: usize) -> f64 {
+    AGREED_AT_MOST + 1.0 / (61.0 + place as f64)
+}
+
+/// Did a rare id the question names bring this memory (`named_score`)? A
+/// keyword-only score is in bm25 units, which `hook::both_agree` puts at 1
+/// or more.
+pub(crate) fn named_by_id(score: f64) -> bool {
+    score > AGREED_AT_MOST + 1e-9 && score < 1.0
+}
 
 /// One place in this many of a page is kept for what only an id found,
 /// when a question in another language is ranked by meaning (`Store::fuse`).

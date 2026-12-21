@@ -389,15 +389,25 @@ was chosen on the first of those languages and on the same notes. Details in
 `bench/README.md`, "A question in another language".
 
 **Asked by an id.** A message naming a task id or a commit, a word holding both a letter and
-a digit that at most three of the memories you can see hold, brings those memories first, in
-any language and with or without vectors: an id means nothing to the model that ranks by
-meaning, so the two rankings never agreed on it. An id more memories hold is an ordinary word
-and names none of them; only the first eight different ids of a message are looked up, and a
-held-back memory is still not brought. On the same 60 notes, asked for by an identifier only
-one note holds: brought for 51 of 57 in another language and 51 in English, where it had been
-for 12 and 10; the other six are held back. Of the 289 real messages, 12 got a note this way,
-7 of them one that was not brought before, and not every one is right: a message asking about
-task D3 brought a note about the d3 charting library.
+a digit that at most three of the memories you can see hold, brings one of those memories
+first, in any language and with or without vectors: an id means nothing to the model that
+ranks by meaning, so the two rankings never agreed on it. The others holding it come only into
+the places left after what both rankings agreed on, so a term mentioned in passing ("build it
+for arm64") takes one of the three places a message is brought and leaves the rest to what the
+message is about. Asked again in the same session, the next memory holding it comes first. A
+`recall` page lists every memory holding a named id at its top. An id more memories hold is an
+ordinary word and names none of them; only the first eight different ids of a message are
+looked up, and a held-back memory is still not brought. On the same 60 notes, asked for by an
+identifier only one note holds: brought for 51 of 57 in another language and 51 in English,
+where it had been for 12 and 10; the other six are held back. Of the 289 real messages, 12 got
+a note this way, 7 of them one that was not brought before, and not every one is right: a
+message asking about task D3 brought a note about the d3 charting library. Each of the 60
+English task wordings with a clause naming an id two or three other notes hold ("…, and keep
+it working for bm25"): the right note was brought for 59 of 60, where giving every note holding
+the id a place first had cut it to 52. The price: a message about an id two or three notes
+hold gets one of them and what the rankings agreed on, and the rest of them only in places
+left over or the next time it is asked in that session; of two ids one message names, the
+second one's notes too come only into a place left over.
 
 Vectors are computed by whichever model you already connected, in the background. That
 covers Ollama and LM Studio locally as well as the hosted providers, and it means there

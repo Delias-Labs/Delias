@@ -276,12 +276,9 @@ fn recall(
     // A mode the user switched to since the agent last heard goes first.
     let found = [
         body["mode_line"].as_str().unwrap_or_default().to_string(),
-        render_recall(
-            &unbriefed(&hits, &(brief.clone() + late))
-                .into_iter()
-                .filter(|h| !shown.contains(&h.memory.id))
-                .collect::<Vec<_>>(),
-        ),
+        render_recall(&brought(&hits, &(brief.clone() + late), |h| {
+            shown.contains(&h.memory.id)
+        })),
         crate::archive::pushed_block(&passages),
     ]
     .into_iter()
@@ -291,13 +288,38 @@ fn recall(
     Ok((found, brief))
 }
 
-/// What the per-turn recall speaks, less what the brief in the same message
-/// already says: nothing is said twice in one message.
-pub fn unbriefed<'a>(hits: &'a [crate::store::Hit], brief: &str) -> Vec<&'a crate::store::Hit> {
-    agreed(hits)
+/// What a message is brought of the hits its search found: at most
+/// `RECALL_SPEAK`, only what both rankers agreed on (`agreed`), nothing the
+/// brief in the same message says, nothing said twice.
+///
+/// One memory a rare id in the message names (`store::named_by_id`) comes
+/// first, whether meaning found it or not; the others holding a named id
+/// only into places what both rankers agreed on left over. An id is also a
+/// term mentioned in passing ("build it for arm64"), and the note a message
+/// is about keeps its place. What the session was already shown (`shown`) is
+/// passed over before a holder is chosen, so another holder comes next time.
+/// Any other memory already shown or briefed keeps its place unspoken rather
+/// than a lower-ranked one speaking in it, as before ids were looked up.
+/// Known limit: of two ids a message names, the second one's memory comes
+/// only into a place left over.
+pub fn brought<'a>(
+    hits: &'a [crate::store::Hit],
+    brief: &str,
+    shown: impl Fn(&crate::store::Hit) -> bool,
+) -> Vec<&'a crate::store::Hit> {
+    let said =
+        |h: &crate::store::Hit| shown(h) || brief.contains(&format!("- {}\n", h.memory.content));
+    let (named, agreed): (Vec<_>, Vec<_>) = agreed(hits)
         .into_iter()
-        .filter(|h| !brief.contains(&format!("- {}\n", h.memory.content)))
-        .collect()
+        .partition(|h| crate::store::named_by_id(h.score));
+    let mut named = named.into_iter().filter(|h| !said(h));
+    let mut out: Vec<_> = named.next().into_iter().collect();
+    let places = RECALL_SPEAK - out.len();
+    out.extend(agreed.into_iter().take(places).filter(|h| !said(h)));
+    out.extend(named.take(RECALL_SPEAK - out.len()));
+    let mut lines = std::collections::HashSet::new();
+    out.retain(|h| lines.insert(h.memory.content.as_str()));
+    out
 }
 
 /// The user has sent a message: what memory has for it, and, once a portion
@@ -617,7 +639,6 @@ fn agreed(hits: &[crate::store::Hit]) -> Vec<&crate::store::Hit> {
         .filter(|h| both_agree(h.score))
         // Recalled when asked, never pushed: see store::never_pushed.
         .filter(|h| !crate::store::never_pushed(&h.memory.agent))
-        .take(RECALL_SPEAK)
         .collect()
 }
 
@@ -872,36 +893,119 @@ mod tests {
         assert_eq!(render_rules(&[]), "");
     }
 
+    fn note(score: f64, content: &str) -> Hit {
+        let mut h = hit(score);
+        (h.memory.id, h.memory.content) = (content.into(), content.into());
+        h
+    }
+
+    fn spoken<'a>(hits: &'a [Hit], brief: &str, shown: &[&str]) -> Vec<&'a str> {
+        brought(hits, brief, |h| shown.contains(&h.memory.id.as_str()))
+            .iter()
+            .map(|h| h.memory.content.as_str())
+            .collect()
+    }
+
     /// A memory the brief already carries is not spoken again by the
     /// per-turn recall in the same message; the others still are.
     #[test]
     fn the_recall_block_does_not_repeat_the_brief() {
-        let with = |content: &str| {
-            let mut h = hit(2.0 / 61.0);
-            h.memory.content = content.into();
-            h
-        };
         let hits = vec![
-            with("invoice totals round half even"),
-            with("tests run serially"),
+            note(2.0 / 61.0, "invoice totals round half even"),
+            note(2.0 / 61.0, "tests run serially"),
         ];
         let brief = render_brief(
             BRIEF_HEADING,
             ["invoice totals round half even"].into_iter(),
         );
-        let spoken: Vec<&str> = unbriefed(&hits, &brief)
-            .iter()
-            .map(|h| h.memory.content.as_str())
-            .collect();
-        assert_eq!(spoken, vec!["tests run serially"]);
-        assert_eq!(unbriefed(&hits, "").len(), 2, "no brief, nothing left out");
+        assert_eq!(spoken(&hits, &brief, &[]), vec!["tests run serially"]);
+        assert_eq!(
+            spoken(&hits, "", &[]).len(),
+            2,
+            "no brief, nothing left out"
+        );
     }
 
     #[test]
     fn never_more_than_three_and_nothing_renders_as_nothing() {
-        let hits: Vec<Hit> = (0..6).map(|_| hit(2.0 / 61.0)).collect();
-        assert_eq!(agreed(&hits).len(), RECALL_SPEAK);
+        let hits: Vec<Hit> = (0..6).map(|i| note(2.0 / 61.0, &format!("n{i}"))).collect();
+        assert_eq!(spoken(&hits, "", &[]), vec!["n0", "n1", "n2"]);
         assert_eq!(render_recall(&[]), "");
+    }
+
+    /// The page as the search ranks it for a message naming an id three
+    /// memories hold: those three first (`Store::fuse`), then what both
+    /// rankers agreed on.
+    fn id_page() -> Vec<Hit> {
+        let named = crate::store::named_score;
+        vec![
+            note(named(0), "the arm64 build links musl"),
+            note(named(1), "arm64 runners are slower"),
+            note(named(2), "arm64 wheels come from the cache"),
+            note(2.0 / 61.0, "the daemon listens on port 5757"),
+            note(2.0 / 62.0, "the port is set by DELIAS_PORT"),
+        ]
+    }
+
+    /// An id mentioned in passing takes one of the three places, and the
+    /// note the message is about keeps the other two.
+    #[test]
+    fn a_term_in_passing_takes_one_place() {
+        assert_eq!(
+            spoken(&id_page(), "", &[]),
+            vec![
+                "the arm64 build links musl",
+                "the daemon listens on port 5757",
+                "the port is set by DELIAS_PORT"
+            ]
+        );
+    }
+
+    /// Asked about the id alone, every memory holding it is brought.
+    #[test]
+    fn a_message_about_an_id_alone_brings_every_holder() {
+        let page = &id_page()[..3];
+        assert_eq!(spoken(page, "", &[]).len(), 3);
+    }
+
+    /// Asked again in the same session, a holder already shown gives the
+    /// first place to the next one, and places what was shown left over go
+    /// to the rest; any other memory already shown is still not replaced.
+    #[test]
+    fn a_holder_already_shown_gives_its_place_to_the_next() {
+        let page = id_page();
+        let first = "the arm64 build links musl";
+        assert_eq!(
+            spoken(&page, "", &[first]),
+            vec![
+                "arm64 runners are slower",
+                "the daemon listens on port 5757",
+                "the port is set by DELIAS_PORT"
+            ]
+        );
+        let shown = [
+            first,
+            "the daemon listens on port 5757",
+            "the port is set by DELIAS_PORT",
+        ];
+        assert_eq!(
+            spoken(&page, "", &shown),
+            vec![
+                "arm64 runners are slower",
+                "arm64 wheels come from the cache"
+            ]
+        );
+        let other: Vec<Hit> = (0..5).map(|i| note(2.0 / 61.0, &format!("n{i}"))).collect();
+        assert_eq!(spoken(&other, "", &["n0"]), vec!["n1", "n2"]);
+    }
+
+    /// Two memories with the same words are one line.
+    #[test]
+    fn nothing_is_said_twice_in_one_message() {
+        let mut twin = note(2.0 / 61.0, "tests run serially");
+        twin.memory.id = "global copy".into();
+        let hits = vec![note(2.0 / 61.0, "tests run serially"), twin];
+        assert_eq!(spoken(&hits, "", &[]), vec!["tests run serially"]);
     }
 
     #[test]

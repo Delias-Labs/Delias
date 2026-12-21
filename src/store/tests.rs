@@ -952,7 +952,9 @@ fn a_question_in_another_language_is_ranked_by_meaning() {
     assert_eq!(found.len(), 5);
     assert_eq!(found[0].memory.id, commit);
     assert!(crate::hook::both_agree(found[0].score));
+    assert!(named_by_id(found[0].score));
     assert_eq!(found[1].memory.id, near[0].0);
+    assert!(!named_by_id(found[1].score));
     // With no vectors to rank by, the words are all there is, as before.
     let words = s
         .keyword_side("qué se decidió sobre el swallow aquella vez", &f)
@@ -1014,6 +1016,18 @@ fn a_rare_id_the_question_names_brings_its_memory_first() {
     assert!(pushed(&found).iter().all(|id| !common.contains(id)));
     let asked = "after a1 b2 c3 d4 e6 f7 g8 h9, what about SC3?";
     assert!(!pushed(&fused(asked, meaning)).contains(&named));
+}
+
+/// Only what a named id brought reads as named: not the most a memory
+/// both rankings put first can score with an id's vote on top, as a
+/// question in another language gives it, nor a keyword-only score.
+#[test]
+fn only_what_a_named_id_brought_reads_as_named() {
+    let first_in_both = by_rank(["a"], ["a"])[0].1;
+    assert!(!named_by_id(first_in_both + 1.0 / 61.0));
+    assert!(!named_by_id(3.2));
+    // Far past the most memories a question's ids can name.
+    assert!(named_by_id(named_score(1000)));
 }
 
 #[test]

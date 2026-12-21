@@ -724,6 +724,67 @@ fn a_session_is_not_shown_again_what_it_already_has() {
     assert!(both(text), "recall is asked: {text:?}");
 }
 
+/// A rare id mentioned in passing takes one of the three places a message
+/// is brought, and the notes the message is about keep the others. Asked
+/// again in the same session, the id's other notes come in the places left;
+/// a search, as `recall` makes it, still lists every note holding it first.
+#[test]
+fn an_id_in_passing_takes_one_place_and_its_other_notes_come_next_time() {
+    fn embed(text: &str) -> Vec<f32> {
+        let mut v = vec![0.0; 384];
+        v[usize::from(!text.contains("port"))] = 1.0;
+        v
+    }
+    let (url, _) = provider_with(r#"{"notes": []}"#, Duration::ZERO, Some(embed));
+    let d = Daemon::start_with(&[
+        ("DELIAS_EXTRACT_BASE_URL", &url),
+        ("DELIAS_EXTRACT_API_KEY", "test"),
+        ("DELIAS_EXTRACT_MODEL", "test"),
+        ("DELIAS_EMBED_MODEL", "test-embed"),
+    ]);
+    let holders = [
+        "the zx9 build links musl statically",
+        "zx9 runners are slower than the others",
+        "zx9 wheels come from the shared cache",
+    ];
+    let about = [
+        "the daemon listens on port 5757 by default",
+        "the daemon port is set by DELIAS_PORT",
+    ];
+    for note in holders.iter().chain(&about) {
+        d.post(
+            "/api/memories",
+            serde_json::json!({"content": note, "project": "/work/demo"}),
+        );
+    }
+    d.status_when("embedded", |s| s["memories"]["embedded"] == 5);
+    d.cli(&["setup", "--brief", "false"]);
+    let asked = "which port does the daemon listen on? keep it working for zx9";
+    let ask = || d.hook("prompt", task("s1", "/work/demo", asked)).0;
+    let count = |said: &str, notes: &[&str]| notes.iter().filter(|n| said.contains(*n)).count();
+
+    let first = ask();
+    assert_eq!(count(&first, &holders), 1, "{first:?}");
+    assert_eq!(count(&first, &about), 2, "{first:?}");
+    let second = ask();
+    assert_eq!(count(&second, &holders), 2, "the other two: {second:?}");
+    assert_eq!(count(&second, &about), 0, "{second:?}");
+    assert!(!second.contains(holders.iter().find(|n| first.contains(*n)).unwrap()));
+    assert_eq!(count(&ask(), &holders), 0, "nothing left to bring");
+
+    let page = d.get(&format!(
+        "/api/search?q={}&project=/work/demo&limit=30",
+        asked.replace(' ', "+").replace('?', "%3F")
+    ));
+    let page: Vec<&str> = page["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(count(&page[..3].join("\n"), &holders), 3, "{page:?}");
+}
+
 /// A rule the session's start showed does not take a slot in a message's
 /// search: the memory ranked below it is spoken instead. A session that
 /// started without it is given the rules, which outrank that memory.

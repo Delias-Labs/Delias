@@ -1437,6 +1437,56 @@ messages 2.45 and 2.46 notes each in the other language, 2.30 and 2.30 in Englis
 in the notes' language brought 1.73 and 1.64: one note was in the second load's start block
 and so not brought again, checked by asking each load for its start.
 
+### An id mentioned in passing (2026-12-21)
+
+A word with a letter and a digit is also a term of a trade (arm64, h264, gpt-4), and
+mentioned in passing it put up to three notes holding it in all three places a message is
+brought, ahead of the note the message is about. Now the search still lists every note a
+named id holds first (`Store::fuse`, so a `recall` page is as it was), and the prompt hook
+chooses (`hook::brought`): one of them first, then what both rankings agreed on, then the
+others holding a named id only into places left over. One the session was already shown is
+passed over before the first is chosen, so asking again brings the next. Three private
+probes, each build in turn on the same loaded throwaway home, every message through the real
+hook.
+
+The first (`passing.py`): each of the 60 English task wordings with ", and keep it working
+for <id>" appended, the id one of the 19 that two or three *other* notes hold (15 by two, 4 by
+three), picked in a fixed order.
+
+| | before ids were looked up | shipped | built |
+|---|---|---|---|
+| right note brought, of 60 | 59 | 52 | **59** |
+| of the 46 whose id two notes hold / the 14 three do | 45 / 14 | 45 / 7 | 45 / 14 |
+| places that went to notes holding the id, of 180 | 6 | 116 | 65 |
+| messages where they took two places or more, of 60 | 1 | 49 | 6 |
+
+The six where they still took two places are messages the rankings agreed on fewer than two
+notes for: the id's notes fill places that would otherwise stay empty.
+
+The second (`holders.py`): for each of those 19 ids, "remind me what we decided and wrote
+down about <id> back then, and why it came out that way", asked twice in one session, and the
+same question as a `recall` search of 30 in English and in another language.
+
+| of the 42 notes holding them | shipped | built |
+|---|---|---|
+| brought by the first message | 37 | 35 |
+| brought by the second and not the first | 0 | 2 |
+| brought by the two together | 37 | 37 |
+| ids whose every note is in the top 5 of a `recall`, English / another language, of 19 | 19 / 19 | 19 / 19 |
+
+Every row of the table under "A question in another language" is the same on the shipped
+build and this one. Message by message (589 real messages): the shipped build run twice
+changes 2, ties in rank; this build against it changes 9. Two name no id any note holds and are
+such ties. Seven are about an id two or three notes hold (three questions naming a task or a model by
+its id, and a pasted page naming a latency figure), each in both
+languages: they now get one note holding the id and what the rankings agreed on, where they
+got every holder. That is the price of the rule, paid on this store's own messages, with the
+same number of notes brought in all (1,498 on both builds).
+
+Putting the rule into the search page itself, the first shape tried, cut a `recall` page: on a
+question in another language every note meaning found counts as agreed, so a second holder
+came after all of them and could fall off a page of 30.
+
 ## Conversations beside the memories (2026-12-17)
 
 `tests/perf.rs`, `recall_stays_fast_with_an_archive_beside_the_memories`: 10,000 memories, and
