@@ -375,17 +375,29 @@ fewer than half the words of what you typed (numbers and ids aside, each word on
 alone ranks it, for `recall` and for the notes a message brings by itself. An id or a commit
 the question names still votes for the memory that holds it, and one meaning missed keeps a
 place at the end of a `recall` page. A message in the language of your memories still needs
-both to agree, and so does every message until there are 100 memories, too few before that
-to tell a language by. Measured on one store, 60 of its English notes, each asked for by a
-task worded by a model in English and in five other languages: the right note was brought
-for 50, 56, 57, 37 and 29 of the 60 where it had been for 31, 44, 49, 37 and 28, and for all
-60 in English before and after. The two that barely moved are written without spaces
-between words, which this way of telling a language does not see. The price is in how often
+both to agree unless it names an id (below), and so does every message until there are 100
+memories, too few before that to tell a language by. Measured on one store, 60 of its English
+notes, each asked for by a task worded by a model in English and in five other languages:
+the right note was brought for 50, 56, 57, 37 and 29 of the 60 where it had been for 31, 44,
+49, 37 and 28, and for all 60 in English before and after. The two that barely moved are
+written without spaces between words, which this way of telling a language does not see. The price is in how often
 it speaks: 289 real messages in another language brought 2.7 notes each where they had
 brought 1.9, and the same messages put into English brought what they had before, 2.4 each.
 Asked for in another language by an id only one note holds, the note was brought for 12 of
-57 where it had been for 5. The rule was chosen on the first of those languages and on the
-same notes. Details in `bench/README.md`, "A question in another language".
+57 where it had been for 5, and for 51 since ids are looked up on their own (below). The rule
+was chosen on the first of those languages and on the same notes. Details in
+`bench/README.md`, "A question in another language".
+
+**Asked by an id.** A message naming a task id or a commit, a word holding both a letter and
+a digit that at most three of the memories you can see hold, brings those memories first, in
+any language and with or without vectors: an id means nothing to the model that ranks by
+meaning, so the two rankings never agreed on it. An id more memories hold is an ordinary word
+and names none of them; only the first eight different ids of a message are looked up, and a
+held-back memory is still not brought. On the same 60 notes, asked for by an identifier only
+one note holds: brought for 51 of 57 in another language and 51 in English, where it had been
+for 12 and 10; the other six are held back. Of the 289 real messages, 12 got a note this way,
+7 of them one that was not brought before, and not every one is right: a message asking about
+task D3 brought a note about the d3 charting library.
 
 Vectors are computed by whichever model you already connected, in the background. That
 covers Ollama and LM Studio locally as well as the hosted providers, and it means there

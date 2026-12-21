@@ -858,3 +858,37 @@ fn a_full_start_stays_under_the_cap_and_what_it_left_out_comes_later() {
     );
     assert!(said.contains(&format!("zq{} ", left[0])), "{said:?}");
 }
+
+/// A message naming a task id brings the note holding it, with no vectors
+/// to agree on; a held-back note holding one is still not pushed, and an id
+/// many notes hold brings none of them.
+#[test]
+fn a_message_naming_an_id_brings_the_note_that_holds_it() {
+    let d = Daemon::start();
+    let mut notes = vec![
+        ("SC3 added the audience table for shared memories", ""),
+        ("XL7 changed what a held-back memory may say", "unvouched"),
+    ];
+    let common: Vec<String> = (0..4)
+        .map(|i| format!("the e5 model embeds batch {i} of the archive"))
+        .collect();
+    notes.extend(common.iter().map(|c| (c.as_str(), "")));
+    for (content, agent) in notes {
+        d.post(
+            "/api/memories",
+            serde_json::json!({"content": content, "agent": agent, "project": "/work/demo"}),
+        );
+    }
+    let (said, ok) = d.hook(
+        "prompt",
+        task(
+            "s1",
+            "/work/demo",
+            "so what did we settle in SC3, XL7 and e5?",
+        ),
+    );
+    assert!(ok);
+    assert!(said.contains("audience table"), "{said:?}");
+    assert!(!said.contains("held-back"), "{said:?}");
+    assert!(!said.contains("embeds batch"), "{said:?}");
+}

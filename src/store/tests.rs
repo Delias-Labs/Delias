@@ -931,8 +931,8 @@ fn a_question_in_another_language_is_ranked_by_meaning() {
     let log: String = (0..30).map(|i| format!("req{i} 8f3a-{i}c lvl ")).collect();
     let asked = format!("what is kept of the session {log}");
     assert!(pushed(&s, &asked, vec![(id.clone(), 0.75)]).is_empty());
-    // And a name only a word can find still answers a question in another
-    // language, without being pushed for it.
+    // And a commit only a word can find is brought for a question in another
+    // language, ahead of everything meaning offers.
     let commit = s
         .insert(NewMemory::new("The restart line was pushed as be1f859"))
         .unwrap()
@@ -950,9 +950,9 @@ fn a_question_in_another_language_is_ranked_by_meaning() {
     let words = s.keyword_side(asked, &f).unwrap();
     let found = s.fuse(words, Some(near.clone()), &f).unwrap();
     assert_eq!(found.len(), 5);
-    assert_eq!(found[0].memory.id, near[0].0);
-    let by_word = found.iter().find(|h| h.memory.id == commit).unwrap();
-    assert!(!crate::hook::both_agree(by_word.score));
+    assert_eq!(found[0].memory.id, commit);
+    assert!(crate::hook::both_agree(found[0].score));
+    assert_eq!(found[1].memory.id, near[0].0);
     // With no vectors to rank by, the words are all there is, as before.
     let words = s
         .keyword_side("qué se decidió sobre el swallow aquella vez", &f)
@@ -962,11 +962,58 @@ fn a_question_in_another_language_is_ranked_by_meaning() {
         .keyword_side("qué puerto escucha el daemon aquella vez", &f)
         .unwrap();
     assert_eq!(s.fuse(words, None, &f).unwrap()[0].memory.id, id);
-    // Where meaning finds it too, however far down, the commit named puts it first.
-    let mut both = near.clone();
-    both.push((commit.clone(), 0.74));
-    let words = s.keyword_side(asked, &f).unwrap();
-    assert_eq!(s.fuse(words, Some(both), &f).unwrap()[0].memory.id, commit);
+}
+
+/// A question naming an id or a commit brings the memory holding it first,
+/// at a score the prompt hook pushes, whether meaning found it or not and
+/// with no vectors at all. An id held by more than three memories is a
+/// common word and names none of them, and only the first eight different
+/// ids of a question are looked up.
+#[test]
+fn a_rare_id_the_question_names_brings_its_memory_first() {
+    let mut s = store();
+    let named = s
+        .insert(NewMemory::new(
+            "SC3 added the audience table for shared memories",
+        ))
+        .unwrap()
+        .id;
+    let common: Vec<String> = (0..4)
+        .map(|i| {
+            let note = format!("the e5 model embeds batch {i} of the archive");
+            s.insert(NewMemory::new(note)).unwrap().id
+        })
+        .collect();
+    let port = s
+        .insert(NewMemory::new("The Delias daemon listens on port 5757"))
+        .unwrap()
+        .id;
+    let f = ListFilter {
+        limit: Some(5),
+        ..Default::default()
+    };
+    let fused = |asked: &str, meaning: Option<Vec<(String, f32)>>| {
+        let words = s.keyword_side(asked, &f).unwrap();
+        s.fuse(words, meaning, &f).unwrap()
+    };
+    let pushed = |hits: &[Hit]| -> Vec<String> {
+        hits.iter()
+            .filter(|h| crate::hook::both_agree(h.score))
+            .map(|h| h.memory.id.clone())
+            .collect()
+    };
+    // Meaning finds the port note and not the one asked about by its id.
+    let meaning = Some(vec![(port.clone(), 0.86)]);
+    for vectors in [meaning.clone(), None] {
+        let found = fused("so what did we settle in SC3 back then?", vectors);
+        assert_eq!(found[0].memory.id, named);
+        assert_eq!(pushed(&found)[0], named);
+    }
+    let found = fused("what does e5 embed?", meaning.clone());
+    assert!(found.iter().any(|h| common.contains(&h.memory.id)));
+    assert!(pushed(&found).iter().all(|id| !common.contains(id)));
+    let asked = "after a1 b2 c3 d4 e6 f7 g8 h9, what about SC3?";
+    assert!(!pushed(&fused(asked, meaning)).contains(&named));
 }
 
 #[test]

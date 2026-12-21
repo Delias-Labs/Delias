@@ -17,9 +17,11 @@ pub struct Hit {
 /// The keyword half of a search (`Store::keyword_side`).
 pub struct Words {
     hits: Vec<Hit>,
+    /// The memories holding an id the question names (`Store::named`).
+    named: Vec<Hit>,
     /// Set when the store holds fewer than half of the question's words
     /// (`Store::reads`): what the ids it names found, and nothing else.
-    named: Option<Vec<Hit>>,
+    foreign: Option<Vec<Hit>>,
 }
 
 impl Store {
@@ -37,15 +39,20 @@ impl Store {
     /// Full-text search over active memories, ranked by bm25.
     /// Hybrid vector search arrives in M6; the signature already returns scores.
     pub fn search(&self, query: &str, f: &ListFilter) -> rusqlite::Result<Vec<Hit>> {
+        let limit = f.limit.unwrap_or(30).clamp(1, 200) as usize;
+        self.matches(query, limit, &self.allowed_rows(f)?)
+    }
+
+    /// `search` within rows already looked up (`allowed_rows`).
+    fn matches(
+        &self,
+        query: &str,
+        limit: usize,
+        allowed: &Option<HashSet<i64>>,
+    ) -> rusqlite::Result<Vec<Hit>> {
         let Some(match_expr) = fts_query(query) else {
             return Ok(Vec::new());
         };
-        let limit = f.limit.unwrap_or(30).clamp(1, 200) as usize;
-        // Which rows may answer, looked up once through the index — rather
-        // than joining every match to its row to ask. A common word matches
-        // most of the store, and that join cost 8 ms of a 9 ms search on
-        // 50,000 memories.
-        let allowed = self.allowed_rows(f)?;
         // Nothing may answer (a work view before anything is work): the
         // window below would widen to every match looking for one.
         if allowed.as_ref().is_some_and(HashSet::is_empty) {
@@ -101,7 +108,10 @@ impl Store {
         Ok(out)
     }
 
-    /// The rows a filtered recall may return, or `None` for all of them.
+    /// The rows a filtered recall may return, or `None` for all of them:
+    /// looked up once through the index rather than joining every match to
+    /// its row to ask. A common word matches most of the store, and that
+    /// join cost 8 ms of a 9 ms search on 50,000 memories.
     /// Unlike `list`, recall with a project also returns global memories:
     /// "prefers pnpm" has no project but still applies while working inside one.
     fn allowed_rows(&self, f: &ListFilter) -> rusqlite::Result<Option<HashSet<i64>>> {
@@ -168,26 +178,53 @@ impl Store {
     /// the query is still being embedded.
     pub fn keyword_side(&self, query: &str, f: &ListFilter) -> rusqlite::Result<Words> {
         let limit = f.limit.unwrap_or(30).clamp(1, 200);
-        let wide = ListFilter {
-            limit: Some(limit * 3),
-            ..f.clone()
-        };
+        let wide = limit as usize * 3;
+        let allowed = self.allowed_rows(f)?;
         // Of a question in another language only what is written the same in
         // every language is looked for by word: an id, a commit.
-        let named = match self.reads(query)? {
+        let foreign = match self.reads(query)? {
             true => None,
             false => {
                 let ids: String = words(query)
-                    .filter(|w| numbered(w) && w.chars().any(char::is_alphabetic))
+                    .filter(|w| is_id(w))
                     .flat_map(|w| [w, " "])
                     .collect();
-                Some(self.search(&ids, &wide)?)
+                Some(self.matches(&ids, wide, &allowed)?)
             }
         };
         Ok(Words {
-            hits: self.search(query, &wide)?,
-            named,
+            hits: self.matches(query, wide, &allowed)?,
+            named: self.named(query, &allowed)?,
+            foreign,
         })
+    }
+
+    /// The memories holding an id or a commit the question names, in the
+    /// order it names them. An id held by more than `NAMES_AT_MOST` of the
+    /// rows a reader may see ("utf8", "e5") is a common word and names
+    /// nothing; only the first `NAMED_IDS` different ids are looked up.
+    /// Known limit: a name that is no id ("d3" the library, "bm25") reads as
+    /// one when few memories hold it, and brings them.
+    fn named(&self, query: &str, allowed: &Option<HashSet<i64>>) -> rusqlite::Result<Vec<Hit>> {
+        let mut asked = HashSet::new();
+        let mut out: Vec<Hit> = Vec::new();
+        for id in words(query).filter(|w| is_id(w)) {
+            if asked.len() == NAMED_IDS {
+                break;
+            }
+            if !asked.insert(id.to_lowercase()) {
+                continue;
+            }
+            let held = self.matches(id, NAMES_AT_MOST + 1, allowed)?;
+            if held.len() <= NAMES_AT_MOST {
+                for hit in held {
+                    if !out.iter().any(|h| h.memory.id == hit.memory.id) {
+                        out.push(hit);
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Whether the store holds at least half the words of `query`, the
@@ -258,6 +295,11 @@ impl Store {
     /// every memory written in another language. An id it names is no
     /// accident and still votes.
     /// Known limit: a memory with no vector yet is then found only by an id.
+    ///
+    /// A memory holding a rare id the question names (`Words::named`) comes
+    /// first, at a score both rankers' agreement would give
+    /// (`hook::both_agree`), vectors or not and in any language: an id means
+    /// nothing to an embedder, so agreement never found it.
     /// Measured on 60
     /// notes of one store asked for in six languages: in the one the rule was
     /// chosen on, the right note pushed for 31 wordings before and 50 after
@@ -270,15 +312,28 @@ impl Store {
     ) -> rusqlite::Result<Vec<Hit>> {
         let limit = f.limit.unwrap_or(30).clamp(1, 200) as usize;
         let Words {
-            hits: mut keyword,
+            hits: keyword,
             named,
+            foreign,
         } = keyword;
-        let Some(semantic) = semantic else {
-            keyword.truncate(limit);
-            return Ok(keyword);
+        let first = |ranked: &mut Vec<(String, f64)>| {
+            ranked.retain(|(id, _)| !named.iter().any(|h| h.memory.id == *id));
+            let ahead = named.iter().enumerate().map(|(place, h)| {
+                let score = 3.0 / 61.0 + 1.0 / (61.0 + place as f64);
+                (h.memory.id.clone(), score)
+            });
+            ranked.splice(0..0, ahead);
+            ranked.truncate(limit);
         };
-        let foreign = named.is_some();
-        let keyword = named.unwrap_or(keyword);
+        let Some(semantic) = semantic else {
+            let mut ranked = keyword
+                .iter()
+                .map(|h| (h.memory.id.clone(), h.score))
+                .collect();
+            first(&mut ranked);
+            return self.hits(ranked, keyword.into_iter().chain(named));
+        };
+        let (foreign, keyword) = (foreign.is_some(), foreign.unwrap_or(keyword));
 
         let by_meaning: Vec<String> = semantic.into_iter().map(|(id, _)| id).collect();
         let by_word = match foreign {
@@ -308,24 +363,29 @@ impl Store {
             ranked.truncate(limit - lone.len().min(limit));
             ranked.extend(by_rank(lone, None));
         }
-        ranked.truncate(limit);
+        first(&mut ranked);
+        self.hits(ranked, keyword.into_iter().chain(named))
+    }
 
-        // Rows the keyword pass already read are reused; only what semantics
-        // added is fetched.
-        let known: std::collections::HashMap<&str, &Hit> =
-            keyword.iter().map(|h| (h.memory.id.as_str(), h)).collect();
+    /// The ranked ids as hits. Rows the keyword pass already read are reused;
+    /// only what meaning added is fetched.
+    fn hits(
+        &self,
+        ranked: Vec<(String, f64)>,
+        read: impl IntoIterator<Item = Hit>,
+    ) -> rusqlite::Result<Vec<Hit>> {
+        let mut known: std::collections::HashMap<String, Memory> = read
+            .into_iter()
+            .map(|h| (h.memory.id.clone(), h.memory))
+            .collect();
         let mut out = Vec::with_capacity(ranked.len());
         for (id, score) in ranked {
-            match known.get(id.as_str()) {
-                Some(hit) => out.push(Hit {
-                    memory: hit.memory.clone(),
-                    score,
-                }),
-                None => {
-                    if let Some(memory) = self.get(&id)? {
-                        out.push(Hit { memory, score });
-                    }
-                }
+            let memory = match known.remove(&id) {
+                Some(memory) => Some(memory),
+                None => self.get(&id)?,
+            };
+            if let Some(memory) = memory {
+                out.push(Hit { memory, score });
             }
         }
         Ok(out)
@@ -529,6 +589,11 @@ fn fts_query(raw: &str) -> Option<String> {
 /// (bench/README.md, "A question in another language").
 const KNOWS_A_LANGUAGE: i64 = 100;
 
+/// The most memories an id may be held by and still name them
+/// (`Store::named`), and how many different ids of a question are looked up.
+const NAMES_AT_MOST: usize = 3;
+const NAMED_IDS: usize = 8;
+
 /// One place in this many of a page is kept for what only an id found,
 /// when a question in another language is ranked by meaning (`Store::fuse`).
 const WORD_PLACES: usize = 5;
@@ -553,6 +618,11 @@ fn words(raw: &str) -> impl Iterator<Item = &str> {
 /// An id, a commit, a number: a word of no language (`Store::reads`).
 fn numbered(word: &str) -> bool {
     word.chars().any(char::is_numeric)
+}
+
+/// An id, a commit: a word holding both a letter and a digit.
+fn is_id(word: &str) -> bool {
+    numbered(word) && word.chars().any(char::is_alphabetic)
 }
 
 /// One word as a match for itself and nothing else.

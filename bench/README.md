@@ -1392,6 +1392,51 @@ start, for 31 of the second-language wordings on the shipped build and 50 on thi
 each, 260 of them any on both. Two loads of the same notes give a slightly different start
 block, so single messages differ between runs of this last check where the totals do not.
 
+### Asked by an id (2026-12-21)
+
+The rows above leave a note asked for by an identifier mostly unbrought, 12 of 57 in another
+language and 10 in English: a message brings what both rankings agree on, and an id means
+nothing to the embedder. Now a word holding a letter and a digit that at most three of the
+memories a reader may see hold names them (`Store::named`): they come first, at a score above
+any agreement, in any language and with or without vectors. At most eight different ids of a
+message are looked up. The same throwaway home and notes, every row through the real hook,
+shipped build then this one:
+
+| | shipped | built |
+|---|---|---|
+| right note brought, of 60: English wording | 60 | 60 |
+| the five other languages | 50, 56, 57, 37, 29 | 50, 56, 57, 37, 29 |
+| `recall`, right note in the top 5 / top 30: English | 60 / 60 | 60 / 60 |
+| the five other languages, top 5 | 54, 58, 58, 53, 55 | 54, 58, 58, 53, 55 |
+| the five other languages, top 30 | 58, 59, 60, 58, 60 | 58, 59, 60, 58, 60 |
+| 289 real messages in another language: notes each, messages with any | 2.72, 278 | 2.73, 280 |
+| the 11 real messages in the notes' language | 2.18, 10 | 2.18, 10 |
+| the 289 messages in English | 2.36, 261 | 2.37, 263 |
+| by an identifier, another language: brought, top 5, top 30, of 57 | 12, 30, 57 | **51, 57, 57** |
+| by an identifier, English: brought, top 5, top 30 | 10, 20, 49 | **51, 57, 57** |
+
+The six never brought are held back (four subagent reports, one unvouched note, one status
+note), which a message never brings. Message by message, both builds on one home: the same
+build run twice changes 2 of the 589 messages, because ties in rank are broken in hash order.
+25 messages got a note by an id they name: 12 of the 289 in another language, 7 of them a
+note the shipped build had not brought, 1 of the 11, and 12 of the 289 in English (6 new).
+Every note added beyond the shipped build's came this way but one, within that noise. Read
+by hand, the 7 new: four are the note the id is about (SEC2-L, RN1-P, CF1, SC1), one is
+loosely so (PJ2 brought a note on old backups that names it), one came from "bm25" in a
+pasted page, and "D3", a task, brought a note about the d3 charting library.
+
+Folding the other-language id vote and its last places into this rule, a smaller change,
+held every row of the table, but 9 of the notes it added were not named by an id: ids held by
+more than three notes (SC2, SEC2, M9) no longer voted, and what those messages had been
+brought changed. Not kept.
+
+With the pinned rules and a session start before each message (each build on a load of its
+own): the right note brought for 48 and 49 of the wordings in the first other language and
+58 and 59 of the English ones (brought only; what the start showed is not counted); real
+messages 2.45 and 2.46 notes each in the other language, 2.30 and 2.30 in English. The 11
+in the notes' language brought 1.73 and 1.64: one note was in the second load's start block
+and so not brought again, checked by asking each load for its start.
+
 ## Conversations beside the memories (2026-12-17)
 
 `tests/perf.rs`, `recall_stays_fast_with_an_archive_beside_the_memories`: 10,000 memories, and
