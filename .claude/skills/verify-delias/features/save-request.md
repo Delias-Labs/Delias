@@ -27,4 +27,4 @@ Preconditions:
 ## Gotchas
 
 - A one-shot `nv mcp recall` or `list` does not count as an agent connecting: the server greets the daemon a few seconds after it starts (it waits for Claude Code's process file, which the instance has none of), and the call exits first. Use the `mcp-ready` call above. `nv mcp remember` does count: a save is proof an agent has the tool.
-- The request is not printed by the Stop hook any more; only by `prompt` and, as `hookSpecificOutput.additionalContext`, `tool-done`.
+- The request comes only from `prompt` and, as `hookSpecificOutput.additionalContext`, from `tool-done`. The Stop hook does not print it.
