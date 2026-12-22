@@ -35,6 +35,8 @@ fn a_session_is_asked_to_recall_once_and_again_after_a_compaction() {
     );
     let report = "<task-notification>\n<summary>fix the invoice rounding bug</summary>\n</task-notification>";
     assert_eq!(say("s1", report), "", "a background task's report");
+    let message = "<agent-message from=\"a58ae6e71ac1b8d1d\">\nfix the invoice rounding bug\n</agent-message>";
+    assert_eq!(say("s1", message), "", "a subagent's message");
     let first = say("s1", "fix the invoice rounding bug");
     assert!(first.contains(NUDGE), "first message: {first:?}");
     assert!(!first.contains(BRIEF));
