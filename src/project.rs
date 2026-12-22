@@ -98,6 +98,22 @@ pub fn named(project: &str) -> String {
     }
 }
 
+/// A project someone asks to read. The disk is looked at here, before the lock
+/// on the store (`Store::to_read`): a mount that hangs holds up one question.
+pub struct Asked {
+    pub given: String,
+    /// Where a save by that name goes, when it is a link and not the folder's
+    /// own name.
+    pub leads_to: Option<String>,
+}
+
+pub fn asked(given: String) -> Asked {
+    let leads_to = (!stands(&given))
+        .then(|| named(&given))
+        .filter(|to| *to != given);
+    Asked { given, leads_to }
+}
+
 fn is_dir(path: &str) -> bool {
     Path::new(path).is_dir()
 }

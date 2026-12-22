@@ -195,3 +195,91 @@ fn a_move_made_unseen_is_told_with_a_command() {
     let (said, _) = d.cli(&["doctor"]);
     assert!(!said.contains("moved?"), "{said}");
 }
+
+/// A project named by a link to it is read where a save through the link is
+/// stored. A folder with memory of its own is still read by its name, even
+/// with a repository around it, and so is a path that became a link.
+#[cfg(unix)]
+#[test]
+fn a_project_named_through_a_link_is_read_where_it_is_saved() {
+    let d = Daemon::start();
+    let base = std::fs::canonicalize(&d.home).unwrap();
+    let at = |p: &str| base.join(p).to_string_lossy().into_owned();
+    std::fs::create_dir_all(at("app/src")).unwrap();
+    std::fs::create_dir_all(at("outer/notes")).unwrap();
+    std::os::unix::fs::symlink(at("app"), at("link")).unwrap();
+    // Before `app` and `outer` are repositories.
+    let old = d.save("the walrus eats at noon", "claude-code", &at("outer/notes"));
+    std::fs::create_dir(at("app/.git")).unwrap();
+    std::fs::create_dir(at("outer/.git")).unwrap();
+    let saved = d.save("the parser is written by hand", "claude-code", &at("link"));
+    assert_eq!(saved["project"], at("app"));
+
+    for (named, says) in [
+        ("app", "parser"),
+        ("link", "parser"),
+        ("link/src", "parser"),
+        ("outer/notes", "walrus"),
+    ] {
+        let project = at(named);
+        for path in [
+            format!("/api/memories?project={project}"),
+            format!("/api/search?q=parser%20walrus&project={project}"),
+            format!("/api/context?project={project}"),
+        ] {
+            let found = d.get(&path).to_string();
+            assert!(found.contains(says), "{path}: {found}");
+        }
+        let (listed, ok) = d.cli(&["list", "-p", &project]);
+        assert!(ok && listed.contains(says), "{named}: {listed}");
+    }
+    let listed = |p: &str| d.get(&format!("/api/memories?project={}", at(p)));
+    assert_eq!(listed("outer"), serde_json::json!([]));
+
+    // Made global and put back, it is where it was, not in the repository.
+    let id = old["id"].as_str().unwrap();
+    let shelve = |to: serde_json::Value| {
+        d.post(
+            &format!("/api/memories/{id}/shelf"),
+            serde_json::json!({ "project": to }),
+        )
+    };
+    shelve(serde_json::Value::Null);
+    let back = shelve(at("outer/notes").into());
+    assert_eq!(back["project"], at("outer/notes"));
+
+    // Forgotten, it is still in the folder's list of everything.
+    d.save("the otter naps at two", "claude-code", &at("outer"));
+    d.cli(&["forget", id]);
+    let (all, _) = d.cli(&["list", "--all", "-p", &at("outer/notes")]);
+    assert!(all.contains("walrus") && !all.contains("otter"), "{all}");
+    // And hides nothing from a link to the folder, saved to the repository.
+    std::os::unix::fs::symlink(at("outer/notes"), at("to-notes")).unwrap();
+    d.save("the heron waits", "claude-code", &at("to-notes"));
+    assert!(listed("to-notes").to_string().contains("heron"));
+
+    // A folder copied elsewhere, with a link left at its path and nothing said
+    // about it: what is stored under that path is still read by it.
+    for folder in ["left", "copy"] {
+        std::fs::create_dir(at(folder)).unwrap();
+    }
+    d.save("the badger digs", "claude-code", &at("left"));
+    std::fs::remove_dir(at("left")).unwrap();
+    std::os::unix::fs::symlink(at("copy"), at("left")).unwrap();
+    d.save("the lynx hides", "claude-code", &at("copy"));
+    assert!(listed("left").to_string().contains("badger"));
+
+    // A link to a worktree of a repository that moved, which names it by the
+    // old path.
+    std::fs::create_dir_all(at("app/.git/worktrees/wt")).unwrap();
+    std::fs::create_dir(at("wt")).unwrap();
+    let gitdir = format!("gitdir: {}", at("app/.git/worktrees/wt"));
+    std::fs::write(at("wt/.git"), gitdir).unwrap();
+    std::os::unix::fs::symlink(at("wt"), at("to-wt")).unwrap();
+    d.hook("session-start", serde_json::json!({"cwd": at("app")}));
+    std::fs::remove_file(at("link")).unwrap();
+    std::fs::rename(at("app"), at("app2")).unwrap();
+    d.hook("session-start", serde_json::json!({"cwd": at("app2")}));
+    assert!(listed("app2").to_string().contains("parser"));
+    assert!(listed("to-wt").to_string().contains("parser"));
+}

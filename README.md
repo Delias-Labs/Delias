@@ -45,7 +45,9 @@ Four properties the design refuses to compromise on:
 Memory belongs to a **repository**, not a directory: git worktrees of the same project
 share what they know, so reviewing a branch in one and fixing it in another are the same
 context. Submodules stay separate — a submodule is a different codebase that happens to
-be checked out inside this one.
+be checked out inside this one. A link to the repository names the same project,
+whether you save by that path or read by it, unless memory was already kept under the
+link's own path: then reading by it shows that.
 
 Rename or move that folder and its memory comes along: the next session you start in the
 new place finds its notes, rules and past conversations, and a session still open from

@@ -2,7 +2,7 @@
 //! taking what is stored under a folder along when it moves.
 
 use super::Store;
-use crate::project::Moves;
+use crate::project::{Asked, Moves};
 use rusqlite::Connection;
 use std::path::Path;
 
@@ -17,6 +17,31 @@ impl Store {
     /// answering.
     pub fn follow(&self, project: Option<String>) -> rusqlite::Result<Option<String>> {
         follow(&self.conn, project)
+    }
+
+    /// The project to read for `asked`: its name as given, but for a link with
+    /// nothing stored under it, where a save through the link goes. So no
+    /// question that found something finds less.
+    ///
+    /// Known limit: while anything, a forgotten memory too, is stored under the
+    /// link's own name, what is saved through it is read by the folder's name
+    /// only. `relocate` brings the two together.
+    pub fn to_read(&self, asked: Option<Asked>) -> rusqlite::Result<Option<String>> {
+        let Some(Asked { given, leads_to }) = asked else {
+            return Ok(None);
+        };
+        let moves = self.moves()?;
+        let at = moves.follow(&given);
+        let Some(saved) = leads_to else {
+            return Ok(Some(at));
+        };
+        let holds: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM memories WHERE project = ?1) \
+             OR EXISTS(SELECT 1 FROM passages WHERE project = ?1)",
+            [&at],
+            |r| r.get(0),
+        )?;
+        Ok(Some(if holds { at } else { moves.follow(&saved) }))
     }
 
     /// A session starts in `project`: that is where its folder is now, and no

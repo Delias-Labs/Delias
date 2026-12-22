@@ -1,6 +1,7 @@
 use crate::archive::Ask;
 use crate::config::Config;
 use crate::mode::{Choice, Who};
+use crate::project::Asked;
 use crate::store::{ListFilter, Memory, NewMemory, Scopes, Shelf, Store, View};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -145,6 +146,24 @@ impl From<tokio::task::JoinError> for ApiError {
 
 fn err(code: StatusCode, msg: impl std::fmt::Display) -> ApiError {
     ApiError(code, Json(serde_json::json!({ "error": msg.to_string() })))
+}
+
+/// How long a disk may take to say where a link leads.
+const LINK_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// `project::asked`, off the executor and not waited for past `LINK_WAIT`: a
+/// mount that does not answer costs the link, not the answer from the store.
+async fn asked(project: Option<String>) -> Option<Asked> {
+    let given = project?;
+    let name = given.clone();
+    let look = tokio::task::spawn_blocking(|| crate::project::asked(name));
+    match tokio::time::timeout(LINK_WAIT, look).await {
+        Ok(Ok(asked)) => Some(asked),
+        _ => Some(Asked {
+            given,
+            leads_to: None,
+        }),
+    }
 }
 
 /// `view=a:b,c:d`: the scopes a reader sees. Unset, every one of them.
@@ -1169,6 +1188,7 @@ async fn context(
 ) -> ApiResult<Json<serde_json::Value>> {
     let started = std::time::Instant::now();
     let budget = q.budget.unwrap_or(4800).clamp(200, 40_000);
+    let asked = asked(Some(q.project.clone())).await;
     let mut store = state.store.lock().unwrap();
     let who = Who::from_headers(&headers, q.session.clone(), &store)?;
     // The mode the session's environment asks for (`DELIAS_MODE`) becomes
@@ -1187,7 +1207,8 @@ async fn context(
     }
     let view = View {
         scopes: seen_by(&store, &who, q.view.as_deref())?,
-        ..View::in_project(&store.moves()?.follow(&q.project))
+        project: store.to_read(asked)?,
+        ..Default::default()
     };
     // What the brief said before the compaction is gone from the agent's
     // context with everything else, so the next message gets one again.
@@ -1264,9 +1285,10 @@ async fn rules(
     State(state): State<AppState>,
     Query(q): Query<RulesQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    let asked = asked(q.project).await;
     let store = state.store.lock().unwrap();
     let view = View {
-        project: store.follow(q.project)?,
+        project: store.to_read(asked)?,
         scopes: scopes(q.view.as_deref())?,
         ..Default::default()
     };
@@ -1292,10 +1314,11 @@ async fn list(
     headers: HeaderMap,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<Vec<Memory>>> {
+    let asked = asked(q.project).await;
     let store = state.store.lock().unwrap();
     let filter = ListFilter {
         view: View {
-            project: store.follow(q.project)?,
+            project: store.to_read(asked)?,
             shelf: q.shelf.unwrap_or(Shelf::Own),
             scopes: seen_by(
                 &store,
@@ -1719,10 +1742,9 @@ async fn shelf(
     Path(id): Path<String>,
     Json(body): Json<ShelfBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    // As given unless its folder moved, like the list and search routes: the
-    // dashboard sends a path it was handed by `projects()`, and resolving it
-    // again could move the memory to whichever repository encloses a
-    // directory that is gone.
+    // As given unless its folder moved: the dashboard sends a path it was
+    // handed by `projects()`, and resolving it again could move the memory to
+    // whichever repository encloses it.
     let project = body.project.filter(|p| !p.trim().is_empty());
     let store = state.store.lock().unwrap();
     let project = store.follow(project)?;
@@ -2294,11 +2316,12 @@ async fn search(
     let limit = sq.limit;
     // The brief is chosen from these hits, so it too is only what the
     // session's mode sees.
+    let asked = asked(sq.project).await;
     let (seen, project) = {
         let store = state.store.lock().unwrap();
         (
             seen_by(&store, &who, sq.view.as_deref())?,
-            store.follow(sq.project)?,
+            store.to_read(asked)?,
         )
     };
     let filter = ListFilter {
