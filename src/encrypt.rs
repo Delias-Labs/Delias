@@ -384,20 +384,20 @@ mod keychain {
     /// an old build made would stop for a dialog no one sees. The tool makes
     /// and reads every item, so the reader is always the program trusted.
     #[cfg(not(test))]
-    fn security() -> Result<PathBuf> {
-        Ok(PathBuf::from("/usr/bin/security"))
+    fn security() -> Result<(PathBuf, Duration)> {
+        Ok((PathBuf::from("/usr/bin/security"), DEADLINE))
     }
 
-    // Tests name a stand-in per thread, and without one get none: the real
-    // tool is never run from a test.
+    // Tests name a stand-in and its deadline per thread, and without one get
+    // none: the real tool is never run from a test.
     #[cfg(test)]
     thread_local! {
-        pub static STAND_IN: std::cell::RefCell<Option<PathBuf>> =
+        pub static STAND_IN: std::cell::RefCell<Option<(PathBuf, Duration)>> =
             const { std::cell::RefCell::new(None) };
     }
 
     #[cfg(test)]
-    fn security() -> Result<PathBuf> {
+    fn security() -> Result<(PathBuf, Duration)> {
         STAND_IN
             .with(|s| s.borrow().clone())
             .context("no Keychain in tests")
@@ -406,12 +406,8 @@ mod keychain {
     /// How long the tool may take. A locked login Keychain makes it wait on
     /// an unlock dialog, for minutes or for ever when no one is at the
     /// screen, and every hook would wait behind it.
-    const DEADLINE: Duration = if cfg!(test) {
-        // Room for a script to start on a busy machine.
-        Duration::from_secs(2)
-    } else {
-        Duration::from_secs(5)
-    };
+    #[cfg(not(test))]
+    const DEADLINE: Duration = Duration::from_secs(5);
 
     /// What to do about a Keychain that stays locked.
     const UNLOCK: &str = "Unlock it (log in at the Mac, or run `security unlock-keychain` \
@@ -421,7 +417,8 @@ mod keychain {
     /// at the deadline: the tool is killed and reaped, and the error says the
     /// Keychain is probably locked.
     fn run(args: &[&std::ffi::OsStr], input: Option<&str>) -> Result<Output> {
-        let mut child = Command::new(security()?)
+        let (tool, deadline) = security()?;
+        let mut child = Command::new(tool)
             .args(args)
             .stdin(if input.is_some() {
                 Stdio::piped()
@@ -441,13 +438,13 @@ mod keychain {
         }
         let start = Instant::now();
         while child.try_wait()?.is_none() {
-            if start.elapsed() >= DEADLINE {
+            if start.elapsed() >= deadline {
                 child.kill().ok();
                 child.wait().ok();
                 bail!(
                     "the login Keychain did not answer within {} s; it is probably locked \
                      and waiting for its password. {UNLOCK}",
-                    DEADLINE.as_secs_f32()
+                    deadline.as_secs_f32()
                 );
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -744,15 +741,16 @@ mod tests {
         assert!(opens(&new.unwrap(), &Key::parse(&hex).unwrap()));
     }
 
-    /// A stand-in for the Keychain tool: a shell script with `body`.
+    /// A stand-in for the Keychain tool: a shell script with `body`,
+    /// given up on after `secs`.
     #[cfg(target_os = "macos")]
-    fn stand_in(name: &str, body: &str) -> PathBuf {
+    fn stand_in(name: &str, secs: u64, body: &str) {
         use std::os::unix::fs::PermissionsExt;
         let script = dir(name).join("security");
         std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        keychain::STAND_IN.with(|s| *s.borrow_mut() = Some(script.clone()));
-        script
+        let deadline = std::time::Duration::from_secs(secs);
+        keychain::STAND_IN.with(|s| *s.borrow_mut() = Some((script, deadline)));
     }
 
     #[cfg(target_os = "macos")]
@@ -761,6 +759,7 @@ mod tests {
         let pid = dir("kc-hang").join("pid");
         stand_in(
             "kc-hang",
+            2,
             &format!("echo $$ > '{}'\nexec sleep 30", pid.display()),
         );
         for attempt in [
@@ -787,15 +786,18 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_keychain_that_cannot_ask_for_its_password_says_so() {
+        // These answer, so the deadline is only there to end a broken run: a
+        // script can take over 2 s to start on a busy machine.
         stand_in(
             "kc-ssh",
+            60,
             "echo 'security: SecKeychainSearchCopyNext: User interaction is not allowed.' >&2\nexit 36",
         );
         let err = format!("{:#}", keychain::get("acct").unwrap_err());
         assert!(err.contains("cannot show the dialog"), "{err}");
-        stand_in("kc-none", "exit 44");
+        stand_in("kc-none", 60, "exit 44");
         assert!(keychain::get("acct").unwrap().is_none());
-        stand_in("kc-some", "echo abc");
+        stand_in("kc-some", 60, "echo abc");
         assert_eq!(keychain::get("acct").unwrap().as_deref(), Some("abc"));
     }
 
