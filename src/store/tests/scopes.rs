@@ -336,7 +336,7 @@ fn a_shared_memory_is_seen_by_the_scope_it_was_shared_with() {
 fn a_shared_global_memory_is_hidden_only_by_what_the_reader_also_sees() {
     let mut s = store();
     let global = put(&mut s, "answers in english", None, Some("team:a"));
-    let mut n = NewMemory::new("answers in russian");
+    let mut n = NewMemory::new("answers in spanish");
     n.project = Some("/a".into());
     n.scope = Some("team:a".into());
     n.shadows = Some(global.id.clone());
@@ -357,12 +357,12 @@ fn a_shared_global_memory_is_hidden_only_by_what_the_reader_also_sees() {
     for r in &readers {
         assert_eq!(seen(&s, r.clone()), ["answers in english"], "{r:?}");
     }
-    assert_eq!(seen(&s, any_of(&["team:a"])), ["answers in russian"]);
+    assert_eq!(seen(&s, any_of(&["team:a"])), ["answers in spanish"]);
     for with in ["team:b", "work:me"] {
         s.share(&local.id, with).unwrap().unwrap();
     }
     for r in &readers {
-        assert_eq!(seen(&s, r.clone()), ["answers in russian"], "{r:?}");
+        assert_eq!(seen(&s, r.clone()), ["answers in spanish"], "{r:?}");
     }
 }
 

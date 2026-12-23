@@ -194,7 +194,7 @@ const RULES: &[Rule] = &[
 static COMPILED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     RULES
         .iter()
-        // An ASCII word boundary: in Unicode a key glued to a Cyrillic word
+        // An ASCII word boundary: in Unicode a key glued to a word of another script
         // (`кодsk-ant-…`) has none in front of it.
         .map(|r| Regex::new(&r.pattern.replace(r"\b", r"(?-u:\b)")))
         .map(|r| r.expect("a rule's pattern compiles"))

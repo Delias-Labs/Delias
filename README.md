@@ -626,7 +626,7 @@ above the notes:
 
 Rules you set, in your words:
 
-- никогда не пушь в main без спроса
+- nunca hagas push a main sin preguntar
 - always run the linter before pushing
 ```
 

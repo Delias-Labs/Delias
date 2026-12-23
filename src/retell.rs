@@ -23,7 +23,7 @@
 //! No word lists: whether a sentence reads like a rule is asked of the same
 //! cross-lingual model, against a few English examples (`Gate`), so nothing
 //! is tied to one language's words. Known limit: both re-telling thresholds
-//! and `RULE_FLOOR` were set on one owner's Russian and English, and other
+//! and `RULE_FLOOR` were set on one owner's two languages, and other
 //! languages were checked on hand-written sentences only.
 
 use crate::llm::{AnyEmbedder, Voucher};
@@ -982,7 +982,7 @@ mod tests {
         assert!(is_question("هل انتهى الاستيراد؟"));
         assert!(is_question("¿Por qué vuelve a fallar el test"));
         assert!(!is_question("always use pnpm"));
-        // Without a mark it is the gate's to judge, in Russian as anywhere.
+        // Without a mark it is the gate's to judge, in this language as in any.
         assert!(!is_question("Как будто ты не слышал"));
     }
 
@@ -1416,15 +1416,15 @@ mod tests {
     #[test]
     fn a_rule_said_again_after_a_move_is_noticed_in_the_new_place() {
         let b = Bench::new(&[
-            ("always answer in Russian", at(0.0)),
-            ("answer in Russian, always", at(deg(0.95))),
+            ("always answer in Spanish", at(0.0)),
+            ("answer in Spanish, always", at(deg(0.95))),
         ]);
-        b.say("always answer in Russian", "s1", 1000, None);
+        b.say("always answer in Spanish", "s1", 1000, None);
         let to = std::fs::canonicalize(crate::store::scratch("delias-retold")).unwrap();
         let to = to.to_string_lossy();
         b.store.lock().unwrap().relocate("/w", &to).unwrap();
         assert_eq!(
-            b.say("answer in Russian, always", "s2", 9000, None),
+            b.say("answer in Spanish, always", "s2", 9000, None),
             retold(false, 0)
         );
         assert!(b.rules().is_empty(), "none under the old path");
@@ -1435,24 +1435,24 @@ mod tests {
     #[test]
     fn a_sentence_said_again_elsewhere_or_later_is_a_candidate() {
         let b = Bench::new(&[
-            ("always answer in Russian", at(0.0)),
-            ("answer in Russian, always", at(deg(0.89))),
-            ("please always answer me in Russian", at(-deg(0.89))),
+            ("always answer in Spanish", at(0.0)),
+            ("answer in Spanish, always", at(deg(0.89))),
+            ("please always answer me in Spanish", at(-deg(0.89))),
         ]);
         assert_eq!(
-            b.say("always answer in Russian", "s1", 1000, None),
+            b.say("always answer in Spanish", "s1", 1000, None),
             Seen::New
         );
         // The same session an hour on: still the same conversation.
         assert_eq!(
-            b.say("answer in Russian, always", "s1", 1000 + 3600, None),
+            b.say("answer in Spanish, always", "s1", 1000 + 3600, None),
             Seen::New
         );
         assert!(b.rules().is_empty());
         // Another session: said again.
         assert_eq!(
             b.say(
-                "please always answer me in Russian",
+                "please always answer me in Spanish",
                 "s2",
                 1000 + 3700,
                 None
@@ -1462,7 +1462,7 @@ mod tests {
         let rules = b.rules();
         assert_eq!(rules.len(), 1);
         // The newer wording, and where it was said.
-        assert_eq!(rules[0].content, "please always answer me in Russian");
+        assert_eq!(rules[0].content, "please always answer me in Spanish");
         assert_eq!(rules[0].agent, RETOLD_CANDIDATE);
         assert_eq!(rules[0].kind, "procedural");
         assert_eq!(rules[0].said_at, Some(1000 + 3700));
@@ -1570,21 +1570,21 @@ mod tests {
     #[test]
     fn a_rule_said_a_third_time_replaces_its_pin_with_the_newest_wording() {
         let b = Bench::new(&[
-            ("always write the replies in Russian", at(0.0)),
-            ("write the replies in Russian, always", at(5.0)),
-            ("replies always in Russian", at(8.0)),
+            ("always write the replies in Spanish", at(0.0)),
+            ("write the replies in Spanish, always", at(5.0)),
+            ("replies always in Spanish", at(8.0)),
         ]);
-        b.say("always write the replies in Russian", "s1", 0, None);
-        b.say("write the replies in Russian, always", "s2", 10, None);
+        b.say("always write the replies in Spanish", "s1", 0, None);
+        b.say("write the replies in Spanish, always", "s2", 10, None);
         let first = b.rules();
         assert_eq!(first.len(), 1);
         assert_eq!(
-            b.say("replies always in Russian", "s3", 20, None),
+            b.say("replies always in Spanish", "s3", 20, None),
             retold(false, 1)
         );
         let rules = b.rules();
         assert_eq!(rules.len(), 1);
-        assert_eq!(rules[0].content, "replies always in Russian");
+        assert_eq!(rules[0].content, "replies always in Spanish");
         let old = b.store.lock().unwrap().get(&first[0].id).unwrap().unwrap();
         assert_eq!(old.status, "superseded");
         assert_eq!(old.superseded_by.as_deref(), Some(rules[0].id.as_str()));
@@ -1712,13 +1712,13 @@ mod tests {
     #[test]
     fn approving_a_candidate_makes_it_a_pin() {
         let b = Bench::new(&[
-            ("always answer in Russian", at(0.0)),
-            ("answer in Russian always", at(5.0)),
-            ("answer always in Russian", at(7.0)),
-            ("in Russian, always answer", at(6.0)),
+            ("always answer in Spanish", at(0.0)),
+            ("answer in Spanish always", at(5.0)),
+            ("answer always in Spanish", at(7.0)),
+            ("in Spanish, always answer", at(6.0)),
         ]);
-        b.say("always answer in Russian", "s1", 0, None);
-        b.say("answer in Russian always", "s2", 10, None);
+        b.say("always answer in Spanish", "s1", 0, None);
+        b.say("answer in Spanish always", "s2", 10, None);
         let id = b.rules()[0].id.clone();
         {
             let mut st = b.store.lock().unwrap();
@@ -1734,12 +1734,12 @@ mod tests {
         // Said again without a key: the newer words wait beside the pin,
         // which stays as the user approved it.
         assert_eq!(
-            b.say("answer always in Russian", "s3", 20, None),
+            b.say("answer always in Spanish", "s3", 20, None),
             retold(false, 0)
         );
         // And again: that candidate takes the newest words, the pin still not.
         assert_eq!(
-            b.say("in Russian, always answer", "s4", 30, None),
+            b.say("in Spanish, always answer", "s4", 30, None),
             retold(false, 1)
         );
         let shown = |b: &Bench| -> Vec<String> {
@@ -1750,7 +1750,7 @@ mod tests {
                 .collect()
         };
         assert_eq!(b.rules().len(), 2);
-        assert_eq!(shown(&b), vec!["answer in Russian always"]);
+        assert_eq!(shown(&b), vec!["answer in Spanish always"]);
 
         // Approving the newest wording takes the pin's place; a pin just
         // under SAME_PIN of it is another rule and stays.
@@ -1769,7 +1769,7 @@ mod tests {
         shown.sort();
         assert_eq!(
             shown,
-            vec!["a different rule close by", "in Russian, always answer"]
+            vec!["a different rule close by", "in Spanish, always answer"]
         );
         let old = b.store.lock().unwrap().get(&id).unwrap().unwrap();
         assert_eq!(old.status, "superseded");
@@ -1783,14 +1783,14 @@ mod tests {
     #[test]
     fn a_discarded_session_is_neither_kept_nor_compared() {
         let b = Bench::new(&[
-            ("always answer in Russian", at(0.0)),
-            ("answer in Russian always", at(5.0)),
+            ("always answer in Spanish", at(0.0)),
+            ("answer in Spanish always", at(5.0)),
         ]);
-        b.say("always answer in Russian", "s1", 0, None);
+        b.say("always answer in Spanish", "s1", 0, None);
         b.store.lock().unwrap().forget_session("s1").unwrap();
-        assert_eq!(b.say("answer in Russian always", "s2", 10, None), Seen::New);
+        assert_eq!(b.say("answer in Spanish always", "s2", 10, None), Seen::New);
         assert_eq!(
-            b.say("always answer in Russian", "s1", 20, None),
+            b.say("always answer in Spanish", "s1", 20, None),
             Seen::Again
         );
     }
@@ -1798,8 +1798,8 @@ mod tests {
     #[test]
     fn a_no_record_session_is_neither_kept_nor_compared() {
         let b = Bench::new(&[
-            ("always answer in Russian", at(0.0)),
-            ("answer in Russian always", at(5.0)),
+            ("always answer in Spanish", at(0.0)),
+            ("answer in Spanish always", at(5.0)),
         ]);
         b.store
             .lock()
@@ -1808,11 +1808,11 @@ mod tests {
             .unwrap();
         let now = crate::store::now();
         assert_eq!(
-            b.say("always answer in Russian", "s1", now, None),
+            b.say("always answer in Spanish", "s1", now, None),
             Seen::Again
         );
         assert_eq!(
-            b.say("answer in Russian always", "s2", now + 10, None),
+            b.say("answer in Spanish always", "s2", now + 10, None),
             Seen::New
         );
     }
@@ -1821,7 +1821,7 @@ mod tests {
     /// before it is kept, though the session keeps nothing now.
     #[test]
     fn a_line_said_before_a_switch_to_no_record_is_kept() {
-        let b = Bench::new(&[("always answer in Russian", at(0.0))]);
+        let b = Bench::new(&[("always answer in Spanish", at(0.0))]);
         b.store
             .lock()
             .unwrap()
@@ -1829,7 +1829,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             b.say(
-                "always answer in Russian",
+                "always answer in Spanish",
                 "s1",
                 crate::store::now() - 60,
                 None
@@ -1842,7 +1842,7 @@ mod tests {
     /// to no-record counts as said while it kept nothing.
     #[test]
     fn a_line_in_the_second_of_a_switch_to_no_record_is_not_kept() {
-        let b = Bench::new(&[("always answer in Russian", at(0.0))]);
+        let b = Bench::new(&[("always answer in Spanish", at(0.0))]);
         let switch = |c| {
             b.store.lock().unwrap().set_session_mode("s1", c).unwrap();
         };
@@ -1856,7 +1856,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         switch(crate::mode::Choice::Personal);
         assert_eq!(
-            b.say("always answer in Russian", "s1", second, None),
+            b.say("always answer in Spanish", "s1", second, None),
             Seen::Again
         );
     }
@@ -1866,8 +1866,8 @@ mod tests {
     #[test]
     fn a_line_said_while_off_is_not_kept_once_recording_resumes() {
         let b = Bench::new(&[
-            ("always answer in Russian", at(0.0)),
-            ("answer in Russian always", at(5.0)),
+            ("always answer in Spanish", at(0.0)),
+            ("answer in Spanish always", at(5.0)),
         ]);
         let switch = |c| {
             b.store.lock().unwrap().set_session_mode("s1", c).unwrap();
@@ -1882,11 +1882,11 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         switch(crate::mode::Choice::Personal);
         assert_eq!(
-            b.say("always answer in Russian", "s1", said_at, None),
+            b.say("always answer in Spanish", "s1", said_at, None),
             Seen::Again
         );
         assert_eq!(
-            b.say("answer in Russian always", "s2", said_at + 10, None),
+            b.say("answer in Spanish always", "s2", said_at + 10, None),
             Seen::New,
             "nothing kept to repeat"
         );
@@ -1900,13 +1900,13 @@ mod tests {
     #[test]
     fn the_agents_late_switch_to_off_takes_back_what_was_kept_from_its_line() {
         let b = Bench::new(&[
-            ("always answer in Russian", at(0.0)),
-            ("answer in Russian always", at(5.0)),
+            ("always answer in Spanish", at(0.0)),
+            ("answer in Spanish always", at(5.0)),
             ("keep the tests green", at(90.0)),
         ]);
         let now = crate::store::now();
-        b.say("always answer in Russian", "s2", now - 300, None);
-        b.say("answer in Russian always", "s3", now - 200, None);
+        b.say("always answer in Spanish", "s2", now - 300, None);
+        b.say("answer in Spanish always", "s3", now - 200, None);
         let shelf = View::exactly(Some("/w".into()));
         let rules = || b.store.lock().unwrap().rules(&shelf).unwrap();
         let first = rules();
@@ -1917,7 +1917,7 @@ mod tests {
         );
         b.store.lock().unwrap().note_prompt("s1").unwrap();
         assert!(matches!(
-            b.say("always answer in Russian", "s1", now, None),
+            b.say("always answer in Spanish", "s1", now, None),
             Seen::Retold { merged: 1, .. }
         ));
         let off = rules();
@@ -1931,7 +1931,7 @@ mod tests {
             .unwrap();
         let st = b.store.lock().unwrap();
         assert!(
-            !st.has_sentence("s1", now, "always answer in Russian")
+            !st.has_sentence("s1", now, "always answer in Spanish")
                 .unwrap()
         );
         assert!(
@@ -1950,7 +1950,7 @@ mod tests {
     /// A switch to off landing while a line is embedded: it is not kept.
     #[test]
     fn a_switch_to_off_while_a_line_is_embedded_keeps_nothing() {
-        let b = Bench::new(&[("always answer in Russian", at(0.0))]);
+        let b = Bench::new(&[("always answer in Spanish", at(0.0))]);
         // A second ahead, so the switch made during the call is never after it.
         let now = crate::store::now() + 1;
         let embed = |t: &[String]| {
@@ -1965,8 +1965,8 @@ mod tests {
             project: "/w".into(),
             session: "s1".into(),
             said_at: now,
-            text: "always answer in Russian".into(),
-            message: "always answer in Russian".into(),
+            text: "always answer in Spanish".into(),
+            message: "always answer in Spanish".into(),
             source_ref: format!("transcript:/s1#{now}"),
         };
         assert_eq!(
@@ -1977,7 +1977,7 @@ mod tests {
             !b.store
                 .lock()
                 .unwrap()
-                .has_sentence("s1", now, "always answer in Russian")
+                .has_sentence("s1", now, "always answer in Spanish")
                 .unwrap()
         );
     }
@@ -2010,15 +2010,15 @@ mod tests {
             }
         }
         let b = Bench::new(&[
-            ("always answer in Russian", at(0.0)),
-            ("answer in Russian always", at(5.0)),
+            ("always answer in Spanish", at(0.0)),
+            ("answer in Spanish always", at(5.0)),
         ]);
         // Ahead of the wait, so the switch made during the call is never after it.
         let now = crate::store::now() + DECIDE_AFTER_SECS + 1;
-        b.say("always answer in Russian", "s2", now - 300, None);
+        b.say("always answer in Spanish", "s2", now - 300, None);
         let decider = SwitchesOff(&b.store);
         assert_eq!(
-            b.say("answer in Russian always", "s1", now, Some(&decider)),
+            b.say("answer in Spanish always", "s1", now, Some(&decider)),
             Seen::Again
         );
         let shelf = View::exactly(Some("/w".into()));
@@ -2049,11 +2049,11 @@ mod tests {
             }
         }
         let b = Bench::new(&[
-            ("always answer in Russian", at(0.0)),
-            ("answer in Russian always", at(5.0)),
+            ("always answer in Spanish", at(0.0)),
+            ("answer in Spanish always", at(5.0)),
         ]);
         let now = crate::store::now() + 1;
-        b.say("always answer in Russian", "s2", now - 300, None);
+        b.say("always answer in Spanish", "s2", now - 300, None);
         let decider = Counts(Default::default());
         let seen = std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -2064,7 +2064,7 @@ mod tests {
                     .set_session_mode("s1", crate::mode::Choice::Off)
                     .unwrap();
             });
-            b.say("answer in Russian always", "s1", now, Some(&decider))
+            b.say("answer in Spanish always", "s1", now, Some(&decider))
         });
         assert_eq!(seen, Seen::Again);
         assert_eq!(decider.0.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -2082,7 +2082,7 @@ mod tests {
             "/w",
             "s1",
             now + 1,
-            "always answer in Russian",
+            "always answer in Spanish",
             &at(0.0),
             None,
         )
@@ -2422,9 +2422,9 @@ mod tests {
             ("you broke the tests again, stop it", at(3.0)),
             ("again you broke the tests, stop", at(5.0)),
             ("the tests again, you broke them, stop", at(4.0)),
-            ("always answer in Russian", at(90.0)),
-            ("answer in Russian always", at(93.0)),
-            ("answer always in Russian", at(95.0)),
+            ("always answer in Spanish", at(90.0)),
+            ("answer in Spanish always", at(93.0)),
+            ("answer always in Spanish", at(95.0)),
         ]);
         let yes = says(Some(true));
         b.say("stop breaking the tests again", "s1", 0, None);
@@ -2448,15 +2448,15 @@ mod tests {
 
         // Dropping a session is not forgetting a rule: what it said goes,
         // and the rule can be noticed again from what is left.
-        b.say("always answer in Russian", "s4", 30, None);
-        b.say("answer in Russian always", "s5", 40, None);
+        b.say("always answer in Spanish", "s4", 30, None);
+        b.say("answer in Spanish always", "s5", 40, None);
         b.store.lock().unwrap().forget_session("s5").unwrap();
         assert!(b.rules().is_empty());
         assert_eq!(
-            b.say("answer always in Russian", "s6", 50, None),
+            b.say("answer always in Spanish", "s6", 50, None),
             retold(false, 0)
         );
-        assert_eq!(b.rules()[0].content, "answer always in Russian");
+        assert_eq!(b.rules()[0].content, "answer always in Spanish");
     }
 
     #[test]

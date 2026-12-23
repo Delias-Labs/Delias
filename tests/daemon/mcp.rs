@@ -167,7 +167,7 @@ fn a_chat_server_with_no_project_saves_globally_and_recalls_everywhere() {
     let saved = shim
         .tool(
             "remember",
-            serde_json::json!({"content": "The user prefers answers in Russian."}),
+            serde_json::json!({"content": "The user prefers answers in Spanish."}),
         )
         .to_string();
     drop(shim);
@@ -179,7 +179,7 @@ fn a_chat_server_with_no_project_saves_globally_and_recalls_everywhere() {
     assert_eq!(d.get("/api/status")["mcp_seen"], false);
     let global = d.get("/api/memories?shelf=global");
     assert!(
-        global.to_string().contains("prefers answers in Russian"),
+        global.to_string().contains("prefers answers in Spanish"),
         "not on the global shelf: {global}"
     );
 }

@@ -35,7 +35,7 @@ fn an_update_never_replaces_a_pin() {
         pin.kind = "semantic".into();
         pin.agent = agent.into();
         let id = s.insert(pin).unwrap().id;
-        let now = candidate("Replies to the owner are written in Russian", None);
+        let now = candidate("Replies to the owner are written in Spanish", None);
         let v = Verdict {
             id: id.clone(),
             relation: Relation::Update,
@@ -361,15 +361,15 @@ fn inside_a_project_only_what_would_replace_a_global_memory_hides_it() {
         None,
         &[],
     ));
-    let russian = created(say(
+    let spanish = created(say(
         &mut s,
-        "The user wants answers in Russian.",
+        "The user wants answers in Spanish.",
         "answer language",
         Some("/hashlock"),
         &[],
     ));
     assert!(!shown_in(&s, "/hashlock", &english));
-    assert!(shown_in(&s, "/hashlock", &russian));
+    assert!(shown_in(&s, "/hashlock", &spanish));
     assert!(shown_in(&s, "/elsewhere", &english));
     let global_shelf = ListFilter {
         view: View::exactly(None),
@@ -381,7 +381,7 @@ fn inside_a_project_only_what_would_replace_a_global_memory_hides_it() {
             .iter()
             .any(|m| m.id == english)
     );
-    for id in [&english, &russian] {
+    for id in [&english, &spanish] {
         assert_eq!(s.get(id).unwrap().unwrap().status, "active");
     }
 
@@ -418,21 +418,21 @@ fn a_global_memory_stays_hidden_only_while_what_replaced_it_holds() {
         None,
         &[],
     ));
-    let russian = created(say(
+    let spanish = created(say(
         &mut s,
-        "The user wants answers in Russian.",
+        "The user wants answers in Spanish.",
         "answer language",
         Some("/hashlock"),
         &[],
     ));
     // Too unlike the global wording to replace it on its own account.
     let update = Verdict {
-        id: russian.clone(),
+        id: spanish.clone(),
         relation: Relation::Update,
     };
     let Outcome::Superseded { new: newer, .. } = say(
         &mut s,
-        "Answers here are in Russian, commit messages included.",
+        "Answers here are in Spanish, commit messages included.",
         "answer language",
         Some("/hashlock"),
         &[update],
@@ -444,7 +444,7 @@ fn a_global_memory_stays_hidden_only_while_what_replaced_it_holds() {
     assert!(shown_in(&s, "/hashlock", &english));
 
     let c = candidate(
-        "The user wants answers in Russian.",
+        "The user wants answers in Spanish.",
         Some("answer language"),
     );
     let mut n = as_new(&c);
@@ -457,7 +457,7 @@ fn a_global_memory_stays_hidden_only_while_what_replaced_it_holds() {
 
     let gamma = created(say(
         &mut s,
-        "The user wants answers in Russian.",
+        "The user wants answers in Spanish.",
         "answer language",
         Some("/gamma"),
         &[],
@@ -470,7 +470,7 @@ fn a_global_memory_stays_hidden_only_while_what_replaced_it_holds() {
     // Rewriting either text undoes the judgment that linked them.
     created(say(
         &mut s,
-        "The user wants answers in Russian.",
+        "The user wants answers in Spanish.",
         "answer language",
         Some("/epsilon"),
         &[],
@@ -509,11 +509,11 @@ fn a_global_memory_stays_hidden_only_while_what_replaced_it_holds() {
 #[test]
 fn an_update_verdict_against_a_global_memory_hides_it_in_the_project() {
     let english = "The user wants every answer, commit and comment in English.";
-    let russian = "In Hashlock replies to the user are in Russian.";
+    let spanish = "In Hashlock replies to the user are in Spanish.";
     let setup = || {
         let mut s = store();
         let g = created(say(&mut s, english, "language", None, &[]));
-        let mut c = candidate(russian, Some("language"));
+        let mut c = candidate(spanish, Some("language"));
         c.confidence = 0.95;
         let mut n = as_new(&c);
         n.project = Some("/hashlock".into());
@@ -585,10 +585,10 @@ fn an_update_verdict_against_a_global_memory_hides_it_in_the_project() {
 #[test]
 fn a_global_memory_is_hidden_by_nothing_reconcile_would_not_replace_it_with() {
     let english = "The user wants answers in English.";
-    let russian = "The user wants answers in Russian.";
+    let spanish = "The user wants answers in Spanish.";
     let shown = |s: &Store, id: &str| shown_in(s, "/hashlock", id);
     let in_project = |kind: &str| {
-        let mut c = candidate(russian, Some("answer language"));
+        let mut c = candidate(spanish, Some("answer language"));
         c.kind = kind.into();
         let mut n = as_new(&c);
         n.project = Some("/hashlock".into());

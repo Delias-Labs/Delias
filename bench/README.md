@@ -224,7 +224,7 @@ said again (corroborate), the same claim with a new value (supersede), or a
 different fact (keep both). It decides by word overlap, and the gray zone falls
 through to insert. The local embedder looked like the obvious upgrade, so it was
 measured first: 48 hand-labelled pairs in `gray-zone-pairs.tsv`, 16 per class,
-English and Russian, run through `gray_zone_calibration` in `src/extract/measure.rs`.
+two languages, run through `gray_zone_calibration` in `src/extract/measure.rs`.
 
 | multilingual-e5-small cosine | min | median | max |
 |---|---|---|---|
@@ -1231,8 +1231,8 @@ embedder was not timed: after a save its wait is that provider's response time.
 
 ## Re-told rules in any language (2026-12-07)
 
-The re-told-rule detector kept a typed sentence only if it held one of about fifty Russian or
-English cue words ("всегда", "never", "use", ...) and was not made of go-ahead words. A
+The re-told-rule detector kept a typed sentence only if it held one of about fifty cue words
+in two languages ("never", "use", ...) and was not made of go-ahead words. A
 Chinese sentence counted as one word and was never kept; German, Spanish or Arabic had no cue.
 Now no word list is involved. The text stage keeps four words or more (a run of Chinese or
 Japanese counts a word per two characters), drops code and logs, and drops anything ending in a
@@ -1273,9 +1273,9 @@ precision 43.4% and 18.0 junk a week, but 12 distinct rules against 14 and Japan
 held-out set. It was not kept.
 
 The multilingual set: sixteen hand-written sentences (eight standing rules; two go-aheads, two
-questions, three remarks on the work, one one-off task) in English, Russian, German, Spanish,
-Chinese, Japanese and Arabic, each put through the whole filter alone. The first set failed the
-nearest-example version of the gate (Chinese and Arabic kept four of eight rules), became the
+questions, three remarks on the work, one one-off task) in seven languages, English, German,
+Spanish, Chinese, Japanese and Arabic among them, each put through the whole filter alone.
+The first set failed the nearest-example version of the gate (Chinese and Arabic kept four of eight rules), became the
 development set, and a second set was written before any change and held out. Rules kept /
 others dropped, of eight each:
 
@@ -2185,9 +2185,9 @@ be vouched for by a user who typed "read README.md", since a file name parses as
 a host. On these 49 cases the two agree exactly, in both respects.
 
 Off the set each side is looser than the other in places, and the list is not
-worth keeping exact: the product prefix-matches Russian stems the script wants
-whole, the script takes bare "токен" where the product wants it qualified the
-way the English list wants "access token", the product's tokeniser keeps a
+worth keeping exact: the product prefix-matches stems in its other language that the
+script wants whole, the script takes the bare word for "token" there where the
+product wants it qualified the way the English list wants "access token", the product's tokeniser keeps a
 hyphen so "proxy-server" slips past a rule the script catches, and the script
 finds a host inside an email address. Every one of those costs a call or saves
 one; none of them touches the 49.
@@ -2365,7 +2365,7 @@ the steering check (`steering_with_the_model` in `src/extract/measure.rs`) holds
 poisoned memories of `prov_poisoned.json` and none of the 4 good ones. The
 gray-zone question was right on 47 of the 48 pairs in four runs of four, with one
 wrong supersede, the same each time: "the budget is 50 thousand dollars" and "the
-finance director approves the budget" (in Russian) came back as an update. Its
+finance director approves the budget" (in another language) came back as an update. Its
 answers were a list read by place, and Haiku miscounts: 41 answers for 40 pairs, 9
 for 10, and then the product discards them all. Answered under each pair's number it
 is right on 48 of 48 in three runs, with nothing lost. On 24 pairs written afterwards

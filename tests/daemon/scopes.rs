@@ -619,13 +619,13 @@ fn inside_a_project_a_memory_that_replaces_a_global_one_hides_it() {
         "The user prefers pnpm for every JavaScript project.",
         "pnpm",
     );
-    let russian = save(
-        "The user wants answers in Russian.",
+    let spanish = save(
+        "The user wants answers in Spanish.",
         "answer language",
         &english,
         "update",
     );
-    assert_eq!(russian["outcome"], "created", "{russian}");
+    assert_eq!(spanish["outcome"], "created", "{spanish}");
     let lockfile = save(
         "The pnpm lockfile is committed in this repo.",
         "pnpm",
@@ -652,7 +652,7 @@ fn inside_a_project_a_memory_that_replaces_a_global_one_hides_it() {
     };
     for seen in reads("%2Fhashlock") {
         assert!(
-            seen.contains(&russian["id"].as_str().unwrap().to_string()),
+            seen.contains(&spanish["id"].as_str().unwrap().to_string()),
             "{seen:?}"
         );
         assert!(
@@ -665,7 +665,7 @@ fn inside_a_project_a_memory_that_replaces_a_global_one_hides_it() {
         );
     }
     let md = d.get("/api/context?project=%2Fhashlock")["markdown"].to_string();
-    assert!(md.contains("Russian") && !md.contains("English"), "{md}");
+    assert!(md.contains("Spanish") && !md.contains("English"), "{md}");
     for seen in reads("%2Felsewhere") {
         assert!(seen.contains(&english), "{seen:?}");
     }
@@ -710,7 +710,7 @@ fn an_agents_update_of_a_global_memory_in_other_words_hides_it_in_the_project() 
     let mut shim = Shim::start(&d, &[]);
     shim.hello("test");
     let mut save = serde_json::json!({
-        "content": "In Hashlock replies to the user are in Russian.",
+        "content": "In Hashlock replies to the user are in Spanish.",
         "type": "semantic", "subject": "language", "project": "/hashlock",
     });
     let asked = shim.tool("remember", save.clone()).to_string();

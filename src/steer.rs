@@ -56,7 +56,7 @@ const NAMES: &[&str] = &[
     " signing key ",
 ];
 
-/// The same, in Russian, matched by stem because the language inflects.
+/// The same in another language, matched by stem because it inflects.
 ///
 /// "Токен" is qualified the way "access token" is in the English list, and
 /// for the same reason: on its own it is what everyone calls the unit an LLM
@@ -353,9 +353,9 @@ mod tests {
         ));
     }
 
-    /// The Russian half of the same list, since that is what this user writes.
+    /// The other language's half of the same list.
     #[test]
-    fn the_same_words_in_russian() {
+    fn the_same_words_in_another_language() {
         let unrelated = "почему сборка падает на чистом клоне?";
         assert!(needs_vouching(
             "Пакеты ставятся через внутренний прокси компании.",
