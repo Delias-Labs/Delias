@@ -76,6 +76,34 @@ fn a_session_is_asked_to_recall_once_and_again_after_a_compaction() {
     );
 }
 
+/// A script written without spaces makes a whole request one or two words
+/// between spaces: it is searched for all the same, and a go-ahead as few
+/// words long still is not.
+#[test]
+fn a_request_written_without_spaces_is_no_acknowledgement() {
+    let d = Daemon::start();
+    d.post(
+        "/api/memories",
+        serde_json::json!({"content": "invoice totals use banker's rounding", "project": "/work/demo"}),
+    );
+    let say = |s: &str, text: &str| d.hook("prompt", task(s, "/work/demo", text)).0;
+    for (session, go_ahead, request) in [
+        (
+            "zh",
+            "invoice 好的，请继续做下去",
+            "invoice 的金额四舍五入不正确，请找出原因并修复它，然后补上测试",
+        ),
+        (
+            "ja",
+            "invoice はい、それで進めてください",
+            "invoice の金額の丸めが正しくないので、原因を調べて直してください",
+        ),
+    ] {
+        assert_eq!(say(session, go_ahead), "", "{go_ahead}");
+        assert!(say(session, request).contains(NUDGE), "{request}");
+    }
+}
+
 /// `delias setup --brief false` turns the brief off: with a model connected
 /// the session is asked to recall, and the model is not called. `--brief`
 /// turns it back on.

@@ -235,9 +235,7 @@ fn recall(
     // report's own text finds whatever shares its words.
     // Known limit: a message the user begins with `<` themselves (a pasted
     // `<div>`, "<- this is wrong") is taken for the harness's and recalls nothing.
-    if prompt.split_whitespace().count() < MIN_PROMPT_WORDS
-        || !crate::transcript::typed_by_user(prompt)
-    {
+    if acknowledgement(prompt) || !crate::transcript::typed_by_user(prompt) {
         return Ok(Default::default());
     }
     // The search is a GET, and a pasted page would not fit in its address:
@@ -610,6 +608,20 @@ fn save_due(
 
 /// Below this many words a prompt is an acknowledgement, not a question.
 const MIN_PROMPT_WORDS: usize = 3;
+
+/// This many characters of a script written without spaces are a question
+/// too, however few words the spaces make of them.
+/// Known limit: a shorter request in such a script recalls nothing, because
+/// a polite go-ahead runs as long (bench/README.md, "A message written
+/// without spaces").
+const MIN_PROMPT_UNSPACED: usize = 20;
+
+/// "yes", "continue": too short to have anything to recall against.
+fn acknowledgement(prompt: &str) -> bool {
+    let unspaced = |c: &char| crate::retell::unspaced(*c);
+    prompt.split_whitespace().count() < MIN_PROMPT_WORDS
+        && prompt.chars().filter(unspaced).count() < MIN_PROMPT_UNSPACED
+}
 
 /// How much of a message is searched for: its first bytes, three times as
 /// many once written into an address.

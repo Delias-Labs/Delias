@@ -345,7 +345,7 @@ fn words(t: &str) -> usize {
 
 /// Han, kana, and the scripts of South-East Asia written without spaces.
 /// Known limit: two characters a word was checked on Chinese and Japanese only.
-fn unspaced(c: char) -> bool {
+pub(crate) fn unspaced(c: char) -> bool {
     matches!(c as u32,
         0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF | 0x3040..=0x30FF
         | 0x31F0..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF

@@ -380,11 +380,12 @@ place at the end of a `recall` page. A message in the language of your memories 
 both to agree unless it names an id (below), and so does every message until there are 100
 memories, too few before that to tell a language by. Measured on one store, 60 of its English
 notes, each asked for by a task worded by a model in English and in five other languages:
-the right note was brought for 50, 56, 57, 37 and 29 of the 60 where it had been for 31, 44,
-49, 37 and 28, and for all 60 in English before and after. The two that barely moved are
-written without spaces between words, which this way of telling a language does not see. The price is in how often
-it speaks: 289 real messages in another language brought 2.7 notes each where they had
-brought 1.9, and the same messages put into English brought what they had before, 2.4 each.
+the right note was brought for 50, 56, 57, 51 and 54 of the 60 where it had been for 31, 44,
+49, 37 and 28, and for all 60 in English before and after. The last two are written without
+spaces between words: a message in such a script is searched for from twenty of its characters
+or three words between spaces, and a shorter one is taken for a go-ahead and brings nothing.
+The price is in how often it speaks: 289 real messages in another language brought 2.7 notes
+each where they had brought 1.9, and the same messages put into English brought what they had before, 2.4 each.
 Asked for in another language by an id only one note holds, the note was brought for 12 of
 57 where it had been for 5, and for 51 since ids are looked up on their own (below). The rule
 was chosen on the first of those languages and on the same notes. Details in

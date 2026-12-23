@@ -1378,9 +1378,8 @@ last rows ask for 57 notes by an identifier only that note holds.
 
 No row is under the shipped build's. With no vectors to rank by, the whole question is
 searched by word as before. The last two languages are written without spaces
-between words, so a whole clause is one word to this rule and the product names in it are
-enough for the store to "hold" half: they read as the notes' own language and gain almost
-nothing. The judged row further up is of the build before these three changes, which changed
+between words and gained almost nothing, for a reason found later ("A message written without
+spaces" below). The judged row further up is of the build before these three changes, which changed
 the notes of 19 of the 289 real messages (3 of the 60 judged), and was not redone. Translated
 text has no typos and few pasted ids, so the English rows are the clean case.
 
@@ -1486,6 +1485,39 @@ same number of notes brought in all (1,498 on both builds).
 Putting the rule into the search page itself, the first shape tried, cut a `recall` page: on a
 question in another language every note meaning found counts as agreed, so a second holder
 came after all of them and could fall off a page of 30.
+
+### A message written without spaces (2026-12-23)
+
+The two languages that gained nothing above were first put down to the share of words: a whole
+clause is one word to it. That was wrong. Replayed over the same wordings, the share already
+told 56 of 60 in each of the two for another language. What stopped them was the prompt hook,
+which takes a message of fewer than three words between spaces for a go-ahead ("yes,
+continue") and searches for nothing: 21 and 28 of the 60 tasks brought no note at all. Now
+twenty characters of a script written without spaces are a request too. The same throwaway
+home and notes, every row through the real hook, shipped build then this one:
+
+| | shipped | built |
+|---|---|---|
+| right note brought, of 60: English wording | 60 | 60 |
+| the five other languages | 50, 56, 57, 37, 29 | 50, 56, 57, **51, 54** |
+| tasks that brought anything, the last two languages, of 60 | 39, 32 | 60, 60 |
+| notes for each task, the last two languages | 1.93, 1.60 | 2.98, 3.00 |
+| `recall`, right note in the top 5: the five other languages | 54, 58, 58, 53, 55 | 54, 58, 58, 53, 55 |
+| 40 go-aheads in the last two languages: brought anything | 0 | 0 |
+| 24 short requests in them: brought anything | 0 | 0 |
+
+The rows not listed, the real messages, their English versions and the notes asked for by an
+identifier, are the same on both builds.
+
+The go-aheads (1 to 16 characters) and short requests (4 to 15) were written by a model for
+this check, and the wordings start at 25 characters, so twenty is a bar between the two and not
+a measured best. Two characters a word, the count used for re-told rules, would put it at
+five: 23 of the 24 short requests then bring notes, and so do 29 of the 40 go-aheads, which
+brought none before. Not kept: length does not tell a polite go-ahead from a short request.
+
+Also tried and not kept: counting such a clause in the share of words as a word for every two
+of its characters. All 60 wordings in both languages then read as another language, and the
+right note was brought for 51 and 53, one fewer than without it.
 
 ## Conversations beside the memories (2026-12-17)
 
