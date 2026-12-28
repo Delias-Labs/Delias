@@ -12,7 +12,7 @@
 //! The **timing ceilings** are deliberately loose. A shared runner is several
 //! times slower than a laptop and occasionally pauses altogether, so these are
 //! set to catch a collapse rather than a slowdown, and they compare medians
-//! rather than tails. The honest numbers live in the README and are measured
+//! rather than tails. The honest numbers live in docs/performance.md and are measured
 //! on real hardware.
 //!
 //! Run in release: timings in a debug build measure the debug build.
@@ -380,7 +380,7 @@ fn recall_and_listing_stay_fast_at_scale() {
     let project = "/home/dev/project-3".to_string();
 
     // Ceilings are several times the measured figures on real hardware (see
-    // the budget table in the README), because a shared runner is slower and
+    // the budget table in docs/performance.md), because a shared runner is slower and
     // sometimes stalls. These catch a collapse, not a regression.
     /// What to run, the ceiling in milliseconds, and how to run it.
     type Check<'a> = (&'a str, f64, Box<dyn Fn() + 'a>);

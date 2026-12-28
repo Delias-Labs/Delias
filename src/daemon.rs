@@ -1968,7 +1968,7 @@ struct SearchQuery {
 /// keywords alone, as it does when the embedder fails. Every message's hook
 /// and every MCP recall waits on this: a provider's endpoint can take its
 /// full 60 s timeout, and the local model can be loading or busy with a
-/// batch (up to about a second, README). Two seconds covers the second and
+/// batch (up to about a second, docs/performance.md). Two seconds covers the second and
 /// does not leave a message waiting on the first.
 const QUERY_EMBED_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 

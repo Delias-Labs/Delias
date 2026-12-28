@@ -53,7 +53,7 @@ jobs:
       - name: Performance gates
         run: cargo test --release --test perf -- --nocapture
 
-      # The number in the README is a promise, and a build that quietly doubles
+      # The number in docs/performance.md is a promise, and a build that quietly doubles
       # the binary is worth hearing about on the pull request rather than at
       # release time.
       - name: Size budget
@@ -64,7 +64,7 @@ jobs:
           test "$bytes" -lt 20971520 || { echo "over the 20 MB budget"; exit 1; }
 
       # Idle footprint, which is the budget a daemon is most likely to break by
-      # accident. Generous against the 30 MB in the README because a runner is
+      # accident. Generous against the 30 MB in docs/performance.md because a runner is
       # not a laptop.
       - name: Idle memory
         run: |

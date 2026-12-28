@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The README's "Design budgets" table, measured.
+"""The table in docs/performance.md, measured.
 
 Builds a store of 50,000 memories in a scratch home, starts a daemon on it
 with the local embedder, and times what the table lists: binary size, idle

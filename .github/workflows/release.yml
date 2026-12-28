@@ -62,7 +62,7 @@ jobs:
             shasum -a 256 delias-${{ matrix.target }}.tar.gz > delias-${{ matrix.target }}.tar.gz.sha256
           fi
 
-      # The budget in the README is a promise; a release that quietly doubles
+      # The budget in docs/performance.md is a promise; a release that quietly doubles
       # the binary is the moment to notice, not the next time someone measures.
       - name: Check the size budget
         run: |

@@ -803,12 +803,12 @@ fn offer_history(config: &Config, compute: &crate::llm::Compute) -> Result<()> {
             "  About {calls} calls through your Claude Code, against your Claude plan's limits, or"
         );
         println!("  billed one by one if it is signed in with a key.");
-        // README, "What it costs": $0.13 of calls to a percent, $0.01 a stretch.
+        // docs/models.md: $0.13 of calls to a percent, $0.01 a stretch.
         println!("  Roughly ten of them to one percent of a Team plan's five-hour window, worked");
         println!("  out from an earlier measurement; a smaller plan has less.");
         println!("  Past 80% of a limit Delias stops, and goes on once it resets.\n");
     } else {
-        // README's per-call figure.
+        // The per-call figure in docs/models.md.
         println!(
             "  About {calls} calls: about ${:.2} on Anthropic's default model,",
             calls as f64 * 0.02
@@ -1122,7 +1122,7 @@ fn steering(config: &Config, key: &str, model: Option<&str>) -> Result<()> {
         println!("The steering check goes back to asking the extraction model.");
     } else {
         // The same distinction doctor draws: promising a fallback that is not
-        // connected would mislead exactly the person the README sends here,
+        // connected would mislead exactly the person docs/models.md sends here,
         // who set this key *because* they have no model of their own.
         match crate::llm::Compute::detect(config) {
             crate::llm::Compute::None => println!(
@@ -1555,7 +1555,7 @@ fn print_choices(agent_writes: bool) {
 /// because turning it on starts sending conversations to a second service.
 fn print_steering(config: &Config, has_model: bool) {
     // All four cases, because two of them are the same line only by accident:
-    // a key with no provider behind it is the configuration the README sends
+    // a key with no provider behind it is the configuration docs/models.md sends
     // people to when they have no model at all, so naming a second answerer
     // there would be wrong in exactly the place someone went looking.
     let keyed = config.steering_key().is_some();

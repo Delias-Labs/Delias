@@ -1,0 +1,172 @@
+# Installation
+
+Delias is one binary for macOS and Linux. It needs no runtime, container, or database.
+
+## Build from source
+
+There is no published release yet, so building is the only way to install. You need Rust 1.92
+or later.
+
+```sh
+git clone https://github.com/Delias-Labs/Delias.git
+cd Delias
+cargo build --release
+mkdir -p ~/.local/bin
+cp target/release/delias ~/.local/bin/
+~/.local/bin/delias install
+```
+
+Put the binary in its permanent place before you run `delias install`. The hooks record the
+path it runs from, so they break if you move the file later. If `~/.local/bin` is not on your
+`PATH`, add it.
+
+## What `delias install` does
+
+1. It registers the MCP server and hooks with Claude Code and Codex. On a Mac it also
+   registers the server with the Claude desktop app.
+2. It starts the daemon.
+3. It connects a model to write notes with, and does not ask first: a key it finds in your
+   environment, a local model, or your Claude Code if you have a plan. **From then on your
+   conversations are sent to that model.** [Models and cost](models.md) says how to choose
+   another.
+4. If you have no embeddings provider, it offers the local search model, a 471 MB download
+   that takes 235 MB on disk. Without a terminal to ask in, it starts the download.
+5. It offers to read the sessions already on your machine. It shows the amount first and
+   reads nothing from before the install unless you say yes. You can decide later:
+
+```sh
+delias history              # read sessions from before the install
+delias history --forward    # never read them
+```
+
+A later yes covers the sessions that were there at the install. Older conversation that
+arrives afterwards, in a fork or from a backup, stays unread. Known limit: a Codex session
+that you fork later is read whole, because Codex gives the copied lines the time of the fork.
+
+## After installing
+
+Restart your agent. Sessions that were already open do not get the new tools, and each one
+tells you so once.
+
+**Claude Code** gains five MCP tools (`recall`, `remember`, `forget`, `list`, and
+`session_mode`), the `/delias:` commands, and a status row under the prompt.
+
+**Codex** gains the same tools and a status line. At its next start it asks about the hooks.
+Choose **Review hooks** or **Trust all and continue**.
+
+**The Claude desktop app** gains `recall` and `remember` in its chat after you quit and reopen
+it. The chat searches every project, and what it saves belongs to no project. Delias does not
+capture the chat itself, because the app keeps those conversations on its servers. The Code
+tab of the app is Claude Code and works as above.
+
+**Any other MCP client** can connect to `http://127.0.0.1:5757/mcp` over Streamable HTTP.
+
+## After the first release
+
+Two shorter routes will work once a binary is published. Neither works today.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.sh | sh
+```
+
+The script reads `DELIAS_VERSION` for a specific release tag and `DELIAS_BIN_DIR` for another
+folder.
+
+The plugin installs the binary during the first session. In Claude Code:
+
+```
+/plugin marketplace add Delias-Labs/Delias
+/plugin install delias@delias
+```
+
+In Codex:
+
+```sh
+codex plugin marketplace add Delias-Labs/Delias
+codex plugin add delias@delias
+```
+
+Codex asks about the plugin's hook at its next start, and about the hooks that Delias adds at
+the start after that. Memory works from then on.
+
+## Update
+
+```sh
+delias update
+```
+
+The command says whether a newer version is out. If you agree, it replaces the binary and
+restarts the daemon. Agent sessions that are already open keep the old version until you
+restart them.
+
+The daemon looks for a new version once a day and tells you once per version. It installs
+nothing by itself unless you ask for that:
+
+```sh
+delias update --daily-check false   # never look
+delias update --auto true           # install new versions without asking
+```
+
+## Verify a download
+
+Starting with the first public release, the workflow that builds a tarball also signs it
+through GitHub's artifact attestations. The install script and `delias update` do not check
+that signature. They compare the file only with the sha256 published beside it, which shows
+that the download arrived whole.
+
+To check the signature, use GitHub's CLI and put the tag of your release in `--source-ref`:
+
+```sh
+gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo Delias-Labs/Delias \
+  --signer-workflow Delias-Labs/Delias/.github/workflows/release.yml \
+  --source-ref refs/tags/v0.1.0 --hostname github.com
+```
+
+Each tarball has a software bill of materials beside it, `delias-<target>.cdx.json` in
+CycloneDX format. It lists every crate compiled into the binary, with its version and license.
+It also lists crates behind optional features that are off. To check that it belongs to the
+tarball, add the predicate type:
+
+```sh
+gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo Delias-Labs/Delias \
+  --signer-workflow Delias-Labs/Delias/.github/workflows/release.yml \
+  --source-ref refs/tags/v0.1.0 --hostname github.com \
+  --predicate-type https://cyclonedx.org/bom
+```
+
+A passing check proves that this repository's release workflow built the file for that tag. It
+does not prove any of the following:
+
+- that the file is safe from someone who controls this repository, since they can run the
+  workflow themselves
+- that the code at that tag has no bugs
+- that a crate in the bill of materials is safe
+
+## Remove
+
+Remove the hooks and the MCP server together. Hooks left behind while the daemon runs keep
+asking your agent to save with a tool that is gone.
+
+Quit your agents first, because a session that starts Delias's MCP server also starts the daemon
+again. If you installed the plugin, uninstall it too, or it downloads Delias again.
+
+1. In Claude Code's configuration, run `claude mcp remove delias` and take the Delias hooks
+   out of `~/.claude/settings.json`.
+2. Run `delias setup --claude-indicator false` and `delias setup --codex-statusline false`.
+3. In Codex's configuration, remove `[mcp_servers.delias]` from `~/.codex/config.toml` and the
+   Delias hooks from `~/.codex/hooks.json`.
+4. On a Mac, remove `delias` from `mcpServers` in
+   `~/Library/Application Support/Claude/claude_desktop_config.json`.
+5. Delete the folder `~/.claude/commands/delias`.
+6. Stop the daemon with `delias daemon stop`.
+7. Delete the store's key while `~/.delias` still exists. **Nobody can read the store without
+   this key.** `delias export` saves your memories first, but not the stored conversations.
+   - On macOS:
+     `security delete-generic-password -s delias -a "$(cd ~/.delias && pwd -P)"`
+   - On Linux, delete the store's file in `~/.config/delias/keys/`. The folder has one file for
+     each store, so delete all of it only if you have no other Delias store.
+   - If you set `DELIAS_KEY_FILE`, delete that file.
+8. Delete `~/.delias` and the binary.
+
+Step 2 leaves the `tui_extensions_statusline` flag in Codex's configuration. Without a provider
+the flag has no effect, and Codex shows its own footer.
