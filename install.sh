@@ -1,7 +1,7 @@
 #!/bin/sh
 # Delias installer.
 #
-#   curl -fsSL https://raw.githubusercontent.com/lexaisnotdead/Delias/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.sh | sh
 #
 # Fetches one binary and runs `delias install`. There is no runtime to
 # set up, nothing to compile and no package manager involved — which is the
@@ -9,7 +9,7 @@
 # shell.
 set -eu
 
-REPO="${DELIAS_REPO:-lexaisnotdead/Delias}"
+REPO="${DELIAS_REPO:-Delias-Labs/Delias}"
 VERSION="${DELIAS_VERSION:-latest}"
 
 say() { printf '%s\n' "$*"; }

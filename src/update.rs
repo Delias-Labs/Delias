@@ -11,7 +11,7 @@ use std::io::{IsTerminal, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const REPO: &str = "lexaisnotdead/Delias";
+pub const REPO: &str = "Delias-Labs/Delias";
 /// Meta: "off" stops the daily look for a new version.
 pub const CHECK_KEY: &str = "update_check";
 /// Meta: "on" installs a new version without asking.

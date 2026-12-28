@@ -4,10 +4,10 @@
   "description": "Memory that survives compaction. Captures what your sessions establish, hands it back at the start of the next one.",
   "author": {
     "name": "Delias",
-    "url": "https://github.com/lexaisnotdead/Delias"
+    "url": "https://github.com/Delias-Labs/Delias"
   },
-  "homepage": "https://github.com/lexaisnotdead/Delias",
-  "repository": "https://github.com/lexaisnotdead/Delias",
+  "homepage": "https://github.com/Delias-Labs/Delias",
+  "repository": "https://github.com/Delias-Labs/Delias",
   "license": "Apache-2.0",
   "keywords": ["memory", "context", "mcp", "local-first"],
   "hooks": "./hooks/hooks.json",
@@ -18,6 +18,6 @@
     "developerName": "Delias",
     "category": "Productivity",
     "capabilities": ["Lifecycle hooks"],
-    "websiteURL": "https://github.com/lexaisnotdead/Delias"
+    "websiteURL": "https://github.com/Delias-Labs/Delias"
   }
 }

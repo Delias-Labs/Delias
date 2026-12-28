@@ -1,6 +1,6 @@
 {
   "name": "delias",
-  "owner": { "name": "Delias", "url": "https://github.com/lexaisnotdead/Delias" },
+  "owner": { "name": "Delias", "url": "https://github.com/Delias-Labs/Delias" },
   "plugins": [
     {
       "name": "delias",

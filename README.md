@@ -780,7 +780,7 @@ runs Delias, Hugging Face that it fetched that model.
 Until the first release, building it is the way in — requires Rust 1.92+:
 
 ```sh
-git clone https://github.com/lexaisnotdead/Delias.git
+git clone https://github.com/Delias-Labs/Delias.git
 cd Delias
 cargo build --release
 mkdir -p ~/.local/bin
@@ -820,12 +820,12 @@ notice against every other memory tool for agents.
 then, because both fetch a published binary:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/lexaisnotdead/Delias/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.sh | sh
 ```
 
-or, inside Claude Code, the plugin — `/plugin marketplace add lexaisnotdead/Delias` then
+or, inside Claude Code, the plugin — `/plugin marketplace add Delias-Labs/Delias` then
 `/plugin install delias@delias`; in Codex, `codex plugin marketplace add
-lexaisnotdead/Delias` then `codex plugin add delias@delias`, and at Codex's next start
+Delias-Labs/Delias` then `codex plugin add delias@delias`, and at Codex's next start
 choose Review hooks or Trust all and continue for its hook. That hook installs Delias during
 the first session; the start after it asks the same once more, for the six hooks Delias has
 then added, and memory works from there on.
@@ -894,8 +894,8 @@ published beside it, which shows the download arrived whole. To check the signat
 tarball you downloaded, with GitHub's CLI:
 
 ```sh
-gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo lexaisnotdead/Delias \
-  --signer-workflow lexaisnotdead/Delias/.github/workflows/release.yml \
+gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo Delias-Labs/Delias \
+  --signer-workflow Delias-Labs/Delias/.github/workflows/release.yml \
   --source-ref refs/tags/v0.1.0 --hostname github.com
 ```
 
@@ -907,8 +907,8 @@ toward naming too much — crates behind optional features that are off are list
 never too little. It is attested against the tarball as well:
 
 ```sh
-gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo lexaisnotdead/Delias \
-  --signer-workflow lexaisnotdead/Delias/.github/workflows/release.yml \
+gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo Delias-Labs/Delias \
+  --signer-workflow Delias-Labs/Delias/.github/workflows/release.yml \
   --source-ref refs/tags/v0.1.0 --hostname github.com \
   --predicate-type https://cyclonedx.org/bom
 ```

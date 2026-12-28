@@ -11,7 +11,7 @@ set -eu
 DATA="${CLAUDE_PLUGIN_DATA:-$HOME/.delias}"
 BIN_DIR="$DATA/bin"
 MARKER="$DATA/bootstrapped"
-INSTALLER="https://raw.githubusercontent.com/lexaisnotdead/Delias/main/install.sh"
+INSTALLER="https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.sh"
 
 # stdout from a SessionStart hook is fed to the model as context. Progress
 # belongs on stderr; none of this is worth spending the agent's attention on.
