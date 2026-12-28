@@ -93,7 +93,7 @@ impl Daemon {
             .args(["daemon", "run"])
             .envs(extra.iter().copied())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::fs::File::create(home.join("stderr")).unwrap())
             .spawn()
             .expect("failed to spawn the daemon binary");
 
@@ -105,6 +105,19 @@ impl Daemon {
         };
         d.await_health();
         d
+    }
+
+    /// What the daemon has written to its log, once `line` is in it.
+    fn log_with(&self, line: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let log = std::fs::read_to_string(self.home.join("stderr")).unwrap();
+            if log.contains(line) {
+                return log;
+            }
+            assert!(Instant::now() < deadline, "no {line:?} in {log}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     fn await_health(&self) {

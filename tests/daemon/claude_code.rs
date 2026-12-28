@@ -180,38 +180,333 @@ cat $answer
 
     fn daemon_in(&self, jobs: usize, config: serde_json::Value, said: &str) -> Daemon {
         let (name, path) = self.env();
-        Daemon::start_in(&[(name, path.as_str())], |home| {
-            std::fs::write(home.join("config.json"), config.to_string()).unwrap();
-            let dir = home.join(".claude/projects/-test-project");
-            std::fs::create_dir_all(&dir).unwrap();
-            let store = open_store(&home.join("delias.db"));
-            for n in 0..jobs {
-                let path = dir.join(format!("seeded-{n}.jsonl"));
-                let line = serde_json::json!({
-                    "type": "user", "uuid": format!("seeded-{n}"), "sessionId": format!("seeded-{n}"),
-                    "cwd": "/test/project", "timestamp": "2026-01-01T00:00:00.000Z",
-                    "message": { "role": "user", "content": said },
-                })
-                .to_string()
-                    + "\n";
-                std::fs::write(&path, &line).unwrap();
-                store
-                    .enqueue(
-                        "extract",
-                        &serde_json::json!({
-                            "path": path, "start": 0, "end": line.len(),
-                            "session_id": format!("seeded-{n}"), "project": "/test/project",
-                        }),
-                    )
-                    .unwrap();
-            }
-        })
+        daemon_with(&[(name, path.as_str())], jobs, config, said)
     }
+}
+
+/// The session of the `n`th portion, as long as a real id.
+fn seeded(n: usize) -> String {
+    format!("5eeded00-0000-4000-8000-{n:012}")
+}
+
+/// A daemon with `jobs` portions waiting to be read, in each of them this.
+fn daemon_with(
+    extra: &[(&str, &str)],
+    jobs: usize,
+    config: serde_json::Value,
+    said: &str,
+) -> Daemon {
+    Daemon::start_in(extra, |home| {
+        std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+        let dir = home.join(".claude/projects/-test-project");
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = open_store(&home.join("delias.db"));
+        for n in 0..jobs {
+            let path = dir.join(format!("seeded-{n}.jsonl"));
+            let line = serde_json::json!({
+                "type": "user", "uuid": format!("seeded-{n}"), "sessionId": seeded(n),
+                "cwd": "/test/project", "timestamp": "2026-01-01T00:00:00.000Z",
+                "message": { "role": "user", "content": said },
+            })
+            .to_string()
+                + "\n";
+            std::fs::write(&path, &line).unwrap();
+            store
+                .enqueue(
+                    "extract",
+                    &serde_json::json!({
+                        "path": path, "start": 0, "end": line.len(),
+                        "session_id": seeded(n), "project": "/test/project",
+                    }),
+                )
+                .unwrap();
+        }
+    })
 }
 
 /// A model runtime on this machine, as far as finding one goes.
 fn local_model() -> String {
     stub(|_| ("200 OK", br#"{"data": [{"id": "qwen"}]}"#.to_vec())) + "/v1"
+}
+
+/// A model Ollama passes on to its cloud is listed with the pulled ones, and
+/// is not one that keeps conversations on this machine.
+#[test]
+fn a_cloud_model_is_not_taken_for_a_local_one() {
+    let runtime = |models: &'static str, tags: (&'static str, &'static str), wait: u64| {
+        stub(move |request| {
+            if request.starts_with("GET /api/tags") {
+                std::thread::sleep(Duration::from_millis(wait));
+                return (tags.0, tags.1.into());
+            }
+            ("200 OK", models.into())
+        }) + "/v1"
+    };
+    let own_name = r#"{"data": [{"id": "mine:latest"}, {"id": "qwen"}]}"#;
+    let remote = (
+        "200 OK",
+        r#"{"models": [{"model": "mine:latest", "remote_host": "https://ollama.com:443"},
+                       {"model": "qwen"}]}"#,
+    );
+    let not_ollama = ("404 Not Found", "{}");
+    let local = serde_json::json!("local (qwen)");
+    let none = serde_json::Value::Null;
+    for (case, url, found) in [
+        (
+            "under a name of the user's",
+            runtime(own_name, remote, 0),
+            &local,
+        ),
+        (
+            "by its name alone",
+            runtime(
+                r#"{"data": [{"id": "gpt-oss:20b-cloud"}, {"id": "glm:cloud"}, {"id": "qwen"}]}"#,
+                ("200 OK", r#"{"models": []}"#),
+                0,
+            ),
+            &local,
+        ),
+        (
+            "nothing else pulled",
+            runtime(r#"{"data": [{"id": "mine:latest"}]}"#, remote, 0),
+            &none,
+        ),
+        (
+            "Ollama says it late",
+            runtime(own_name, remote, 1000),
+            &local,
+        ),
+        (
+            "an address with a slash at its end",
+            runtime(own_name, remote, 0) + "/",
+            &local,
+        ),
+        (
+            "Ollama cannot say",
+            runtime(own_name, ("500 Internal Server Error", "{}"), 0),
+            &none,
+        ),
+        (
+            "Ollama does not say in time",
+            runtime(own_name, remote, 4000),
+            &none,
+        ),
+        (
+            "another runtime",
+            runtime(r#"{"data": [{"id": "qwen"}]}"#, not_ollama, 0),
+            &local,
+        ),
+        (
+            "another runtime that guards its other addresses",
+            runtime(r#"{"data": [{"id": "qwen"}]}"#, ("403 Forbidden", "{}"), 0),
+            &local,
+        ),
+        (
+            "another runtime with a page at every address",
+            runtime(r#"{"data": [{"id": "qwen"}]}"#, ("200 OK", "<html>"), 0),
+            &local,
+        ),
+    ] {
+        let d = Daemon::start_with(&[("DELIAS_LOCAL_URL", &url)]);
+        assert_eq!(
+            &d.get("/api/status")["extraction"]["provider"],
+            found,
+            "{case}"
+        );
+    }
+}
+
+/// Whoever runs models of their own may have meant their sessions to go
+/// nowhere else.
+#[test]
+fn a_local_runtime_that_cannot_be_checked_is_not_replaced_by_claude_code() {
+    let claude = FakeClaude::new();
+    let (name, path) = claude.env();
+    let url = stub(|request| match request.starts_with("GET /api/tags") {
+        true => ("500 Internal Server Error", b"{}".to_vec()),
+        false => ("200 OK", br#"{"data": [{"id": "qwen"}]}"#.to_vec()),
+    }) + "/v1";
+    let vars = [(name, path.as_str()), ("DELIAS_LOCAL_URL", url.as_str())];
+    let d = Daemon::start_with(&vars);
+    for out in [d.install(&vars), d.cli_with(&vars, &["setup"]).0] {
+        assert!(out.contains("A model server answers at"), "{out}");
+        assert!(!d.config_file().contains("claude_code"), "{out}");
+    }
+    // Told so also where Claude Code is not to be used.
+    d.cli_with(&vars, &["setup", "--claude-code", "false"]);
+    let (out, _) = d.cli_with(&vars, &["setup"]);
+    assert!(out.contains("A model server answers at"), "{out}");
+    let (out, ok) = d.cli_with(&vars, &["setup", "--claude-code"]);
+    assert!(ok && d.config_file().contains("claude_code"), "{out}");
+}
+
+/// A provider that turns a request away may quote it: only its code is kept.
+#[test]
+fn what_a_provider_quotes_from_a_request_is_kept_nowhere() {
+    const SAID: &str = "the walrus eats at noon";
+    let url = stub(|request| {
+        let error = serde_json::json!({ "error": {
+            "message": body_of(request), "type": body_of(request), "code": "too_long",
+        } });
+        ("400 Bad Request", error.to_string().into())
+    });
+    let d = daemon_with(
+        &[
+            ("DELIAS_EXTRACT_BASE_URL", &url),
+            ("DELIAS_EXTRACT_API_KEY", "test"),
+            ("DELIAS_EXTRACT_MODEL", "test"),
+            ("DELIAS_EMBED_MODEL", "test-embed"),
+            ("DELIAS_LOG", "trace"),
+        ],
+        1,
+        serde_json::json!({}),
+        SAID,
+    );
+    d.log_with("custom api 400 Bad Request: too_long");
+    // Over the daemon's own /mcp, whose library logs what goes through it.
+    for (name, arguments) in [
+        ("remember", serde_json::json!({ "content": SAID })),
+        ("recall", serde_json::json!({ "query": SAID })),
+    ] {
+        let answer = ureq::post(d.url("/mcp"))
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", "tools/call")
+            .header("mcp-name", name)
+            .send_json(
+                serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": name, "arguments": arguments, "_meta": modern_meta()}}),
+            )
+            .unwrap()
+            .body_mut()
+            .read_to_string()
+            .unwrap();
+        assert!(answer.contains(r#""isError":false"#), "{name}: {answer}");
+    }
+    d.get("/api/search?q=when%20does%20the%20walrus%20eat");
+    d.log_with("search: keyword");
+    let log = d.log_with("embeddings 400 Bad Request: too_long");
+    assert!(!log.contains("walrus"), "{log}");
+    // The HTTP client writes what it sends in rows of 16 bytes.
+    assert!(!log.contains("chat/completions"), "{log}");
+
+    let store = open_store(&d.home.join("delias.db"));
+    let kept = store.jobs(None, 10).unwrap().remove(0).last_error;
+    assert_eq!(
+        kept.as_deref(),
+        Some("custom api 400 Bad Request: too_long")
+    );
+    for shown in ["doctor", "status"] {
+        let (out, _) = d.cli(&[shown]);
+        assert!(!out.contains("walrus"), "{out}");
+    }
+}
+
+/// What answers under an address with a slash at its end is asked there too.
+#[test]
+fn a_local_model_under_an_address_with_a_slash_is_asked() {
+    let url = stub(|request| match request {
+        r if r.starts_with("GET /v1/models") => (
+            "200 OK",
+            br#"{"data": [{"id": "qwen"}, {"id": "test-embed"}]}"#.to_vec(),
+        ),
+        r if r.contains(" /v1/chat/completions ") => ("400 Bad Request", b"{}".to_vec()),
+        r if r.contains(" /v1/embeddings ") => ("401 Unauthorized", b"{}".to_vec()),
+        _ => ("404 Not Found", b"{}".to_vec()),
+    }) + "/v1/";
+    let d = daemon_with(
+        &[("DELIAS_LOCAL_URL", &url)],
+        1,
+        serde_json::json!({}),
+        "the walrus eats at noon",
+    );
+    d.save("the walrus eats at noon", "", "");
+    d.log_with("local api 400 Bad Request");
+    d.log_with("embeddings 401 Unauthorized");
+}
+
+/// Whoever names an address takes what is there, cloud or not.
+#[test]
+fn a_named_provider_that_guards_its_other_addresses_still_makes_vectors() {
+    let url = stub(|request| match request {
+        r if r.starts_with("GET /v1/models") => {
+            ("200 OK", br#"{"data": [{"id": "test-embed"}]}"#.to_vec())
+        }
+        _ => ("403 Forbidden", b"{}".to_vec()),
+    }) + "/v1";
+    let d = Daemon::start_with(&[
+        ("DELIAS_EXTRACT_BASE_URL", &url),
+        ("DELIAS_EXTRACT_MODEL", "test"),
+    ]);
+    d.save("the walrus eats at noon", "", "");
+    d.log_with("embeddings 403 Forbidden");
+}
+
+/// The same of what Claude Code says, whichever way it fails.
+#[test]
+fn what_claude_code_quotes_from_a_request_is_kept_nowhere() {
+    const SAID: &str = "the walrus eats at noon";
+    let failed = |status: serde_json::Value| {
+        serde_json::json!({
+            "type": "result", "is_error": true, "api_error_status": status,
+            "result": format!("cannot read: {SAID} ({SAID})"),
+        })
+    };
+    let server_error = serde_json::json!({ "type": "assistant", "error": "server_error" });
+    let because = |code: &str| {
+        serde_json::json!({
+            "type": "result", "is_error": true,
+            "result": format!("Unable to connect to API ({code})"),
+        })
+    };
+    for (lines, logged) in [
+        (vec![failed(400.into())], "claude code api 400"),
+        (vec![failed(403.into())], "Claude Code was turned away"),
+        (
+            vec![failed(serde_json::Value::Null)],
+            "Claude Code gave an error",
+        ),
+        (
+            vec![server_error.clone(), failed(serde_json::Value::Null)],
+            "no connection",
+        ),
+        (
+            vec![server_error.clone(), because("walrus")],
+            "deferred, will retry: calling Anthropic through Claude Code: no connection",
+        ),
+        (
+            vec![server_error.clone(), because("The operation timed out")],
+            "failed: calling Anthropic through Claude Code: no connection: timed out",
+        ),
+        (
+            vec![server_error.clone(), because("ConnectionRefused")],
+            "deferred, will retry: calling Anthropic through Claude Code: no connection: ConnectionRefused",
+        ),
+        // Settings, which waiting does not mend.
+        (
+            vec![server_error.clone(), because("SELF_SIGNED_CERT_IN_CHAIN")],
+            "failed: calling Anthropic through Claude Code: no connection: SELF_SIGNED_CERT_IN_CHAIN",
+        ),
+        (
+            vec![server_error, because("certificate has expired")],
+            "failed: calling Anthropic through Claude Code: no connection: certificate",
+        ),
+        (vec![], "Claude Code ended without an answer"),
+    ] {
+        let claude = FakeClaude::new();
+        claude.write("stderr", SAID);
+        claude.fail(&lines);
+        let d = claude.daemon(1);
+        let log = d.log_with(logged);
+        assert!(!log.contains("walrus"), "{logged}: {log}");
+        let status = d.get("/api/status").to_string();
+        assert!(!status.contains("walrus"), "{logged}: {status}");
+        let (out, _) = d.cli(&["doctor"]);
+        assert!(!out.contains("walrus"), "{logged}: {out}");
+        let store = open_store(&d.home.join("delias.db"));
+        let kept = store.jobs(None, 10).unwrap().remove(0).last_error;
+        assert!(!kept.unwrap_or_default().contains("walrus"), "{logged}");
+    }
 }
 
 /// Nobody gave Delias a key, and after `install` a transcript still becomes
@@ -518,7 +813,11 @@ fn a_model_missing_one_morning_is_not_replaced_by_claude_code() {
     assert!(out.contains("· extraction     local (qwen)"), "{out}");
 
     let out = d.install(&[(name, &path)]);
-    assert!(out.contains("Extraction last ran on local (qwen)"), "{out}");
+    assert!(
+        out.contains("Extraction last ran on local (qwen)")
+            && out.contains("one of Ollama's cloud models"),
+        "{out}"
+    );
     assert!(!d.config_file().contains("claude_code"));
     let (out, _) = d.cli_with(&[(name, &path)], &["setup"]);
     assert!(out.contains("Extraction last ran on local (qwen)"), "{out}");
@@ -954,7 +1253,7 @@ fn a_call_turned_away_leaves_the_queue_as_it_was() {
         ("limit", "close to its limit"),
         ("login", "sign in"),
         ("version", "claude update"),
-        ("model", "the model sonet does not exist"),
+        ("model", "It said: model_not_found"),
         ("payment", "was turned away"),
         ("organisation", "was turned away"),
     ] {

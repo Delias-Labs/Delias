@@ -1122,11 +1122,11 @@ impl Embedder {
 
         let status = resp.status();
         if !status.is_success() {
-            let body = resp.body_mut().read_json().unwrap_or_default();
-            let said = format!("embeddings {status}: {}", error_detail(&body));
+            let body: serde_json::Value = resp.body_mut().read_json().unwrap_or_default();
+            let failed = with_code(format!("embeddings {status}"), error_code(&body));
             return Err(match status.as_u16() {
-                400 | 413 | 422 => Refused(said).into(),
-                _ => anyhow::anyhow!(said),
+                400 | 413 | 422 => Refused(failed).into(),
+                _ => anyhow::anyhow!(failed),
             });
         }
         let body: serde_json::Value = resp.body_mut().read_json().context("reading embeddings")?;
@@ -1270,7 +1270,10 @@ impl Compute {
                 key,
                 label,
                 ..
-            } => (base_url.clone(), key.clone(), label.clone()),
+            } => {
+                let base_url = base_url.trim_end_matches('/').to_string();
+                (base_url, key.clone(), label.clone())
+            }
         };
         let model = std::env::var("DELIAS_EMBED_MODEL")
             .ok()
@@ -1283,7 +1286,7 @@ impl Compute {
             })
             // A local runtime is not in the provider table — its models are
             // whatever the user pulled — so ask it what it has.
-            .or_else(|| local_embed_model(&base_url))?;
+            .or_else(|| local_embed_model(&base_url, key == LOCAL_KEY))?;
         Some(Embedder {
             agent: client(std::time::Duration::from_secs(60)),
             base_url,
@@ -1333,24 +1336,68 @@ fn looks_like_an_embedder(model: &str) -> bool {
     EMBED_NAMES.iter().any(|n| m.contains(n))
 }
 
-/// The models a runtime at `base_url` lists, if it answers within `timeout`.
-fn listed_models(base_url: &str, timeout: std::time::Duration) -> Option<Vec<String>> {
+/// A runtime that is here and did not say which of its models run in a cloud.
+static UNSURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Its address, once `Compute::detect` has met one.
+pub fn unsure_of() -> Option<&'static str> {
+    UNSURE.get().map(String::as_str)
+}
+
+/// The models a runtime at `base_url` runs itself, if it answers within
+/// `timeout`. Ollama lists its cloud models among the pulled ones, under any
+/// name, and only its own API tells which they are. Where it does not tell,
+/// the answer is none if they are to be `local` for certain, and all if not.
+fn listed_models(base_url: &str, timeout: std::time::Duration, local: bool) -> Option<Vec<String>> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .build()
         .into();
     let mut resp = agent.get(format!("{base_url}/models")).call().ok()?;
     let body: serde_json::Value = resp.body_mut().read_json().ok()?;
+    let tags = format!("{}/api/tags", base_url.trim_end_matches("/v1"));
+    // Somebody is there, so a slow answer is worth the wait.
+    let asked = agent
+        .get(tags)
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(3)))
+        .build()
+        .call()
+        .and_then(|mut r| r.body_mut().read_to_string());
+    let tags: serde_json::Value = match asked {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+        // Not Ollama, which has no reason to refuse.
+        // Known limit: nor is it told from one behind a proxy that hides this
+        // address, where a cloud model is known only by its name.
+        Err(ureq::Error::StatusCode(400..=407 | 501)) => serde_json::Value::Null,
+        Err(e) if local => {
+            tracing::warn!(
+                "no model of {base_url} is used: it did not say which of them run in a cloud: {e}"
+            );
+            UNSURE.get_or_init(|| base_url.to_string());
+            return None;
+        }
+        Err(_) => serde_json::Value::Null,
+    };
+    let remote = |id: &str| {
+        id.ends_with(":cloud")
+            || id.ends_with("-cloud")
+            || tags["models"].as_array().into_iter().flatten().any(|m| {
+                (m["model"] == id || m["name"] == id)
+                    && m["remote_host"].as_str().is_some_and(|h| !h.is_empty())
+            })
+    };
     let ids = body.get("data")?.as_array()?.iter();
     Some(
         ids.filter_map(|m| Some(m.get("id")?.as_str()?.to_string()))
+            .filter(|id| !remote(id))
             .collect(),
     )
 }
 
 /// Which of the locally pulled models can make vectors, if any.
-fn local_embed_model(base_url: &str) -> Option<String> {
-    let models = listed_models(base_url, std::time::Duration::from_millis(500))?;
+fn local_embed_model(base_url: &str, local: bool) -> Option<String> {
+    let models = listed_models(base_url, std::time::Duration::from_millis(500), local)?;
     models.into_iter().find(|id| looks_like_an_embedder(id))
 }
 
@@ -1367,12 +1414,12 @@ pub fn detect_local() -> Option<Compute> {
     let candidates: Vec<(&str, &str)> = match overridden.as_deref() {
         None => LOCAL_RUNTIMES.to_vec(),
         Some("") => Vec::new(),
-        Some(url) => vec![("local", url)],
+        Some(url) => vec![("local", url.trim_end_matches('/'))],
     };
 
     for (label, base_url) in candidates {
         // Startup must not wait on a port nobody is listening to.
-        let models = listed_models(base_url, std::time::Duration::from_millis(300));
+        let models = listed_models(base_url, std::time::Duration::from_millis(300), true);
         // The first model, but never an embedding one: it cannot hold a
         // conversation, and extraction would fail on every job forever.
         let Some(model) = models
@@ -1710,26 +1757,57 @@ fn read_reply(
         .read_to_string()
         .context("reading the response")?;
     if !status.is_success() {
-        let detail = serde_json::from_str::<serde_json::Value>(&text)
-            .map(|b| error_detail(&b).to_string())
-            .unwrap_or_else(|_| text.chars().take(200).collect());
-        anyhow::bail!("{label} api {status}: {detail}");
+        let body = serde_json::from_str(&text).unwrap_or_default();
+        anyhow::bail!(with_code(
+            format!("{label} api {status}"),
+            error_code(&body)
+        ));
     }
     serde_json::from_str(&text).context("the reply is not JSON")
 }
 
-/// The human-readable reason in an error body.
+/// The provider's own name for what went wrong, such as `model_not_found`.
 ///
-/// Providers disagree on the envelope: most send `{"error": {"message": …}}`,
-/// Gemini wraps that in a one-element array. Missing the second form turned
-/// "User location is not supported for the API use" into "400 Bad Request:
-/// no detail", which is the difference between a user fixing their VPN and
-/// a user filing a bug.
-fn error_detail(body: &serde_json::Value) -> &str {
-    body.pointer("/error/message")
-        .or_else(|| body.pointer("/0/error/message"))
-        .and_then(|m| m.as_str())
-        .unwrap_or("no detail")
+/// Its sentence is dropped where it arrives: it may quote the request, which
+/// is somebody's conversation, and an error goes to the plain log, the queue,
+/// the status and an agent's chat, where nothing said is ever forgotten.
+///
+/// Providers disagree on the envelope: most send `{"error": {…}}`, Gemini
+/// wraps that in a one-element array and calls the name `status`.
+fn error_code(body: &serde_json::Value) -> &str {
+    let Some(error) = body.get("error").or_else(|| body.pointer("/0/error")) else {
+        return "";
+    };
+    // Anthropic's, which it names no better than a malformed request.
+    let said = error["message"].as_str().unwrap_or_default();
+    if said.starts_with("Your credit balance is too low") {
+        return "credit_balance_too_low";
+    }
+    // Gemini calls a wrong key INVALID_ARGUMENT, and says which in a detail.
+    let details = error["details"].as_array().into_iter().flatten();
+    let reasons = details.map(|d| &d["reason"]);
+    reasons
+        .chain(["code", "status", "type"].iter().map(|k| &error[k]))
+        .filter_map(|c| c.as_str())
+        .find(|c| is_code(c))
+        .unwrap_or_default()
+}
+
+/// One word, as names of errors are and what people say is not.
+pub(crate) fn is_code(s: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    (1..=64).contains(&s.len()) && s.chars().all(plain)
+}
+
+pub(crate) fn with_code(failed: String, code: &str) -> String {
+    match code {
+        // Gemini's, and the name alone says nothing.
+        "FAILED_PRECONDITION" => {
+            format!("{failed}: {code}, usually a country it does not serve without billing")
+        }
+        _ if is_code(code) => format!("{failed}: {code}"),
+        _ => failed,
+    }
 }
 
 /// The response shape as prose, for models that ignore `response_format`.
@@ -2330,18 +2408,45 @@ mod tests {
     }
 
     #[test]
-    fn error_detail_reads_both_envelopes() {
-        let plain = serde_json::json!({"error": {"message": "invalid key"}});
-        assert_eq!(error_detail(&plain), "invalid key");
-        // Gemini's shape, from a real reply.
-        let wrapped = serde_json::json!([{"error": {"code": 400,
-            "message": "User location is not supported for the API use.",
-            "status": "FAILED_PRECONDITION"}}]);
+    fn an_error_is_known_by_its_code_and_never_by_its_sentence() {
+        let code = |body| error_code(&body).to_string();
+        let error = |e: serde_json::Value| serde_json::json!({ "error": e });
         assert_eq!(
-            error_detail(&wrapped),
-            "User location is not supported for the API use."
+            code(error(
+                serde_json::json!({"message": "The model `x` does not exist",
+                "type": "invalid_request_error", "code": "model_not_found"})
+            )),
+            "model_not_found"
         );
-        assert_eq!(error_detail(&serde_json::json!({})), "no detail");
+        assert_eq!(
+            code(error(
+                serde_json::json!({"message": "m", "type": "overloaded_error", "code": null})
+            )),
+            "overloaded_error"
+        );
+        // Gemini's shape, from a real reply.
+        assert_eq!(
+            code(serde_json::json!([{"error": {"code": 400,
+                "message": "User location is not supported for the API use.",
+                "status": "FAILED_PRECONDITION"}}])),
+            "FAILED_PRECONDITION"
+        );
+        assert_eq!(
+            code(serde_json::json!([{"error": {"code": 400,
+                "message": "API key not valid. Please pass a valid API key.",
+                "status": "INVALID_ARGUMENT",
+                "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                    "reason": "API_KEY_INVALID", "domain": "googleapis.com"}]}}])),
+            "API_KEY_INVALID"
+        );
+        assert_eq!(
+            code(error(serde_json::json!({"type": "invalid_request_error",
+                "message": "Your credit balance is too low to access the Anthropic API."}))),
+            "credit_balance_too_low"
+        );
+        assert_eq!(code(error("the walrus eats at noon".into())), "");
+        assert_eq!(code(error(serde_json::json!({"code": "the walrus"}))), "");
+        assert_eq!(code(serde_json::json!({})), "");
     }
 
     #[test]

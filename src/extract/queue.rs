@@ -494,6 +494,22 @@ fn api_status(e: &anyhow::Error) -> Option<u16> {
         .and_then(|d| d.parse::<u16>().ok())
 }
 
+/// Of no connection, in lower case: a cause that waiting does not mend.
+pub(crate) const NOT_AN_OUTAGE: [&str; 10] = [
+    // The work may be done and billed; it will time out again.
+    "timed out",
+    "timeout",
+    // Settings: retrying for a day only hides them.
+    "certificate",
+    "cert_",
+    "_cert",
+    "unable_to_verify",
+    "tls",
+    "invalid uri",
+    "https only",
+    "proxy",
+];
+
 /// A failure that says nothing about the job: no connection, the provider
 /// overloaded or down. An hour offline used to park every job queued in it,
 /// and nothing brought them back; these are put back without spending an
@@ -509,13 +525,7 @@ fn transient(e: &anyhow::Error) -> bool {
         None => {
             let lower = text.to_lowercase();
             (lower.contains("calling ") || lower.contains("reading the response"))
-                // The work may be done and billed; it will time out again.
-                && !lower.contains("timed out")
-                && !lower.contains("timeout")
-                // Settings, not an outage: retrying for a day only hides them.
-                && !["certificate", "tls", "invalid uri", "https only", "proxy"]
-                    .iter()
-                    .any(|w| lower.contains(w))
+                && !NOT_AN_OUTAGE.iter().any(|w| lower.contains(w))
         }
     }
 }

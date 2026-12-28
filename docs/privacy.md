@@ -11,7 +11,7 @@ Everything is in `~/.delias`, or in `DELIAS_HOME` if you set it.
 |---|---|---|
 | Memories, conversations, search index, vectors | `delias.db` | Yes |
 | Settings, including the API key you gave Delias | `config.json` | No |
-| Counts, timings, and provider errors, never memory content | `deliasd.log` | No |
+| Counts, timings, and the status and code of a provider error, never memory content or what the provider said | `deliasd.log` | No |
 | The local search model | `models/` | No |
 
 The key of the store is somewhere else. See [Encryption](#encryption).

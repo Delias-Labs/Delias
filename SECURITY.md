@@ -76,7 +76,8 @@ one, and `delias update` moves to it.
   somewhere or turn a check off is [held back](docs/memory.md#memories-that-are-held-back) unless you
   established it. What a subagent reported is never shown to a session unasked and never replaces
   something said in the conversation.
-- **The log holds no memory content.** It has counts, timings, and provider errors.
+- **The log holds no memory content.** It has counts, timings, and the status and
+  code of a provider error. What the provider said may quote the request, so Delias drops it.
 
 ## What it does not protect
 

@@ -23,7 +23,7 @@ pub use compare::{Verdict, reconcile, similarity};
 pub(crate) use conversation::said_at_ms;
 pub use conversation::{Parts, conversation_for, evidence_for, evidence_parts, said_in};
 pub use queue::{MAX_ATTEMPTS, MAX_DEFERRALS, drain_once, spawn};
-pub(crate) use queue::{stretch_chars, transcript_gone};
+pub(crate) use queue::{NOT_AN_OUTAGE, stretch_chars, transcript_gone};
 use std::sync::{Arc, Mutex};
 pub use trust::{held_back, prepare_saved};
 

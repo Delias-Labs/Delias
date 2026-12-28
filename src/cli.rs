@@ -257,7 +257,12 @@ fn via_editor(initial: &str) -> Result<String> {
         }
         Ok(std::fs::read_to_string(&path)?)
     })();
-    std::fs::remove_dir_all(&dir).ok();
+    if let Err(e) = std::fs::remove_dir_all(&dir) {
+        eprintln!(
+            "could not remove {}, which holds this memory's text: {e}. Delete it yourself.",
+            dir.display()
+        );
+    }
     let edited = edited?.trim_end().to_string();
     if edited.trim().is_empty() {
         anyhow::bail!("empty content — aborted");
@@ -680,7 +685,7 @@ fn settle_compute(
     if found != Compute::None {
         return Ok((found, unreadable));
     }
-    if unreadable.is_some() || config.claude_code() == Some(false) {
+    if unreadable.is_some() {
         return Ok((Compute::None, unreadable));
     }
     let Ok(mut status) = client.get("/api/status") else {
@@ -698,16 +703,37 @@ fn settle_compute(
     // the same as none: whoever extracts with one may have meant their
     // sessions to go nowhere else.
     if let Some(was) = extraction["last_found"].as_str() {
+        let cloud = match was.starts_with("ollama (") || was.starts_with("local (") {
+            true => {
+                "\nIf it is one of Ollama's cloud models, name it yourself: \"Fully local\" in docs/models.md."
+            }
+            false => "",
+        };
         return Ok((
             Compute::None,
             Some(format!(
                 "Extraction last ran on {was}, which is not here now. Start it, or export its\n\
                  key, and run `delias setup`. To use your Claude Code instead:\n\
-                 delias setup --claude-code"
+                 delias setup --claude-code{cloud}"
             )),
         ));
     }
     let asked_for = config.claude_code() == Some(true);
+    // Nor is one that is here and not yet known to be local.
+    if let Some(url) = crate::llm::unsure_of().filter(|_| !asked_for) {
+        return Ok((
+            Compute::None,
+            Some(format!(
+                "A model server answers at {url}, but did not say which of its models run in a\n\
+                 cloud, so none was chosen. Run `delias setup` again, or name the model yourself:\n\
+                 \"Fully local\" in docs/models.md. To use your Claude Code instead:\n\
+                 delias setup --claude-code"
+            )),
+        ));
+    }
+    if config.claude_code() == Some(false) {
+        return Ok((Compute::None, None));
+    }
     match usable(&config.home, asked_for, LOGIN_DEADLINE) {
         Ok(_) => {}
         // Signing in is the first of the choices already.
@@ -1545,7 +1571,8 @@ fn print_choices(agent_writes: bool) {
     println!("     https://aistudio.google.com/apikey");
     println!("     then: delias setup --key <KEY>\n");
     println!("  3. A model already on this machine (Ollama, LM Studio)");
-    println!("     start it and run: delias setup      (it will be found automatically)\n");
+    println!("     start it and run: delias setup      (it will be found automatically,");
+    println!("     but not one of Ollama's cloud models: \"Fully local\" in docs/models.md)\n");
     println!("  4. A key you already have — Anthropic, OpenAI, OpenRouter, Groq");
     println!("     delias setup --key <KEY>            (the provider is inferred)\n");
     println!("Until then capture keeps running and the queue waits, so nothing is lost");

@@ -123,7 +123,8 @@ impl Why {
 pub struct Held {
     pub why: Why,
     pub until: i64,
-    /// What Claude Code itself said, when that tells more than `why`.
+    /// Its own name for the error, when that tells more than `why`. Never its
+    /// sentence, see `llm::error_code`.
     pub said: String,
 }
 
@@ -630,8 +631,7 @@ impl ClaudeCode {
             if err.contains("unknown option") || err.contains("unknown command") {
                 return Err(hold(Why::Outdated, RECHECK, "").into());
             }
-            let said: String = err.trim().chars().take(200).collect();
-            anyhow::bail!("Claude Code ended without an answer: {said}");
+            anyhow::bail!("Claude Code ended without an answer");
         };
         if result["is_error"] != true {
             let limited = windows(&stream.limits).any(|w| w["utilization"].is_number());
@@ -645,28 +645,51 @@ impl ClaudeCode {
             return Err(held.into());
         }
         let status = result["api_error_status"].as_u64();
-        let said = result["result"].as_str().unwrap_or("no reason given");
+        let named = |failed: String| llm::with_code(failed, &stream.error);
         if status == Some(401) || stream.error == "authentication_failed" {
             return Err(hold(Why::SignedOut, RECHECK, "").into());
         }
         if matches!(status, Some(402..=404)) || REFUSALS.contains(&stream.error.as_str()) {
-            return Err(hold(Why::Refused, RECHECK, said).into());
+            return Err(hold(
+                Why::Refused,
+                RECHECK,
+                match llm::is_code(&stream.error) {
+                    true => &stream.error,
+                    false => "",
+                },
+            )
+            .into());
         }
         // Worded for `extract::transient`, which reads the status, or that
         // there was none, to tell an outage from a fault of the job's own.
         match status {
-            Some(code) => anyhow::bail!("claude code api {code}: {said}"),
+            Some(code) => anyhow::bail!(named(format!("claude code api {code}"))),
             None if stream.error == "server_error" => {
-                // Its sentence guesses at causes; the code in it is the fact.
-                let code = said.rsplit_once('(').map_or("", |(_, c)| c);
-                anyhow::bail!(
-                    "calling Anthropic through Claude Code: no connection {}",
-                    code.trim_end_matches(')')
-                )
+                // The cause ends its sentence, in brackets: the name of an error,
+                // or words, of which only what `transient` looks for is kept.
+                let said = result["result"].as_str().unwrap_or_default();
+                let cause = said.rsplit_once('(').map_or("", |(_, c)| c);
+                let cause = cause.trim_end_matches(')');
+                let words = cause.to_lowercase();
+                let cause = match is_error_name(cause) {
+                    true => Some(cause),
+                    false => crate::extract::NOT_AN_OUTAGE
+                        .into_iter()
+                        .find(|w| words.contains(w)),
+                };
+                let cause = cause.map(|c| format!(": {c}")).unwrap_or_default();
+                anyhow::bail!("calling Anthropic through Claude Code: no connection{cause}")
             }
-            None => anyhow::bail!("Claude Code: {said}"),
+            None => anyhow::bail!(named("Claude Code gave an error".into())),
         }
     }
+}
+
+/// `ECONNREFUSED` or `ConnectionRefused`, and not a word somebody said.
+fn is_error_name(s: &str) -> bool {
+    llm::is_code(s)
+        && s.starts_with(|c: char| c.is_ascii_uppercase())
+        && s.chars().filter(char::is_ascii_uppercase).count() > 1
 }
 
 impl Extractor for ClaudeCode {

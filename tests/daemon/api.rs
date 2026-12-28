@@ -743,3 +743,28 @@ fn an_edited_memory_is_not_left_in_the_temp_folder() {
         );
     }
 }
+
+/// The text of a memory that could not be removed is in the open: `edit` says
+/// where.
+#[test]
+fn an_edit_that_leaves_its_folder_behind_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Daemon::start();
+    let id = d.save("deploys go out on Tuesdays", "", "")["id"].to_string();
+    let editor = d.home.join("editor");
+    std::fs::write(&editor, "#!/bin/sh\nchmod 500 \"$(dirname \"$1\")\"\n").unwrap();
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let temp = d.home.join("temp");
+    std::fs::create_dir(&temp).unwrap();
+    let out = delias(&d.home, d.port)
+        .args(["edit", id.trim_matches('"')])
+        .env("EDITOR", &editor)
+        .env("TMPDIR", &temp)
+        .output()
+        .unwrap();
+    let left = std::fs::read_dir(&temp).unwrap().next().unwrap().unwrap();
+    std::fs::set_permissions(left.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains(left.path().to_str().unwrap()), "{said}");
+    assert!(out.status.success(), "{said}");
+}

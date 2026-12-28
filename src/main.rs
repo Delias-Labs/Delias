@@ -326,12 +326,18 @@ enum DaemonAction {
 }
 
 fn main() -> anyhow::Result<()> {
+    use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
     // `DELIAS_LOG=debug` for the timings and decisions the daemon otherwise
-    // keeps to itself; anything unparseable means INFO.
+    // keeps to itself; anything unparseable means INFO. Only for Delias's own
+    // lines: below INFO the libraries write out whole requests, with the keys
+    // and the memories in them.
     let level = std::env::var("DELIAS_LOG")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(tracing::Level::INFO);
+    let shown = tracing_subscriber::filter::Targets::new()
+        .with_default(level.min(tracing::Level::INFO))
+        .with_target("delias", level);
     tracing_subscriber::fmt()
         .with_max_level(level)
         // Colour on a terminal, plain in the log file a background daemon
@@ -341,6 +347,8 @@ fn main() -> anyhow::Result<()> {
         // stderr, always: stdout is the MCP stdio transport and a stray log
         // line there corrupts the protocol.
         .with_writer(std::io::stderr)
+        .finish()
+        .with(shown)
         .init();
     let cli = Cli::parse();
     let config = Config::load();
