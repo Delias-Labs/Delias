@@ -591,9 +591,9 @@ fn pausing_keeps_what_was_already_said() {
 #[test]
 fn a_write_from_another_site_is_refused() {
     let d = Daemon::start();
-    let status = match d
-        .agent
-        .post(d.url("/api/shutdown"))
+    // On a connection of its own: the daemon refuses without waiting for the
+    // body, and may close the connection as the next request goes out on it.
+    let status = match ureq::post(d.url("/api/shutdown"))
         .header("origin", "https://evil.example")
         .send_json(serde_json::json!({}))
     {
