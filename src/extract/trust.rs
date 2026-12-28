@@ -187,7 +187,8 @@ pub(super) fn unvouched(
     match llm.vouches(content, &prose, &said_by_user) {
         Ok(Some(vouched)) => {
             if !vouched {
-                tracing::info!("held back, nothing the user said establishes it: {content}");
+                // Not its text: the log is not encrypted, the store is.
+                tracing::info!("a memory held back: nothing the user said establishes it");
             }
             !vouched
         }
