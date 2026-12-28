@@ -478,6 +478,12 @@ def main():
         # the miss as a score.
         raise SystemExit("--no-ingest needs --only <sample id>")
 
+    # The dataset's dates are from before this store was made: history, which
+    # is read only after a yes. Asked for and never given here, since it covers
+    # every session the daemon follows, and that may be the user's own.
+    if not args.no_ingest and not api("/api/status")["history"]:
+        raise SystemExit("this daemon has no yes to history: start one as \"Running it\" in "
+                         "bench/README.md does")
     data = json.load(open(args.data))
     data = [s for s in data if s["sample_id"] == args.only] if args.only else data[: args.conversations]
     results = []

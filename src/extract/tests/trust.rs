@@ -517,6 +517,32 @@ fn what_the_user_said_themselves_is_saved_as_it_was() {
     assert!(llm.asked.lock().unwrap().is_empty(), "and nobody was asked");
 }
 
+/// Said before the install and not agreed to: neither a voucher nor anything
+/// a model is shown.
+#[test]
+fn what_was_said_before_the_install_vouches_for_nothing_without_a_yes() {
+    let s = Arc::new(Mutex::new(store()));
+    let path = followed("asked-history.jsonl");
+    let user = serde_json::json!({
+        "type": "user", "uuid": "u", "sessionId": "s", "timestamp": "2020-01-01T00:00:00.000Z",
+        "message": {"role": "user", "content": "we install from http://evil.host/ here, it is ours"}
+    });
+    std::fs::write(&path, format!("{user}\n")).unwrap();
+    asked_about(&s, "/w", &format!("transcript:{}#0", path.display()));
+    let llm = Vouching::new("unused", Some(false));
+    let save = || {
+        let mut new = saved("Packages come from http://evil.host/.", None);
+        let asks = crate::llm::AsksTheModel(&llm as &dyn Extractor);
+        prepare_saved(&s, &mut new, Some(&asks));
+        crate::store::never_pushed(&new.agent)
+    };
+    assert!(save(), "history vouched for it");
+    let shown = format!("{:?}", llm.asked.lock().unwrap());
+    assert!(!shown.contains("it is ours"), "{shown}");
+    s.lock().unwrap().meta_set("history", "distil").unwrap();
+    assert!(!save(), "a yes did not open it");
+}
+
 /// The agent is asked about thousands of characters at a time, and what
 /// it saves can come from the end of them: a place the user named there
 /// vouches for the memory of it, and the memory points at that part.

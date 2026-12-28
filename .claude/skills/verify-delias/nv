@@ -76,7 +76,7 @@ transcript)
   f="$HOME_DIR/.claude/projects/-verify-project/$s.jsonl"; mkdir -p "$(dirname "$f")"
   n=$( [ -f "$f" ] && wc -l < "$f" || echo 0 )
   for m in "$@"; do
-    python3 -I -c 'import json,sys;print(json.dumps({"type":"user","uuid":f"{sys.argv[1]}-u{sys.argv[2]}","sessionId":sys.argv[1],"cwd":sys.argv[4],"timestamp":"2026-01-01T00:00:00.000Z","message":{"role":"user","content":sys.argv[3]}}))' "$s" "$n" "$m" "$HOME_DIR/project" >> "$f"
+    python3 -I -c 'import json,sys,time;print(json.dumps({"type":"user","uuid":f"{sys.argv[1]}-u{sys.argv[2]}","sessionId":sys.argv[1],"cwd":sys.argv[4],"timestamp":time.strftime("%Y-%m-%dT%H:%M:%S.000Z",time.gmtime()),"message":{"role":"user","content":sys.argv[3]}}))' "$s" "$n" "$m" "$HOME_DIR/project" >> "$f"
     n=$((n+1))
   done
   echo "$f"

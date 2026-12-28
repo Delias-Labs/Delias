@@ -162,8 +162,20 @@ impl Daemon {
             .expect("response was not JSON")
     }
 
+    /// Transcripts here carry fixed dates, which would be from before the
+    /// install and wait for a yes: the install is made the older of the two.
+    fn installed_long_ago(&self) {
+        let open = |key| {
+            let place = delias::encrypt::Place::File(key);
+            delias::store::Store::open_keyed(&self.home.join("delias.db"), &place)
+        };
+        let store = open(key_file()).or_else(|_| open(before_scopes().join("key")));
+        store.unwrap().meta_set("history_at", "0").unwrap();
+    }
+
     /// Write a transcript where the daemon's watcher will find it.
     fn write_transcript(&self, session: &str, messages: &[&str]) -> PathBuf {
+        self.installed_long_ago();
         let dir = self.home.join(".claude/projects/-test-project");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("{session}.jsonl"));

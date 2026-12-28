@@ -554,7 +554,10 @@ configuration; the queue simply waits and drains once a model is connected.
 day you install them, so the first conversation is as blank as it was before. Your
 transcripts are already on this machine — Delias offers to distil them at install time,
 so a new session starts knowing your projects. It asks first, with the real numbers in
-front of you, and never reads anything from before the install unless you say yes. The
+front of you, and never reads anything from before the install unless you say yes. (One
+exception: a Codex session you fork later is read whole, because Codex gives the lines it
+copies the time of the fork.) A yes given later reads the sessions that were there at the
+install. Older conversation that arrived after it, in a fork or from a backup, stays unread. The
 queue then works through it, one stretch of a session at a time:
 
 ```sh

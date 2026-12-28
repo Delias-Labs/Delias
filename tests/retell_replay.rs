@@ -281,7 +281,10 @@ fn replay_transcripts() {
     }
     // The key in a file beside the store: a replay never reaches the Keychain.
     let key = delias::encrypt::Place::File(out.join(format!("{mode}.key")));
-    let store = Mutex::new(Store::open_keyed(&db, &key).unwrap());
+    let store = Store::open_keyed(&db, &key).unwrap();
+    // The replayed sessions are older than this store, and are not history.
+    store.meta_set("history_at", "0").unwrap();
+    let store = Mutex::new(store);
     let (mut seen, mut sizes, mut next) = (Vec::new(), Vec::new(), 0usize);
     let mut k = 0;
     while k < said.len() {

@@ -660,9 +660,13 @@ pub fn agent_save_due(
             (end, head_start, false, end)
         }
     };
+    let until = history_until(&store.lock().unwrap());
     // Read once, not per line: the lock is everyone's.
     let history = session.map(|s| store.lock().unwrap().mode_history(s).ok());
     let elsewhere = |timestamp: Option<&str>| {
+        if until.as_deref().is_some_and(|u| is_history(timestamp, u)) {
+            return true;
+        }
         let at = timestamp.and_then(crate::extract::said_at_ms);
         match (&history, at) {
             (Some(h), Some(at)) => h
@@ -707,7 +711,8 @@ pub fn agent_save_due(
 /// Salient characters in whole lines from `from` on, read a window at a
 /// time; the offset they reach; whether any line fell in the pause; and the
 /// offset past the last line `elsewhere` says was said in another mode than
-/// the session's now, the characters counted being only those after it.
+/// the session's now, or before the install, the characters counted being
+/// only those after it.
 fn salient_since(
     file: &mut std::fs::File,
     from: u64,
@@ -761,6 +766,71 @@ pub fn capture_paused(store: &Store) -> bool {
 /// erring toward not reading is the only safe direction here.
 fn predates_install(store: &Store, meta: &std::fs::Metadata) -> bool {
     created_before(store, meta, "history_at")
+}
+
+/// The last second before the install, until the user says yes to what is
+/// older.
+fn history_until(store: &Store) -> Option<String> {
+    let installed: i64 = store.meta_get("history_at").ok()??.parse().ok()?;
+    (!history_allowed(store)).then(|| crate::store::iso(installed - 1))
+}
+
+/// `pause_windows`, and the time before the install while it waits for a yes.
+/// For a read that is not held to a range capture queued.
+pub(crate) fn unread_windows(store: &Store) -> Vec<(String, Option<String>)> {
+    let history = history_until(store).map(|until| (String::new(), Some(until)));
+    pause_windows(store).into_iter().chain(history).collect()
+}
+
+/// `unread_windows` for showing what a memory came from. One said before the
+/// install was read on a yes, or came with an import: a no given since does
+/// not take its source away.
+/// Known limit: rewriting a memory dates it now, so after a yes taken back
+/// its source is hidden with the rest.
+pub(crate) fn evidence_windows(
+    store: &Store,
+    said_at: Option<i64>,
+) -> Vec<(String, Option<String>)> {
+    let said = said_at.map(crate::store::iso);
+    match history_until(store) {
+        Some(until) if said.is_some_and(|at| at <= until) => pause_windows(store),
+        _ => unread_windows(store),
+    }
+}
+
+/// Was this line said before the install? A transcript made after it can hold
+/// such lines: a fork opens with its parent's, times included.
+/// Known limit: a Codex fork gives what it copies the time of the copy, so
+/// nothing in it tells history apart, and it is read.
+/// Known limit: with a clock set back past the install, or one that was fast
+/// at the install and is right since, what is typed until it gets there again
+/// counts as history.
+fn is_history(timestamp: Option<&str>, until: &str) -> bool {
+    muted(timestamp, "", Some(until))
+}
+
+/// The first run of history in `buf`, whole lines. A line with no time goes
+/// with the one before it.
+fn history_in(buf: &[u8], until: &str) -> Option<std::ops::Range<usize>> {
+    #[derive(serde::Deserialize)]
+    struct Line {
+        timestamp: Option<String>,
+    }
+    let (mut pos, mut from) = (0, None);
+    for line in buf.split_inclusive(|b| *b == b'\n') {
+        if !line.ends_with(b"\n") {
+            break;
+        }
+        let time = serde_json::from_slice::<Line>(line).ok();
+        let time = time.and_then(|l| l.timestamp);
+        match (from, is_history(time.as_deref(), until)) {
+            (None, true) => from = Some(pos),
+            (Some(from), false) if time.is_some() => return Some(from..pos),
+            _ => {}
+        }
+        pos += line.len();
+    }
+    from.map(|from| from..pos)
 }
 
 /// Was this file made strictly before the moment kept under `key`?
@@ -1387,7 +1457,7 @@ fn ingest_window(
     file.seek(SeekFrom::Start(start))?;
     let mut buf = Vec::new();
     (&mut file).take(READ_CAP).read_to_end(&mut buf)?;
-    let capped = start + (buf.len() as u64) < size;
+    let mut capped = start + (buf.len() as u64) < size;
     let path_str = path.to_string_lossy().to_string();
 
     // Imported turns only ever open a file: stepped over once, from the top.
@@ -1416,6 +1486,23 @@ fn ingest_window(
             s.set_cursor(&path_str, &at(skip, None))?;
             return Ok((0, skip < size));
         }
+    }
+
+    // What was said before the install is stepped over, and what comes before
+    // it is read as a window of its own.
+    // Known limit: a yes given later does not come back for it. It reads what
+    // was parked at the install, a fork's parent among it.
+    let until = history_until(&store.lock().unwrap());
+    if let Some(history) = until.and_then(|u| history_in(&buf, &u)) {
+        if history.start == 0 {
+            let session = prior.as_ref().and_then(|c| c.session_id.clone());
+            let past = start + history.end as u64;
+            let s = store.lock().unwrap();
+            s.set_cursor(&path_str, &at(past, session))?;
+            return Ok((0, past < size));
+        }
+        buf.truncate(history.start);
+        capped = true;
     }
 
     let (consumed, mut entries) = parse_chunk(&buf);
@@ -2184,7 +2271,10 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let dir = crate::store::scratch("delias-watch");
-            let store = Arc::new(Mutex::new(Store::open(&dir.join("t.db")).unwrap()));
+            let store = Store::open(&dir.join("t.db")).unwrap();
+            // Its lines carry fixed dates, which are after the install here.
+            store.meta_set("history_at", "0").unwrap();
+            let store = Arc::new(Mutex::new(store));
             Self {
                 store,
                 path: dir.join("session.jsonl"),
@@ -2564,6 +2654,196 @@ mod tests {
             r#"{{"type":"user","uuid":"{id}","sessionId":"{session}","timestamp":"{at}","cwd":"/tmp/p","message":{{"role":"user","content":{}}}}}"#,
             serde_json::to_string(text).unwrap()
         ) + "\n"
+    }
+
+    /// Without a yes, nothing said before the install is read out of a file
+    /// made after it, and all else is read once: whenever the file is looked
+    /// at, at the end of a line or inside it, flushed or not, and whenever a
+    /// yes comes.
+    #[test]
+    fn history_in_a_new_file_waits_for_a_yes_whenever_it_is_looked_at() {
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum Line {
+            Title,
+            Queue,
+            Old,
+            New,
+        }
+        use Line::*;
+        const FILE: [Line; 6] = [Queue, Old, Title, Old, New, New];
+        const N: usize = FILE.len();
+        let run =
+            |f: &mut Fixture, n: usize, (yes, flush, half, looks): (usize, bool, bool, u32)| {
+                let now = crate::store::now();
+                let fast = "PRAGMA synchronous=OFF";
+                f.store.lock().unwrap().conn.execute_batch(fast).unwrap();
+                f.meta("history_at", &now.to_string());
+                let now = crate::store::iso(now);
+                f.meta(HISTORY_KEY, "forward");
+                f.path = f.path.with_file_name(format!("{n}.jsonl"));
+                let (mut ends, mut asked, mut read_by) = (vec![0], Vec::new(), [N; N]);
+                let mut seen = 0;
+                for (i, line) in FILE.iter().enumerate() {
+                    if yes == i {
+                        f.allow_history();
+                    }
+                    let id = format!("{n}-{i}");
+                    let raw = match line {
+                        Title => "{\"type\":\"ai-title\",\"aiTitle\":\"t\"}\n".to_string(),
+                        Queue => format!(
+                            "{{\"type\":\"queue-operation\",\"timestamp\":\"{}\"}}\n",
+                            now
+                        ),
+                        Old => said(
+                            &id,
+                            "s1",
+                            "2020-01-01T00:00:00.000Z",
+                            &"postgres ".repeat(300),
+                        ),
+                        New => said(&id, "s1", &now, &"sqlite ".repeat(400)),
+                    };
+                    let look = looks & 1 << i != 0;
+                    let cut = if look && half {
+                        raw.len() / 2
+                    } else {
+                        raw.len()
+                    };
+                    f.append_raw(&raw[..cut]);
+                    if look {
+                        if let Some(from) = agent_save_due(&f.store, &f.path, None).unwrap() {
+                            asked.push((from, f.size()));
+                        }
+                        f.ingest(flush);
+                        let whole = if half { i } else { i + 1 };
+                        read_by[seen..whole].fill(i);
+                        seen = whole;
+                    }
+                    f.append_raw(&raw[cut..]);
+                    ends.push(f.size());
+                }
+                f.ingest(true);
+                let path = canonical(&f.path).to_string_lossy().to_string();
+                let s = f.store.lock().unwrap();
+                let of = |kind: &str| -> Vec<(u64, u64)> {
+                    let sql = "SELECT payload->>'start', payload->>'end' FROM jobs \
+                           WHERE kind = ?1 AND payload->>'path' = ?2";
+                    let mut jobs = s.conn.prepare(sql).unwrap();
+                    let range = |r: &rusqlite::Row| {
+                        Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
+                    };
+                    let rows = jobs.query_map([kind, path.as_str()], range).unwrap();
+                    rows.map(Result::unwrap).collect()
+                };
+                let (extract, archive) = (of("extract"), of(crate::archive::JOB));
+                s.conn.execute("DELETE FROM jobs", []).unwrap();
+                let over = |i: usize, ranges: &[(u64, u64)]| {
+                    ranges
+                        .iter()
+                        .filter(|r| r.0 < ends[i + 1] && r.1 > ends[i])
+                        .count()
+                };
+                let mut wrong = Vec::new();
+                for (i, line) in FILE.iter().enumerate() {
+                    let agreed = yes <= read_by[i];
+                    let want = match line {
+                        Title | Queue => continue,
+                        Old if yes > N => 0,
+                        // Looked at before the yes, and not again after it.
+                        Old => usize::from(agreed),
+                        New => 1,
+                    };
+                    let got = (over(i, &extract), over(i, &archive));
+                    if got != (want, want) || (*line == Old && !agreed && over(i, &asked) > 0) {
+                        wrong.push(format!(
+                        "yes {yes} flush {flush} half {half} looks {looks:06b} line {i} {line:?} \
+                         want {want} got {got:?} asked {asked:?}"
+                    ));
+                    }
+                }
+                wrong
+            };
+        let mut f = Fixture::new();
+        let (mut wrong, mut n) = (Vec::new(), 0);
+        for looks in 0..1u32 << N {
+            for (flush, half) in [(false, false), (true, false), (false, true), (true, true)] {
+                for yes in [0, 1, 2, 3, 4, 5, N + 1] {
+                    // Every fifth case: all 1,792 take most of a minute.
+                    n += 1;
+                    if n % 5 != 0 {
+                        continue;
+                    }
+                    // A store of its own now and then: a full one is slower.
+                    if n % 100 == 0 {
+                        f = Fixture::new();
+                    }
+                    wrong.extend(run(&mut f, n, (yes, flush, half, looks)));
+                }
+            }
+        }
+        let shown = wrong[..wrong.len().min(20)].join("\n");
+        assert!(
+            wrong.is_empty(),
+            "{} wrong in {n} cases:\n{shown}",
+            wrong.len()
+        );
+    }
+
+    /// What is before and behind it is read, and it is no rule's context.
+    #[test]
+    fn history_between_new_lines_is_stepped_over() {
+        let f = Fixture::new();
+        f.meta("history_at", &crate::store::now().to_string());
+        let say = |at: &str, text: &str| {
+            let from = std::fs::metadata(&f.path).map_or(0, |m| m.len());
+            f.say(at, text);
+            (from, f.size())
+        };
+        let first = say(&just_now(), "we use postgres");
+        say("2020-01-01T00:00:00.000Z", "we use mysql");
+        f.append("a line with no time goes with it");
+        let last = say(&just_now(), "we use sqlite");
+        f.ingest(true);
+        let range =
+            |j: &serde_json::Value| (j["start"].as_u64().unwrap(), j["end"].as_u64().unwrap());
+        let mut read: Vec<_> = f.queued().iter().map(range).collect();
+        read.sort();
+        assert_eq!(read, [first, last]);
+
+        let unread = || unread_windows(&f.store.lock().unwrap());
+        let hidden = |at: &str| {
+            unread()
+                .iter()
+                .any(|(a, b)| muted(Some(at), a, b.as_deref()))
+        };
+        assert!(hidden("2020-01-01T00:00:00.000Z") && !hidden(&just_now()));
+        f.allow_history();
+        assert_eq!(unread(), []);
+    }
+
+    /// Put back from a backup or cut short, a transcript is read again from
+    /// the top, and what is history in it is history still.
+    #[test]
+    fn an_old_transcript_put_back_or_cut_short_still_waits_for_a_yes() {
+        for put_back in [true, false] {
+            let f = Fixture::with_prior_history();
+            let old = "2020-01-01T00:00:00.000Z";
+            f.say(old, &"we use postgres ".repeat(300));
+            f.say(old, &"we use mysql ".repeat(300));
+            f.ingest(true);
+            let copy = f.path.with_file_name("copy");
+            let new = said("n", "s1", &just_now(), "we use sqlite");
+            let history = said("o", "s1", old, &"we use postgres ".repeat(300));
+            std::fs::write(&copy, history.clone() + &new).unwrap();
+            if put_back {
+                std::fs::rename(&copy, &f.path).unwrap();
+            } else {
+                std::fs::write(&f.path, std::fs::read(&copy).unwrap()).unwrap();
+            }
+            f.ingest(true);
+            let read = f.queued();
+            assert_eq!(read.len(), 1, "put back {put_back}: {read:?}");
+            assert_eq!(read[0]["start"].as_u64(), Some(history.len() as u64));
+        }
     }
 
     /// A fork opens with its parent's history — the same message ids, the

@@ -520,7 +520,7 @@ async fn evidence(
 
     // Read before the blocking task starts: the pause is a fact about the
     // store, and the store's lock does not travel.
-    let pauses = crate::watcher::pause_windows(&state.store.lock().unwrap());
+    let pauses = crate::watcher::evidence_windows(&state.store.lock().unwrap(), memory.said_at);
     let (store, mode, session) = (
         state.store.clone(),
         crate::mode::Mode::of_label(memory.scope.as_deref()),

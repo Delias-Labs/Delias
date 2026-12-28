@@ -417,7 +417,7 @@ pub fn said_in(entry: &Entry, path: &str, line_at: u64, moves: &Moves) -> Vec<Sa
         .collect()
 }
 
-/// The windows a read must stay out of: see `crate::watcher::pause_windows`.
+/// The windows a read must stay out of: see `crate::watcher::unread_windows`.
 type Pauses = [(String, Option<String>)];
 
 /// The end of the agent's last message before the line `source_ref` names,
@@ -669,7 +669,12 @@ pub fn observe(
                 || !st
                     .pins_near(&shelf, &earlier.vector, SAME_PIN, "forgotten")?
                     .is_empty();
-            (earlier, near, forgotten, crate::watcher::pause_windows(&st))
+            (
+                earlier,
+                near,
+                forgotten,
+                crate::watcher::unread_windows(&st),
+            )
         };
         // Forgotten by the user: the same rule does not come back, and
         // nothing is asked about it.

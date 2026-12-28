@@ -1635,9 +1635,14 @@ export GEMINI_API_KEY=...
 curl -sL -o bench/locomo.json \
   https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json
 
-HOME=/tmp/bench DELIAS_HOME=/tmp/bench/.delias \
+# A home and a port of its own, and none of your own agent folders.
+env -u CLAUDE_CONFIG_DIR -u CODEX_HOME \
+  HOME=/tmp/bench DELIAS_HOME=/tmp/bench/.delias DELIAS_PORT=5790 \
   DELIAS_EXTRACT_PROMPT="$(cat bench/prompt-general.txt)" \
   delias daemon start
+export DELIAS_URL=http://127.0.0.1:5790
+# The dataset is dated 2023, which is history: read only after a yes.
+curl -s -H 'content-type: application/json' -d '{"distil": true}' $DELIAS_URL/api/history
 
 python3 bench/locomo.py --home /tmp/bench --conversations 1
 ```

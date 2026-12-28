@@ -178,6 +178,11 @@ fn a_transcript_becomes_a_queued_job() {
 /// transcript at `path`. It stands in for extraction, which needs a model:
 /// the memory only has to carry a source_ref pointing into the transcript.
 fn evidence_for(d: &Daemon, content: &str, path: &std::path::Path) -> String {
+    d.installed_long_ago();
+    evidence_since_install(d, content, path)
+}
+
+fn evidence_since_install(d: &Daemon, content: &str, path: &std::path::Path) -> String {
     let created = d.post(
         "/api/memories",
         serde_json::json!({
@@ -266,6 +271,57 @@ fn evidence_is_found_behind_a_wall_of_tool_output() {
         text.contains("retry budget at three attempts"),
         "the conversation behind the note was not reached:\n{text:?}"
     );
+}
+
+/// Evidence reads on past the words a memory came from, and stays out of what
+/// was said before the install.
+#[test]
+fn evidence_leaves_out_history_without_a_yes() {
+    let d = Daemon::start();
+    let dir = d.home.join(".claude/projects/-test-project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sess-history.jsonl");
+    let turn = |when: &str, text: &str| {
+        serde_json::json!({
+            "type": "user", "uuid": text, "sessionId": "sess-history", "cwd": "/test/project",
+            "timestamp": when, "message": { "role": "user", "content": text },
+        })
+        .to_string()
+            + "\n"
+    };
+    let new = "2999-01-01T00:00:00.000Z";
+    let lines = turn(new, "the retry budget is three attempts")
+        + &turn("2020-01-01T00:00:00.000Z", "the old password was hunter2")
+        + &turn(new, "and the timeout is ten seconds");
+    std::fs::write(&path, lines).unwrap();
+    let text = evidence_since_install(&d, "the retry budget is three attempts", &path);
+    assert!(
+        text.contains("retry budget") && text.contains("ten seconds"),
+        "{text:?}"
+    );
+    assert!(
+        !text.contains("hunter2"),
+        "history reached the caller:\n{text}"
+    );
+    d.post("/api/history", serde_json::json!({"distil": true}));
+    let text = evidence_since_install(&d, "the retry budget is three tries", &path);
+    assert!(text.contains("hunter2"), "a yes did not open it:\n{text}");
+
+    // The yes taken back: what is new is shown without history again, and a
+    // memory that is itself from history keeps its source.
+    d.post("/api/history", serde_json::json!({"distil": false}));
+    let text = evidence_since_install(&d, "the retry budget is thrice", &path);
+    assert!(!text.contains("hunter2"), "read after a no:\n{text}");
+    let old = d.post(
+        "/api/memories",
+        serde_json::json!({
+            "content": "the old password was hunter2", "source": "extraction",
+            "source_ref": format!("transcript:{}#0", path.display()), "said_at": 1577836800,
+        }),
+    );
+    let id = old["id"].as_str().expect("created");
+    let text = d.get(&format!("/api/memories/{id}/evidence"))["text"].to_string();
+    assert!(text.contains("hunter2"), "lost its source:\n{text}");
 }
 
 /// The window is now wide enough to reach across a pause, and what was said

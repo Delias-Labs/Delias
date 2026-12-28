@@ -255,12 +255,12 @@ fn read_on(
             // that decides for muting — stricter than capture, which keeps
             // such a line once the pause has ended. Handing back what might
             // have been said during one is the worse mistake of the two.
-            if !pauses.is_empty()
-                && (e.timestamp.is_none()
-                    || pauses.iter().any(|(from, until)| {
-                        crate::watcher::muted(e.timestamp.as_deref(), from, until.as_deref())
-                    }))
-            {
+            // The time before the install is open at its start, and hides only
+            // what says it is from then.
+            if pauses.iter().any(|(from, until)| {
+                e.timestamp.is_none() && !from.is_empty()
+                    || crate::watcher::muted(e.timestamp.as_deref(), from, until.as_deref())
+            }) {
                 continue;
             }
             if said_in(&e) && each(at, e).is_break() {

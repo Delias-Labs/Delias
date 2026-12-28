@@ -67,7 +67,7 @@ pub fn prepare_saved(
             }
             None => crate::watcher::any_recent_ask_ref(&store),
         };
-        (source_ref, crate::watcher::pause_windows(&store))
+        (source_ref, crate::watcher::unread_windows(&store))
     };
     // Down to the part of it the memory came from. One that cannot be read
     // stays as it is, and the check below says so.

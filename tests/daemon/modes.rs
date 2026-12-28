@@ -357,6 +357,7 @@ fn stamped(back_ms: u64) -> String {
 #[test]
 fn evidence_keeps_to_its_memorys_mode_and_off_said_in_words_takes_its_line() {
     let d = Daemon::start();
+    d.installed_long_ago();
     let s = "0e0e0e0e-0000-4000-8000-000000000001";
     let dir = d.home.join(".claude/projects/-test-project");
     std::fs::create_dir_all(&dir).unwrap();

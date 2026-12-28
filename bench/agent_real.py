@@ -383,6 +383,9 @@ def main():
     # the login Keychain, one item left behind per run.
     env = dict(os.environ, HOME=home, DELIAS_HOME=os.path.join(home, ".delias"),
                DELIAS_PORT=args.port, DELIAS_KEY_FILE=os.path.join(home, "key"))
+    # The user's own agent folders, which the yes to history would read too.
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        env.pop(name, None)
     # No extraction in this arm, whatever is in the environment or listening
     # locally: only what the agent saves may reach the store.
     for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
@@ -422,6 +425,9 @@ def main():
             # a hook reaches a session already open and the tools do not —
             # and this harness plays the agent without ever launching one.
             locomo.api("/api/mcp-ready", {})
+            # What was said before this store was made is history, which is
+            # read only after a yes.
+            locomo.api("/api/history", {"distil": True})
             answered = locomo.api("/api/agent-writes", {"on": True})
             if answered.get("extraction"):
                 # Both routes would write into this store, and the arm is

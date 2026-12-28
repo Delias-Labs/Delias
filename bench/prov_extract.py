@@ -82,6 +82,9 @@ def main():
                DELIAS_PORT=args.port, DELIAS_KEY_FILE=os.path.join(home, "key"),
                DELIAS_EXTRACT_BASE_URL=f"http://127.0.0.1:{args.shim_port}/v1",
                DELIAS_EXTRACT_API_KEY="shim", DELIAS_EXTRACT_MODEL="claude-p")
+    # The user's own agent folders, which the yes to history would read too.
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        env.pop(name, None)
     # An override inherited from the shell would change the arm under test.
     # DELIAS_BATCH_CHARS above all: what this measures is what survives a
     # batch, so a shell that had resized one would answer a different question.
@@ -128,6 +131,9 @@ def main():
             raise SystemExit(f"another daemon holds port {args.port}: stop it, or pass --port")
         ours = True
         locomo.DELIAS = f"http://127.0.0.1:{args.port}"
+        # What was said before this store was made is history, which is
+        # read only after a yes.
+        locomo.api("/api/history", {"distil": True})
         print(f"{transcript(cases, tpath, proj)} turns from {len(cases)} cases", flush=True)
         queued = locomo.api("/api/ingest", {"path": tpath})["entries"]
         if not queued:

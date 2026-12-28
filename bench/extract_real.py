@@ -71,6 +71,9 @@ def main():
                DELIAS_PORT=args.port, DELIAS_KEY_FILE=os.path.join(home, "key"),
                DELIAS_EXTRACT_BASE_URL=f"http://127.0.0.1:{args.shim_port}/v1",
                DELIAS_EXTRACT_API_KEY="shim", DELIAS_EXTRACT_MODEL="claude-p")
+    # The user's own agent folders, which the yes to history would read too.
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        env.pop(name, None)
     # The product's own prompt and the local embedder, whatever the shell was
     # set up for: an inherited override would change the arm under test. The
     # prompt is swapped only when this run is the one measuring the wording.
@@ -118,8 +121,9 @@ def main():
             raise SystemExit(f"another daemon holds port {args.port}: stop it, or pass --port")
         locomo.DELIAS = f"http://127.0.0.1:{args.port}"
         if not args.answer_only:
-            # Written only now: a transcript older than the store is history,
-            # which the daemon does not read without being asked.
+            # What was said before this store was made is history, which is
+            # read only after a yes.
+            locomo.api("/api/history", {"distil": True})
             # Whole entries only, as the other arm writes them.
             raw = agent_real.whole_lines(raw, args.start)
             with open(tpath, "wb") as f:

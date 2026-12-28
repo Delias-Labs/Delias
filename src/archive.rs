@@ -994,7 +994,10 @@ mod tests {
     impl Said {
         fn new(session: &'static str) -> Self {
             let dir = crate::store::scratch("delias-archive");
-            let store = Arc::new(Mutex::new(Store::open(&dir.join("t.db")).unwrap()));
+            let store = Store::open(&dir.join("t.db")).unwrap();
+            // Its lines carry fixed dates, which are after the install here.
+            store.meta_set("history_at", "0").unwrap();
+            let store = Arc::new(Mutex::new(store));
             Self {
                 store,
                 path: dir.join(format!("{session}.jsonl")),

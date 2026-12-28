@@ -1118,6 +1118,7 @@ fn a_fresh_stretch_waits_for_the_agents_switch_to_off() {
             + "\n"
     };
     s.lock().unwrap().note_prompt("q").unwrap();
+    s.lock().unwrap().meta_set("history_at", "0").unwrap();
     std::fs::write(
         &path,
         line(
