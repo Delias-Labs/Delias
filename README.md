@@ -7,8 +7,6 @@
 
 <div align="center">
 
-[![CI](https://github.com/Delias-Labs/Delias/actions/workflows/ci.yml/badge.svg)](https://github.com/Delias-Labs/Delias/actions/workflows/ci.yml)
-
 **Memory for coding agents that lives on your machine and belongs to you.**
 
 </div>
