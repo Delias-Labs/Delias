@@ -1,4 +1,9 @@
-# Delias
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img src="docs/assets/logo-light.svg" alt="Delias" width="360">
+  </picture>
+</h1>
 
 [![CI](https://github.com/Delias-Labs/Delias/actions/workflows/ci.yml/badge.svg)](https://github.com/Delias-Labs/Delias/actions/workflows/ci.yml)
 
