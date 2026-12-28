@@ -1,5 +1,8 @@
 <h1 align="center">
-  <img src="docs/assets/logo.svg" alt="Delias" width="440">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img src="docs/assets/logo-light.svg" alt="Delias" width="360">
+  </picture>
 </h1>
 
 <div align="center">
