@@ -239,15 +239,26 @@ fn via_editor(initial: &str) -> Result<String> {
     let editor = std::env::var("EDITOR")
         .or_else(|_| std::env::var("VISUAL"))
         .unwrap_or_else(|_| "vi".into());
-    let path = std::env::temp_dir().join(format!("delias-edit-{}.txt", std::process::id()));
-    std::fs::write(&path, initial)?;
-    let status = std::process::Command::new(&editor).arg(&path).status()?;
-    if !status.success() {
-        anyhow::bail!("{editor} exited with {status}");
-    }
-    let edited = std::fs::read_to_string(&path)?;
-    std::fs::remove_file(&path).ok();
-    let edited = edited.trim_end().to_string();
+    // The store is encrypted and the shared temp folder is not: a folder only
+    // the owner can open, removed with whatever the editor left in it.
+    // Known limit: a signal that ends `delias` meanwhile leaves the folder.
+    let dir = std::env::temp_dir().join(format!("delias-edit-{}", uuid::Uuid::now_v7()));
+    let mut builder = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(&dir)
+        .with_context(|| format!("creating {}", dir.display()))?;
+    let edited = (|| {
+        let path = dir.join("memory.txt");
+        std::fs::write(&path, initial)?;
+        let status = std::process::Command::new(&editor).arg(&path).status()?;
+        if !status.success() {
+            anyhow::bail!("{editor} exited with {status}");
+        }
+        Ok(std::fs::read_to_string(&path)?)
+    })();
+    std::fs::remove_dir_all(&dir).ok();
+    let edited = edited?.trim_end().to_string();
     if edited.trim().is_empty() {
         anyhow::bail!("empty content — aborted");
     }

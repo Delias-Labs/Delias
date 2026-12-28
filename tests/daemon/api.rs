@@ -699,3 +699,47 @@ fn an_edit_with_empty_or_overlong_content_is_refused() {
     );
     assert_eq!(status, 200, "the longest allowed is kept");
 }
+
+/// `delias edit` hands the text to an editor in a folder only its owner can
+/// open, and nothing of it is left whether the editor saved or gave up.
+#[test]
+fn an_edited_memory_is_not_left_in_the_temp_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Daemon::start();
+    let id = d.save("deploys go out on Tuesdays", "", "")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let temp = d.home.join("temp");
+    std::fs::create_dir(&temp).unwrap();
+    for (exit, content) in [
+        (1, "deploys go out on Tuesdays"),
+        (0, "deploys go out on Fridays"),
+    ] {
+        let editor = d.home.join("editor");
+        std::fs::write(
+            &editor,
+            format!(
+                "#!/bin/sh\nls -ld \"$(dirname \"$1\")\" > '{}'\ncp \"$1\" \"$1~\"\necho 'deploys go out on Fridays' > \"$1\"\nexit {exit}\n",
+                d.home.join("seen").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (_, ok) = d.cli_with(
+            &[
+                ("EDITOR", editor.to_str().unwrap()),
+                ("TMPDIR", temp.to_str().unwrap()),
+            ],
+            &["edit", &id],
+        );
+        assert_eq!(ok, exit == 0);
+        let seen = std::fs::read_to_string(d.home.join("seen")).unwrap();
+        assert!(seen.starts_with("drwx------"), "{seen}");
+        assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 0);
+        assert_eq!(
+            d.get(&format!("/api/memories/{id}"))["memory"]["content"],
+            content
+        );
+    }
+}
