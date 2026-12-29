@@ -122,9 +122,6 @@ Everything in this repository is open source under Apache-2.0: the daemon, captu
 encryption, session modes, the dashboard, and the export format. It is the complete product
 for one person, and it needs no account and no server of ours.
 
-Paid products for teams, such as a shared memory server, will be separate and closed source.
-None of them exists yet.
-
 ## Contributing
 
 Bug reports and focused fixes are welcome. Open an issue before you write a feature, because
