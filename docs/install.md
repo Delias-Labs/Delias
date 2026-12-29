@@ -2,6 +2,18 @@
 
 Delias is one binary for macOS and Linux. It needs no runtime, container, or database.
 
+## Let your agent install it
+
+Send your agent this:
+
+```
+Set up Delias for me. Follow what this prints: curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/plugins/delias/skills/setup/SKILL.md
+```
+
+It installs Delias, connects a model, checks the result, and tells you which model reads your
+conversations. To use a particular one, name it in the same message, but do not paste a key there:
+your agent gives you a command that takes it.
+
 ## Install the released binary
 
 ```sh

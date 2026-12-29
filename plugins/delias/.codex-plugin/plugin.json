@@ -11,6 +11,7 @@
   "license": "Apache-2.0",
   "keywords": ["memory", "context", "mcp", "local-first"],
   "hooks": "./hooks/hooks.json",
+  "skills": "./skills/",
   "interface": {
     "displayName": "Delias",
     "shortDescription": "Local-first memory shared by your agents",

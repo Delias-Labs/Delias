@@ -35,7 +35,13 @@ Code, Codex, and any other MCP client share the same memory.
 
 ## Quick start
 
-You need macOS or Linux.
+You need macOS or Linux. Let your agent do it, by sending it this:
+
+```
+Set up Delias for me. Follow what this prints: curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/plugins/delias/skills/setup/SKILL.md
+```
+
+Or run it yourself:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.sh | sh
