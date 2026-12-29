@@ -31,11 +31,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.92.0
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
 
@@ -45,7 +45,7 @@ jobs:
       - name: Build (linux)
         if: runner.os == 'Linux'
         run: |
-          cargo install cross --locked
+          cargo install cross --version 0.2.5 --locked
           cross build --release --target ${{ matrix.target }}
 
       - name: Build (macos)
@@ -151,10 +151,17 @@ jobs:
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
               --source-ref "$GITHUB_REF"
           done
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            *.tar.gz
-            *.tar.gz.sha256
-            *.cdx.json
-          generate_release_notes: true
+      # Run by hand on a branch, the workflow stops here: built, signed and
+      # checked, with nothing published.
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The release may be there already: made in the web form, or left by
+          # a run that failed. Public only once every file is attached.
+          export GH_REPO="$GITHUB_REPOSITORY"
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes
+          gh release upload "$GITHUB_REF_NAME" --clobber *.tar.gz *.tar.gz.sha256 *.cdx.json
+          gh release edit "$GITHUB_REF_NAME" --draft=false
