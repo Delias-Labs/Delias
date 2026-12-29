@@ -54,8 +54,9 @@ jobs:
 
       - name: Package
         run: |
-          tar -czf delias-${{ matrix.target }}.tar.gz \
-            -C target/${{ matrix.target }}/release delias
+          cp target/${{ matrix.target }}/release/delias .
+          python3 .github/third-party-licenses.py ${{ matrix.target }} > THIRD-PARTY-LICENSES.txt
+          tar -czf delias-${{ matrix.target }}.tar.gz delias LICENSE THIRD-PARTY-LICENSES.txt
           if command -v sha256sum >/dev/null; then
             sha256sum delias-${{ matrix.target }}.tar.gz > delias-${{ matrix.target }}.tar.gz.sha256
           else
@@ -73,15 +74,15 @@ jobs:
           }
 
       # One bill of materials per target, because the crates compiled in
-      # differ by platform. Build-only dependencies are left out: they are
-      # not in the binary.
-      # Known limit: the generator lists optional dependencies whose feature
-      # is off (31 crates more than `cargo tree -e normal` on 0.1.0), so the
-      # list errs on the side of naming too much, never too little.
+      # differ by platform. Build dependencies are in it because one of them,
+      # openssl-src, carries the OpenSSL that is linked in.
+      # Known limit: the generator also lists the other build dependencies,
+      # and optional ones whose feature is off, so the list errs on the side
+      # of naming too much, never too little.
       - name: SBOM
         run: |
           cargo install cargo-cyclonedx --version 0.5.10 --locked
-          cargo cyclonedx --format json --spec-version 1.5 --no-build-deps \
+          cargo cyclonedx --format json --spec-version 1.5 \
             --target ${{ matrix.target }} \
             --override-filename delias-${{ matrix.target }}.cdx
 

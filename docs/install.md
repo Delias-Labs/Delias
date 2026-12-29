@@ -59,7 +59,8 @@ it. The chat searches every project, and what it saves belongs to no project. De
 capture the chat itself, because the app keeps those conversations on its servers. The Code
 tab of the app is Claude Code and works as above.
 
-**Any other MCP client** can connect to `http://127.0.0.1:5757/mcp` over Streamable HTTP.
+**Any other MCP client** can connect to `http://127.0.0.1:5757/mcp` over Streamable HTTP. Build on
+these MCP tools: the daemon's other addresses, under `/api`, can change in any version.
 
 ## After the first release
 
@@ -122,10 +123,11 @@ gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo Delias-Labs/Deli
   --source-ref refs/tags/v0.1.0 --hostname github.com
 ```
 
-Each tarball has a software bill of materials beside it, `delias-<target>.cdx.json` in
-CycloneDX format. It lists every crate compiled into the binary, with its version and license.
-It also lists crates behind optional features that are off. To check that it belongs to the
-tarball, add the predicate type:
+Each tarball holds the binary, its license, and the license texts of the libraries inside it.
+Beside it is a software bill of materials, `delias-<target>.cdx.json` in CycloneDX format. It
+lists every crate compiled into the binary, with its version and license. It also lists crates
+used only during the build and crates behind optional features that are off. To check that it
+belongs to the tarball, add the predicate type:
 
 ```sh
 gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo Delias-Labs/Delias \
