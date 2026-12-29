@@ -9,7 +9,7 @@ What was measured, the results, and the scripts to repeat the speed and LoCoMo r
 | Does memory help with everyday conversation? | [LoCoMo](#locomo-everyday-conversation) | F1 0.662, against 0.589 for plain search |
 | Is it fast enough to run all day? | [Speed](#speed) | Recall in 36 ms at p95 |
 
-The first two are closest to what Delias is for: rules and facts from work with coding agents.
+The first two are closest to what Delias is for: rules and facts from work with an agent.
 LongMemEval was tried on six questions only, which is too few to report.
 
 ## sde-bench: rules from past chats
@@ -66,7 +66,7 @@ have an answer.
   the error.
 - Memories with the stored conversations beat both in all ten conversations, but the model also
   reads the most text.
-- LoCoMo is everyday talk between two friends, and Delias is built for work with coding agents.
+- LoCoMo is everyday talk between two friends, and Delias is built for work with an agent.
   The run used `prompt-general.txt` in place of the prompt that users have.
 - Another 446 questions ask about something that was never said. The model answered "I don't
   know" to 57% of them with memories, 42% with memories and conversations, and 46% with plain

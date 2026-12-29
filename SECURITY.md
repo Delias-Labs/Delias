@@ -1,6 +1,6 @@
 # Security
 
-Delias holds a record of what you told your coding agent. This page says how to report a
+Delias holds a record of what you told your AI agent. This page says how to report a
 problem, which versions get fixes, and what the design protects. [Privacy and
 data](docs/privacy.md) lists what is stored, sent, redacted, and encrypted.
 

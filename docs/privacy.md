@@ -1,6 +1,6 @@
 # Privacy and data
 
-Delias holds a record of what you told your coding agent. This page says what is stored, what
+Delias holds a record of what you told your AI agent. This page says what is stored, what
 leaves your machine, and what the protection does not cover.
 
 ## What is stored

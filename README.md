@@ -7,11 +7,11 @@
 
 <div align="center">
 
-**Memory for coding agents that lives on your machine and belongs to you.**
+**Memory for AI agents that lives on your machine and belongs to you.**
 
 </div>
 
-Coding agents forget. The context fills up, the session is compacted or ends, and the next
+AI agents forget. The context fills up, the session is compacted or ends, and the next
 one starts without the decisions, rules, and dead ends of the last. Delias keeps them. A
 small daemon reads the transcripts your agent already writes, saves the few things worth
 keeping in an encrypted store on your machine, and gives them back when they matter. Claude
@@ -47,9 +47,9 @@ and connects a model to write notes with: an API key it finds in your environmen
 model, or your Claude Code plan. Your conversations are sent to that model. [Models and
 cost](docs/models.md) says how to choose another. Restart your agent, then try it:
 
-1. Tell your agent: "Remember that we deploy with GitHub Actions."
+1. Tell your agent: "Remember that our weekly report goes out on Thursday."
 2. Start a new session in the same project.
-3. Ask: "How do we deploy?"
+3. Ask: "When does the weekly report go out?"
 
 If anything looks wrong, run `delias doctor`. The [installation guide](docs/install.md) covers
 the plugin, building from source, updates, verification, and removal.
@@ -73,7 +73,7 @@ Without a model, Delias still keeps conversations, and your agent still saves no
 ## Everyday commands
 
 ```sh
-delias search "deploy"    # find a memory
+delias search "report"    # find a memory
 delias dashboard          # browse, edit, and hide memories in a local page
 delias rules              # rules you had to tell your agent twice
 delias pause              # stop reading conversations, until delias resume
@@ -119,7 +119,7 @@ for one person, and it needs no account and no server of ours.
 
 Bug reports and focused fixes are welcome. Open an issue before you write a feature, because
 the architecture is still moving. [AGENTS.md](AGENTS.md) has the build steps, the code map,
-and the rules for a change. It is written for people and for coding agents.
+and the rules for a change. It is written for people and for AI agents.
 
 ## License
 

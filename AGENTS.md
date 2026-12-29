@@ -1,7 +1,7 @@
 # Contributing to Delias
 
-This file is for anyone who changes this repository, person or coding agent. Delias is a
-local-first memory layer for coding agents: one Rust binary with a daemon, hooks, an MCP server,
+This file is for anyone who changes this repository, person or AI agent. Delias is a
+local-first memory layer for AI agents: one Rust binary with a daemon, hooks, an MCP server,
 a CLI, and a dashboard. [How memory works](docs/memory.md) describes what it does.
 
 ## Before you start

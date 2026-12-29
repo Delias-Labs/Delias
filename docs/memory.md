@@ -35,8 +35,8 @@ traps that will be met again. Work that was done or is still pending does not pa
 Few notes means that some detail is left out of them. The
 [stored conversation](#the-stored-conversation) covers that gap.
 
-The default instructions are written for a developer working with a coding agent. They keep
-almost nothing of ordinary conversation. If you use your agent for planning, writing, or
+Known limit: the default instructions are written for software projects. They keep almost
+nothing of ordinary conversation. If you use your agent for planning, writing, or
 research, put your own instructions in `DELIAS_EXTRACT_PROMPT`.
 
 ## What a memory records
@@ -60,8 +60,8 @@ added.
 
 What you already know about this user and project, carried over from earlier sessions:
 
-- the user prefers pnpm over npm
-- the deploy pipeline runs on GitHub Actions, never CircleCI
+- the user wants every summary to start with the decision
+- the weekly report goes out on Thursday, because the board meets on Friday
 ```
 
 **With the first message**, and the first after a compaction, the agent gets a brief. Your
