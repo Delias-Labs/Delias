@@ -4,13 +4,13 @@ Delias runs beside your editor all day, so size and speed are requirements.
 
 | | Budget | Measured |
 |---|---|---|
-| Binary size | < 20 MB | 13.3 MiB |
-| Idle memory | < 30 MB | 20.9 MB |
-| Cold start | < 100 ms | 12 ms |
-| Local recall, p95 | < 50 ms | 36 ms |
-| MCP tool call, p95 | < 50 ms | 37 ms |
+| Binary size | < 20 MB | 13.6 MiB |
+| Idle memory | < 30 MB | 17.5 MB |
+| Cold start | < 100 ms | 14 ms |
+| Local recall, p95 | < 50 ms | 40 ms |
+| MCP tool call, p95 | < 50 ms | 38 ms |
 
-The measurements date from 2026-12-02. They come from `bench/budgets.py` on an M-series laptop
+The measurements date from 2026-12-29. They come from `bench/budgets.py` on an M-series laptop
 with an encrypted store of 50,000 memories, all with vectors.
 
 ## What the numbers mean
@@ -26,9 +26,8 @@ runs, or about 190 MB right after it has embedded a large backlog.
 
 ## When recall is slower
 
-- While the local model embeds a large backlog, a recall waits for the batch in progress. That
-  can take up to about a second. After two seconds without a vector, recall answers by keyword
-  alone.
+- While the local model embeds a large backlog, a recall waits for the batch in progress, up
+  to two seconds. After that it answers by keyword alone.
 - Stored conversations add work. With 51,585 passages beside 10,000 memories in one project,
   the store's part of a recall took 26 to 47 ms at p95. Beside 50,000 memories it went over the
   budget, at 52 ms.
