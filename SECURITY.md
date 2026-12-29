@@ -44,12 +44,6 @@ A fix ships as a new release, free, through the same routes as every other:
 look for a new version ([Update](docs/install.md#update)) is what tells a running install
 that one is out.
 
-If we learn that a vulnerability in Delias is being actively exploited, we
-also report it through the EU's single reporting platform under the Cyber
-Resilience Act: an early warning within 24 hours of learning of it, a fuller
-notification within 72 hours, and a final report within 14 days of a fix
-being available; and we say in the advisory what users should do.
-
 ## Supported versions
 
 Only the latest release is supported. A security fix is a new release, not a patch to an older
