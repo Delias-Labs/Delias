@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 pub struct ApiClient {
     base: String,
     log: std::path::PathBuf,
+    pid: std::path::PathBuf,
     agent: ureq::Agent,
     /// The session this caller acts for, when it knows one: sent as
     /// `X-Delias-Session`, so the daemon answers in that session's mode.
@@ -78,6 +79,7 @@ impl ApiClient {
         Self {
             base: config.base_url(),
             log: config.log_path(),
+            pid: config.pid_path(),
             agent,
             session: None,
             mode: crate::mode::Choice::from_env(),
@@ -233,13 +235,122 @@ impl ApiClient {
             .is_ok_and(|r| r.status().is_success())
     }
 
+    /// This home's daemon on this port, if it runs. The pid file alone does
+    /// not say: a crash or a reboot leaves it behind.
+    pub fn running(&self) -> Option<Running> {
+        let pid = std::fs::read_to_string(&self.pid)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?;
+        let (args, env) = process(pid).filter(|_| pid != std::process::id())?;
+        let port = env.iter().find(|(name, _)| name == "DELIAS_PORT");
+        let port: Option<u16> = port.and_then(|(_, p)| p.to_str()?.parse().ok());
+        let port = port.unwrap_or(crate::config::DEFAULT_PORT);
+        let here = self.base.ends_with(&format!(":{port}"));
+        (here && args.contains("delias daemon run")).then_some(Running { pid, env })
+    }
+
+    /// Does a daemon answer that is older than this binary, which is what an
+    /// upgrade leaves running? One that is not this home's own is used as it is.
+    pub fn outdated(&self) -> bool {
+        self.running().is_some()
+            && self.get("/api/health").is_ok_and(|health| {
+                crate::update::older(health["version"].as_str().unwrap_or_default())
+            })
+    }
+
+    /// `ensure_daemon`, and no older one than this binary: this is how an
+    /// upgrade takes effect, whoever replaced the file. An older one is used
+    /// only where the new cannot open the store.
+    pub fn ensure_current(&self) -> Result<()> {
+        if self.outdated() {
+            eprintln!("· replacing the daemon, which is of an older version");
+        }
+        self.start_daemon(LEAVES_WITHIN + 2 * WAIT, &|| self.current())
+    }
+
+    /// Does a daemon answer that an upgrade has nothing to do with? By one
+    /// answer: between two, an older one may have left.
+    pub fn current(&self) -> bool {
+        let own = self.running().is_some();
+        self.get("/api/health").is_ok_and(|health| {
+            !own || !crate::update::older(health["version"].as_str().unwrap_or_default())
+        })
+    }
+
+    /// What a new daemon does first: an older one is told to stop, and one
+    /// that is leaving is waited for, because it closes its port before it has
+    /// finished. Two over one store would each run the watcher and the queue.
+    pub fn take_over(&self) {
+        if self.outdated() {
+            return self.stop_daemon();
+        }
+        // One that has only begun listens already, and is left alone.
+        let port = self.base.trim_start_matches("http://");
+        if std::net::TcpStream::connect(port).is_err()
+            && let Some(last) = self.running()
+        {
+            self.wait_until_gone(Some(last.pid));
+        }
+    }
+
+    /// Stop the daemon if one is up, and wait for it to actually be gone.
+    ///
+    /// A flat pause was a guess at how long that takes, and the next thing every
+    /// caller does is depend on the answer: `install` asks the daemon about the
+    /// store and would get the old version's reply. So this waits for both
+    /// things that say it has finished: the port stops answering, and the
+    /// process that its pid file names is gone, or has removed the file. One
+    /// that hangs is ended.
+    pub fn stop_daemon(&self) {
+        let was = self.running().map(|was| was.pid);
+        // By its number: the next one may already answer here.
+        self.post("/api/shutdown", &serde_json::json!({ "pid": was }))
+            .ok();
+        self.wait_until_gone(was);
+    }
+
+    /// Wait for the daemon that `was` running, and end it if it hangs. Everyone
+    /// who waits may do that: the first to start the next must not find it alive.
+    fn wait_until_gone(&self, was: Option<u32>) {
+        let deadline = std::time::Instant::now() + LEAVES_WITHIN;
+        let mut ended = false;
+        loop {
+            let now = self.running().map(|now| now.pid);
+            // Another caller has started the next.
+            if now.is_some() && now != was {
+                return;
+            }
+            if now.is_none() && !self.healthy_within(std::time::Duration::from_secs(1)) {
+                return;
+            }
+            if std::time::Instant::now() > deadline {
+                let Some(pid) = now.filter(|_| !ended) else {
+                    return;
+                };
+                std::process::Command::new("kill")
+                    .arg(pid.to_string())
+                    .status()
+                    .ok();
+                ended = true;
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     /// Ensure the daemon is running: if the health check fails, spawn
     /// `delias daemon run` detached and wait briefly for it to come up.
     pub fn ensure_daemon(&self) -> Result<()> {
-        if self.healthy() {
+        self.start_daemon(WAIT, &|| self.healthy())
+    }
+
+    fn start_daemon(&self, patience: std::time::Duration, up: &dyn Fn() -> bool) -> Result<()> {
+        if up() {
             return Ok(());
         }
-        let exe = std::env::current_exe()?;
+        let exe = crate::update::lasting_exe()?;
         // Everything the daemon logs goes to a file next to the database.
         // It used to go to /dev/null, which meant a daemon that failed after
         // starting left nothing behind to read.
@@ -250,15 +361,35 @@ impl ApiClient {
             .stdin(std::process::Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log);
+        // One that takes over from another keeps its environment: a key or a
+        // model found there is the user's choice, and not that of whoever
+        // happens to run this.
+        if let Some(last) = self.running() {
+            daemon.env_clear().envs(last.env);
+        }
         // Its own process group: a terminal that closes, or a Ctrl-C at the
         // command that started it, signals that command's group, and the
         // daemon has to outlive both.
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut daemon, 0);
-        daemon.spawn().context("spawning daemon")?;
-        for _ in 0..50 {
+        let mut daemon = daemon.spawn().context("spawning daemon")?;
+        let until = std::time::Instant::now() + patience;
+        while std::time::Instant::now() < until {
+            // It ends at once where another has the port, or it cannot start.
+            let ended = daemon.try_wait()?.is_some();
             std::thread::sleep(std::time::Duration::from_millis(100));
-            if self.healthy() {
+            if up() {
+                return Ok(());
+            }
+            if ended && self.running().is_none() {
+                break;
+            }
+            // It could not open the store, and has left the older one alone.
+            if ended && self.healthy() {
+                eprintln!(
+                    "· the new version could not start, so the older daemon goes on; see {}",
+                    self.log.display()
+                );
                 return Ok(());
             }
         }
@@ -270,9 +401,87 @@ impl ApiClient {
     }
 }
 
+/// How long a daemon told to stop may take: longer than the 30 seconds that a
+/// save, the slowest thing an agent asks for, is waited for.
+pub const LEAVES_WITHIN: std::time::Duration = std::time::Duration::from_secs(40);
+
+/// Names and values, byte for byte: a path need not be UTF-8.
+type Env = Vec<(std::ffi::OsString, std::ffi::OsString)>;
+
+/// A daemon that runs, and the environment it was started with.
+pub struct Running {
+    pub pid: u32,
+    env: Env,
+}
+
+fn variable(entry: &[u8]) -> Option<(std::ffi::OsString, std::ffi::OsString)> {
+    use std::os::unix::ffi::OsStringExt;
+    let at = entry.iter().position(|b| *b == b'=')?;
+    let of = |bytes: &[u8]| std::ffi::OsString::from_vec(bytes.to_vec());
+    Some((of(&entry[..at]), of(&entry[at + 1..])))
+}
+
+/// The command line and the environment of a process of this user's; `None`
+/// where the system does not show both.
+#[cfg(target_os = "linux")]
+fn process(pid: u32) -> Option<(String, Env)> {
+    let read = |what| std::fs::read(format!("/proc/{pid}/{what}")).ok();
+    let args = String::from_utf8_lossy(&read("cmdline")?).replace('\0', " ");
+    let env = read("environ")?;
+    let env: Env = env.split(|b| *b == 0).filter_map(variable).collect();
+    Some((args, env)).filter(|(_, env)| !env.is_empty())
+}
+
+#[cfg(target_os = "macos")]
+fn process(pid: u32) -> Option<(String, Env)> {
+    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as i32];
+    // As long as a command line and an environment may be together.
+    let mut buf = vec![0u8; 1 << 20];
+    let mut len = buf.len();
+    // SAFETY: `name` and `buf` are valid for the lengths given with them.
+    let failed = unsafe {
+        libc::sysctl(
+            name.as_mut_ptr(),
+            name.len() as libc::c_uint,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if failed != 0 {
+        return None;
+    }
+    // How many arguments, the program's path, zeros, the arguments, and the
+    // environment up to an empty string.
+    let (count, rest) = buf[..len].split_first_chunk::<4>()?;
+    let path = rest.iter().position(|b| *b == 0)?;
+    let zeros = rest[path..].iter().take_while(|b| **b == 0).count();
+    let mut parts = rest[path + zeros..].split(|b| *b == 0);
+    let args: Vec<_> = parts
+        .by_ref()
+        .take(i32::from_ne_bytes(*count) as usize)
+        .map(String::from_utf8_lossy)
+        .collect();
+    let env: Env = parts
+        .take_while(|v| !v.is_empty())
+        .filter_map(variable)
+        .collect();
+    Some((args.join(" "), env)).filter(|(_, env)| !env.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A home such as `/home/jos\xe9` reaches the next daemon as it is.
+    #[test]
+    fn a_variable_that_is_not_utf_8_is_kept() {
+        use std::os::unix::ffi::OsStrExt;
+        let (name, value) = variable(b"HOME=/home/jos\xe9=1").unwrap();
+        assert_eq!(name, "HOME");
+        assert_eq!(value.as_bytes(), b"/home/jos\xe9=1");
+    }
 
     /// A hook names its process always, and its session as the process's
     /// only from a thread the user is in.

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs at the start of every session, so the common path — already installed —
-# has to cost nothing: two lookups and an exit.
+# has to cost nothing: a few lookups and an exit.
 #
 # This is the only thing the plugin does. It deliberately does not declare the
 # MCP server or the capture hooks itself, because `delias install` writes those
@@ -23,18 +23,33 @@ INSTALLER="https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.sh"
 # belongs on stderr; none of this is worth spending the agent's attention on.
 say() { printf 'delias: %s\n' "$*" >&2; }
 
-find_delias() {
-  for dir in "$USER_BIN" "$DATA/bin"; do
+# Every copy there is. Homebrew's comes first, by the link that stays after an
+# upgrade: a hook may not have it on PATH.
+copies() {
+  if [ -n "${HOMEBREW_PREFIX:-}" ]; then
+    set -- "$HOMEBREW_PREFIX/opt/delias/bin"
+  else
+    set -- /opt/homebrew/opt/delias/bin /usr/local/opt/delias/bin \
+      /home/linuxbrew/.linuxbrew/opt/delias/bin
+  fi
+  for dir in ${DELIAS_BIN_DIR:+"$DELIAS_BIN_DIR"} "$@" "$USER_BIN" "$DATA/bin"; do
     if [ -x "$dir/delias" ]; then
       echo "$dir/delias"
-      return
     fi
   done
-  command -v delias 2>/dev/null && return
-  return 1
+  command -v delias 2>/dev/null || true
 }
 
-DELIAS=$(find_delias || true)
+# The newest of them, or the first of equals: an older one would take over a
+# store that a newer one has changed.
+newest() {
+  copies | while read -r copy; do
+    version=$("$copy" --version 2>/dev/null </dev/null) || version=
+    echo "${version##* } $copy"
+  done | sort -s -t . -k 1,1nr -k 2,2nr -k 3,3nr | sed -n '1s/^[^ ]* //p'
+}
+
+DELIAS=$(copies)
 
 # The fast path, which is the one that runs every session for the rest of time.
 if [ -n "$DELIAS" ] && [ -f "$MARKER" ]; then
@@ -59,7 +74,7 @@ if [ -z "$DELIAS" ]; then
   fi
   rm -f "$tmp"
 
-  DELIAS=$(find_delias || true)
+  DELIAS=$(copies)
   if [ -z "$DELIAS" ]; then
     say "could not install automatically. To do it by hand:"
     say "  curl -fsSL $INSTALLER | sh"
@@ -69,7 +84,7 @@ fi
 
 # Idempotent: registers the MCP server and hooks if they are missing, and
 # restarts the daemon.
-if "$DELIAS" install >&2; then
+if "$(newest)" install >&2; then
   # Without the marker the next session only does this again.
   { mkdir -p "$DATA" && touch "$MARKER"; } 2>/dev/null || true
 fi

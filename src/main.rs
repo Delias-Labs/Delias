@@ -365,34 +365,31 @@ fn main() -> anyhow::Result<()> {
     ) {
         cli::end_quietly_on_a_closed_pipe();
     }
+    // Asked first here, while the file this runs from is still in its place.
+    delias::update::lasting_exe().ok();
     let config = Config::load();
     match cli.command {
         Command::Daemon { action } => match action {
             DaemonAction::Run => daemon::run(config),
             DaemonAction::Start => {
                 let client = api_client::ApiClient::new(&config);
-                if client.healthy() {
+                if client.current() {
                     println!("daemon already running on {}", config.base_url());
                     return Ok(());
                 }
-                client.ensure_daemon()?;
-                println!("daemon started on {}", config.base_url());
+                client.ensure_current()?;
+                if client.current() {
+                    println!("daemon started on {}", config.base_url());
+                }
                 Ok(())
             }
             DaemonAction::Stop => {
                 let client = api_client::ApiClient::new(&config);
-                if client.post("/api/shutdown", &serde_json::json!({})).is_ok() {
+                if client.healthy() || client.running().is_some() {
+                    // Until it is gone: a start that follows is a new one, with
+                    // the settings of whoever asks for it.
+                    client.stop_daemon();
                     println!("daemon stopped");
-                } else if let Ok(pid) = std::fs::read_to_string(config.pid_path())
-                    && is_ours(pid.trim())
-                {
-                    // pidfile fallback for a wedged daemon — only if that pid
-                    // is still ours: a pidfile left by a crash can name a
-                    // process that has since reused the number.
-                    std::process::Command::new("kill")
-                        .arg(pid.trim())
-                        .status()?;
-                    println!("daemon killed (pid {})", pid.trim());
                 } else {
                     println!("daemon not running");
                 }
@@ -510,12 +507,4 @@ fn main() -> anyhow::Result<()> {
         Command::Relocate { old, new } => cli::relocate(&config, &old, &new),
         Command::Move { id, mode } => cli::move_label(&config, &id, &mode),
     }
-}
-
-/// Is `pid` a running process of ours?
-fn is_ours(pid: &str) -> bool {
-    std::process::Command::new("ps")
-        .args(["-p", pid, "-o", "comm="])
-        .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("delias"))
 }

@@ -8,6 +8,7 @@
 use crate::store::Store;
 use anyhow::{Context, Result};
 use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -65,6 +66,35 @@ pub fn latest() -> Result<Option<String>> {
 /// Is this tag a later version than the one running?
 pub fn newer(tag: &str) -> bool {
     is_newer(tag, env!("CARGO_PKG_VERSION"))
+}
+
+/// Is this version older than the one this binary is?
+pub fn older(version: &str) -> bool {
+    is_newer(env!("CARGO_PKG_VERSION"), version)
+}
+
+/// This binary by a path that is still good after an upgrade: its real one,
+/// links resolved, but the link that Homebrew keeps, whose real path goes with
+/// each version. Found once: on Linux a replaced file has no path any more.
+pub fn lasting_exe() -> std::io::Result<PathBuf> {
+    static EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(exe) = EXE.get() {
+        return Ok(exe.clone());
+    }
+    let exe = std::env::current_exe()?;
+    let exe = exe.canonicalize().unwrap_or(exe);
+    let link = homebrew(&exe).map(|prefix| prefix.join(HOMEBREW_LINK));
+    let exe = link.filter(|link| link.exists()).unwrap_or(exe);
+    Ok(EXE.get_or_init(|| exe).clone())
+}
+
+/// What the binary at `exe` says its version is.
+fn version_at(exe: &Path) -> String {
+    std::process::Command::new(exe)
+        .arg("--version")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
 }
 
 fn is_newer(tag: &str, current: &str) -> bool {
@@ -133,6 +163,13 @@ pub fn worth_telling(store: &Store) -> Option<String> {
     Some(tag)
 }
 
+/// Whether to install this version by itself: once, but each day where
+/// Homebrew does it, which may get a version later than it is published.
+fn worth_trying(store: &Store, tag: &str, exe: &Path) -> bool {
+    let tried = store.meta_get(&format!("{TRIED}{tag}")).ok().flatten();
+    tried.is_none() || homebrew(exe).is_some()
+}
+
 /// The daemon's side: look once a day, and with automatic updates on, start
 /// the install for a version not tried before. The look happens outside the
 /// store's lock — it is a request over the network.
@@ -176,16 +213,17 @@ pub fn tick(store: &Arc<Mutex<Store>>, log: &std::path::Path) {
     if !newer(&tag) || !auto_on(&s) {
         return;
     }
-    let tried = format!("{TRIED}{tag}");
-    if s.meta_get(&tried).ok().flatten().is_some() {
+    let exe = lasting_exe().and_then(|exe| exe.canonicalize());
+    if !worth_trying(&s, &tag, &exe.unwrap_or_default()) {
         return;
     }
-    s.meta_set(&tried, &crate::store::now().to_string()).ok();
+    s.meta_set(&format!("{TRIED}{tag}"), &crate::store::now().to_string())
+        .ok();
     drop(s);
     tracing::info!("installing Delias {tag} by itself, as set");
     // A process of its own: installing restarts this daemon, and the update
     // has to outlive it.
-    let started = std::env::current_exe().and_then(|exe| {
+    let started = lasting_exe().and_then(|exe| {
         let out = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -200,6 +238,94 @@ pub fn tick(store: &Arc<Mutex<Store>>, log: &std::path::Path) {
     if let Err(e) = started {
         tracing::warn!("could not start the update to {tag}: {e}");
     }
+}
+
+/// Have the published installer of `tag` replace the binary at `exe`.
+fn run_installer(tag: &str, exe: &Path) -> Result<()> {
+    let dir = exe
+        .parent()
+        .context("the running binary has no directory")?
+        .to_path_buf();
+    let url = std::env::var("DELIAS_INSTALLER_URL")
+        .unwrap_or_else(|_| format!("https://raw.githubusercontent.com/{REPO}/{tag}/install.sh"));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(60)))
+        .build()
+        .into();
+    let script = agent
+        .get(&url)
+        .call()
+        .with_context(|| format!("downloading {url}"))?
+        .body_mut()
+        .read_to_string()?;
+    // Over stdin rather than through a file: a predictable name in a shared
+    // /tmp is one another user can put a file at first and edit before it
+    // runs. The installer reads nothing from stdin itself.
+    let mut child = std::process::Command::new("sh")
+        .arg("-s")
+        .env("DELIAS_VERSION", tag)
+        .env("DELIAS_BIN_DIR", &dir)
+        .env("DELIAS_SKIP_INSTALL", "1")
+        // Settings of the user's own that would point it at another release.
+        .env_remove("DELIAS_BASE_URL")
+        .env_remove("DELIAS_REPO")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .context("running the installer")?;
+    child
+        .stdin
+        .take()
+        .context("the installer's stdin")?
+        .write_all(script.as_bytes())?;
+    if !child.wait()?.success() {
+        anyhow::bail!("the installer for {tag} failed; see above for what it did");
+    }
+    Ok(())
+}
+
+/// Homebrew's folder, when the binary at `exe` is one that it placed.
+pub fn homebrew(exe: &Path) -> Option<PathBuf> {
+    // <prefix>/Cellar/delias/<version>/bin/delias
+    let cellar = exe.ancestors().nth(4)?;
+    if !cellar.ends_with("Cellar") {
+        return None;
+    }
+    let beside = cellar.parent()?;
+    // An older Homebrew keeps it in a folder of its own under the prefix, and
+    // some users have moved it to another disk.
+    let others = match std::env::var_os("HOMEBREW_PREFIX") {
+        Some(own) => vec![PathBuf::from(own)],
+        None => ["/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"]
+            .map(PathBuf::from)
+            .to_vec(),
+    };
+    [Some(beside), beside.parent()]
+        .into_iter()
+        .flatten()
+        .map(Path::to_path_buf)
+        .chain(others)
+        .find(|prefix| prefix.join(HOMEBREW_LINK).exists())
+        .or_else(|| Some(beside.to_path_buf()))
+}
+
+/// The link to the version in use, which stays after an upgrade.
+const HOMEBREW_LINK: &str = "opt/delias/bin/delias";
+
+/// Homebrew replaces its own file: written over behind its back, it would come
+/// back at the next upgrade.
+fn run_homebrew(prefix: &Path) -> Result<PathBuf> {
+    let brew = prefix.join("bin/brew");
+    let run = |args: &[&str]| {
+        let ran = std::process::Command::new(&brew).args(args).status();
+        ran.with_context(|| format!("running {}", brew.display()))
+    };
+    // It fails for any tap of the user's that cannot be fetched, with ours
+    // up to date all the same; the version placed is looked at afterwards.
+    run(&["update"])?;
+    if !run(&["upgrade", "delias-labs/tap/delias"])?.success() {
+        anyhow::bail!("`brew upgrade delias-labs/tap/delias` failed; see above");
+    }
+    Ok(prefix.join(HOMEBREW_LINK))
 }
 
 /// `delias update`: say whether a newer version is out, and install it when
@@ -246,57 +372,22 @@ pub fn run(check: bool, yes: bool) -> Result<()> {
     // Replaced where it is: hooks and MCP entries name this path.
     let exe = std::env::current_exe()?;
     let exe = exe.canonicalize().unwrap_or(exe);
-    let dir = exe
-        .parent()
-        .context("the running binary has no directory")?
-        .to_path_buf();
-    let url = std::env::var("DELIAS_INSTALLER_URL")
-        .unwrap_or_else(|_| format!("https://raw.githubusercontent.com/{REPO}/{tag}/install.sh"));
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(60)))
-        .build()
-        .into();
-    let script = agent
-        .get(&url)
-        .call()
-        .with_context(|| format!("downloading {url}"))?
-        .body_mut()
-        .read_to_string()?;
-    // Over stdin rather than through a file: a predictable name in a shared
-    // /tmp is one another user can put a file at first and edit before it
-    // runs. The installer reads nothing from stdin itself.
-    let mut child = std::process::Command::new("sh")
-        .arg("-s")
-        .env("DELIAS_VERSION", &tag)
-        .env("DELIAS_BIN_DIR", &dir)
-        .env("DELIAS_SKIP_INSTALL", "1")
-        // Settings of the user's own that would point it at another release.
-        .env_remove("DELIAS_BASE_URL")
-        .env_remove("DELIAS_REPO")
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .context("running the installer")?;
-    child
-        .stdin
-        .take()
-        .context("the installer's stdin")?
-        .write_all(script.as_bytes())?;
-    if !child.wait()?.success() {
-        anyhow::bail!("the installer for {tag} failed; see above for what it did");
-    }
+    let exe = match homebrew(&exe) {
+        Some(prefix) => run_homebrew(&prefix)?,
+        None => {
+            run_installer(&tag, &exe)?;
+            exe
+        }
+    };
     // What is at this path now has to be the version asked for: an installer
     // that placed nothing, or placed it under another name, would otherwise
     // be reported as an update.
-    let placed = std::process::Command::new(&exe)
-        .arg("--version")
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
+    let placed = version_at(&exe);
     if version(placed.split_whitespace().last().unwrap_or("")) != version(&tag) {
         anyhow::bail!(
             "{tag} was not placed at {}: it reports {}",
             exe.display(),
-            placed.trim()
+            placed
         );
     }
     // The new binary registers what it needs and restarts the daemon: this
@@ -326,6 +417,17 @@ mod tests {
         assert!(!is_newer("nightly", "0.1.0"), "no version is never newer");
         assert!(!is_newer("v0.2", "0.1.0"));
         assert!(!is_newer("v0.2.0.1", "0.1.0"));
+    }
+
+    #[test]
+    fn a_version_is_tried_once_but_daily_where_homebrew_may_not_have_it_yet() {
+        let store = Store::open(&crate::store::scratch("delias-tried").join("t.db")).unwrap();
+        let brew = Path::new("/opt/homebrew/Cellar/delias/0.1.0/bin/delias");
+        let own = Path::new("/home/me/.local/bin/delias");
+        assert!(worth_trying(&store, "v9.0.0", own));
+        store.meta_set(&format!("{TRIED}v9.0.0"), "1").unwrap();
+        assert!(!worth_trying(&store, "v9.0.0", own));
+        assert!(worth_trying(&store, "v9.0.0", brew));
     }
 
     #[test]

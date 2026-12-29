@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 fn client(config: &Config) -> Result<ApiClient> {
     // Run from an agent's shell, a command acts for that agent's session.
     let c = ApiClient::new(config).for_session(agent_session());
-    c.ensure_daemon()?;
+    c.ensure_current()?;
     Ok(c)
 }
 
@@ -494,14 +494,9 @@ pub fn session(config: &Config, mode: &str, session: Option<String>) -> Result<(
     Ok(())
 }
 
-/// This binary as hooks and MCP entries name it: its real path, links resolved.
+/// This binary as hooks and MCP entries name it.
 fn own_exe() -> Result<String> {
-    let exe = std::env::current_exe()?;
-    Ok(exe
-        .canonicalize()
-        .unwrap_or(exe)
-        .to_string_lossy()
-        .to_string())
+    Ok(crate::update::lasting_exe()?.to_string_lossy().to_string())
 }
 
 /// Register Delias with Claude Code, Claude Desktop and Codex, start the daemon
@@ -573,7 +568,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     // install that asked it would register Codex for a mode the user is no
     // longer in, and say so on screen.
     let client = ApiClient::new(config);
-    stop_daemon(config, &client);
+    client.stop_daemon();
     // While the daemon is down, so nothing greets in between. Only a store
     // that exists: a fresh one has no greeting to forget.
     if was_missing
@@ -582,7 +577,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     {
         crate::watcher::forget_first_greeting(&store).ok();
     }
-    let daemon = client.ensure_daemon();
+    let daemon = client.ensure_current();
     // Held like the local model below: a choice that could not be saved is
     // reported, and what is left of the install is still done.
     let settled = settle_compute(config, &client);
@@ -748,8 +743,8 @@ fn settle_compute(
     config
         .save_claude_code(&compute, false, std::io::stdin().is_terminal())
         .context("choosing your Claude Code for extraction")?;
-    stop_daemon(config, client);
-    client.ensure_daemon()?;
+    client.stop_daemon();
+    client.ensure_current()?;
     Ok((compute, None))
 }
 
@@ -886,7 +881,7 @@ pub fn history(config: &Config, forward: bool) -> Result<()> {
 
 fn set_history(config: &Config, distil: bool) -> Result<()> {
     let client = ApiClient::new(config);
-    client.ensure_daemon()?;
+    client.ensure_current()?;
     // Distilling reads every transcript before it answers: minutes on a
     // long history, where the usual five seconds gave up and reported an
     // error for work that went on to finish.
@@ -1092,7 +1087,7 @@ fn offer_local_embeddings(client: &ApiClient) -> Result<()> {
 /// Stop following transcripts, or start again.
 pub fn capture(config: &Config, paused: bool) -> Result<()> {
     let client = ApiClient::new(config);
-    client.ensure_daemon()?;
+    client.ensure_current()?;
     print!("{}", capture_report(&client, paused, None)?);
     Ok(())
 }
@@ -1261,7 +1256,7 @@ pub fn setup(
     }
 
     let client = ApiClient::new(config);
-    client.ensure_daemon()?;
+    client.ensure_current()?;
     let (found, note) = settle_compute(config, &client)?;
     if let Some(note) = note {
         println!("{note}\n");
@@ -1628,50 +1623,14 @@ fn print_steering(config: &Config, has_model: bool) {
     }
 }
 
-/// Stop the daemon if one is up, and wait for it to actually be gone.
-///
-/// A flat pause was a guess at how long that takes, and the next thing every
-/// caller does is depend on the answer: `install` asks the daemon about the
-/// store and would get the old version's reply, and `restart_daemon` starts a
-/// second one that would run a second watcher loop over the same store. So
-/// this waits for both things that say it has finished — the port stops
-/// answering, and the daemon removes its own pid file on its way out — and
-/// gives up loudly rather than silently carrying on.
-fn stop_daemon(config: &Config, client: &ApiClient) {
-    if !client.healthy() {
-        return;
-    }
-    client.post("/api/shutdown", &json!({})).ok();
-    let pid = config.pid_path();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        // On the deadline's clock, not the client's own five seconds: a
-        // probe begun just inside the deadline would otherwise run five
-        // seconds past it and report "ten" having waited fifteen. Checking
-        // the time around the call cannot fix that; only the call can.
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() {
-            break;
-        }
-        if !client.healthy_within(left.min(std::time::Duration::from_secs(1))) && !pid.exists() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    println!(
-        "· the running daemon has not stopped after ten seconds; \
-         what follows may be answered by it"
-    );
-}
-
 /// Settings are read at startup, so they only take effect after a bounce.
 /// `compute` is what it starts with, as far as the caller says: the queue
 /// drains into a key or a local model, while Claude Code may have to wait.
 fn restart_daemon(config: &Config, compute: &crate::llm::Compute) {
     use crate::llm::Compute;
     let client = ApiClient::new(config);
-    stop_daemon(config, &client);
-    match client.ensure_daemon() {
+    client.stop_daemon();
+    match client.ensure_current() {
         Ok(()) if matches!(compute, Compute::None | Compute::ClaudeCode { .. }) => {
             println!("· daemon restarted")
         }

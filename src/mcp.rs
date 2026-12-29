@@ -712,8 +712,14 @@ impl DeliasMcp {
                     let process = claude_parent().map(str::to_string).or_else(|| {
                         own_session().and_then(|s| crate::watcher::claude_process_of(&s))
                     });
-                    api.post("/api/mcp-ready", &serde_json::json!({ "process": process }))
-                        .ok();
+                    let ready = serde_json::json!({ "process": process });
+                    // The daemon may be on its way: starting, or being replaced.
+                    for _ in 0..60 {
+                        if api.post("/api/mcp-ready", &ready).is_ok() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
                 });
             }
         });

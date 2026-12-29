@@ -16,6 +16,22 @@ release tag and `DELIAS_BIN_DIR` for another folder.
 If `~/.local/bin` is not on your `PATH`, the script prints the line that adds it. Until you run
 that line, call the program as `~/.local/bin/delias`.
 
+On a Mac, install with one of the commands on this page rather than by downloading the archive in a
+browser. macOS blocks a program that a browser downloaded unless Apple has checked it, and Apple has
+not checked Delias. If you did use a browser, unpack the archive and run
+`xattr -d com.apple.quarantine delias` in that folder.
+
+## Install with npm
+
+On a machine that has Node.js 18 or later:
+
+```sh
+npx @delias-labs/delias install
+```
+
+The package runs the script above for its own version, so the binary is in `~/.local/bin` too, and
+an older one there is replaced. After `npm install -g @delias-labs/delias` the command is `delias` in any terminal.
+
 ## Install through the plugin
 
 The plugin downloads the same binary to `~/.local/bin` during the first session, and runs
@@ -106,6 +122,16 @@ The command says whether a newer version is out. If you agree, it replaces the b
 restarts the daemon. Agent sessions that are already open keep the old version until you
 restart them.
 
+If you installed with npm, `npx @delias-labs/delias@latest install` updates too. After
+`npm install -g @delias-labs/delias@latest`, the new version takes over at your next command, such as
+`delias search`, which restarts the older daemon. A conversation that the daemon was reading at that
+moment is read again. If `delias history` was running, run it once more.
+
+A daemon that takes over in this way keeps the environment of the older one, and with it any provider
+key found there. `delias install`, `delias update` and `delias setup` restart the daemon with the
+environment of the terminal they run in, and after a stop or a reboot it takes that of the command or
+agent that starts it. To have the same key every time, save it with `delias setup --key`.
+
 The daemon looks for a new version once a day and tells you once per version. It installs
 nothing by itself unless you ask for that:
 
@@ -173,7 +199,8 @@ again. If you installed the plugin, uninstall it too, or it downloads Delias aga
    - On Linux, delete the store's file in `~/.config/delias/keys/`. The folder has one file for
      each store, so delete all of it only if you have no other Delias store.
    - If you set `DELIAS_KEY_FILE`, delete that file.
-8. Delete `~/.delias` and the binary.
+8. Delete `~/.delias` and the binary. After `npm install -g`, run
+   `npm uninstall -g @delias-labs/delias` too.
 
 Step 2 leaves the `tui_extensions_statusline` flag in Codex's configuration. Without a provider
 the flag has no effect, and Codex shows its own footer.

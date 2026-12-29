@@ -677,7 +677,7 @@ fn offline_release(home: &std::path::Path) -> std::path::PathBuf {
     program(
         &pack.join("delias"),
         format!(
-            "#!/bin/sh\necho \"$*\" >> '{}'\n",
+            "#!/bin/sh\necho \"$*\" >> '{}'\n[ \"$1\" != --version ] || echo delias 0.9.0\n",
             home.join("asked").display()
         ),
     );
@@ -687,7 +687,7 @@ fn offline_release(home: &std::path::Path) -> std::path::PathBuf {
         format!(
             "#!/bin/sh\nfor a; do case $a in\n\
              */install.sh) from='{}' ;;\n\
-             */releases/latest/download/delias-*.tar.gz) from='{}' ;;\n\
+             */releases/*download/*delias-*.tar.gz) from='{}' ;;\n\
              http*) exit 22 ;;\nesac; to=$a; done\ncp \"$from\" \"$to\"\n",
             installer.display(),
             stubs.join("delias.tar.gz").display()
@@ -723,6 +723,8 @@ fn shell(script: &str, home: &std::path::Path, stubs: &std::path::Path) -> Comma
         // For a real `delias` in /usr/bin, should a script ever run that one.
         .env("DELIAS_PORT", free_port().to_string())
         .env("DELIAS_KEY_FILE", key_file())
+        // Nor the one that Homebrew may have placed here.
+        .env("HOMEBREW_PREFIX", home.join("brew-of-none"))
         .env("HOME", home);
     c
 }
@@ -829,12 +831,8 @@ fn the_plugin_installs_where_the_users_folder_cannot_take_the_binary() {
             let said = String::from_utf8_lossy(&out.stderr).into_owned();
             assert!(out.status.success(), "{case}: {said}");
             let asked = std::fs::read_to_string(home.join("asked")).unwrap_or_default();
-            let once = if case == "nowhere" {
-                ""
-            } else {
-                "--version\ninstall\n"
-            };
-            assert_eq!(asked, once, "{case}: {said}");
+            let installs = asked.lines().filter(|l| *l == "install").count();
+            assert_eq!(installs, usize::from(case != "nowhere"), "{case}: {said}");
             assert_eq!(place.join("delias").is_file(), case != "nowhere", "{case}");
         }
         if case == "read-only" {
@@ -864,13 +862,39 @@ fn the_plugins_first_session_installs_and_the_next_does_nothing() {
     };
     let said = session();
     let asked = || std::fs::read_to_string(home.join("asked")).unwrap_or_default();
-    assert_eq!(asked(), "--version\ninstall\n", "{said}");
+    assert_eq!(asked(), "--version\n--version\ninstall\n", "{said}");
     assert!(home.join(".local/bin/delias").is_file());
     assert!(!data.join("bin").exists());
     let left = std::fs::read_dir(home.join("unpacked")).unwrap().count();
     assert_eq!(left, 0, "the download is left behind");
     assert_eq!(session(), "");
-    assert_eq!(asked(), "--version\ninstall\n");
+    assert_eq!(asked(), "--version\n--version\ninstall\n");
+
+    // Of that one and Homebrew's own, which is not on PATH here, the newer is
+    // installed, and Homebrew's when they are the same.
+    let brew = home.join("brew");
+    let kept = brew.join("opt/delias/bin/delias");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    for (version, installed) in [
+        ("0.8.1", "install"),
+        ("0.9.0", "brew install"),
+        ("0.10.0", "brew install"),
+    ] {
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && echo delias {version} && exit\n\
+             echo brew \"$*\" >> \"$HOME/asked\"\n"
+        );
+        std::fs::write(&kept, script).unwrap();
+        std::fs::set_permissions(&kept, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let out = shell("plugins/delias/bootstrap.sh", &home, &stubs)
+            .env("CLAUDE_PLUGIN_DATA", home.join("plugin").join(version))
+            .env("HOMEBREW_PREFIX", &brew)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(asked().lines().last(), Some(installed), "{version}");
+    }
 
     // With `delias` already there and nowhere to note it, the session still
     // starts.
@@ -880,4 +904,524 @@ fn the_plugins_first_session_installs_and_the_next_does_nothing() {
         .output()
         .unwrap();
     assert!(out.status.success());
+}
+
+/// A copy of the binary where Homebrew keeps it, behind the link it keeps.
+pub(super) fn in_homebrew(d: &Daemon) -> std::path::PathBuf {
+    let cellar = d.home.join("brew/Cellar/delias/0.0.1/bin");
+    std::fs::create_dir_all(&cellar).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_delias"), cellar.join("delias")).unwrap();
+    run_once(&cellar.join("delias"));
+    let opt = d.home.join("brew/opt");
+    std::fs::create_dir_all(&opt).unwrap();
+    std::os::unix::fs::symlink("../Cellar/delias/0.0.1", opt.join("delias")).unwrap();
+    d.home.canonicalize().unwrap().join("brew")
+}
+
+/// Homebrew deletes the folder of a version it replaced, so nothing may name it.
+#[test]
+fn a_homebrew_install_is_named_by_the_link_that_stays() {
+    let d = Daemon::start();
+    let brew = in_homebrew(&d);
+    std::fs::create_dir_all(d.home.join(".claude")).unwrap();
+    for exe in ["opt/delias/bin/delias", "Cellar/delias/0.0.1/bin/delias"] {
+        let out = delias_at(&brew.join(exe), &d.home, d.port)
+            .arg("install")
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let hooks = std::fs::read_to_string(d.home.join(".claude/settings.json")).unwrap();
+        let link = brew.join("opt/delias/bin/delias");
+        assert!(hooks.contains(link.to_str().unwrap()), "{exe}: {hooks}");
+        assert!(!hooks.contains("Cellar"), "{exe}: {hooks}");
+    }
+}
+
+/// The Cellar need not be beside the link: an older Homebrew has it in its own
+/// folder, and a user may have moved it. Where no link is found the file is
+/// named as it is.
+#[test]
+fn a_homebrew_with_its_cellar_elsewhere_is_named_by_a_path_that_exists() {
+    for (cellar, prefix) in [
+        ("brew/Homebrew", Some("brew")),
+        ("disk", Some("brew")),
+        ("disk", None),
+    ] {
+        let d = Daemon::start();
+        let home = d.home.canonicalize().unwrap();
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        let keg = home.join(cellar).join("Cellar/delias/0.0.1");
+        std::fs::create_dir_all(keg.join("bin")).unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_delias"), keg.join("bin/delias")).unwrap();
+        run_once(&keg.join("bin/delias"));
+        if let Some(prefix) = prefix {
+            std::fs::create_dir_all(home.join(prefix).join("opt")).unwrap();
+            std::os::unix::fs::symlink(&keg, home.join(prefix).join("opt/delias")).unwrap();
+        }
+        let out = delias_at(&keg.join("bin/delias"), &d.home, d.port)
+            .arg("install")
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOMEBREW_PREFIX", home.join("brew"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{cellar}: {out:?}");
+        let hooks = std::fs::read_to_string(home.join(".claude/settings.json")).unwrap();
+        let named = match prefix {
+            Some(prefix) => home.join(prefix).join("opt/delias/bin/delias"),
+            None => keg.join("bin/delias"),
+        };
+        assert!(hooks.contains(named.to_str().unwrap()), "{cellar}: {hooks}");
+    }
+}
+
+/// Homebrew's file is replaced by Homebrew, never by the installer.
+#[test]
+fn update_asks_homebrew_for_what_homebrew_placed() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Daemon::start();
+    let brew = in_homebrew(&d);
+    let newer = serve(r#"{"tag_name": "v999.0.0"}"#);
+    let never = serve("echo installer >&2; exit 3");
+    let command = brew.join("bin/brew");
+    std::fs::create_dir_all(command.parent().unwrap()).unwrap();
+    let run = |script: &str| {
+        std::fs::write(&command, script).unwrap();
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let exe = brew.join("opt/delias/bin/delias");
+        let out = delias_at(&exe, &d.home, d.port)
+            .args(["update", "--yes"])
+            .env("DELIAS_UPDATE_URL", &newer)
+            .env("DELIAS_INSTALLER_URL", &never)
+            .output()
+            .unwrap();
+        let said = [out.stdout, out.stderr].concat();
+        (
+            String::from_utf8_lossy(&said).into_owned(),
+            out.status.success(),
+        )
+    };
+    let (out, ok) = run("#!/bin/sh\nexit 1\n");
+    assert!(!ok && out.contains("`brew upgrade"), "{out}");
+    // Homebrew does not have the version yet.
+    let (out, ok) = run("#!/bin/sh\nexit 0\n");
+    assert!(!ok && out.contains("was not placed"), "{out}");
+    let (out, ok) = run(concat!(
+        // The update fails, as it does for a tap that is gone.
+        "#!/bin/sh\n[ \"$*\" = 'upgrade delias-labs/tap/delias' ] || exit 1\n",
+        "cd \"$(dirname \"$0\")/..\" && mkdir -p Cellar/delias/999.0.0/bin\n",
+        "cat > Cellar/delias/999.0.0/bin/delias <<'X'\n#!/bin/sh\n",
+        "case \"$1\" in --version) echo 'delias 999.0.0';; install) echo \"updated $2\";; esac\nX\n",
+        "chmod +x Cellar/delias/999.0.0/bin/delias\n",
+        "rm -r opt/delias Cellar/delias/0.0.1 && ln -s ../Cellar/delias/999.0.0 opt/delias\n",
+    ));
+    assert!(ok && out.contains("updated --after-update"), "{out}");
+}
+
+/// The process of a daemon on `port`, as far as another can see: how it was
+/// run and with what environment. It is this test binary, which only waits.
+fn stand_in_process(
+    port: u16,
+    home: &std::path::Path,
+    key: &std::path::Path,
+) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    delias_at(&std::env::current_exe().unwrap(), home, port)
+        .arg0("delias daemon run")
+        .args(["--exact", "setup::a_stand_in_waits"])
+        .env("DELIAS_STAND_IN", "1")
+        .env("DELIAS_KEY_FILE", key)
+        .env("DELIAS_EXTRACT_BASE_URL", "http://127.0.0.1:9/v1")
+        .env("DELIAS_EXTRACT_MODEL", "of-the-last-daemon")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn a_stand_in_waits() {
+    if std::env::var_os("DELIAS_STAND_IN").is_some() {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+/// A daemon of another version, as far as a command can tell: it says which
+/// it is, and leaves when it is asked to. Whether it was asked.
+fn stand_in(home: &std::path::Path, version: &'static str) -> (u16, std::thread::JoinHandle<bool>) {
+    stand_in_with(home, version, &key_file())
+}
+
+fn stand_in_with(
+    home: &std::path::Path,
+    version: &'static str,
+    key: &std::path::Path,
+) -> (u16, std::thread::JoinHandle<bool>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let pid = home.join("deliasd.pid");
+    // Its environment names this home, as a daemon's own does.
+    let mut process = stand_in_process(port, home, key);
+    std::fs::write(&pid, process.id().to_string()).unwrap();
+    let serving = std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            let Ok((mut peer, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            peer.set_nonblocking(false).unwrap();
+            let mut asked = [0; 4096];
+            let n = peer.read(&mut asked).unwrap();
+            let body = serde_json::json!({ "ok": true, "version": version });
+            let body = body.to_string();
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close";
+            write!(
+                peer,
+                "{head}\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            if asked[..n].starts_with(b"POST /api/shutdown") {
+                std::fs::remove_file(&pid).unwrap();
+                process.kill().unwrap();
+                process.wait().unwrap();
+                return true;
+            }
+        }
+        process.kill().unwrap();
+        process.wait().unwrap();
+        false
+    });
+    (port, serving)
+}
+
+fn stop(home: &std::path::Path, port: u16) {
+    let out = delias(home, port).args(["daemon", "stop"]).output();
+    assert!(out.unwrap().status.success());
+    let until = Instant::now() + Duration::from_secs(10);
+    while home.join("deliasd.pid").exists() {
+        assert!(Instant::now() < until, "it did not stop");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// After an upgrade by a package manager the old version still runs. The next
+/// command replaces it, and so does an agent that has finished its answer; one
+/// that starts a session does not wait for that. The new daemon keeps the
+/// model the old one had from its environment, whatever key the terminal of
+/// whoever replaces it holds. Nobody touches a newer one.
+#[test]
+fn an_older_daemon_is_replaced_by_whoever_finds_it() {
+    let commands = [
+        "rules",
+        "daemon start",
+        "daemon run",
+        "doctor",
+        "hook stop",
+        "mcp",
+    ];
+    std::thread::scope(|all| {
+        for command in commands {
+            all.spawn(move || {
+                let home = scratch("delias-older");
+                for (version, older) in [("0.0.1", true), ("999.0.0", false)] {
+                    let replaced = older && command != "mcp";
+                    let (port, serving) = stand_in(&home, version);
+                    let was = std::fs::read_to_string(home.join("deliasd.pid")).unwrap();
+                    let mut ran = delias(&home, port)
+                        .args(command.split(' '))
+                        .env("OPENAI_API_KEY", "sk-of-the-agent-s-terminal")
+                        .stdin(std::process::Stdio::piped())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                        .unwrap();
+                    let input = serde_json::json!({"transcript_path": "/none", "session_id": "s"});
+                    let mut to = ran.stdin.take().unwrap();
+                    std::io::Write::write_all(&mut to, input.to_string().as_bytes()).ok();
+                    drop(to);
+                    assert_eq!(serving.join().unwrap(), replaced, "{command} {version}");
+                    if !replaced {
+                        ran.wait().unwrap();
+                        let pid = std::fs::read_to_string(home.join("deliasd.pid"));
+                        assert_eq!(pid.unwrap(), was, "{command} {version}");
+                        continue;
+                    }
+                    let until = Instant::now() + Duration::from_secs(20);
+                    let status = loop {
+                        let out = delias(&home, port).arg("status").output().unwrap();
+                        let out = String::from_utf8(out.stdout).unwrap();
+                        if !out.contains("not running") {
+                            break out;
+                        }
+                        assert!(Instant::now() < until, "{command}: no next daemon: {out}");
+                        std::thread::sleep(Duration::from_millis(50));
+                    };
+                    // One started by hand has the environment it was given.
+                    if command != "daemon run" {
+                        assert!(status.contains("of-the-last-daemon"), "{command}: {status}");
+                    }
+                    stop(&home, port);
+                    ran.wait().unwrap();
+                }
+            });
+        }
+    });
+}
+
+/// Where the store cannot be opened, the daemon that has it open goes on, and
+/// commands use it at once: a new one could not take its place.
+#[test]
+fn an_older_daemon_goes_on_where_the_new_one_cannot_open_the_store() {
+    std::thread::scope(|all| {
+        for key in ["unreadable", "missing", "another"] {
+            all.spawn(move || {
+                let home = scratch("delias-locked");
+                std::fs::write(home.join("delias.db"), [7; 8192]).unwrap();
+                let file = home.join("the-key");
+                match key {
+                    // It fails to read, as a locked Keychain does.
+                    "unreadable" => std::fs::create_dir_all(&file).unwrap(),
+                    "another" => std::fs::write(&file, "ab".repeat(32)).unwrap(),
+                    _ => {}
+                }
+                let (port, serving) = stand_in_with(&home, "0.0.1", &file);
+                let run = |args: &[&str]| {
+                    let mut command = delias(&home, port);
+                    command.env("DELIAS_KEY_FILE", &file).args(args);
+                    command.output().unwrap()
+                };
+                run(&["--version"]);
+                let began = Instant::now();
+                assert!(!run(&["daemon", "run"]).status.success(), "{key}");
+                let start = run(&["daemon", "start"]);
+                let said = String::from_utf8_lossy(&start.stderr).into_owned();
+                assert!(start.status.success(), "{key}: {said}");
+                assert!(said.contains("the older daemon goes on"), "{key}: {said}");
+                assert!(start.stdout.is_empty(), "{key}: it says that it started");
+                assert!(began.elapsed() < Duration::from_secs(4), "{key}: it hung");
+                assert!(!serving.join().unwrap(), "{key}: it was stopped");
+            });
+        }
+    });
+}
+
+/// A crash or a reboot leaves the pid file. It does not make another home's
+/// daemon on the port one's own, and a start that fails says so at once.
+#[test]
+fn a_pid_file_left_behind_is_not_a_daemon() {
+    let home = scratch("delias-left");
+    let (port, serving) = stand_in(&home, "0.0.1");
+    let pid = home.join("deliasd.pid");
+    let theirs = std::fs::read_to_string(&pid).unwrap();
+    std::fs::write(&pid, "1").unwrap();
+    delias(&home, port).arg("rules").output().unwrap();
+    std::fs::write(&pid, theirs).unwrap();
+    assert!(!serving.join().unwrap(), "it stopped another home's daemon");
+
+    std::fs::write(&pid, "1").unwrap();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    std::thread::spawn(move || while taken.accept().is_ok() {});
+    let began = Instant::now();
+    let out = delias(&home, port).arg("rules").output().unwrap();
+    assert!(!out.status.success());
+    assert!(began.elapsed() < Duration::from_secs(20), "it hung");
+}
+
+/// A daemon closes its port before it has finished: one that is started in
+/// between, by whoever finds the port silent, waits for it.
+#[test]
+fn the_next_daemon_starts_once_the_last_one_is_gone() {
+    let home = scratch("delias-leaving");
+    let pid = home.join("deliasd.pid");
+    let port = free_port();
+    let mut last = stand_in_process(port, &home, &key_file());
+    let was = last.id().to_string();
+    std::fs::write(&pid, &was).unwrap();
+    let mut next = delias(&home, port)
+        .args(["daemon", "run"])
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!home.join("delias.db").exists(), "it opened the store");
+    assert_eq!(std::fs::read_to_string(&pid).unwrap(), was);
+
+    last.kill().unwrap();
+    last.wait().unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while std::fs::read_to_string(&pid).unwrap_or_default() != next.id().to_string() {
+        assert!(Instant::now() < until, "no next daemon");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    stop(&home, port);
+    next.wait().unwrap();
+
+    // One on another port is not leaving, and is not waited for.
+    let mut last = stand_in_process(free_port(), &home, &key_file());
+    std::fs::write(&pid, last.id().to_string()).unwrap();
+    let began = Instant::now();
+    let out = delias(&home, port).args(["daemon", "start"]).output();
+    assert!(out.unwrap().status.success());
+    assert!(began.elapsed() < Duration::from_secs(20), "it waited");
+    assert!(last.try_wait().unwrap().is_none(), "it was stopped");
+    last.kill().unwrap();
+    last.wait().unwrap();
+    stop(&home, port);
+}
+
+/// `daemon stop` ends when the daemon has: one started next takes its model
+/// from the user's environment, which they have just changed, and not from
+/// the last daemon's.
+#[test]
+fn a_daemon_that_was_stopped_leaves_no_settings_behind() {
+    let home = scratch("delias-stopped");
+    let port = free_port();
+    let mut last = stand_in_process(port, &home, &key_file());
+    std::fs::write(home.join("deliasd.pid"), last.id().to_string()).unwrap();
+    // The system may check a new binary at its first run, which takes seconds.
+    delias(&home, port).arg("--version").output().unwrap();
+    let mut stopping = delias(&home, port)
+        .args(["daemon", "stop"])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(stopping.try_wait().unwrap().is_none(), "it did not wait");
+    last.kill().unwrap();
+    last.wait().unwrap();
+    assert!(stopping.wait().unwrap().success());
+
+    let mut start = delias(&home, port);
+    start.args(["daemon", "start"]);
+    start.env("DELIAS_EXTRACT_BASE_URL", "http://127.0.0.1:9/v1");
+    start.env("DELIAS_EXTRACT_MODEL", "just-chosen");
+    assert!(start.output().unwrap().status.success());
+    let out = delias(&home, port).arg("status").output().unwrap();
+    let out = String::from_utf8(out.stdout).unwrap();
+    assert!(out.contains("just-chosen"), "{out}");
+    stop(&home, port);
+}
+
+/// One that hangs on its way out is ended, however many wait for it: the next
+/// daemon is one, and has the store to itself.
+#[test]
+fn a_daemon_that_hangs_is_ended_before_the_next_starts() {
+    let home = scratch("delias-hangs");
+    let pid = home.join("deliasd.pid");
+    let port = free_port();
+    let mut last = stand_in_process(port, &home, &key_file());
+    std::fs::write(&pid, last.id().to_string()).unwrap();
+    let mut waiting: Vec<_> = (0..3)
+        .map(|n| {
+            std::thread::sleep(Duration::from_millis(100 * n));
+            let mut next = delias(&home, port);
+            next.args(["daemon", "run"]);
+            next.stderr(std::process::Stdio::null()).spawn().unwrap()
+        })
+        .collect();
+    let until = Instant::now() + Duration::from_secs(55);
+    while !home.join("delias.db").exists() {
+        assert!(Instant::now() < until, "no next daemon");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(last.try_wait().unwrap().is_some(), "both have the store");
+    let until = Instant::now() + Duration::from_secs(10);
+    while waiting.len() > 1 {
+        assert!(Instant::now() < until, "{} daemons", waiting.len());
+        waiting.retain_mut(|next| next.try_wait().unwrap().is_none());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    stop(&home, port);
+    waiting[0].wait().unwrap();
+}
+
+/// The npm package places the binary once, replaces an older one and keeps a
+/// newer one, and what it says about that is not the command's answer.
+#[test]
+fn the_npm_package_places_the_binary_and_runs_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = std::fs::read_to_string(root.join("npm/package.json")).unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+
+    let which = Command::new("sh").args(["-c", "command -v node"]).output();
+    let node = String::from_utf8(which.unwrap().stdout).unwrap();
+    if node.is_empty() {
+        eprintln!("skipped: there is no node here");
+        return;
+    }
+    let home = scratch("delias-npm");
+    let stubs = offline_release(&home);
+    let package = home.join("package");
+    std::fs::create_dir(&package).unwrap();
+    for file in ["npm/package.json", "npm/delias.js", "install.sh"] {
+        let from = root.join(file);
+        std::fs::copy(&from, package.join(from.file_name().unwrap())).unwrap();
+    }
+    let bin = home.join(".local/bin/delias");
+    // After the stubs, whose curl must win. Not the folder of node itself: a
+    // real Delias may be in it.
+    let also = home.join("also");
+    std::fs::create_dir(&also).unwrap();
+    std::os::unix::fs::symlink(node.trim(), also.join("node")).unwrap();
+    let path = format!("{}:/usr/bin:/bin:{}", stubs.display(), also.display());
+    let run = || {
+        std::fs::remove_file(home.join("asked")).ok();
+        let out = Command::new(node.trim())
+            .arg(package.join("delias.js"))
+            .arg("install")
+            .env_clear()
+            .env("PATH", &path)
+            .env("HOME", &home)
+            // Left set, it would name another release.
+            .env("DELIAS_BASE_URL", "http://127.0.0.1:1/mirror")
+            .env("DELIAS_PORT", free_port().to_string())
+            .env("DELIAS_KEY_FILE", key_file())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+        std::fs::read_to_string(home.join("asked")).unwrap_or_default()
+    };
+    let placed = "--version\ninstall\n";
+    assert_eq!(run(), placed);
+    let as_version = |version: &str| {
+        let said = format!("#!/bin/sh\n[ $1 != --version ] || echo delias {version}\n");
+        std::fs::write(&bin, said).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        run()
+    };
+    assert_eq!(as_version("0.0.9"), placed, "an older one is replaced");
+    assert_eq!(as_version("999.0.0"), "", "a newer one is kept");
+    let release = stubs.join("delias.tar.gz");
+    std::fs::rename(&release, home.join("offline")).unwrap();
+    assert_eq!(
+        as_version("0.0.9"),
+        "",
+        "an older one runs without a network"
+    );
+    std::fs::rename(home.join("offline"), &release).unwrap();
+    // Where a package manager's own folder is ~/.local/bin, its command is
+    // there: a link to the script, or a small script that starts it.
+    let script = package.join("delias.js");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let elsewhere = home.join(".delias/bin");
+    std::fs::remove_file(&bin).unwrap();
+    std::os::unix::fs::symlink(&script, &bin).unwrap();
+    assert_eq!(run(), placed);
+    assert!(elsewhere.join("delias").is_file());
+    std::fs::remove_dir_all(&elsewhere).unwrap();
+    std::fs::remove_file(&bin).unwrap();
+    let shim = format!("#!/bin/sh\nexec node {} \"$@\"\n", script.display());
+    std::fs::write(&bin, &shim).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(run(), placed);
+    assert!(elsewhere.join("delias").is_file());
+    assert_eq!(std::fs::read_to_string(&bin).unwrap(), shim);
 }

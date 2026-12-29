@@ -4,7 +4,7 @@ use super::*;
 
 /// A stand-in for the user's Claude Code, for `DELIAS_CLAUDE`: it records how
 /// it was run and answers with lines it is given.
-struct FakeClaude {
+pub struct FakeClaude {
     dir: PathBuf,
 }
 
@@ -21,7 +21,7 @@ fn opening(key_source: &str) -> serde_json::Value {
 impl FakeClaude {
     /// Signed in to a plan with nothing used, answering every portion with
     /// one memory.
-    fn new() -> Self {
+    pub fn new() -> Self {
         let dir = scratch("delias-claude");
         let script = format!(
             r#"#!/bin/sh
@@ -65,7 +65,7 @@ cat $answer
         fake
     }
 
-    fn write(&self, name: &str, text: &str) {
+    pub fn write(&self, name: &str, text: &str) {
         std::fs::write(self.dir.join(name), text).unwrap();
     }
 
@@ -138,7 +138,7 @@ cat $answer
     }
 
     /// How many questions were put to it; asking who is signed in is none.
-    fn calls(&self) -> usize {
+    pub fn calls(&self) -> usize {
         self.read("calls").lines().count()
     }
 
@@ -161,7 +161,7 @@ cat $answer
 
     /// A daemon where this Claude Code was chosen for extraction, with no key
     /// and no local model, and `jobs` portions waiting to be read.
-    fn daemon(&self, jobs: usize) -> Daemon {
+    pub fn daemon(&self, jobs: usize) -> Daemon {
         self.daemon_in(
             jobs,
             serde_json::json!({ "extraction": { "provider": "claude_code", "model": "sonnet" } }),

@@ -391,10 +391,13 @@ fn has_exited(claude_dir: &Path, key: &str) -> bool {
 /// hook and the shim beside it name the same one (checked live, Codex 0.172).
 /// `None` where `ps` cannot say.
 pub fn agent_process() -> Option<String> {
+    // The npm package's command, which runs this one, is a `node` like any
+    // other: it says which.
+    let npm = std::env::var("DELIAS_NPM_PID").ok();
     let mut pid = std::os::unix::process::parent_id();
     for _ in 0..8 {
         let (ppid, started, shell) = ps_line(&ps(pid, &[])?)?;
-        if !shell {
+        if !shell && npm.as_deref() != Some(&pid.to_string()) {
             return Some(format!("{pid}:{started}"));
         }
         pid = ppid;
@@ -448,7 +451,8 @@ fn ps_line(line: &str) -> Option<(u32, String, bool)> {
     let command = words.collect::<Vec<_>>().join(" ");
     let name = command.rsplit('/').next()?.trim_start_matches('-');
     (started.len() == 5 && !name.is_empty()).then(|| {
-        let shell = STEPPED_OVER.contains(&name);
+        // What npx calls itself: "npm exec delias".
+        let shell = STEPPED_OVER.contains(&name) || command.starts_with("npm exec");
         (ppid, started.join(" "), shell)
     })
 }
@@ -1904,8 +1908,26 @@ pub fn reconcile(store: &Arc<Mutex<Store>>) -> anyhow::Result<usize> {
 /// waiting for the session to say more, which is right for a live transcript
 /// and wrong for a finished one — nobody is going to add to a conversation
 /// from March, so waiting for a full batch means never distilling its tail.
-pub fn distil_history(store: &Arc<Mutex<Store>>) -> anyhow::Result<usize> {
-    Ok(distil_parked(store)? + flush_all(store)?)
+///
+/// Minutes on a long history, so `stops` is asked before each transcript: what
+/// is left is there for the next time.
+pub fn distil_history(
+    store: &Arc<Mutex<Store>>,
+    stops: &dyn Fn() -> bool,
+) -> anyhow::Result<usize> {
+    let go_on = || {
+        anyhow::ensure!(
+            !stops(),
+            "the daemon was stopped; `delias history` reads the rest"
+        );
+        Ok(())
+    };
+    let mut queued = distil_parked(store, &go_on)?;
+    for path in transcripts(&sources()) {
+        go_on()?;
+        queued += ingest_file(store, &path, true)?;
+    }
+    Ok(queued)
 }
 
 /// Queue the history parked in each transcript: exactly `[0, history_end)`.
@@ -1913,11 +1935,15 @@ pub fn distil_history(store: &Arc<Mutex<Store>>) -> anyhow::Result<usize> {
 /// The live cursor is not touched. Whatever was read after the park stays
 /// read, and whatever was skipped while capture was paused stays skipped —
 /// rewinding the cursor instead re-read both.
-pub fn distil_parked(store: &Arc<Mutex<Store>>) -> anyhow::Result<usize> {
+fn distil_parked(
+    store: &Arc<Mutex<Store>>,
+    go_on: &dyn Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<usize> {
     let _one_at_a_time = INGEST.lock().unwrap_or_else(|e| e.into_inner());
     let parked = store.lock().unwrap().parked_history()?;
     let mut queued = 0;
     for (path_str, history_end) in parked {
+        go_on()?;
         let path = Path::new(&path_str);
         let file = std::fs::File::open(path).ok();
         let meta = file.as_ref().and_then(|f| f.metadata().ok());
@@ -2011,15 +2037,6 @@ fn distil_window(
             .0
         }
     })
-}
-
-/// Queue everything unread in every transcript now, whatever its size.
-pub fn flush_all(store: &Arc<Mutex<Store>>) -> anyhow::Result<usize> {
-    let mut queued = 0;
-    for path in transcripts(&sources()) {
-        queued += ingest_file(store, &path, true)?;
-    }
-    Ok(queued)
 }
 
 /// Every transcript file exactly `depth` directories below each root.
@@ -2207,6 +2224,7 @@ mod tests {
             "/usr/bin/env",
             "nice",
             "pwsh",
+            "npm exec @scope/delias install",
         ] {
             let line = format!("81138 Tue Dec  1 15:58:27 2026 {shell}");
             assert_eq!(ps_line(&line).map(|l| l.2), Some(true), "{shell}");
@@ -2297,7 +2315,7 @@ mod tests {
         /// Say yes to history, as the daemon does: returns what was queued.
         fn allow_history(&self) -> usize {
             self.meta(HISTORY_KEY, HISTORY_DISTIL);
-            distil_parked(&self.store).unwrap()
+            distil_parked(&self.store, &|| Ok(())).unwrap()
         }
 
         fn append(&self, text: &str) {
@@ -3377,6 +3395,18 @@ mod tests {
             text.contains("CircleCI") && !text.contains("hunter2"),
             "{text}"
         );
+    }
+
+    /// A daemon told to stop ends reading history before the next transcript,
+    /// and that one is still there for the next time.
+    #[test]
+    fn history_that_was_cut_short_is_read_the_next_time() {
+        let f = Fixture::with_prior_history();
+        f.say("2026-09-19T10:00:00.000Z", "we deploy on Tuesdays");
+        assert_eq!(f.ingest(true), 0, "parked as history");
+        assert!(distil_history(&f.store, &|| true).is_err());
+        assert_eq!(f.queued().len(), 0);
+        assert_eq!(f.allow_history(), 1);
     }
 
     /// A Claude directory a hook reports is followed from then on.

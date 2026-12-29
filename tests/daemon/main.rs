@@ -85,6 +85,8 @@ impl Daemon {
 
     /// `prepare` gets the empty home before the daemon starts in it.
     fn start_in(extra: &[(&str, &str)], prepare: impl FnOnce(&std::path::Path)) -> Self {
+        static CHECKED: std::sync::Once = std::sync::Once::new();
+        CHECKED.call_once(|| run_once(env!("CARGO_BIN_EXE_delias").as_ref()));
         let port = free_port();
         let home = scratch("delias-it");
         prepare(&home);
@@ -128,7 +130,8 @@ impl Daemon {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        panic!("daemon never became healthy on port {}", self.port);
+        let log = std::fs::read_to_string(self.home.join("stderr"));
+        panic!("no healthy daemon on port {}: {log:?}", self.port);
     }
 
     fn url(&self, path: &str) -> String {
@@ -287,6 +290,13 @@ fn delias_at(exe: &std::path::Path, home: &std::path::Path, port: u16) -> Comman
 fn free_port() -> u16 {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     l.local_addr().unwrap().port()
+}
+
+/// macOS checks a program when it first runs, which takes seconds and on a
+/// busy machine longer than a daemon is waited for.
+fn run_once(exe: &std::path::Path) {
+    let ran = Command::new(exe).arg("--version").output().unwrap();
+    assert!(ran.status.success(), "{ran:?}");
 }
 
 impl Daemon {

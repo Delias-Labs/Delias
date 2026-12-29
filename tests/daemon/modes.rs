@@ -944,6 +944,23 @@ fn the_mode_is_chosen_from_inside_the_session() {
         printed.contains(&shell) && !printed.contains(&folder),
         "{printed}"
     );
+    // The npm package's command stands between the two, and is no agent.
+    let node = Command::new("sh").args(["-c", "command -v node"]).output();
+    let node = String::from_utf8(node.unwrap().stdout).unwrap();
+    if !node.is_empty() {
+        let bin = std::path::Path::new(env!("CARGO_BIN_EXE_delias"));
+        let out = delias_at(node.trim().as_ref(), &d.home, d.port)
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/npm/delias.js"))
+            .args(["session", "off"])
+            .current_dir(&repo)
+            .env("PATH", "/usr/bin:/bin")
+            .env("DELIAS_BIN_DIR", bin.parent().unwrap())
+            .env("CLAUDE_CODE_SESSION_ID", "before-clear")
+            .output()
+            .unwrap();
+        let printed = String::from_utf8_lossy(&out.stdout);
+        assert!(printed.contains(&shell), "{out:?}");
+    }
 
     let db = open_store(&d.home.join("delias.db")).conn;
     let mode = |session: &str| -> Option<String> {

@@ -5,7 +5,7 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
-# Read-only by default; the two jobs that need more ask for it themselves.
+# Read-only by default; the jobs that need more ask for it themselves.
 permissions:
   contents: read
 
@@ -179,3 +179,42 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: release
     uses: ./.github/workflows/installed.yml
+
+  # npm trusts this file by its name, so there is no token to keep or to leak.
+  npm:
+    needs: installed
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      # What is published is the very file that was tried.
+      - name: Publish to npm
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          if [ -n "$(npm view "@delias-labs/delias@$version" version 2>/dev/null)" ]; then
+            echo "@delias-labs/delias@$version is on npm already"
+            exit 0
+          fi
+          (cd npm && npm pack --pack-destination "$RUNNER_TEMP")
+          cd "$RUNNER_TEMP"
+          package=$(ls "$PWD"/delias-*.tgz)
+          got=$(npx --yes --package "$package" delias --version)
+          echo "$got"
+          test "$got" = "delias $version"
+          npm publish "$package"
+
+  # Starts the workflow that tries the new version with Homebrew and publishes
+  # its formula. The token can start workflows in that repository, no more.
+  homebrew:
+    needs: installed
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tell the tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: gh workflow run update.yml -R Delias-Labs/homebrew-tap

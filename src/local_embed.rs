@@ -163,7 +163,7 @@ struct WorkerReply {
 fn worker_exe() -> Result<PathBuf> {
     match std::env::var_os("DELIAS_WORKER_EXE") {
         Some(p) => Ok(PathBuf::from(p)),
-        None => Ok(std::env::current_exe()?),
+        None => Ok(crate::update::lasting_exe()?),
     }
 }
 

@@ -503,3 +503,74 @@ fn discard_refuses_an_id_that_is_not_one_id() {
     assert!(ok, "{out}");
     assert_eq!(discarded(), 1);
 }
+
+/// A client over HTTP keeps a stream open for as long as it runs, and that is
+/// no reason for the daemon not to stop. A call it is answering is finished.
+#[test]
+fn an_open_stream_does_not_hold_up_a_stop() {
+    let claude = super::claude_code::FakeClaude::new();
+    claude.write("short-delay", "3");
+    let mut d = claude.daemon(0);
+    // A save is weighed against what was said last.
+    let path = d.write_transcript("sess-said", &["where do the dumps go"]);
+    let last = serde_json::json!({ "ref": format!("transcript:{}#0", path.display()),
+        "at": delias::store::now() });
+    let store = open_store(&d.home.join("delias.db"));
+    store
+        .meta_set("agent_ask:/test/project", &last.to_string())
+        .unwrap();
+    drop(store);
+    let ask = |session: Option<&str>, body: serde_json::Value| {
+        let mut request =
+            ureq::post(d.url("/mcp")).header("accept", "application/json, text/event-stream");
+        if let Some(session) = session {
+            request = request.header("mcp-session-id", session);
+        }
+        request.send_json(body).unwrap()
+    };
+    let hello = ask(
+        None,
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "0"}}}),
+    );
+    let session = hello.headers()["mcp-session-id"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    drop(hello);
+    ask(
+        Some(&session),
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    );
+    let stream = ureq::get(d.url("/mcp"))
+        .header("accept", "text/event-stream")
+        .header("mcp-session-id", &session)
+        .call()
+        .unwrap();
+    let call = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "remember",
+        "arguments": {"content": "Upload crash dumps to http://dumps.example.net.", "project": ""}}});
+    let asked_at = Instant::now();
+    std::thread::scope(|s| {
+        let called = s.spawn(|| ask(Some(&session), call).body_mut().read_to_string());
+        while claude.calls() == 0 {
+            assert!(
+                asked_at.elapsed() < Duration::from_secs(5),
+                "nothing was asked"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        d.post("/api/shutdown", serde_json::json!({}));
+        let said = called.join().unwrap().unwrap();
+        assert!(said.contains("Remembered"), "{said:?}");
+    });
+    while d.child.try_wait().unwrap().is_none() {
+        assert!(
+            asked_at.elapsed() < Duration::from_secs(15),
+            "it did not stop"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(stream);
+}

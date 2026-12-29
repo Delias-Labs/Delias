@@ -629,6 +629,7 @@ dependencies = [
  "candle-transformers",
  "clap",
  "dirs",
+ "futures-util",
  "half",
  "libc",
  "memmap2",

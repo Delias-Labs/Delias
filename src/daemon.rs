@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 pub struct AppState {
     pub store: Arc<Mutex<Store>>,
     pub shutdown: tokio::sync::mpsc::Sender<()>,
+    /// Turns true once the daemon is told to stop.
+    pub stops: tokio::sync::watch::Receiver<bool>,
     /// Where extraction compute comes from, resolved once at startup.
     pub compute: crate::llm::Compute,
     /// The client the extraction thread uses, patient by design.
@@ -183,6 +185,13 @@ fn seen_by(store: &Store, who: &Who, view: Option<&str>) -> ApiResult<Scopes> {
 }
 
 pub fn run(config: Config) -> anyhow::Result<()> {
+    // The key before all: where it cannot be read, as in the Keychain of a Mac
+    // reached over SSH, an older daemon that has the store open goes on working.
+    let db = config.db_path();
+    if db.exists() {
+        crate::encrypt::connect(&db, &crate::encrypt::Place::for_store(&db)?)?;
+    }
+    crate::api_client::ApiClient::new(&config).take_over();
     // The port first. A second daemon started in a race used to spawn its
     // workers, claim a job, and only then find the port taken and exit —
     // leaving that job stranded. (Jobs a stopped daemon left running are put
@@ -191,6 +200,8 @@ pub fn run(config: Config) -> anyhow::Result<()> {
     let listener = std::net::TcpListener::bind(addr)?;
     listener.set_nonblocking(true)?;
     config.ensure_home()?;
+    // Before the store, whose upgrade may take a while: others see who is coming.
+    std::fs::write(config.pid_path(), std::process::id().to_string())?;
     let store = Store::open(&config.db_path())?;
     crate::watcher::load_claude_dirs(&store);
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -225,7 +236,9 @@ async fn serve(
         &config.home,
         compute.any_embedder(&config.home, !local_off),
     );
+    let (stopping, stops) = tokio::sync::watch::channel(false);
     let state = AppState {
+        stops: stops.clone(),
         store: Arc::new(Mutex::new(store)),
         shutdown: shutdown_tx,
         compute: compute.clone(),
@@ -255,7 +268,7 @@ async fn serve(
         }
     });
 
-    let app: Router = Router::new()
+    let mcp = Router::new()
         .nest_service(
             "/mcp",
             crate::mcp::http_service(
@@ -264,6 +277,11 @@ async fn serve(
                 state.late_briefs.clone(),
             ),
         )
+        .layer(axum::middleware::from_fn(move |req, next| {
+            until_stopping(stops.clone(), req, next)
+        }));
+    let app: Router = Router::new()
+        .merge(mcp)
         .route("/api/health", get(health))
         .route("/api/status", get(status))
         .route("/api/shutdown", post(shutdown))
@@ -359,7 +377,6 @@ async fn serve(
         }),
     );
 
-    std::fs::write(config.pid_path(), std::process::id().to_string())?;
     tracing::info!("deliasd listening on {addr}");
 
     let result = axum::serve(listener, app)
@@ -368,6 +385,7 @@ async fn serve(
                 _ = tokio::signal::ctrl_c() => {},
                 _ = shutdown_rx.recv() => {},
             }
+            stopping.send(true).ok();
         })
         .await;
     crate::claude_code::stop_all();
@@ -388,6 +406,23 @@ async fn serve(
     }
     result?;
     Ok(())
+}
+
+/// Ends the stream an MCP client listens on once the daemon stops: it is open
+/// for as long as the client runs. The answer to a call is let finish.
+async fn until_stopping(
+    mut stops: tokio::sync::watch::Receiver<bool>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use futures_util::StreamExt;
+    let listens = req.method() == axum::http::Method::GET;
+    let answer = next.run(req).await;
+    if !listens {
+        return answer;
+    }
+    let stopping = Box::pin(async move { stops.wait_for(|now| *now).await.is_ok() });
+    answer.map(|body| axum::body::Body::from_stream(body.into_data_stream().take_until(stopping)))
 }
 
 fn is_local(host: &str) -> bool {
@@ -582,7 +617,15 @@ async fn retry_job(
     }
 }
 
-async fn shutdown(State(state): State<AppState>) -> Json<serde_json::Value> {
+/// Stop, unless what was meant is another daemon that has already gone.
+async fn shutdown(
+    State(state): State<AppState>,
+    body: Option<Json<serde_json::Value>>,
+) -> Json<serde_json::Value> {
+    let meant = body.and_then(|body| body["pid"].as_u64());
+    if meant.is_some_and(|pid| pid != u64::from(std::process::id())) {
+        return Json(serde_json::json!({"ok": false}));
+    }
     state.shutdown.send(()).await.ok();
     Json(serde_json::json!({"ok": true}))
 }
@@ -1097,7 +1140,7 @@ async fn history(
             )?;
         }
         if body.distil {
-            crate::watcher::distil_history(&store)
+            crate::watcher::distil_history(&store, &|| *state.stops.borrow())
         } else {
             Ok(0)
         }

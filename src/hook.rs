@@ -494,7 +494,7 @@ const DOCTOR_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 /// Given up on past `DOCTOR_WAIT`, well inside the agent's limit for the hook.
 fn doctor_report() -> anyhow::Result<String> {
     use std::process::Stdio;
-    let mut child = std::process::Command::new(std::env::current_exe()?)
+    let mut child = std::process::Command::new(crate::update::lasting_exe()?)
         .args(["doctor", "--report"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -760,7 +760,21 @@ fn tell_the_user(config: &Config) -> anyhow::Result<()> {
             "session_id": payload.get("session_id"),
             "ask": false,
         }),
-    )?;
+    );
+    // An upgrade left an older daemon running. Replaced now, when nobody waits
+    // for it, and by a process of its own, which this hook does not wait for.
+    if client.outdated() {
+        use std::process::Stdio;
+        let mut start = std::process::Command::new(crate::update::lasting_exe()?);
+        start
+            .args(["daemon", "start"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut start, 0);
+        start.spawn().ok();
+    }
+    let body = body?;
     // A hook is the only thing that reaches a session already open, so it is
     // the only thing that can say this where it is needed. `systemMessage`
     // rather than a block: the user is told, the agent's context is not
