@@ -8,8 +8,14 @@
 # injection twice.
 set -eu
 
-DATA="${CLAUDE_PLUGIN_DATA:-$HOME/.delias}"
-BIN_DIR="$DATA/bin"
+# With neither there is no place to put anything, and a hook must not fail.
+[ -n "${CLAUDE_PLUGIN_DATA:-}${HOME:-}" ] || exit 0
+DATA="${CLAUDE_PLUGIN_DATA:-${HOME:-}/.delias}"
+# Where install.sh puts it, not the plugin's own folder: the user's terminal has
+# to find it, and it has to outlive the plugin, whose folder is deleted with it.
+# The plugin's folder is the fallback where that one cannot be written.
+USER_BIN="${DELIAS_BIN_DIR:-${HOME:+$HOME/.local/bin}}"
+USER_BIN="${USER_BIN:-$DATA/bin}"
 MARKER="$DATA/bootstrapped"
 INSTALLER="https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.sh"
 
@@ -18,10 +24,12 @@ INSTALLER="https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.sh"
 say() { printf 'delias: %s\n' "$*" >&2; }
 
 find_delias() {
-  if [ -x "$BIN_DIR/delias" ]; then
-    echo "$BIN_DIR/delias"
-    return
-  fi
+  for dir in "$USER_BIN" "$DATA/bin"; do
+    if [ -x "$dir/delias" ]; then
+      echo "$dir/delias"
+      return
+    fi
+  done
   command -v delias 2>/dev/null && return
   return 1
 }
@@ -40,12 +48,14 @@ if [ -z "$DELIAS" ]; then
     say "curl is needed to fetch the binary — see $INSTALLER"
     exit 0
   fi
+  bin="$USER_BIN"
+  { mkdir -p "$bin" && [ -w "$bin" ]; } 2>/dev/null || bin="$DATA/bin"
   say "fetching the binary (about 7 MB, once)"
   tmp=$(mktemp) || exit 0
   # Downloaded to a file and checked, rather than piped straight into sh: a
   # failed download otherwise becomes an empty script that "succeeds".
   if curl -fsSL "$INSTALLER" -o "$tmp" && [ -s "$tmp" ]; then
-    DELIAS_BIN_DIR="$BIN_DIR" DELIAS_SKIP_INSTALL=1 sh "$tmp" >&2 || true
+    DELIAS_BIN_DIR="$bin" DELIAS_SKIP_INSTALL=1 sh "$tmp" >&2 || true
   fi
   rm -f "$tmp"
 

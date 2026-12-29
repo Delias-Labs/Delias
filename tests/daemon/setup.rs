@@ -730,7 +730,8 @@ fn shell(script: &str, home: &std::path::Path, stubs: &std::path::Path) -> Comma
 /// `curl … | sh` with no settings at all fetches the latest release, places
 /// its binary in `~/.local/bin` and runs its `install`; told to, it places
 /// the binary where it is asked to and runs nothing. Neither leaves the
-/// download behind.
+/// download behind. A folder that is not on `PATH` comes with the line that puts
+/// it there, for the shell the user has.
 #[test]
 fn the_installer_places_the_binary_and_runs_its_install() {
     let home = scratch("delias-installer");
@@ -755,11 +756,96 @@ fn the_installer_places_the_binary_and_runs_its_install() {
     assert!(elsewhere.join("delias").is_file());
     assert_eq!(asked(), "--version\n");
     assert_eq!(left(), 0);
+
+    let bash = if cfg!(target_os = "macos") {
+        ">> ~/.bash_profile\n"
+    } else {
+        ">> ~/.bashrc\n"
+    };
+    for (user_shell, line) in [
+        ("/bin/zsh", ">> ~/.zshrc\n"),
+        ("/bin/bash", bash),
+        ("/usr/bin/fish", "    fish_add_path "),
+        ("/bin/sh", ">> ~/.profile\n"),
+    ] {
+        let out = shell("install.sh", &home, &stubs)
+            .env("SHELL", user_shell)
+            .env("DELIAS_SKIP_INSTALL", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(said.contains(line), "{user_shell}: {said}");
+    }
+
+    // A Mac's bash reads one of three files: the user's own is never hidden.
+    #[cfg(target_os = "macos")]
+    for own in [".profile", ".bash_login", ".bash_profile"] {
+        std::fs::write(home.join(own), "").unwrap();
+        let out = shell("install.sh", &home, &stubs)
+            .env("SHELL", "/bin/bash")
+            .env("DELIAS_SKIP_INSTALL", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(said.contains(&format!(">> ~/{own}\n")), "{own}: {said}");
+    }
 }
 
-/// The plugin's first session fetches the binary into a directory of the
-/// plugin's own that is not there yet, and registers it; the next session
-/// runs nothing.
+/// Wherever the plugin can put the binary, the first session installs it and
+/// the second fetches nothing; with no place at all the session still starts.
+#[test]
+fn the_plugin_installs_where_the_users_folder_cannot_take_the_binary() {
+    use std::os::unix::fs::PermissionsExt;
+    for case in ["read-only", "a file", "no HOME", "asked for", "nowhere"] {
+        let home = scratch("delias-bootstrap-place");
+        let stubs = offline_release(&home);
+        let (data, asked_for) = (home.join("plugin/data"), home.join("chosen"));
+        let bin = home.join(".local/bin");
+        match case {
+            "read-only" => {
+                std::fs::create_dir_all(&bin).unwrap();
+                std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o555)).unwrap();
+            }
+            "a file" => std::fs::write(home.join(".local"), "").unwrap(),
+            _ => {}
+        }
+        let place = if case == "asked for" {
+            asked_for.clone()
+        } else {
+            data.join("bin")
+        };
+        for _ in 0..2 {
+            let mut c = shell("plugins/delias/bootstrap.sh", &home, &stubs);
+            if case != "nowhere" {
+                c.env("CLAUDE_PLUGIN_DATA", &data);
+            }
+            if case == "no HOME" || case == "nowhere" {
+                c.env_remove("HOME");
+            }
+            if case == "asked for" {
+                c.env("DELIAS_BIN_DIR", &asked_for);
+            }
+            let out = c.stdin(std::process::Stdio::null()).output().unwrap();
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(out.status.success(), "{case}: {said}");
+            let asked = std::fs::read_to_string(home.join("asked")).unwrap_or_default();
+            let once = if case == "nowhere" {
+                ""
+            } else {
+                "--version\ninstall\n"
+            };
+            assert_eq!(asked, once, "{case}: {said}");
+            assert_eq!(place.join("delias").is_file(), case != "nowhere", "{case}");
+        }
+        if case == "read-only" {
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+}
+
+/// The plugin's first session fetches the binary into `~/.local/bin`, where a
+/// terminal finds it and uninstalling the plugin leaves it, and registers it;
+/// the next session runs nothing.
 #[test]
 fn the_plugins_first_session_installs_and_the_next_does_nothing() {
     let home = scratch("delias-bootstrap");
@@ -779,7 +865,8 @@ fn the_plugins_first_session_installs_and_the_next_does_nothing() {
     let said = session();
     let asked = || std::fs::read_to_string(home.join("asked")).unwrap_or_default();
     assert_eq!(asked(), "--version\ninstall\n", "{said}");
-    assert!(data.join("bin/delias").is_file());
+    assert!(home.join(".local/bin/delias").is_file());
+    assert!(!data.join("bin").exists());
     let left = std::fs::read_dir(home.join("unpacked")).unwrap().count();
     assert_eq!(left, 0, "the download is left behind");
     assert_eq!(session(), "");
@@ -787,7 +874,7 @@ fn the_plugins_first_session_installs_and_the_next_does_nothing() {
 
     // With `delias` already there and nowhere to note it, the session still
     // starts.
-    std::fs::copy(data.join("bin/delias"), stubs.join("delias")).unwrap();
+    std::fs::copy(home.join(".local/bin/delias"), stubs.join("delias")).unwrap();
     let out = shell("plugins/delias/bootstrap.sh", &home, &stubs)
         .env("CLAUDE_PLUGIN_DATA", home.join("asked/not-a-folder"))
         .output()

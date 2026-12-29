@@ -56,7 +56,7 @@ fi
 
 bin_dir() {
   if [ -n "${DELIAS_BIN_DIR:-}" ]; then echo "$DELIAS_BIN_DIR"; return; fi
-  if [ -d "$HOME/.local/bin" ] || mkdir -p "$HOME/.local/bin" 2>/dev/null; then
+  if mkdir -p "$HOME/.local/bin" 2>/dev/null && [ -w "$HOME/.local/bin" ]; then
     echo "$HOME/.local/bin"; return
   fi
   die "cannot write to \$HOME/.local/bin — set DELIAS_BIN_DIR to somewhere writable"
@@ -120,7 +120,25 @@ case ":$PATH:" in
   *)
     say ""
     say "  $BIN is not on your PATH. Add it:"
-    say "    echo 'export PATH=\"$BIN:\$PATH\"' >> ~/.profile"
+    # The file a new terminal reads, which differs by shell.
+    case "${SHELL:-}" in
+      */zsh)  rc='~/.zshrc' ;;
+      */bash)
+        rc='~/.bashrc'
+        # A terminal on a Mac reads only the first of these that exists, so a
+        # new one would hide the user's own.
+        if [ "$(uname -s)" = Darwin ]; then
+          rc='~/.bash_profile'
+          for f in .profile .bash_login .bash_profile; do
+            [ -f "$HOME/$f" ] && rc="~/$f"
+          done
+        fi ;;
+      *)      rc='~/.profile' ;;
+    esac
+    case "${SHELL:-}" in
+      */fish) say "    fish_add_path $BIN" ;;
+      *)      say "    echo 'export PATH=\"$BIN:\$PATH\"' >> $rc" ;;
+    esac
     say ""
     ;;
 esac

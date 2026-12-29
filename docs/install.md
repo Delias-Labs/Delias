@@ -9,12 +9,18 @@ curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.sh 
 ```
 
 The script downloads the binary for your machine, checks it against its published sha256, puts
-it in `~/.local/bin`, and runs `delias install`. It reads `DELIAS_VERSION` for a specific
+it in `~/.local/bin`, and runs `delias install`. If it cannot fetch the sha256 or has no tool to
+compute it, it says so and goes on. It reads `DELIAS_VERSION` for a specific
 release tag and `DELIAS_BIN_DIR` for another folder.
+
+If `~/.local/bin` is not on your `PATH`, the script prints the line that adds it. Until you run
+that line, call the program as `~/.local/bin/delias`.
 
 ## Install through the plugin
 
-The plugin installs the binary during the first session. In Claude Code:
+The plugin downloads the same binary to `~/.local/bin` during the first session, and runs
+`delias install`. If that folder cannot be written, the binary stays in the plugin's own folder.
+In Claude Code:
 
 ```
 /plugin marketplace add Delias-Labs/Delias
