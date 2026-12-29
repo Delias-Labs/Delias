@@ -1021,17 +1021,19 @@ fn update_asks_homebrew_for_what_homebrew_placed() {
 }
 
 /// The process of a daemon on `port`, as far as another can see: how it was
-/// run and with what environment. It is this test binary, which only waits.
+/// run and with what environment. It is this test binary, in `a_stand_in`,
+/// which answers as `version` does, or not at all when that is "silent".
 fn stand_in_process(
     port: u16,
     home: &std::path::Path,
     key: &std::path::Path,
-) -> std::process::Child {
+    version: &str,
+) -> Child {
     use std::os::unix::process::CommandExt;
     delias_at(&std::env::current_exe().unwrap(), home, port)
         .arg0("delias daemon run")
-        .args(["--exact", "setup::a_stand_in_waits"])
-        .env("DELIAS_STAND_IN", "1")
+        .args(["--exact", "setup::a_stand_in"])
+        .env("DELIAS_STAND_IN", version)
         .env("DELIAS_KEY_FILE", key)
         .env("DELIAS_EXTRACT_BASE_URL", "http://127.0.0.1:9/v1")
         .env("DELIAS_EXTRACT_MODEL", "of-the-last-daemon")
@@ -1041,62 +1043,74 @@ fn stand_in_process(
 }
 
 #[test]
-fn a_stand_in_waits() {
-    if std::env::var_os("DELIAS_STAND_IN").is_some() {
-        std::thread::sleep(Duration::from_secs(60));
+fn a_stand_in() {
+    let Ok(version) = std::env::var("DELIAS_STAND_IN") else {
+        return;
+    };
+    if version != "silent" {
+        std::thread::spawn(move || answer_as(&version));
+    }
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+/// Says which version it is, and leaves when it is asked to.
+fn answer_as(version: &str) {
+    use std::io::{Read, Write};
+    let port: u16 = std::env::var("DELIAS_PORT").unwrap().parse().unwrap();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let body = serde_json::json!({ "ok": true, "version": version }).to_string();
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close";
+    let answer = format!("{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+    for peer in listener.incoming() {
+        let mut peer = peer.unwrap();
+        let mut asked = [0; 4096];
+        // Whoever only looks whether the port is taken asks nothing, and is
+        // gone before the answer. Its end may stay open for a while, in a
+        // program started at that moment.
+        peer.set_read_timeout(Some(Duration::from_secs(1))).ok();
+        let n = peer.read(&mut asked).unwrap_or(0);
+        peer.write_all(answer.as_bytes()).ok();
+        if asked[..n].starts_with(b"POST /api/shutdown") {
+            let home = PathBuf::from(std::env::var_os("DELIAS_HOME").unwrap());
+            std::fs::remove_file(home.join("deliasd.pid")).unwrap();
+            std::process::exit(0);
+        }
     }
 }
 
-/// A daemon of another version, as far as a command can tell: it says which
-/// it is, and leaves when it is asked to. Whether it was asked.
-fn stand_in(home: &std::path::Path, version: &'static str) -> (u16, std::thread::JoinHandle<bool>) {
+/// A daemon of another version, as far as a command can tell. In a process of
+/// its own: one that this test binary starts meanwhile would get a copy of the
+/// socket and keep the port from the next daemon.
+fn stand_in(home: &std::path::Path, version: &str) -> (u16, Child) {
     stand_in_with(home, version, &key_file())
 }
 
-fn stand_in_with(
-    home: &std::path::Path,
-    version: &'static str,
-    key: &std::path::Path,
-) -> (u16, std::thread::JoinHandle<bool>) {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let pid = home.join("deliasd.pid");
+fn stand_in_with(home: &std::path::Path, version: &str, key: &std::path::Path) -> (u16, Child) {
+    let port = free_port();
     // Its environment names this home, as a daemon's own does.
-    let mut process = stand_in_process(port, home, key);
-    std::fs::write(&pid, process.id().to_string()).unwrap();
-    let serving = std::thread::spawn(move || {
-        listener.set_nonblocking(true).unwrap();
-        let until = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < until {
-            let Ok((mut peer, _)) = listener.accept() else {
-                std::thread::sleep(Duration::from_millis(5));
-                continue;
-            };
-            peer.set_nonblocking(false).unwrap();
-            let mut asked = [0; 4096];
-            let n = peer.read(&mut asked).unwrap();
-            let body = serde_json::json!({ "ok": true, "version": version });
-            let body = body.to_string();
-            let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close";
-            write!(
-                peer,
-                "{head}\r\ncontent-length: {}\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-            if asked[..n].starts_with(b"POST /api/shutdown") {
-                std::fs::remove_file(&pid).unwrap();
-                process.kill().unwrap();
-                process.wait().unwrap();
-                return true;
-            }
+    let process = stand_in_process(port, home, key, version);
+    std::fs::write(home.join("deliasd.pid"), process.id().to_string()).unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(Instant::now() < until, "no stand-in");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    (port, process)
+}
+
+/// Whether a stand-in was asked to leave, within the time a command takes.
+fn was_stopped(mut stand_in: Child) -> bool {
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        if let Some(left) = stand_in.try_wait().unwrap() {
+            assert!(left.success(), "the stand-in failed: {left}");
+            return true;
         }
-        process.kill().unwrap();
-        process.wait().unwrap();
-        false
-    });
-    (port, serving)
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    stand_in.kill().unwrap();
+    stand_in.wait().unwrap();
+    false
 }
 
 fn stop(home: &std::path::Path, port: u16) {
@@ -1130,7 +1144,7 @@ fn an_older_daemon_is_replaced_by_whoever_finds_it() {
                 let home = scratch("delias-older");
                 for (version, older) in [("0.0.1", true), ("999.0.0", false)] {
                     let replaced = older && command != "mcp";
-                    let (port, serving) = stand_in(&home, version);
+                    let (port, last) = stand_in(&home, version);
                     let was = std::fs::read_to_string(home.join("deliasd.pid")).unwrap();
                     let mut ran = delias(&home, port)
                         .args(command.split(' '))
@@ -1144,7 +1158,7 @@ fn an_older_daemon_is_replaced_by_whoever_finds_it() {
                     let mut to = ran.stdin.take().unwrap();
                     std::io::Write::write_all(&mut to, input.to_string().as_bytes()).ok();
                     drop(to);
-                    assert_eq!(serving.join().unwrap(), replaced, "{command} {version}");
+                    assert_eq!(was_stopped(last), replaced, "{command} {version}");
                     if !replaced {
                         ran.wait().unwrap();
                         let pid = std::fs::read_to_string(home.join("deliasd.pid"));
@@ -1189,7 +1203,7 @@ fn an_older_daemon_goes_on_where_the_new_one_cannot_open_the_store() {
                     "another" => std::fs::write(&file, "ab".repeat(32)).unwrap(),
                     _ => {}
                 }
-                let (port, serving) = stand_in_with(&home, "0.0.1", &file);
+                let (port, last) = stand_in_with(&home, "0.0.1", &file);
                 let run = |args: &[&str]| {
                     let mut command = delias(&home, port);
                     command.env("DELIAS_KEY_FILE", &file).args(args);
@@ -1204,7 +1218,7 @@ fn an_older_daemon_goes_on_where_the_new_one_cannot_open_the_store() {
                 assert!(said.contains("the older daemon goes on"), "{key}: {said}");
                 assert!(start.stdout.is_empty(), "{key}: it says that it started");
                 assert!(began.elapsed() < Duration::from_secs(4), "{key}: it hung");
-                assert!(!serving.join().unwrap(), "{key}: it was stopped");
+                assert!(!was_stopped(last), "{key}: it was stopped");
             });
         }
     });
@@ -1215,13 +1229,13 @@ fn an_older_daemon_goes_on_where_the_new_one_cannot_open_the_store() {
 #[test]
 fn a_pid_file_left_behind_is_not_a_daemon() {
     let home = scratch("delias-left");
-    let (port, serving) = stand_in(&home, "0.0.1");
+    let (port, last) = stand_in(&home, "0.0.1");
     let pid = home.join("deliasd.pid");
     let theirs = std::fs::read_to_string(&pid).unwrap();
     std::fs::write(&pid, "1").unwrap();
     delias(&home, port).arg("rules").output().unwrap();
     std::fs::write(&pid, theirs).unwrap();
-    assert!(!serving.join().unwrap(), "it stopped another home's daemon");
+    assert!(!was_stopped(last), "it stopped another home's daemon");
 
     std::fs::write(&pid, "1").unwrap();
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1240,7 +1254,7 @@ fn the_next_daemon_starts_once_the_last_one_is_gone() {
     let home = scratch("delias-leaving");
     let pid = home.join("deliasd.pid");
     let port = free_port();
-    let mut last = stand_in_process(port, &home, &key_file());
+    let mut last = stand_in_process(port, &home, &key_file(), "silent");
     let was = last.id().to_string();
     std::fs::write(&pid, &was).unwrap();
     let mut next = delias(&home, port)
@@ -1263,7 +1277,7 @@ fn the_next_daemon_starts_once_the_last_one_is_gone() {
     next.wait().unwrap();
 
     // One on another port is not leaving, and is not waited for.
-    let mut last = stand_in_process(free_port(), &home, &key_file());
+    let mut last = stand_in_process(free_port(), &home, &key_file(), "silent");
     std::fs::write(&pid, last.id().to_string()).unwrap();
     let began = Instant::now();
     let out = delias(&home, port).args(["daemon", "start"]).output();
@@ -1282,7 +1296,7 @@ fn the_next_daemon_starts_once_the_last_one_is_gone() {
 fn a_daemon_that_was_stopped_leaves_no_settings_behind() {
     let home = scratch("delias-stopped");
     let port = free_port();
-    let mut last = stand_in_process(port, &home, &key_file());
+    let mut last = stand_in_process(port, &home, &key_file(), "silent");
     std::fs::write(home.join("deliasd.pid"), last.id().to_string()).unwrap();
     // The system may check a new binary at its first run, which takes seconds.
     delias(&home, port).arg("--version").output().unwrap();
@@ -1314,7 +1328,7 @@ fn a_daemon_that_hangs_is_ended_before_the_next_starts() {
     let home = scratch("delias-hangs");
     let pid = home.join("deliasd.pid");
     let port = free_port();
-    let mut last = stand_in_process(port, &home, &key_file());
+    let mut last = stand_in_process(port, &home, &key_file(), "silent");
     std::fs::write(&pid, last.id().to_string()).unwrap();
     let mut waiting: Vec<_> = (0..3)
         .map(|n| {

@@ -287,9 +287,22 @@ fn delias_at(exe: &std::path::Path, home: &std::path::Path, port: u16) -> Comman
     command
 }
 
+/// A port nobody listens on and no other test is given. The system is not asked
+/// for one by binding it: a program that another test starts at that moment
+/// gets a copy of the socket and can hold the port when the daemon needs it.
+/// These are below the ports the system hands out by itself.
 fn free_port() -> u16 {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().port()
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    // Two runs at once start in different places. Known limit: not where their
+    // process numbers differ by a multiple of 40.
+    let first = 10_000 + (std::process::id() % 40) as u16 * 500;
+    loop {
+        let port = first + NEXT.fetch_add(1, Ordering::Relaxed);
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            return port;
+        }
+    }
 }
 
 /// macOS checks a program when it first runs, which takes seconds and on a
