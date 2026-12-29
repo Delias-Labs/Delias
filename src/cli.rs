@@ -1757,9 +1757,24 @@ pub fn export(config: &Config, out: Option<std::path::PathBuf>) -> Result<()> {
             std::io::Write::write_all(&mut file, text.as_bytes())?;
             println!("· {} memories written to {}", rows.len(), path.display());
         }
-        None => println!("{text}"),
+        None => {
+            // Not before the store is open: opening can hand a new key to a
+            // child process, where a failed write has to stay an error.
+            end_quietly_on_a_closed_pipe();
+            println!("{text}");
+        }
     }
     Ok(())
+}
+
+/// From here on `delias search x | head -1` ends as `grep` would, instead of
+/// aborting on the closed pipe. The end is at once, so nothing but printing
+/// may be left to do.
+pub fn end_quietly_on_a_closed_pipe() {
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL)
+    };
 }
 
 /// Print the store's key, for a password manager: with it, a copy of the

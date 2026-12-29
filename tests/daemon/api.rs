@@ -767,3 +767,42 @@ fn an_edit_that_leaves_its_folder_behind_says_so() {
     assert!(said.contains(left.path().to_str().unwrap()), "{said}");
     assert!(out.status.success(), "{said}");
 }
+
+/// `delias list | head -1`: the reader has gone before the command prints.
+#[test]
+fn a_printing_command_whose_reader_has_gone_ends_quietly() {
+    let d = Daemon::start();
+    d.save("the heron waits by the weir", "claude-code", "/p");
+    for args in [
+        &["list", "--all"][..],
+        &["search", "heron"],
+        &["status"],
+        &["rules"],
+        &["export"],
+        &["doctor", "--report"],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = delias(&d.home, d.port)
+            .args(args)
+            .env("PATH", "/usr/bin:/bin")
+            .stdout(writer)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !said.contains("panicked") && !said.contains("Broken pipe"),
+            "{args:?}: {said}"
+        );
+    }
+    // One that repairs is not ended without a word halfway through.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = delias(&d.home, d.port)
+        .arg("doctor")
+        .env("PATH", "/usr/bin:/bin")
+        .stdout(writer)
+        .output()
+        .unwrap();
+    assert!(!out.stderr.is_empty(), "{:?}", out.status);
+}

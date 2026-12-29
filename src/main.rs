@@ -352,6 +352,19 @@ fn main() -> anyhow::Result<()> {
         .with(shown)
         .init();
     let cli = Cli::parse();
+    // Only the commands that ask the daemon and print. One that changes or
+    // starts something must not be ended by its reader halfway through.
+    if matches!(
+        cli.command,
+        Command::List { .. }
+            | Command::Search { .. }
+            | Command::Show { .. }
+            | Command::Rules { action: None, .. }
+            | Command::Status
+            | Command::Doctor { report: true }
+    ) {
+        cli::end_quietly_on_a_closed_pipe();
+    }
     let config = Config::load();
     match cli.command {
         Command::Daemon { action } => match action {
