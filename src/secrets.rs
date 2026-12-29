@@ -69,7 +69,7 @@ const RULES: &[Rule] = &[
     },
     Rule {
         kind: "aws-secret-key",
-        pattern: r#"(?i)aws_?secret_?access_?key["']?\s*[:=]\s*["']?(?P<s>[A-Za-z0-9/+]{40})(?:[^A-Za-z0-9/+=]|$)"#,
+        pattern: r#"(?i)aws_?secret_?access_?key(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?P<s>[A-Za-z0-9/+]{40})(?:[^A-Za-z0-9/+=]|$)"#,
         accept: |_, _| true,
     },
     Rule {
@@ -164,13 +164,13 @@ const RULES: &[Rule] = &[
     },
     Rule {
         kind: "bearer-token",
-        pattern: r#"(?i)\bauthorization["']?\s*[:=]\s*["']?bearer\s+(?P<s>[A-Za-z0-9._~+/=-]+)"#,
+        pattern: r#"(?i)\bauthorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?bearer\s+(?P<s>[A-Za-z0-9._~+/=-]+)"#,
         accept: |v, _| looks_random(v),
     },
     // `user:password` in base64.
     Rule {
         kind: "basic-auth",
-        pattern: r#"(?i)\bauthorization["']?\s*[:=]\s*["']?basic\s+(?P<s>[A-Za-z0-9+/]{8,}={0,2})"#,
+        pattern: r#"(?i)\bauthorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?basic\s+(?P<s>[A-Za-z0-9+/]{8,}={0,2})"#,
         accept: |_, _| true,
     },
     Rule {
@@ -185,9 +185,10 @@ const RULES: &[Rule] = &[
     // lower-case one: `cache_key` and `sort_key` are code. A bare value runs
     // to a space, a quote, a backtick, `;` or `,`, so a password with symbols in it
     // (`Str0ngP@ssw0rd!`) goes whole rather than up to its first symbol.
+    // Quotes may be escaped, once or more, as in JSON inside a string.
     Rule {
         kind: "secret",
-        pattern: r#"(?i)\b(?P<n>[a-z0-9_.-]*?(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)(?:_?key)?|(?-i:[A-Z][A-Z0-9_]*_KEY))["']?[ \t]*[:=][ \t]*(?P<s>"[^"\n]*"|'[^'\n]*'|[^\s"'`;,]+)"#,
+        pattern: r#"(?i)\b(?P<n>[a-z0-9_.-]*?(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)(?:_?key)?|(?-i:[A-Z][A-Z0-9_]*_KEY))(?:\\*["'])?[ \t]*[:=][ \t]*(?P<s>"[^"\n]*"|'[^'\n]*'|\\+"[^"\s]*"|\\+'[^'\s]*'|[^\s"'`;,]+)"#,
         accept: assigned_secret,
     },
 ];
@@ -196,8 +197,23 @@ static COMPILED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     RULES
         .iter()
         // An ASCII word boundary: in Unicode a key glued to a word of another script
-        // (`кодsk-ant-…`) has none in front of it.
-        .map(|r| Regex::new(&r.pattern.replace(r"\b", r"(?-u:\b)")))
+        // (`кодsk-ant-…`) has none in front of it. Nor has a name after a line
+        // break escaped in a JSON string (`\nAuthorization: …`), so a rule also
+        // begins there; the group keeps the break out of what is replaced.
+        .map(|r| {
+            let pattern = r.pattern.replace(r"\b", r"(?-u:\b)");
+            let (flags, rest) = match pattern.strip_prefix("(?i)") {
+                Some(rest) => ("(?i)", rest),
+                None => ("", pattern.as_str()),
+            };
+            Regex::new(&match rest.strip_prefix(r"(?-u:\b)") {
+                Some(rest) if rest.contains("(?P<s>") => {
+                    format!(r"{flags}(?:(?-u:\b)|\\(?-i:[nrt])){rest}")
+                }
+                Some(rest) => format!(r"{flags}(?:(?-u:\b)|\\(?-i:[nrt]))(?P<s>{rest})"),
+                None => pattern,
+            })
+        })
         .map(|r| r.expect("a rule's pattern compiles"))
         .collect()
 });
@@ -254,12 +270,23 @@ fn apply(
     let mut out = String::new();
     let mut last = 0;
     let mut changed = false;
-    for caps in re.captures_iter(text) {
+    let mut from = 0;
+    while let Some(caps) = re.captures_at(text, from) {
+        from = caps.get(0).map_or(text.len(), |all| all.end());
         let Some(m) = caps.name("s").or_else(|| caps.get(0)) else {
             continue;
         };
         let name = caps.name("n").map_or("", |n| n.as_str());
         if !(rule.accept)(m.as_str(), name) {
+            // What is not a secret may hold one: `token="$T,password=…"`. A
+            // quoted value ends at the next quote, but a bare one can run to
+            // the end of the text, and reading each such rest again would take
+            // minutes on a long run of `token=token=…`.
+            // Known limit: a long bare value is not looked into.
+            let quoted = m.as_str().trim_start_matches('\\').starts_with(['"', '\'']);
+            if m.start() > caps.get(0).map_or(0, |all| all.start()) && (quoted || m.len() <= 1024) {
+                from = m.start();
+            }
             continue;
         }
         seen(rule.kind, text, m.range());
@@ -320,9 +347,16 @@ fn not_a_word(value: &str) -> bool {
 /// is not a path. Under any other name, a quoted literal with letters and
 /// digits, or a bare value that reads as generated.
 fn assigned_secret(value: &str, name: &str) -> bool {
-    let quoted = value.len() >= 2 && (value.starts_with('"') || value.starts_with('\''));
+    let opened = value.trim_start_matches('\\');
+    let quoted = opened.len() >= 2 && opened.starts_with(['"', '\'']);
     let inner = if quoted {
-        &value[1..value.len() - 1]
+        let inner = &opened[1..opened.len() - 1];
+        // The backslashes of an escaped closing quote are not the value's.
+        if opened.len() < value.len() {
+            inner.trim_end_matches('\\')
+        } else {
+            inner
+        }
     } else {
         value
     };
@@ -582,6 +616,21 @@ mod tests {
     /// Thousands of headers with no END take time in proportion to the
     /// text, not to the text times the headers.
     #[test]
+    fn long_runs_of_names_without_a_secret_are_cheap() {
+        let started = std::time::Instant::now();
+        for unit in [
+            "token=",
+            "token://a:",
+            r#"token=\"$"#,
+            r"token=\",
+            "token='\"",
+        ] {
+            kept(&unit.repeat(200_000 / unit.len()));
+        }
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    }
+
+    #[test]
     fn many_headers_without_an_end_are_cheap() {
         let text = "-----BEGIN PRIVATE KEY----- x\n".repeat(20_000);
         let started = std::time::Instant::now();
@@ -781,6 +830,70 @@ mod tests {
         kept("session_token: SessionDigest, api_key: model-5.6-large-mini");
         kept("api_key_id = \"apikey_01Rj2N85\", API_KEY_ENV = 'PROVIDER_KEY'");
         kept("TOKENIZER_BASE_URL=https://api.example.com/v1, \"totalTokens\": \"int\"");
+    }
+
+    /// The same text inside a JSON or shell string, its quotes escaped once or
+    /// more, loses what it loses when written plainly, and nothing else.
+    #[test]
+    fn escaped_quotes_hide_no_secret() {
+        let secrets = [
+            r#"{"password":"Str0ngPassw0rd99","user":"ana"}"#,
+            r#"{"password" : "Str0ngP@ss/w0rd!", "user": "ana"}"#,
+            r#"{'apiKey': 'a1b2c3d4e5f6g7h8', 'user': 'ana'}"#,
+            r#"password="Str0ngPassw0rd99" next"#,
+            r#"{"aws_secret_access_key":"AWS"}"#,
+            r#"{"Authorization":"Bearer a1b2c3d4e5f6g7h8"}"#,
+            r#"{"Authorization":"Basic dXNlcjpwYXNzd29yZA=="}"#,
+        ];
+        let kept = [
+            r#"{"max_tokens":"4096","token":"$TOKEN"}"#,
+            r#"{"password":"","hint":"two words 12345"}"#,
+            r#"{"password":"at least 8 characters"}"#,
+        ];
+        let escape = |t: &str| {
+            t.replace('\\', r"\\")
+                .replace('"', r#"\""#)
+                .replace('\'', r"\'")
+        };
+        for plain in secrets {
+            let plain = &plain.replace("AWS", &fake("", "wJalrXUtnFEMI7K7MDENGbPxRfiCY", 40));
+            let (once, clean) = (escape(plain), scrub(plain).into_owned());
+            assert!(has_marker(&clean), "{plain}");
+            for (text, clean) in [
+                (escape(&once), escape(&escape(&clean))),
+                (once, escape(&clean)),
+            ] {
+                assert_eq!(scrub(&text), clean);
+                assert_eq!(scrub(&clean), clean);
+            }
+        }
+        for plain in kept {
+            let once = escape(plain);
+            assert_eq!(scrub(&escape(&once)), escape(&once));
+            assert_eq!(scrub(&once), once);
+        }
+        // A value that is no secret does not hide one in it or after it, and
+        // an escaped line break does not hide the name after it.
+        for text in [
+            r#""export DB_SECRET=\"postgres://db.host/app?user=a&password=Str0ngPassw0rd99\"""#,
+            r#"DB_SECRET="postgres://db.host/app?user=a&password=Str0ngPassw0rd99""#,
+            r#"{\"secret\":\"{'password':'Str0ngPassw0rd99'}\"}"#,
+            r#""TOKEN=\"$T,password=Str0ngPassw0rd99\"""#,
+            r#"{"token":"","password":"Str0ng1\"xyz"}"#,
+            r#"{"raw":"token\nHost: a\nAuthorization: Bearer Str0ngPassw0rd99"}"#,
+            r#"{"env":"token\r\nOPENAI_KEY=Str0ng4e5f6g7h8"}"#,
+            r#"{\"token\":\"\",\"password\":\"Str0ngPassw0rd99\"}"#,
+            r#""echo \"token=\" && DB_PASSWORD=Str0ngPassw0rd99""#,
+        ] {
+            let out = scrub(text);
+            assert!(!out.contains("Str0ng"), "{out}");
+            assert_eq!(scrub(&out), out);
+        }
+        let key = fake("ghp_", "a1B2c3D4", 36);
+        assert_eq!(
+            scrub(&format!(r"A=1\n{key}\nB=2")),
+            r"A=1\n[redacted github-token]\nB=2"
+        );
     }
 
     /// A generated password with symbols in it goes whole: nothing of it is
