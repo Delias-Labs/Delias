@@ -118,7 +118,7 @@ for one person, and it needs no account and no server of ours.
 ## Contributing
 
 Bug reports and focused fixes are welcome. Open an issue before you write a feature, because
-the architecture is still moving. [AGENTS.md](AGENTS.md) has the build steps, the code map,
+the architecture is still moving. [CONTRIBUTING.md](CONTRIBUTING.md) has the build steps, the code map,
 and the rules for a change. It is written for people and for AI agents.
 
 ## License
