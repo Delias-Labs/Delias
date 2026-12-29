@@ -287,6 +287,8 @@ impl Store {
     /// wins, and one that only keyword search can find still places.
     ///
     /// With no vectors this degrades to keyword search, named ids still first.
+    /// The rest score 1 at least, above anything pushed (`hook::both_agree`):
+    /// bm25 alone goes under 1 for a word many memories hold.
     ///
     /// A question the store cannot read by word (`Words::foreign`) is ranked
     /// by meaning, counted for both halves: its plain words find only what
@@ -326,7 +328,7 @@ impl Store {
         let Some(semantic) = semantic else {
             let mut ranked = keyword
                 .iter()
-                .map(|h| (h.memory.id.clone(), h.score))
+                .map(|h| (h.memory.id.clone(), h.score.max(1.0)))
                 .collect();
             first(&mut ranked);
             return self.hits(ranked, keyword.into_iter().chain(named));
@@ -603,8 +605,7 @@ pub(crate) fn named_score(place: usize) -> f64 {
 }
 
 /// Did a rare id the question names bring this memory (`named_score`)? A
-/// keyword-only score is in bm25 units, and one under 1 is mistaken for it
-/// (the known limit of `hook::agreed`).
+/// keyword-only score is 1 or more.
 pub(crate) fn named_by_id(score: f64) -> bool {
     score > AGREED_AT_MOST + 1e-9 && score < 1.0
 }

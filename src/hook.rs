@@ -643,12 +643,10 @@ const RECALL_SPEAK: usize = 3;
 /// and a memory holding a rare id the message names is scored as if both had
 /// found it (`Store::fuse`).
 ///
-/// Keyword-only search (no embeddings) scores in bm25 units, and what scores
-/// 1 or more is not spoken: without a second opinion there is no agreement to
-/// require, and speaking on keywords alone would be exactly the noise this
-/// filter exists to prevent.
-/// Known limit: a word that a large share of the memories hold scores under 1,
-/// so in keyword-only search a memory that shares only such words is spoken.
+/// Keyword-only search (no embeddings) scores 1 and up (`Store::fuse`), so
+/// nothing passes but what a rare id brought. Deliberate: without a second
+/// opinion there is no agreement to require, and speaking on keywords alone
+/// would be exactly the noise this filter exists to prevent.
 /// Without a provider that makes vectors, the local model is what turns it
 /// on — downloaded by default after install (see `local_embed`).
 fn agreed(hits: &[crate::store::Hit]) -> Vec<&crate::store::Hit> {

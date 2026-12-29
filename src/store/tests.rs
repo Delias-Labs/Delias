@@ -1017,6 +1017,29 @@ fn a_rare_id_the_question_names_brings_its_memory_first() {
     assert!(!pushed(&fused(asked, meaning)).contains(&named));
 }
 
+/// With no vectors, sharing words with a message is not enough to be pushed,
+/// however large or small a share of the memories holds them.
+#[test]
+fn words_alone_push_nothing() {
+    let f = ListFilter::default();
+    for (all, holding) in [(1, 1), (3, 3), (10, 3), (10, 9), (200, 1), (200, 60)] {
+        let mut s = store();
+        for i in 0..all {
+            let word = if i < holding { "deploy" } else { "invoice" };
+            s.insert(NewMemory::new(format!("a note on the {word} step")))
+                .unwrap();
+        }
+        let words = s.keyword_side("write a deploy plan", &f).unwrap();
+        let found = s.fuse(words, None, &f).unwrap();
+        assert_eq!(found.len(), holding.min(30));
+        assert!(
+            found.iter().all(|h| !crate::hook::both_agree(h.score)),
+            "{holding} of {all}: {}",
+            found[0].score
+        );
+    }
+}
+
 /// Only what a named id brought reads as named: not the most a memory
 /// both rankings put first can score with an id's vote on top, as a
 /// question in another language gives it, nor a keyword-only score.

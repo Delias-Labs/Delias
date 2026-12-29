@@ -79,8 +79,7 @@ else
 fi
 
 TMP=$(mktemp -d)
-# Runs on every exit path, including the failure ones.
-# Known limit: but not past the `exec` at the end, which leaves the directory.
+# Runs on every exit path but the `exec` at the end, including the failure ones.
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
 say "· downloading delias ($TARGET)"
@@ -132,6 +131,7 @@ esac
 # Skipped when something else is going to do it — the plugin bootstrap runs
 # this script only to place the binary, then calls install itself.
 [ -n "${DELIAS_SKIP_INSTALL:-}" ] && exit 0
+rm -rf "$TMP"
 # Piped into sh, this script's stdin is the pipe, so install could ask
 # nothing. Its questions go to the terminal when there is one.
 if (exec </dev/tty) 2>/dev/null; then exec "$BIN/delias" install </dev/tty; fi

@@ -693,6 +693,16 @@ fn offline_release(home: &std::path::Path) -> std::path::PathBuf {
             stubs.join("delias.tar.gz").display()
         ),
     );
+    // Where the download is unpacked, for a test to see it gone.
+    let unpacked = home.join("unpacked");
+    program(
+        &stubs.join("mktemp"),
+        format!(
+            "#!/bin/sh\nexec /usr/bin/mktemp \"$@\" '{}/XXXXXX'\n",
+            unpacked.display()
+        ),
+    );
+    std::fs::create_dir(&unpacked).unwrap();
     let packed = Command::new("tar")
         .arg("-czf")
         .arg(stubs.join("delias.tar.gz"))
@@ -719,7 +729,8 @@ fn shell(script: &str, home: &std::path::Path, stubs: &std::path::Path) -> Comma
 
 /// `curl … | sh` with no settings at all fetches the latest release, places
 /// its binary in `~/.local/bin` and runs its `install`; told to, it places
-/// the binary where it is asked to and runs nothing.
+/// the binary where it is asked to and runs nothing. Neither leaves the
+/// download behind.
 #[test]
 fn the_installer_places_the_binary_and_runs_its_install() {
     let home = scratch("delias-installer");
@@ -733,6 +744,8 @@ fn the_installer_places_the_binary_and_runs_its_install() {
     run(&mut shell("install.sh", &home, &stubs));
     assert!(home.join(".local/bin/delias").is_file());
     assert_eq!(asked(), "--version\ninstall\n");
+    let left = || std::fs::read_dir(home.join("unpacked")).unwrap().count();
+    assert_eq!(left(), 0, "the download is left behind");
 
     std::fs::remove_file(home.join("asked")).unwrap();
     let elsewhere = home.join("not/there/yet");
@@ -741,6 +754,7 @@ fn the_installer_places_the_binary_and_runs_its_install() {
         .env("DELIAS_SKIP_INSTALL", "1"));
     assert!(elsewhere.join("delias").is_file());
     assert_eq!(asked(), "--version\n");
+    assert_eq!(left(), 0);
 }
 
 /// The plugin's first session fetches the binary into a directory of the
@@ -766,6 +780,8 @@ fn the_plugins_first_session_installs_and_the_next_does_nothing() {
     let asked = || std::fs::read_to_string(home.join("asked")).unwrap_or_default();
     assert_eq!(asked(), "--version\ninstall\n", "{said}");
     assert!(data.join("bin/delias").is_file());
+    let left = std::fs::read_dir(home.join("unpacked")).unwrap().count();
+    assert_eq!(left, 0, "the download is left behind");
     assert_eq!(session(), "");
     assert_eq!(asked(), "--version\ninstall\n");
 
