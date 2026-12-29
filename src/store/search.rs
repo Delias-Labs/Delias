@@ -296,8 +296,7 @@ impl Store {
     /// every memory written in another language. An id it names is no
     /// accident and still votes. Measured on 60
     /// notes of one store asked for in six languages: in the one the rule was
-    /// chosen on, the right note pushed for 31 wordings before and 50 after
-    /// (bench/README.md, "A question in another language").
+    /// chosen on, the right note pushed for 31 wordings before and 50 after.
     /// Known limit: a memory with no vector yet is then found only by an id.
     ///
     /// A memory holding a rare id the question names (`Words::named`) comes
@@ -584,8 +583,7 @@ fn fts_query(raw: &str) -> Option<String> {
 
 /// How many memories a store needs before the words it holds tell its
 /// language. Ten of one store's notes held under half the words of most
-/// English questions put to it, fifty of 3%, a hundred of none
-/// (bench/README.md, "A question in another language").
+/// English questions put to it, fifty of 3%, a hundred of none.
 const KNOWS_A_LANGUAGE: i64 = 100;
 
 /// The most memories an id may be held by and still name them

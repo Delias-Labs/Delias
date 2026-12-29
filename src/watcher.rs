@@ -471,8 +471,7 @@ fn process_key(v: &serde_json::Value) -> Option<String> {
 const AGENT_ASK_TTL: i64 = 30 * 60;
 /// How much salient text gathers before the agent is asked. Against 2,000,
 /// on two stretches of a real session, the same request covered as much of
-/// what had to be kept, with fewer repeats and half the requests
-/// (bench/README.md, "Asking for less, less often").
+/// what had to be kept, with fewer repeats and half the requests.
 ///
 /// Known limit: what follows the last request of a session is never asked
 /// about; there only extraction makes notes.

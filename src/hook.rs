@@ -31,7 +31,7 @@ pub const EVENTS: &[(&str, &str)] = &[
 ///
 /// It asks for every point that passes rather than saying most stretches hold
 /// nothing: told that, agents keep two or three notes and lose most of what
-/// matters (bench/README.md, "Asking for less, less often").
+/// matters.
 pub const SAVE_REQUEST: &str = "\
 Delias: when you have finished what was asked, and before your final reply, go through the \
 session since you were last asked, from its first turn to its last. Save with the `remember` \
@@ -52,7 +52,7 @@ saved and anything the user wrapped in <private> tags.";
 /// compaction, unless a model picks the notes instead
 /// (`daemon::brief_for`). Measured in these words: the agent called `recall`
 /// in 38 of 38 sessions, and answered as many right as when a model chose the
-/// notes for it (bench/README.md, "Once per session").
+/// notes for it.
 pub const RECALL_NUDGE: &str =
     "Before you start this task, call the delias recall tool once with its topic in a few words.";
 
@@ -614,8 +614,7 @@ const MIN_PROMPT_WORDS: usize = 3;
 /// This many characters of a script written without spaces are a question
 /// too, however few words the spaces make of them.
 /// Known limit: a shorter request in such a script recalls nothing, because
-/// a polite go-ahead runs as long (bench/README.md, "A message written
-/// without spaces").
+/// a polite go-ahead runs as long.
 const MIN_PROMPT_UNSPACED: usize = 20;
 
 /// "yes", "continue": too short to have anything to recall against.

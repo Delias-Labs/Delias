@@ -458,7 +458,7 @@ fn agent_before(source_ref: &str, pauses: &Pauses) -> Option<String> {
 pub type Embed<'a> = dyn Fn(&[String]) -> anyhow::Result<Vec<Vec<f32>>> + 'a;
 
 /// What standing rules sound like. English only, for a cross-lingual model:
-/// how that holds in six other languages is in bench/README.md.
+/// it was measured in six other languages too.
 const RULE_LIKE: &[&str] = &[
     "Always reply to me in Russian.",
     "Use pnpm instead of npm for every install.",
@@ -494,8 +494,7 @@ const NOT_RULES: &[&str] = &[
 ];
 
 /// How far along `Gate::toward_rules` a sentence must lie to be kept. Set on
-/// the first half of the owner's transcripts: bench/README.md, "Re-told rules
-/// in any language".
+/// the first half of the owner's transcripts.
 const RULE_FLOOR: f32 = -0.008;
 
 /// Which way is "a rule" for the local model: the mean of the rule-like

@@ -40,4 +40,4 @@ the store's own queries. The limits are loose because CI machines are noisy. CI 
 query plans of the most used queries, which catches a full-table sort on any machine. Cold
 start, embedding, and the MCP round trip are measured by hand.
 
-[The benchmark log](../bench/README.md) has the runs behind these figures.
+[Benchmarks](../bench/README.md) says how to repeat the table.

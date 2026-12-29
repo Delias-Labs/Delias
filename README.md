@@ -114,7 +114,7 @@ what the encryption does not protect against. To report a vulnerability, see
 | [Privacy and data](docs/privacy.md) | What is stored, what leaves the machine, encryption |
 | [Command reference](docs/cli.md) | Commands, settings, environment variables |
 | [Performance](docs/performance.md) | Size, memory, and speed, with the measurements |
-| [Benchmarks](bench/README.md) | The log of every measurement, including the ones that failed |
+| [Benchmarks](bench/README.md) | What is measured, the results, and how to repeat them |
 
 ## Open core
 

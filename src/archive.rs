@@ -186,7 +186,7 @@ pub(crate) fn clear_embeddings(store: &Store) -> rusqlite::Result<()> {
 /// values back: an eighth of what a memory's takes, because a search reads
 /// every one it may and there are far more of these. Measured on 2,401
 /// passages with the local model, 98% of the eight nearest to a question are
-/// still among the first 24 (bench/README.md).
+/// still among the first 24.
 fn pack(v: &[f32]) -> Vec<u8> {
     let max = v.iter().fold(0f32, |m, x| m.max(x.abs()));
     let unit = if max > 0.0 { max / 7.0 } else { 1.0 };

@@ -23,8 +23,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// With the wording extraction has now it keeps what matters as often as
-/// Sonnet, at about a tenth of the price (bench/README.md, "Few notes that
-/// matter").
+/// Sonnet, at about a tenth of the price.
 pub const DEFAULT_MODEL: &str = "haiku";
 
 /// The share of a plan's limit past which the rest is left to its owner.

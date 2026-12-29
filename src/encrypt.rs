@@ -348,7 +348,7 @@ fn keyed(path: &Path, key: &Key) -> Result<Connection> {
 /// A recall reads every vector in view, one page per row, and the HMAC was
 /// most of what that cost: with it (SHA-512 or SHA-256) recall p95 on 50,000
 /// memories was 57 or 48 ms against a 50 ms budget, without it 36, against
-/// 31 unencrypted (bench/README.md, "The store encrypted"). Larger pages are
+/// 31 unencrypted. Larger pages are
 /// worse, not better: each row read decrypts a whole page.
 ///
 /// The version is named because the file does not say which one sealed it: a

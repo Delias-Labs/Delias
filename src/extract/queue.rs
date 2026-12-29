@@ -130,9 +130,8 @@ fn in_view(
 }
 
 /// How much of one session is read in one call. Measured against the 2,000
-/// characters it was before (bench/README.md, "Few notes that matter"): what
-/// is kept is chosen better with the whole stretch in view, for a fraction of
-/// the calls.
+/// characters it was before: what is kept is chosen better with the whole
+/// stretch in view, for a fraction of the calls.
 pub(super) const STRETCH_CHARS: usize = 40_000;
 
 /// The same for a model running on this machine, whose context is whatever

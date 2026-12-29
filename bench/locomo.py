@@ -2,8 +2,8 @@
 """Run LoCoMo against a live Delias daemon.
 
 LoCoMo is multi-session conversation between two friends, with questions whose
-answers are spread across months of chat. It is the benchmark the memory tools
-in this space quote, which is the only reason to use it: it measures Delias
+answers are spread across months of chat. It is a common
+benchmark for memory, which is the only reason to use it: it measures Delias
 somewhere other than where Delias lives.
 
 That gap is the headline caveat and is not hidden. The extraction prompt says
@@ -13,7 +13,7 @@ memory types were chosen for engineering work. A number from this run measures
 a port of the system, not the system.
 
   export GEMINI_API_KEY=...
-  python3 bench/locomo.py --conversations 1
+  python3 bench/locomo.py --home /tmp/bench --conversations 1
 
 What it does, per conversation:
   1. writes each session as a Claude Code transcript
@@ -36,7 +36,7 @@ MODEL = os.environ.get("BENCH_MODEL", "gemini-3.5-flash-lite")
 # identical text, with pairwise agreement around 81%. gpt-4o-mini landed on
 # the majority verdict of the three to the decimal, and it is what the
 # published comparisons use, so a figure judged by it is comparable to theirs
-# by construction rather than by hope. `bench/judges.py` re-runs this.
+# by construction rather than by hope.
 JUDGE_MODEL = os.environ.get("BENCH_JUDGE_MODEL", "gpt-4o-mini")
 DELIAS = os.environ.get("DELIAS_URL", "http://127.0.0.1:5757")
 
@@ -456,32 +456,20 @@ def grade(answers):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", default="locomo.json")
+    ap.add_argument("--data", default="target/locomo.json")
     ap.add_argument("--conversations", type=int, default=1)
     ap.add_argument("--only", help="one sample id, e.g. conv-30; the check that a change "
                     "tuned on one conversation holds on another")
     ap.add_argument("--questions", type=int, default=0, help="0 = all")
     ap.add_argument("--home", required=True, help="the HOME the daemon runs with")
     ap.add_argument("--out", default="locomo-results.json")
-    ap.add_argument("--no-ingest", action="store_true",
-                    help="answer from the store as it is — one built by agent_writes.py")
     args = ap.parse_args()
-    if args.no_ingest and args.out == "locomo-results.json":
-        # Its own file: the default is the extraction arm's, and this run
-        # would overwrite the very results it is compared against.
-        raise SystemExit("--no-ingest needs its own --out")
-    if args.no_ingest and not args.only:
-        # The store was built for one conversation; answering the first in the
-        # file instead would search a project that holds nothing and report
-        # the miss as a score.
-        raise SystemExit("--no-ingest needs --only <sample id>")
-
     # The dataset's dates are from before this store was made: history, which
     # is read only after a yes. Asked for and never given here, since it covers
     # every session the daemon follows, and that may be the user's own.
-    if not args.no_ingest and not api("/api/status")["history"]:
-        raise SystemExit("this daemon has no yes to history: start one as \"Running it\" in "
-                         "bench/README.md does")
+    if not api("/api/status")["history"]:
+        raise SystemExit("this daemon has no yes to history: bench/README.md says how to "
+                         "start one that has")
     data = json.load(open(args.data))
     data = [s for s in data if s["sample_id"] == args.only] if args.only else data[: args.conversations]
     results = []
@@ -496,41 +484,20 @@ def main():
         )
         print(f"\n[{n + 1}/{len(data)}] {sample['sample_id']}: {len(sessions)} sessions")
 
-        if args.no_ingest:
-            # A page, since `list` caps at a thousand: enough to tell whose
-            # store this is, which is what the check is for.
-            held = api("/api/memories?status=all&limit=1000&project="
-                       + urllib.parse.quote(f"/bench/{project}"))
-            if not held:
-                raise SystemExit(f"/bench/{project} holds no memories in this store: "
-                                 "the wrong daemon, or the arm never ran")
-            # The agent saves through MCP; extraction does not. A store full
-            # of extracted memories answered here would report one arm's work
-            # as the other's.
-            if any(m["source"] != "mcp" for m in held):
-                raise SystemExit(f"/bench/{project} holds extracted memories: this is not "
-                                 "the agent-writes store")
-            status = wait_for_vectors(time.time(), 900, api("/api/status"))
-        else:
-            for s in sessions:
-                path = write_transcript(
-                    args.home, project, f"{sample['sample_id']}-{s}",
-                    speaker_a, conv[s], conv.get(f"{s}_date_time", ""),
-                )
-                api("/api/ingest", {"path": path})
-            status = drain()
+        for s in sessions:
+            path = write_transcript(
+                args.home, project, f"{sample['sample_id']}-{s}",
+                speaker_a, conv[s], conv.get(f"{s}_date_time", ""),
+            )
+            api("/api/ingest", {"path": path})
+        status = drain()
         print(f"    extracted {status['memories']['total']} memories")
 
         qa = sample["qa"][: args.questions] if args.questions else sample["qa"]
         print(f"    answering {len(qa)} questions", flush=True)
         # Written to disk as it goes, because a quota two hundred questions in
         # should cost the next question rather than the previous two hundred.
-        # Its own file when the store was built elsewhere: the other arm's
-        # answers came from another store, and would otherwise be reported as
-        # this one's.
-        partial = f"{args.out}.{sample['sample_id']}" + (".answered" if args.no_ingest else "") + ".partial"
-        # Keyed to this arm by the suffix above, so resuming cannot take the
-        # other arm's answers.
+        partial = f"{args.out}.{sample['sample_id']}.partial"
         done = {r["question"]: r for r in json.load(open(partial))} if os.path.exists(partial) else {}
         if done:
             print(f"    resuming, {len(done)} already answered", flush=True)

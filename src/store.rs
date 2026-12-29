@@ -570,7 +570,7 @@ impl View {
     /// shelves are: an OR would read every row of the project to find them.
     /// So is what was shared with a reader's labels (`Store::share`), found
     /// from the grants, which are few: known limit, a read costs more the more
-    /// is shared with its labels, in any project (bench/README.md, "Sharing"). There a global memory is hidden only by
+    /// is shared with its labels, in any project. There a global memory is hidden only by
     /// a project memory that was shared with the reader too: by one it is not
     /// shown, it would lose the fact altogether.
     pub fn select(&self, cols: &str, base: &str, base_args: &[Value]) -> (String, Vec<Value>) {

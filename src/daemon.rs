@@ -1987,7 +1987,7 @@ const BRIEF_CANDIDATES: usize = 30;
 /// the brief follows at the session's next hook (`park_brief`).
 ///
 /// 1.5 s for a hosted model: the whole hook took 0.6 to 1.2 s with one on the
-/// bench (bench/README.md, "Once per session"), so such a model is not cut
+/// bench, so such a model is not cut
 /// off. Not at all through Claude Code, which never made the 1.5 s: in one
 /// real session from 2026-12-17 to 12-19, none of the briefs arrived with the
 /// message and eight arrived late, while eight of the fifteen first messages
@@ -2069,10 +2069,9 @@ fn brief_slow_until(store: &Store) -> Option<i64> {
 /// daemon's environment), `off` (`delias setup --brief false`) or `slow`
 /// (the model did not answer within the cap, see `BRIEF_SLOW_UNTIL`).
 ///
-/// On whenever a model is connected: measured (bench/README.md, "Once per
-/// session"), the brief got as many answers right as the line, for a quarter
-/// to a third less per session, at the price of a wait on the first message
-/// and a call to the user's provider. `DELIAS_BRIEF` overrides the store for
+/// On whenever a model is connected: measured, the brief got as many answers
+/// right as the line, for a quarter to a third less per session, at the price
+/// of a wait on the first message and a call to the user's provider. `DELIAS_BRIEF` overrides the store for
 /// the bench and the tests: `model` forces the brief, slow or not, anything
 /// else (`line`, `off`) the line. A pause overrides both.
 fn brief_mode(state: &AppState, store: &Store) -> &'static str {
@@ -2136,7 +2135,7 @@ async fn person(
 /// What the agent should start the session's task with.
 ///
 /// One line asking the agent to look for itself, which it was measured to
-/// do every time it was asked (bench/README.md). With `by_model` (see
+/// do every time it was asked. With `by_model` (see
 /// `brief_mode`): the memories the model picks out of the search's
 /// candidates, printed as stored, and that line again when the model fails.
 /// A model that has not answered within `brief_budget` leaves this message

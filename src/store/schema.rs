@@ -95,8 +95,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     CREATE INDEX idx_mem_recent ON memories(status, updated_at DESC);
     CREATE INDEX idx_mem_project_recent ON memories(status, project, updated_at DESC);
     -- A reader that names its scopes is answered from the index alone, where
-    -- otherwise every row of its shelves is read to check its label
-    -- (measured in bench/README.md, \"Memory scopes\").
+    -- otherwise every row of its shelves is read to check its label.
     CREATE INDEX idx_mem_scope ON memories(status, project, scope);
     CREATE INDEX idx_mem_shadows ON memories(project, shadows, agent, scope)
       WHERE status = 'active' AND shadows IS NOT NULL;

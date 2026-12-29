@@ -75,7 +75,7 @@ CI runs all of this on Linux and macOS, except the performance checks, which run
 | `plugins/delias/` | The plugin for Claude Code and Codex |
 | `tests/daemon/` | End-to-end tests against the real binary, one file for each subject |
 | `tests/perf.rs` | Performance checks |
-| `bench/` | Benchmark scripts, and [the log](bench/README.md) of what was measured |
+| `bench/` | Scripts that repeat the speed and [LoCoMo](bench/README.md) measurements |
 
 ## Rules the code depends on
 
@@ -100,8 +100,7 @@ CI runs all of this on Linux and macOS, except the performance checks, which run
   the problem does not need.
 - Tests check what a user or agent can observe, and each new test fails without the change.
 - A claim about speed or quality comes with a measurement against the current build. Read the
-  matching section of `bench/README.md` before you change a default or a prompt, because many
-  alternatives were already measured.
+  comment beside a default or a prompt before you change it: many say what was measured.
 - Documentation changes in the same commit when a default, a cost, a promise, or a number
   changes.
 - Comments explain why, not what. A deliberate gap is marked `Known limit:`.

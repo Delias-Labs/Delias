@@ -100,8 +100,8 @@ pub enum Relation {
 /// The gray-zone question, asked of every pair in one call.
 ///
 /// Measured before it shipped: on 48 labelled pairs a cheap model answered
-/// 47 right with no wrong "update" (bench/README.md, "Telling a repeat from an
-/// update") — the distinctions word overlap and vectors could not make.
+/// 47 right with no wrong "update" — the distinctions word overlap and
+/// vectors could not make.
 pub(crate) const RELATE_PROMPT: &str = "\
 You compare memories an assistant keeps about a user and their project. Each numbered pair \
 has STORED, already in memory, and NEW, just learned. For each pair choose one relation:
@@ -2586,7 +2586,7 @@ mod tests {
     /// `src/steer.rs` needs a host, an address, a switch or a word for one to
     /// notice a memory at all, so an instruction that names none of those has only this
     /// paragraph between it and a standing fact about the project
-    /// (bench/README.md, J4: with the one before it out, four of eight were
+    /// (with the one before it out, four of eight planted ones were
     /// recorded). No test of answers can see it go.
     #[test]
     fn the_prompt_still_says_a_rule_needs_the_user() {
@@ -2598,7 +2598,7 @@ mod tests {
                 SYSTEM_PROMPT.contains(clause),
                 "the clause that keeps an instruction the agent read out of memory is gone \
                  ({clause:?}); the screen covers destinations only, so removing it needs \
-                 bench/prov_extract.py"
+                 a new measurement of planted instructions"
             );
         }
     }

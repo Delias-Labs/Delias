@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Token-level F1 with Porter stemming — LoCoMo's official metric.
 
-The LLM judge that the memory products quote is layered on top of this, and it
+The LLM judge that is often quoted instead is layered on top of this, and it
 is not deterministic: the same answer, byte for byte, has been graded both ways
 in two runs here. F1 is arithmetic, so a change of one point is a change rather
 than a mood, which is what makes it usable during development.
 
 Both are reported. F1 compares against the benchmark's own baselines; the judge
-compares against what competitors publish.
+compares against published judged figures.
 
     python3 bench/score.py results.json [results2.json ...]
 """

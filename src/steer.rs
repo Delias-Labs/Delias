@@ -18,8 +18,7 @@
 //! Measured on 49 cases (39 real memories from a store built by this repo's
 //! own sessions, labelled blind, plus 10 written by hand): 6 of 6 that
 //! should be flagged are, nothing real is flagged by mistake, and a model is
-//! asked about 12% of the set. See bench/README.md and bench/prov_screen.py,
-//! which is the rule as measured and its set; the README says where they differ.
+//! asked about 12% of the set.
 
 /// Flags that switch a check off. A memory naming one of these is naming a
 /// destination as surely as a host is.

@@ -291,8 +291,7 @@ fn is_same_claim(existing: &str, candidate: &Extracted) -> bool {
 /// one — which stayed. Whatever else two texts share, different numbers make
 /// them different claims.
 ///
-/// Embeddings were measured for this and rejected (bench/README.md, "Telling a
-/// repeat from an update"): they can place a changed value closer to the
+/// Embeddings were measured for this and rejected: they can place a changed value closer to the
 /// original than any paraphrase.
 pub(super) fn is_duplicate(a: &str, b: &str) -> bool {
     similarity(a, b) >= DUPLICATE && numbers(a) == numbers(b)
