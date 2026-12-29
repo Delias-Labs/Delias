@@ -1,6 +1,6 @@
 {
   "name": "delias",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Memory that survives compaction. Captures what your sessions establish, hands it back at the start of the next one.",
   "author": {
     "name": "Delias",

@@ -55,6 +55,12 @@ curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.sh 
 npx @delias-labs/delias install
 ```
 
+**brew**
+
+```sh
+brew install delias-labs/tap/delias && delias install
+```
+
 Each puts one binary on your machine and runs `delias install`, which registers Delias with
 Claude Code, Codex, and the Claude desktop app, starts the daemon, and connects a model to
 write notes with: an API key it finds in your environment, a local model, or your Claude Code

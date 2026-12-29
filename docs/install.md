@@ -14,6 +14,8 @@ It installs Delias, connects a model, checks the result, and tells you which mod
 conversations. To use a particular one, name it in the same message, but do not paste a key there:
 your agent gives you a command that takes it.
 
+If you installed the plugin, the same instructions are its `/delias:setup` skill.
+
 ## Install the released binary
 
 ```sh
@@ -33,9 +35,9 @@ browser. macOS blocks a program that a browser downloaded unless Apple has check
 not checked Delias. If you did use a browser, unpack the archive and run
 `xattr -d com.apple.quarantine delias` in that folder.
 
-## Install with npm
+## Install with a package manager
 
-On a machine that has Node.js 18 or later:
+With npm, on a machine that has Node.js 18 or later:
 
 ```sh
 npx @delias-labs/delias install
@@ -43,6 +45,15 @@ npx @delias-labs/delias install
 
 The package runs the script above for its own version, so the binary is in `~/.local/bin` too, and
 an older one there is replaced. After `npm install -g @delias-labs/delias` the command is `delias` in any terminal.
+
+With Homebrew:
+
+```sh
+brew install delias-labs/tap/delias
+delias install
+```
+
+Homebrew keeps the binary in its own folder and compares it with the sha256 in the formula.
 
 ## Install through the plugin
 
@@ -132,12 +143,14 @@ delias update
 
 The command says whether a newer version is out. If you agree, it replaces the binary and
 restarts the daemon. Agent sessions that are already open keep the old version until you
-restart them.
+restart them. If Homebrew placed the binary, the command has Homebrew replace it, which works
+once the new version has reached the tap.
 
-If you installed with npm, `npx @delias-labs/delias@latest install` updates too. After
-`npm install -g @delias-labs/delias@latest`, the new version takes over at your next command, such as
-`delias search`, which restarts the older daemon. A conversation that the daemon was reading at that
-moment is read again. If `delias history` was running, run it once more.
+Update with the package manager that you installed with: `brew upgrade delias`, or
+`npx @delias-labs/delias@latest install`. After `brew upgrade`, the new version takes over when an agent next
+finishes an answer, or at your next command such as `delias search`: whichever comes first restarts
+the older daemon. A conversation that the daemon was reading at that moment is read again. If `delias history` was
+running, run it once more.
 
 A daemon that takes over in this way keeps the environment of the older one, and with it any provider
 key found there. `delias install`, `delias update` and `delias setup` restart the daemon with the
@@ -163,7 +176,7 @@ To check the signature, use GitHub's CLI and put the tag of your release in `--s
 ```sh
 gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo Delias-Labs/Delias \
   --signer-workflow Delias-Labs/Delias/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.1.0 --hostname github.com
+  --source-ref refs/tags/v0.1.1 --hostname github.com
 ```
 
 Each tarball holds the binary, its license, and the license texts of the libraries inside it.
@@ -175,7 +188,7 @@ belongs to the tarball, add the predicate type:
 ```sh
 gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo Delias-Labs/Delias \
   --signer-workflow Delias-Labs/Delias/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.1.0 --hostname github.com \
+  --source-ref refs/tags/v0.1.1 --hostname github.com \
   --predicate-type https://cyclonedx.org/bom
 ```
 
@@ -211,8 +224,8 @@ again. If you installed the plugin, uninstall it too, or it downloads Delias aga
    - On Linux, delete the store's file in `~/.config/delias/keys/`. The folder has one file for
      each store, so delete all of it only if you have no other Delias store.
    - If you set `DELIAS_KEY_FILE`, delete that file.
-8. Delete `~/.delias` and the binary. After `npm install -g`, run
-   `npm uninstall -g @delias-labs/delias` too.
+8. Delete `~/.delias` and the binary. If a package manager placed it, run
+   `brew uninstall delias` or `npm uninstall -g @delias-labs/delias` too.
 
 Step 2 leaves the `tui_extensions_statusline` flag in Codex's configuration. Without a provider
 the flag has no effect, and Codex shows its own footer.

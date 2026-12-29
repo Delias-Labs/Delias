@@ -1,6 +1,6 @@
 {
   "name": "@delias-labs/delias",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local-first memory for AI agents: what you tell one agent, every agent remembers.",
   "license": "Apache-2.0",
   "homepage": "https://github.com/Delias-Labs/Delias",
