@@ -2,10 +2,38 @@
 
 Delias is one binary for macOS and Linux. It needs no runtime, container, or database.
 
+## Install the released binary
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.sh | sh
+```
+
+The script downloads the binary for your machine, checks it against its published sha256, puts
+it in `~/.local/bin`, and runs `delias install`. It reads `DELIAS_VERSION` for a specific
+release tag and `DELIAS_BIN_DIR` for another folder.
+
+## Install through the plugin
+
+The plugin installs the binary during the first session. In Claude Code:
+
+```
+/plugin marketplace add Delias-Labs/Delias
+/plugin install delias@delias
+```
+
+In Codex:
+
+```sh
+codex plugin marketplace add Delias-Labs/Delias
+codex plugin add delias@delias
+```
+
+Codex asks about the plugin's hook at its next start, and about the hooks that Delias adds at
+the start after that. Memory works from then on.
+
 ## Build from source
 
-There is no published release yet, so building is the only way to install. You need Rust 1.92
-or later.
+You need Rust 1.92 or later.
 
 ```sh
 git clone https://github.com/Delias-Labs/Delias.git
@@ -62,34 +90,6 @@ tab of the app is Claude Code and works as above.
 **Any other MCP client** can connect to `http://127.0.0.1:5757/mcp` over Streamable HTTP. Build on
 these MCP tools: the daemon's other addresses, under `/api`, can change in any version.
 
-## After the first release
-
-Two shorter routes will work once a binary is published. Neither works today.
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.sh | sh
-```
-
-The script reads `DELIAS_VERSION` for a specific release tag and `DELIAS_BIN_DIR` for another
-folder.
-
-The plugin installs the binary during the first session. In Claude Code:
-
-```
-/plugin marketplace add Delias-Labs/Delias
-/plugin install delias@delias
-```
-
-In Codex:
-
-```sh
-codex plugin marketplace add Delias-Labs/Delias
-codex plugin add delias@delias
-```
-
-Codex asks about the plugin's hook at its next start, and about the hooks that Delias adds at
-the start after that. Memory works from then on.
-
 ## Update
 
 ```sh
@@ -110,10 +110,9 @@ delias update --auto true           # install new versions without asking
 
 ## Verify a download
 
-Starting with the first public release, the workflow that builds a tarball also signs it
-through GitHub's artifact attestations. The install script and `delias update` do not check
-that signature. They compare the file only with the sha256 published beside it, which shows
-that the download arrived whole.
+The workflow that builds a tarball also signs it through GitHub's artifact attestations. The
+install script and `delias update` do not check that signature. They compare the file only with
+the sha256 published beside it, which shows that the download arrived whole.
 
 To check the signature, use GitHub's CLI and put the tag of your release in `--source-ref`:
 

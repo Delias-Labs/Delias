@@ -17,9 +17,6 @@ small daemon reads the transcripts your agent already writes, saves the few thin
 keeping in an encrypted store on your machine, and gives them back when they matter. Claude
 Code, Codex, and any other MCP client share the same memory.
 
-> **Not released yet.** Delias works and is tested, but there is no published version. For
-> now you [build it from source](#quick-start).
-
 ## What it does
 
 - **Remembers without being asked.** Hooks and transcripts are the source. Your agent can
@@ -38,28 +35,24 @@ Code, Codex, and any other MCP client share the same memory.
 
 ## Quick start
 
-You need macOS or Linux, and Rust 1.92 or later.
+You need macOS or Linux.
 
 ```sh
-git clone https://github.com/Delias-Labs/Delias.git
-cd Delias
-cargo build --release
-mkdir -p ~/.local/bin
-cp target/release/delias ~/.local/bin/
-~/.local/bin/delias install
+curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.sh | sh
 ```
 
-`delias install` registers Delias with Claude Code, Codex, and the Claude desktop app, starts
-the daemon, and connects a model to write notes with: an API key it finds in your environment,
-a local model, or your Claude Code plan. Your conversations are sent to that model.
-[Models and cost](docs/models.md) says how to choose another. Restart your agent, then try it:
+The script downloads one binary to `~/.local/bin` and runs `delias install`, which
+registers Delias with Claude Code, Codex, and the Claude desktop app, starts the daemon,
+and connects a model to write notes with: an API key it finds in your environment, a local
+model, or your Claude Code plan. Your conversations are sent to that model. [Models and
+cost](docs/models.md) says how to choose another. Restart your agent, then try it:
 
 1. Tell your agent: "Remember that we deploy with GitHub Actions."
 2. Start a new session in the same project.
 3. Ask: "How do we deploy?"
 
 If anything looks wrong, run `delias doctor`. The [installation guide](docs/install.md) covers
-updates, verification, and removal.
+the plugin, building from source, updates, verification, and removal.
 
 ## How it works
 

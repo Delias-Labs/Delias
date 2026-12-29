@@ -90,10 +90,10 @@ one, and `delias update` moves to it.
 
 ## What each release carries
 
-Starting with the first public release, the workflow that builds a tarball signs it and attaches a
-software bill of materials. The install script and `delias update` do not check the signature. They
-compare the file only with its published sha256. [Verify a
-download](docs/install.md#verify-a-download) has the commands and says what a passing check proves.
+The workflow that builds a release tarball signs it and attaches a software bill of materials. The
+install script and `delias update` do not check the signature. They compare the file only with its
+published sha256. [Verify a download](docs/install.md#verify-a-download) has the commands and says
+what a passing check proves.
 
 When an advisory names a crate, the bill of materials of a release says whether that release
 contains it.
