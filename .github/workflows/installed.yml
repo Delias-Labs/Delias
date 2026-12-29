@@ -1,0 +1,52 @@
+name: Installed
+
+# What a user gets, on the machines users have: the published version, installed
+# with the command from README, has to save a note and find it by meaning. After
+# every release, and by hand.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installed:
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-15-intel: the oldest system GitHub offers on an Intel Mac.
+        os: [macos-latest, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      # After a release, that release and no other: the latest one can still be
+      # the one before. By hand on a branch, the latest.
+      - name: Install
+        env:
+          DELIAS_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          uname -sm
+          curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          got=$(~/.local/bin/delias --version)
+          echo "$got"
+          test -z "$DELIAS_VERSION" || test "$got" = "delias ${DELIAS_VERSION#v}"
+
+      - name: Save and find by meaning
+        run: |
+          file "$(command -v delias)"
+          delias remember "Releases are cut from the main branch every Friday"
+          for _ in $(seq 1 100); do
+            delias status | grep -q '"embedded": 1,' && break
+            sleep 5
+          done
+          # The two share no word, so only the search model can match them.
+          delias search "when do we ship a new version" | tee found
+          grep -q Friday found
+
+      - name: What doctor says
+        if: always()
+        run: |
+          delias doctor
+          delias daemon stop
