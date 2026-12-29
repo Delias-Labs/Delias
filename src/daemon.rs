@@ -21,7 +21,7 @@ pub struct AppState {
     /// Whoever answers the steering question: the optional decision model
     /// the user configured a key for, and behind it the same provider on a
     /// short leash. Two clients rather than one because the wants differ:
-    /// the extraction queue can wait two minutes, an agent holding a tool
+    /// the extraction queue can wait five minutes, an agent holding a tool
     /// call open cannot.
     pub saver: Arc<Option<Box<dyn crate::llm::Voucher>>>,
     /// Turns a search query into a vector: set at startup when something can,
@@ -32,8 +32,9 @@ pub struct AppState {
     /// Briefs the model was still writing when their session's first message
     /// stopped waiting, by session (see `park_brief`).
     pub late_briefs: LateBriefs,
-    /// Per session, how many memories the prompt hook put in front of the
-    /// agent for its latest message: what the indicator says was found.
+    /// Per session, how many memories and passages of past conversations the
+    /// prompt hook put in front of the agent for its latest message: what the
+    /// indicator says was found.
     /// Known limit: in memory, so a restarted daemon says 0 until the next
     /// message, and a message too short to search leaves the last count.
     pub found: Arc<Mutex<std::collections::HashMap<String, usize>>>,
@@ -374,7 +375,7 @@ async fn serve(
     // there on the pid file and the running job are the next one's.
     let me = std::process::id().to_string();
     if std::fs::read_to_string(config.pid_path()).is_ok_and(|pid| pid == me) {
-        // Before the pid file goes, which is what the next daemon waits for:
+        // Before the pid file goes, which whoever starts the next one waits for:
         // what this one was asking is put back for it, rather than left to
         // look as if still running.
         if matches!(compute, crate::llm::Compute::ClaudeCode { .. }) {
@@ -539,7 +540,7 @@ async fn evidence(
 }
 
 /// The dashboard is one self-contained file baked into the binary: no build
-/// step, no CDN, nothing to install. It is the only window into what Delias
+/// step, no CDN, nothing to install. It is a window into what Delias
 /// stored, which for a memory product is a matter of trust rather than comfort.
 async fn dashboard() -> axum::response::Html<&'static str> {
     axum::response::Html(include_str!("../assets/dashboard.html"))
@@ -678,11 +679,12 @@ struct StopBody {
     #[serde(default)]
     session_id: Option<String>,
     /// Whether to count a portion and mark it asked. The Stop hook passes
-    /// false: it only wants to know whether to tell the user to restart.
+    /// false: it only wants to know what to tell the user.
     #[serde(default = "yes")]
     ask: bool,
-    /// Whether the restart line may be decided here. The prompt hook passes
-    /// false, since it never shows it and deciding records it as said.
+    /// Whether the lines for the user (to restart, a new version, the plan
+    /// being spent) may be decided here. The prompt and tool hooks pass
+    /// false, since they never show them and deciding records them as said.
     #[serde(default = "yes")]
     nudge: bool,
     /// Whether to hand over the session's late brief, if it is ready (see
@@ -703,7 +705,7 @@ fn yes() -> bool {
 
 /// Should this agent save what was said since it was last asked? Named for
 /// the hook that first asked it; the prompt and tool hooks ask now, and the Stop hook
-/// only for whether to tell the user to restart (see `StopBody`).
+/// only for what to tell the user (see `StopBody`).
 ///
 /// Asked whether or not an extraction model is connected. The two do not do
 /// the same work twice: measured on the same sessions, what the agent saved
@@ -745,9 +747,9 @@ async fn save_or_restart(
             "path is outside the transcript directory",
         ));
     }
-    // Nobody has the tool to answer with yet: asking would spend the agent's
-    // turn on something impossible. Silence until an MCP client has reached
-    // this daemon at least once.
+    // This agent has no tool to answer with yet: asking would spend its turn
+    // on something impossible. Silence until `watcher::mcp_reaches` says it
+    // can save.
     let process = body
         .session_id
         .as_deref()
@@ -780,8 +782,8 @@ async fn save_or_restart(
         })));
     }
     if !body.ask {
-        // The Stop hook's question, and the one place the user reads a line
-        // from: a new version is mentioned there, once.
+        // The Stop hook's question, answered with lines the user reads: a new
+        // version is mentioned there, once.
         let update = body
             .nudge
             .then(|| crate::update::worth_telling(&state.store.lock().unwrap()))
@@ -1656,9 +1658,10 @@ struct IndicatorQuery {
 }
 
 /// One session at a glance, for a line an agent's interface keeps on
-/// screen: its mode (`off` when nothing from it is kept), the memories the
-/// prompt hook found for its latest message, and those it holds now. Asked
-/// every second or so, so it reads two meta rows and one index.
+/// screen: its mode (`off` when nothing from it is kept), how many memories
+/// and passages the prompt hook found for its latest message, and how many
+/// memories it holds now. Asked every couple of seconds, so it reads a few meta
+/// rows and one index.
 async fn indicator(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2005,7 +2008,7 @@ fn brief_budget(compute: &crate::llm::Compute) -> std::time::Duration {
 /// session's next hook asks the agent to recall, and the model is skipped
 /// for the brief for a day (`BRIEF_SLOW_UNTIL`).
 ///
-/// 60 s: below the extraction client's own 120 s timeout, so a call that
+/// 60 s: below the extraction client's own 300 s timeout, so a call that
 /// hangs ends here, as too slow, rather than as an error, which would not
 /// mark the model; and a brief later than a minute is late for a task that
 /// has been going on that long.
@@ -2341,9 +2344,10 @@ async fn search(
         },
         ..Default::default()
     };
-    // Embedding the question costs a round trip to the provider — local for
-    // Ollama, remote otherwise — so it is done off the async executor and its
-    // failure is not the caller's problem: keyword search alone still answers.
+    // Embedding the question costs a round trip — on this machine for Ollama
+    // and the local model, to a provider otherwise — so it is done off the
+    // async executor and its failure is not the caller's problem: keyword
+    // search alone still answers.
     // The keyword half runs meanwhile rather than after: it needs no vector,
     // and each of the two was about half a recall.
     let embedding = state.embedder.get().map(|_| {

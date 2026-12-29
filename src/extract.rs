@@ -1,6 +1,6 @@
 //! Turning what was said into typed memories.
 //!
-//! Two things make them: the runner (`queue`), which reads queued transcript
+//! Two things here make them: the runner (`queue`), which reads queued transcript
 //! ranges a stretch of one session at a time, and an agent saving one itself
 //! (`remember`, here). Both end in the reconciler (`compare`), which decides
 //! whether a memory is new, a repeat, or a replacement — which is what keeps

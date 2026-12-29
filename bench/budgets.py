@@ -4,7 +4,7 @@
 Builds a store of 50,000 memories in a scratch home, starts a daemon on it
 with the local embedder, and times what the table lists: binary size, idle
 memory, cold start, recall by keyword and by meaning, an MCP tool call over
-stdio, and the two hooks that run on every user message and every tool call.
+stdio; and also the two hooks that run on every user message and every tool call.
 
     python3 bench/budgets.py [--memories 50000] [--embed-model-dir ~/.delias/models] [--scopes]
 

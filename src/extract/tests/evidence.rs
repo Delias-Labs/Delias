@@ -39,7 +39,7 @@ fn evidence_leaves_out_a_summary_written_after_a_switch() {
 /// What the user typed survives a window the agent's prose fills.
 ///
 /// The line that vouches is usually one line in a batch that is mostly
-/// the agent working, and it can sit anywhere in it — after a hundred
+/// the agent working, and it can sit anywhere in it — after forty
 /// lines of the model reading files, as here. Cut both at the same
 /// budget and the field comes back empty, which the steering check and
 /// the model behind it both read as "nobody said this", and a memory the

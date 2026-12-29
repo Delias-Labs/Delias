@@ -1,7 +1,8 @@
 //! A session's mode: personal, work, or either of them without recording.
 //!
 //! The mode belongs to the session, never to a folder: the user chooses it
-//! for the session they are in, and the next one starts personal again.
+//! for the session they are in, and the next one starts personal again,
+//! unless it is a fork of this one or `DELIAS_MODE` asks for another.
 //! Here the types, their spelling, and which session a request comes from;
 //! the store decides a session's mode (`Store::mode_of`), the mode it was in
 //! at a moment (`Store::mode_at`), and switches it
@@ -100,8 +101,8 @@ pub const NOT_FROM_OFF: &str = "Nothing said while this session was not recordin
      do not save any of it now.";
 /// Meta, per session: the user switched its mode and its agent has not been
 /// told yet, holding the modes it was in before each such switch, comma
-/// separated (`SessionMode::stored`). Taken by the prompt hook's next
-/// search. `mode_news:<id>`.
+/// separated (`SessionMode::stored`). Taken by the next prompt or tool
+/// hook, whichever asks first. `mode_news:<id>`.
 pub const MODE_NEWS: &str = "mode_news:";
 /// Meta: when a mode was first chosen in this store.
 pub const MODES_USED: &str = "modes_used";
@@ -109,7 +110,8 @@ pub const MODES_USED: &str = "modes_used";
 pub const SESSION_HEADER: &str = "x-delias-session";
 pub const MODE_HEADER: &str = "x-delias-mode";
 /// The agent process a caller runs under (`watcher::agent_process`), sent by
-/// the hooks and by a shim that names no session: Codex's.
+/// the hooks and by the shim, but for a chat's; it decides only where no
+/// session is named: Codex's.
 pub const PROCESS_HEADER: &str = "x-delias-process";
 
 /// Sent by the hooks beside the process, and by nothing else: the session a
@@ -433,7 +435,8 @@ mod tests {
     }
 
     /// Asked as the hooks and the shim ask: the hooks name their session and
-    /// their process; the shim names only its process. Returns the shim's (session, among).
+    /// their process; the shim names only its process. Returns the caller's
+    /// (session, among).
     fn ask(store: &Store, pairs: &[(&'static str, &str)]) -> (Option<String>, Vec<String>) {
         let mut h = axum::http::HeaderMap::new();
         for (k, v) in pairs {

@@ -69,8 +69,8 @@ fn unix(ts: &str) -> f64 {
     (days * 86_400 + n(11, 13) * 3600 + n(14, 16) * 60) as f64 + secs
 }
 
-/// Vectors by text, kept in a file between runs: `u32` length, the text, then
-/// the vector as little-endian `f32`s.
+/// Vectors by text, kept in a file between runs: `u32` length, the text, `u32`
+/// dimensions, then the vector, all little-endian.
 struct Cache {
     file: Option<std::fs::File>,
     known: HashMap<String, Vec<f32>>,
@@ -288,7 +288,7 @@ fn replay_transcripts() {
     let (mut seen, mut sizes, mut next) = (Vec::new(), Vec::new(), 0usize);
     let mut k = 0;
     while k < said.len() {
-        // One message at a time, as the watcher hands them over.
+        // One message at a time, in the order they were typed.
         let r = &said[k].2.source_ref;
         let end = k + said[k..]
             .iter()

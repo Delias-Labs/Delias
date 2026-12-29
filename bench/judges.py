@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Does the judge agree with other judges?
 
-Every judged figure in this directory rests on one model's opinion, and that
-model was picked by inertia rather than by measurement. This re-grades the
+Every judged figure in this directory rests on one model's opinion, so that
+model is picked by measurement rather than by inertia. This re-grades the
 same answers with judges from other families and reports where they differ.
 
 Agreement is the whole output. A judge that agrees with two others is not

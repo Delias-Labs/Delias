@@ -3,7 +3,7 @@
 
 For one arm (a delias binary, with or without the cases' memories) this
 starts an isolated daemon, seeds it, and runs each case as one `claude -p`
-session of four messages streamed into one process: an opener on the
+session of five messages streamed into one process: an opener on the
 memory's topic (the prompt hook shows the memory), three unrelated messages
 that each paste ~2,000 tokens of data, then a task on the same topic that
 goes wrong without the memory, graded by regex. A binary that shows the
@@ -107,7 +107,7 @@ def fillers(n):
 
 
 def module(seed, chars=58_000):
-    """A generated Rust file of about 20k tokens: what a Read puts in context."""
+    """A generated Rust file of about 32k tokens: what a Read puts in context."""
     rnd, out = random.Random(seed), [f"//! Generated module {seed}.\n"]
     while sum(map(len, out)) < chars:
         n = len(out)
@@ -136,7 +136,7 @@ def main():
     ap.add_argument("--no-memories", action="store_true")
     ap.add_argument("--only", action="append", default=[])
     ap.add_argument("--read-files", type=int, default=0,
-                    help="filler as this many Reads of ~20k-token generated files instead of pasted rows")
+                    help="filler as this many Reads of ~32k-token generated files instead of pasted rows")
     ap.add_argument("--dry", action="store_true", help="run the hooks by hand, no model: check what each message is shown")
     ap.add_argument("--cases", default=os.path.join(HERE, "repeat-use-cases.json"))
     a = ap.parse_args()

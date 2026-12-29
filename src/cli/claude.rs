@@ -176,9 +176,9 @@ pub fn claude_indicator(config: &Config, on: bool) -> Result<()> {
     Ok(())
 }
 
-/// Add our hook commands to `~/.claude/settings.json`, leaving every other hook
-/// exactly as it was. Returns how many events were added, repointed or rid of
-/// a duplicate.
+/// Add our hook commands to Claude Code's `settings.json` or Codex's
+/// `hooks.json`, whichever `path` is, leaving every other hook exactly as it
+/// was. Returns how many events were added, repointed or rid of a duplicate.
 pub(super) fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> {
     let mut root = read_object(path)?;
     if !root["hooks"].is_null() && !root["hooks"].is_object() {

@@ -1,4 +1,4 @@
-//! MCP server: `remember` / `recall` / `forget` / `list`.
+//! MCP server: `remember` / `recall` / `forget` / `list` / `session_mode`.
 //!
 //! The same tool logic serves two transports. Inside the daemon the store is
 //! right there, so tools touch it directly; the stdio shim is a separate
@@ -983,7 +983,7 @@ fn claude_parent() -> Option<&'static str> {
 }
 
 /// The session the process that started this shim is in now, from the file
-/// Claude Code keeps per process (`sessions/<pid>.json`). Read at each save,
+/// Claude Code keeps per process (`sessions/<pid>.json`). Read at each call,
 /// not once: `/clear` moves a process to a new session without restarting
 /// its MCP servers, so the environment keeps the old one while this file
 /// names the new one (checked live, Claude Code 2.1.283). Not documented;
@@ -992,7 +992,8 @@ fn current_session() -> Option<String> {
     crate::watcher::claude_session_by_pid(std::os::unix::process::parent_id())
 }
 
-/// stdio transport, spawned per agent by Claude Code (`delias mcp`).
+/// stdio transport, spawned per agent by Claude Code, Codex and Claude Desktop
+/// (`delias mcp`).
 pub fn serve_stdio(config: &Config, no_project: bool) -> Result<()> {
     let api = ApiClient::new(config);
     // Served even when the daemon cannot be started: Codex's footer then says

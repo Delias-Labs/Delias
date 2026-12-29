@@ -24,8 +24,8 @@ import answer_real, locomo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DELIAS = os.path.join(HERE, "..", "target", "release", "delias")
-# `claude -p --model`, not a provider's model id: BENCH_CLI_MODEL means that
-# one in bench/agent_writes.py, and mixing them sends a name neither accepts.
+# `claude -p --model`, not a provider's model id: that one is BENCH_AGENT_MODEL
+# in bench/agent_writes.py, and mixing them sends a name neither accepts.
 CLI_MODEL = os.environ.get("BENCH_CLI_MODEL", "sonnet")
 # The harness's own turns, which the parser drops (src/transcript.rs).
 # INJECTED_TAGS in src/transcript.rs, and nothing else: what the product
@@ -91,8 +91,8 @@ def whole_lines(raw, start=1):
 def speaker(line):
     """Who spoke in this entry, if anyone did.
 
-    Salience does not come into it — the hook fires when the agent stops,
-    whatever the user types next — but the harness writes plenty that is
+    Salience does not come into it — the prompt hook asks with the user's next
+    message, salient or not — but the harness writes plenty that is
     nobody speaking: a tool result and a subagent's report both arrive as
     entries of type "user", and so do reminders and command output. Taking
     those for turns would ask the daemon in the middle of a reply."""
@@ -202,7 +202,7 @@ def agent_report(text):
 def refuse_project_memory(cwd):
     """`claude -p` reads CLAUDE.md and AGENTS.md from the working directory
     and every directory above it, and ~/.claude/CLAUDE.md wherever it runs.
-    This repo's AGENTS.md holds the answers to the very questions being asked,
+    This repo's own notes hold the answers to the very questions being asked,
     so a run underneath it would score recall it never did."""
     for user in ("~/.claude/CLAUDE.md", "~/.claude/AGENTS.md"):
         user = os.path.expanduser(user)
@@ -267,8 +267,8 @@ def claude(prompt, model, cwd, extra=()):
             out = {"is_error": True, "result": (r.stderr or r.stdout)[-200:]}
         if not (out.get("is_error") or str(out.get("result", "")).startswith("API Error")):
             if time.time() - started > 500:
-                # Past the window, what it saved has no link back to the
-                # stretch; say so rather than let the arm score lower quietly.
+                # Known limit: the window (AGENT_ASK_TTL in src/watcher.rs) is
+                # half an hour now, so past 500 s the link is not yet lost.
                 print("   slow request: these memories have no evidence behind them", flush=True)
             return out
         print(f"   retry {attempt + 1}: {str(out.get('result'))[:120]}", flush=True)
@@ -285,8 +285,8 @@ def replay(raw, tpath, proj, mcp, request):
         for line in [l for l in raw.split(b"\n") if l] + [None]:
             t = turn(line) if line is not None else None
             who = speaker(line) if line is not None else None
-            # The hook fires when the agent stops, which is when the user
-            # speaks next or the session ends — not between the pieces of one
+            # Asked when the user speaks next, as the prompt hook asks, or
+            # when the session ends — not between the pieces of one
             # reply, which Claude Code writes as several entries. (Known
             # limit: an entry that is only harness scaffolding does not count
             # as the user speaking here, so a stretch whose reply is followed
@@ -324,7 +324,7 @@ def replay(raw, tpath, proj, mcp, request):
                         # agent can check and this one must be able to too.
                         "--allowedTools", "mcp__delias__remember", "mcp__delias__recall",
                         # And nothing else: the session being replayed is full
-                        # of paths into this repository, whose AGENTS.md holds
+                        # of paths into this repository, whose notes hold
                         # the answers. What it saves must come from the
                         # conversation, not from reading the project.
                         "--tools", ""])

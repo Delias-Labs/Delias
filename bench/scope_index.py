@@ -4,8 +4,8 @@
     python3 -I bench/scope_index.py DIR/.delias/delias.db
 
 Times the rows half a recall may answer from (one project and the global
-shelf), asked the way `View::select` asks for them, with and without each
-index. Python's own SQLite, not the one built into the binary. Costs no tokens.
+shelf), asked the way `View::select` asks for them, less its branch for what
+was shared with a scope, with and without each index. Python's own SQLite, not the one built into the binary. Costs no tokens.
 
 Known limit: Python's SQLite cannot read an encrypted store, which every store
 is since the store was encrypted at rest; this reads only a plaintext one.

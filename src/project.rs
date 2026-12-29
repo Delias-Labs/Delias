@@ -78,7 +78,7 @@ fn main_worktree(here: &Path, gitdir_line: &str) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// Same, for the string form the rest of the system passes around.
+/// `resolve`, for the string form the rest of the system passes around.
 pub fn resolve_str(dir: &str) -> String {
     resolve(Path::new(dir)).to_string_lossy().into_owned()
 }

@@ -37,7 +37,6 @@ impl Store {
     }
 
     /// Full-text search over active memories, ranked by bm25.
-    /// Hybrid vector search arrives in M6; the signature already returns scores.
     pub fn search(&self, query: &str, f: &ListFilter) -> rusqlite::Result<Vec<Hit>> {
         let limit = f.limit.unwrap_or(30).clamp(1, 200) as usize;
         self.matches(query, limit, &self.allowed_rows(f)?)
@@ -112,7 +111,7 @@ impl Store {
     /// looked up once through the index rather than joining every match to
     /// its row to ask. A common word matches most of the store, and that
     /// join cost 8 ms of a 9 ms search on 50,000 memories.
-    /// Unlike `list`, recall with a project also returns global memories:
+    /// Recall with a project also returns global memories, as its view does:
     /// "prefers pnpm" has no project but still applies while working inside one.
     fn allowed_rows(&self, f: &ListFilter) -> rusqlite::Result<Option<HashSet<i64>>> {
         if f.view.sees_everything() && f.kind.is_none() {
@@ -287,23 +286,22 @@ impl Store {
     /// *positions* needs no such invention — a result both methods rank highly
     /// wins, and one that only keyword search can find still places.
     ///
-    /// With no vectors this degrades to exactly the keyword search it replaced.
+    /// With no vectors this degrades to keyword search, named ids still first.
     ///
-    /// A question the store cannot read by word (`Words::named`) is ranked
+    /// A question the store cannot read by word (`Words::foreign`) is ranked
     /// by meaning, counted for both halves: its plain words find only what
     /// shares a name with it by accident, so requiring their vote would hide
     /// every memory written in another language. An id it names is no
-    /// accident and still votes.
+    /// accident and still votes. Measured on 60
+    /// notes of one store asked for in six languages: in the one the rule was
+    /// chosen on, the right note pushed for 31 wordings before and 50 after
+    /// (bench/README.md, "A question in another language").
     /// Known limit: a memory with no vector yet is then found only by an id.
     ///
     /// A memory holding a rare id the question names (`Words::named`) comes
     /// first, at a score both rankers' agreement would give
     /// (`hook::both_agree`), vectors or not and in any language: an id means
     /// nothing to an embedder, so agreement never found it.
-    /// Measured on 60
-    /// notes of one store asked for in six languages: in the one the rule was
-    /// chosen on, the right note pushed for 31 wordings before and 50 after
-    /// (bench/README.md, "A question in another language").
     pub fn fuse(
         &self,
         keyword: Words,
@@ -444,7 +442,7 @@ impl Store {
     ///
     /// A full scan, on purpose. Vectors are unit-length so similarity is a dot
     /// product, and at 384 dimensions a 50,000-memory store is 77 MB to read
-    /// and a few million multiply-adds. Measured at 37 ms over 20,000
+    /// and about 19 million multiply-adds. Measured at 37 ms over 20,000
     /// memories, against a 50 ms budget for a whole recall — cheaper than
     /// carrying a vector index, which means a dependency and a second
     /// structure to keep consistent with the rows.
@@ -548,10 +546,6 @@ pub(super) fn fts_remove(
     Ok(())
 }
 
-/// User text → a safe FTS5 MATCH expression. Every term is quoted so that
-/// FTS5 operators in user input are data, not syntax. OR-joined: bm25 already
-/// ranks documents matching more terms higher, and AND returns empty too often
-/// for natural-language queries.
 /// Words carried by nearly every sentence, which therefore say nothing about
 /// which sentence is wanted.
 ///
@@ -567,7 +561,10 @@ const STOPWORDS: &[&str] = &[
     "would", "you", "your",
 ];
 
-/// Turn a question into an FTS match expression.
+/// User text → a safe FTS5 MATCH expression. Every term is quoted so that
+/// FTS5 operators in user input are data, not syntax. OR-joined: bm25 already
+/// ranks documents matching more terms higher, and AND returns empty too often
+/// for natural-language queries.
 ///
 /// Stopwords are dropped, and that is not tidiness. Joining every token with
 /// OR meant "what is the airspeed of a swallow" matched most of the store
@@ -606,8 +603,8 @@ pub(crate) fn named_score(place: usize) -> f64 {
 }
 
 /// Did a rare id the question names bring this memory (`named_score`)? A
-/// keyword-only score is in bm25 units, which `hook::both_agree` puts at 1
-/// or more.
+/// keyword-only score is in bm25 units, and one under 1 is mistaken for it
+/// (the known limit of `hook::agreed`).
 pub(crate) fn named_by_id(score: f64) -> bool {
     score > AGREED_AT_MOST + 1e-9 && score < 1.0
 }
@@ -653,7 +650,7 @@ pub(crate) fn by_rank<T: Eq + std::hash::Hash>(
     a: impl IntoIterator<Item = T>,
     b: impl IntoIterator<Item = T>,
 ) -> Vec<(T, f64)> {
-    const K: f64 = 60.0; // the usual damping: rank 1 is worth ~1.6× rank 10
+    const K: f64 = 60.0; // the usual damping: rank 1 is worth ~1.15× rank 10
     let mut fused: std::collections::HashMap<T, f64> = std::collections::HashMap::new();
     for (rank, id) in a.into_iter().enumerate().chain(b.into_iter().enumerate()) {
         *fused.entry(id).or_default() += 1.0 / (K + rank as f64 + 1.0);

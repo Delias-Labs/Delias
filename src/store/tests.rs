@@ -18,8 +18,8 @@ fn hits(s: &Store, q: &str) -> Vec<String> {
         .collect()
 }
 
-/// A filtered recall ranks only the best matches first and widens when
-/// the filter lets too few of them through: a project's memory ranked
+/// A filtered recall ranks as many of the best matches as the share its
+/// filter lets through calls for: a project's memory ranked
 /// behind hundreds of other projects' is still found, with the global
 /// shelf beside it and the type filter kept, in bm25 order.
 #[test]
@@ -72,7 +72,7 @@ fn a_filtered_recall_reaches_past_other_projects_matches() {
 }
 
 /// A memory moved to the global shelf is recalled from every project, and
-/// moved back belongs to one again; history rows are not moved.
+/// moved back belongs to one again; a forgotten row is not moved.
 #[test]
 fn a_memory_moves_between_shelves() {
     let mut s = store();
@@ -135,10 +135,6 @@ fn put(s: &mut Store, content: &str, project: Option<&str>, scope: Option<&str>)
     s.insert(n).unwrap()
 }
 
-/// A memory from before `said_at` existed — or imported from an old
-/// export — has it NULL, and search must still work on it.
-/// A fact with two earlier versions — one it replaced, one said earlier
-/// and distilled later — is one history: shown whole, forgotten whole.
 #[test]
 fn one_long_memory_does_not_empty_the_context() {
     let mut s = store();
@@ -200,6 +196,8 @@ fn an_edit_moves_neither_a_pin_nor_an_older_version_in_time() {
     }
 }
 
+/// A fact with two earlier versions — one it replaced, one said earlier
+/// and distilled later — is one history: shown whole, forgotten whole.
 #[test]
 fn a_branching_history_is_forgotten_whole() {
     let mut s = store();
@@ -224,6 +222,8 @@ fn a_branching_history_is_forgotten_whole() {
     }
 }
 
+/// A memory from before `said_at` existed has it NULL, and search must
+/// still work on it.
 #[test]
 fn search_works_on_memories_without_a_said_at() {
     let mut s = store();
@@ -860,8 +860,7 @@ fn seed(s: &mut Store, content: &str, kind: &str, project: Option<&str>, conf: f
 /// A question in a language none of the memories is written in is ranked by
 /// meaning alone, both ways round: what keyword search finds for it shares
 /// only a name, and requiring its vote kept the note asked about from being
-/// pushed. A question in the memories' own language still needs both, and so
-/// does every question to a store too small to know its language by.
+/// pushed. A question in the memories' own language still needs both.
 #[test]
 fn a_question_in_another_language_is_ranked_by_meaning() {
     let cases = [
@@ -1382,8 +1381,8 @@ fn letting_one_through_cannot_restore_a_hidden_name() {
     );
 }
 
-/// The two readers of `never_pushed` have to agree, and one of them is
-/// a string of SQL that cannot call it. This is what says so.
+/// The readers of `never_pushed` have to agree, and this query is a
+/// string of SQL that cannot call it. This is what says so.
 #[test]
 fn the_injection_query_leaves_out_everything_never_pushed() {
     for agent in NEVER_PUSHED {

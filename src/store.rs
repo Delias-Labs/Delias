@@ -84,21 +84,21 @@ pub const RETOLD_CANDIDATE: &str = "retold-candidate";
 /// Whether a memory with this agent is left out of session-start injection
 /// and the per-turn hook.
 ///
-/// One function because there are two places that must agree — the SQL below
-/// and the hook's filter — and a third value added to this list would
+/// One function because the places that ask must agree — the SQL below and
+/// the hook's filter among them — and a value added to this list would
 /// otherwise be honoured in one of them.
 pub fn never_pushed(agent: &str) -> bool {
     NEVER_PUSHED.contains(&agent)
 }
 
-/// The list itself, because there are now three places that have to agree and
-/// one of them is SQL. Adding a value here reaches the query and the release
+/// The list itself, because some of the places that have to agree are SQL.
+/// Adding a value here reaches the query and the release
 /// as well as the predicate, and the test that guards them iterates this
-/// rather than a copy of it — so a fourth kind of held-back memory cannot be
+/// rather than a copy of it — so a new kind of held-back memory cannot be
 /// hidden by the hook and handed straight back by the button.
 pub const NEVER_PUSHED: [&str; 4] = [SUBAGENT, UNVOUCHED, TRANSIENT, RETOLD_CANDIDATE];
 
-/// `NEVER_PUSHED` as a SQL list, for the two statements that cannot call it.
+/// `NEVER_PUSHED` as a SQL list, for the statements that cannot call it.
 fn never_pushed_sql() -> String {
     NEVER_PUSHED
         .iter()
@@ -155,9 +155,10 @@ fn scope_label<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>,
 
 /// A scope label, `kind:name`: `person:ana`, `team:core`, `role:reviewer`.
 ///
-/// The daemon compares labels as strings and never reads meaning into them;
-/// this is the one check, made where a label comes in from outside (a
-/// request's `view=`, an import file, `setup --person`). `kind` is lowercase
+/// The daemon compares labels as strings and reads meaning into two kinds
+/// only, `person:` (`never_shared`) and `work:` (`Mode::of_label`); this is
+/// the one check, made where a label comes in from outside (a request's
+/// `view=`, a share, an import file, `setup --person`). `kind` is lowercase
 /// ASCII letters, digits and dashes, up to 32; `name` is 1 to 200 characters
 /// with no control characters and no comma, which separates labels in
 /// `view=`, and no space at either end, which would make `person:ana ` a
@@ -263,7 +264,7 @@ fn never_shared(agent: &str, scope: Option<&str>) -> Option<NotShared> {
 /// exactly one scope, the unlabelled one included.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum Scopes {
-    /// No condition at all: every reader today.
+    /// No condition at all.
     #[default]
     All,
     /// Any of these labels, and what was shared with one of them
@@ -490,8 +491,9 @@ impl Shelf {
 
 /// Who reads: which project, which of its shelves, and which scopes.
 ///
-/// Every read of memories goes through `select`, so what a reader may see is
-/// decided in one place rather than written out by each query.
+/// Every listing, search and session start goes through `select`, so what a
+/// reader may see is decided in one place rather than written out by each
+/// query.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct View {
     /// `None`: every project.
@@ -898,9 +900,9 @@ impl Store {
     /// fact — holds only in principle: the memory is kept, but nobody who
     /// does not already know it is there will think to ask.
     ///
-    /// A memory held before v13 comes back with no harness name, because
-    /// there was nowhere to have kept it; one held since comes back as it
-    /// went in. So does one that has been through export and import, which
+    /// A memory held before `held_agent` existed comes back with no harness
+    /// name, because there was nowhere to have kept it; one held since comes
+    /// back as it went in, unless it has been through export and import, which
     /// carry the columns in `COLS` and not this one.
     ///
     /// A re-telling let through takes the place of the pins it re-words
@@ -1032,8 +1034,8 @@ impl Store {
                 params![id],
             )?;
         }
-        // Not a pin, which nothing replaces, and which goes by when it was
-        // said in the session that was told not to record.
+        // Not a pin, which reconcile never replaces, and which goes by when
+        // it was said in the session that was told not to record.
         if content != old.content && old.active {
             tx.execute(
                 "UPDATE memories SET said_at=?1, said_from=NULL, said_by=NULL \
@@ -1408,7 +1410,7 @@ fn indexed_row(tx: &Connection, id: &str) -> rusqlite::Result<Option<IndexedRow>
 }
 
 /// Meta: whose store this is in a team install, as `setup --person` named
-/// them. Read by `scope_of` and nothing else.
+/// them.
 const PERSON: &str = "person";
 
 /// Make a replaced memory current again, and searchable.
@@ -1493,8 +1495,9 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
     let m = Memory {
         id: Uuid::now_v7().to_string(),
         kind: new.kind,
-        // Every new row comes through here, and a credential is never one
-        // of them (`crate::secrets`).
+        // Every new row but an imported one, which `import` scrubs itself,
+        // comes through here, and a credential is never one of them
+        // (`crate::secrets`).
         content: crate::secrets::scrub(&new.content).into_owned(),
         subject: new
             .subject
@@ -1518,8 +1521,8 @@ fn insert_tx(tx: &Connection, new: NewMemory) -> rusqlite::Result<Memory> {
         scope,
     };
     // Written beside the row rather than through `Memory`, which has no
-    // field for either: nothing reads them back but `release` and
-    // `View::select`.
+    // field for them: nothing reads them back but `release`,
+    // `View::select`, `supersede` and `said_between`.
     let (held_agent, shadows) = (new.held_agent, new.shadows);
     let (said_from, said_by) = (new.said_from, new.said_by);
     insert_row(tx, &m)?;
@@ -1558,7 +1561,7 @@ fn get_tx(conn: &Connection, id: &str) -> rusqlite::Result<Option<Memory>> {
     .optional()
 }
 
-/// Every version of one fact, oldest first: walk back to the root, then forward.
+/// Every version of one fact, in no particular order.
 fn chain_rows(conn: &Connection, id: &str) -> rusqlite::Result<Vec<IndexedRow>> {
     // Every version of the fact, however they link: one memory can have
     // several earlier versions pointing at it — a replaced one, and history
@@ -1593,11 +1596,6 @@ fn chain_rows(conn: &Connection, id: &str) -> rusqlite::Result<Vec<IndexedRow>> 
     Ok(out)
 }
 
-/// How much a memory deserves a place in a session's opening context.
-///
-/// Confidence dominates, recency tilts, and lasting facts outrank episodes —
-/// "prefers pnpm" is worth more at the start of a session than "on Tuesday we
-/// debugged the CI cache", however recent the latter is.
 /// Confidence after one more independent telling.
 ///
 /// Each corroboration closes a third of the remaining distance to certainty,
@@ -1617,6 +1615,11 @@ fn corroborated(current: f64, incoming: f64) -> f64 {
     base + (CEILING - base) * STEP
 }
 
+/// How much a memory deserves a place in a session's opening context.
+///
+/// Confidence dominates, recency tilts, and lasting facts outrank episodes —
+/// "prefers pnpm" is worth more at the start of a session than "on Tuesday we
+/// debugged the CI cache", however recent the latter is.
 fn context_score(m: &Memory, now: i64) -> f64 {
     const HALF_LIFE_DAYS: f64 = 60.0;
     let age_days = ((now - m.updated_at).max(0) as f64) / 86_400.0;
@@ -1647,7 +1650,7 @@ pub fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
-/// Unix seconds → "2026-08-19T12:34:56Z". Display/export only.
+/// Unix seconds → "2026-08-19T12:34:56Z".
 pub fn iso(secs: i64) -> String {
     let days = secs.div_euclid(86400);
     let tod = secs.rem_euclid(86400);

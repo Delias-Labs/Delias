@@ -3,7 +3,7 @@
 
 A run dies of a quota with every answer written and half the verdicts missing.
 Answering again would cost hours and change the answers; grading again costs
-ten calls. Regrades the whole file by default rather than only the gaps: two
+ten calls. Regrades the whole file rather than only the gaps: two
 judges in one column is not a column.
 
   BENCH_BASE_URL=... BENCH_API_KEY=... BENCH_MODEL=... python3 bench/grade.py FILE

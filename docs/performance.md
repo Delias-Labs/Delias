@@ -21,7 +21,7 @@ asks it. The slowest queries contain a word that most memories have.
 **An MCP tool call** is the same recall as a full round trip over stdio.
 
 **Idle memory** is the daemon alone. The local search model runs in a child process that
-starts on the first query and ends ten minutes after the last. It takes about 140 MB while it
+starts on first use and ends ten minutes after the last. It takes about 140 MB while it
 runs, or about 190 MB right after it has embedded a large backlog.
 
 ## When recall is slower

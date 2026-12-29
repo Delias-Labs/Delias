@@ -10,7 +10,7 @@ own request, word for word from src/hook.rs, and saves through the same
 `remember` the MCP tool calls — reconcile, gray-zone questions and all. What a
 session says after its last request is lost, as it is in the product.
 
-The request says "their stack or their project"; LoCoMo is two friends
+The request says "a lasting fact about the user or a service"; LoCoMo is two friends
 talking, so that phrase is widened the way prompt-general.txt widens the
 extraction prompt. Nothing else is changed.
 

@@ -195,7 +195,7 @@ impl Spm {
 /// Write the compact form of a `tokenizer.json` beside it: one line per
 /// piece, `score<TAB>piece`, in id order, and the raw precompiled charsmap.
 ///
-/// Done once at setup so loading never parses 17 MB of JSON — the parse alone
+/// Done once after the download so loading never parses 17 MB of JSON — the parse alone
 /// leaves 150 MB behind in the allocator.
 pub fn convert(dir: &Path) -> Result<()> {
     let json: serde_json::Value = serde_json::from_str(

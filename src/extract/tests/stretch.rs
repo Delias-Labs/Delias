@@ -4,8 +4,8 @@
 use super::*;
 use crate::extract::queue::{QUIET_SECS, STRETCH_CHARS};
 
-/// Echoes each user line back as a memory of its own, one call or one
-/// batch at a time, so a test can see which stretch made which memory.
+/// Echoes each user line back as a memory of its own and keeps what each
+/// call was given, so a test can see which stretch made which memory.
 #[derive(Default)]
 struct Echo {
     seen: Mutex<Vec<String>>,
@@ -785,8 +785,7 @@ impl Extractor for Finds {
 }
 
 /// A memory out of a long stretch points at the part it came from: the
-/// conversation shown for it holds it, and it counts as said then. A fact
-/// saved in between from elsewhere is replaced only by what came after.
+/// conversation shown for it holds it, and it counts as said then.
 #[test]
 fn a_memory_points_at_its_own_part_of_the_stretch() {
     let s = Arc::new(Mutex::new(store()));

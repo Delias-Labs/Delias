@@ -105,9 +105,10 @@ fn reset_if_model_changed(store: &Arc<Mutex<Store>>, embedder: &AnyEmbedder) -> 
     Ok(())
 }
 
-/// A vector for each of `texts`, or for the first of them, an empty one where the provider will not take
-/// that text: nothing is near it, and what comes after does not wait behind
-/// it. Only where the provider works at all, so a wrong model name marks none.
+/// A vector for each of `texts`, or for the first few when a call fails on the
+/// way. It is empty where the provider will not take that text: nothing is near
+/// it, and what comes after does not wait behind it. Only where the provider
+/// works at all, so a wrong model name marks none.
 fn vectors(embedder: &AnyEmbedder, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
     match embedder.embed(texts) {
         Err(e) if e.is::<Refused>() => tracing::debug!("{e}: asking for each alone"),

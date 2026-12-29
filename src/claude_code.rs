@@ -149,8 +149,8 @@ struct State {
     login_at: i64,
 }
 
-/// One for the process: the queue, the save path and the brief each have a
-/// client of their own, and spend one plan between them.
+/// One for the process: the queue and the save path each have a client of
+/// their own, and spend one plan between them.
 ///
 /// Known limit: a restarted daemon forgets it, and finds out again from its
 /// first call.

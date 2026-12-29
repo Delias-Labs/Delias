@@ -7,7 +7,8 @@ use rusqlite::{OptionalExtension, params, params_from_iter};
 use serde::Serialize;
 
 /// How far a transcript file has been read. `inode` catches the file being
-/// replaced or truncated underneath us, which would otherwise make the offset
+/// replaced underneath us, and an `offset` past its end its being truncated,
+/// either of which would otherwise make the offset
 /// point into the middle of unrelated bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
@@ -325,7 +326,7 @@ impl Store {
         Ok(())
     }
 
-    /// Put a claimed job back exactly as it was, or every claimed one: it
+    /// Put a claimed job back with its attempt, or every claimed one: it
     /// never got an answer.
     pub fn unclaim_jobs(&self, id: Option<i64>) -> rusqlite::Result<usize> {
         self.conn.execute(
@@ -425,9 +426,9 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// The extraction jobs. Only those: every one has its twin for the
-    /// archive, over the same bytes, which costs nothing and asks nothing of
-    /// anyone (`archive::counts` has them).
+    /// The extraction jobs. Only those: the archive's are over the same
+    /// bytes, cost nothing and ask nothing of anyone (`archive::counts` has
+    /// them).
     pub fn jobs(&self, status: Option<&str>, limit: i64) -> rusqlite::Result<Vec<Job>> {
         let mut sql = String::from(
             "SELECT id, kind, payload, status, attempts, last_error, created_at FROM jobs \

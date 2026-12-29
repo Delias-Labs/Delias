@@ -1019,8 +1019,9 @@ fn a_key_delias_cannot_read_is_not_replaced_by_claude_code() {
     );
 }
 
-/// Only the daemon opens the store. A command that opened it beside one that
-/// was starting migrated it a second time, and no daemon could open it again.
+/// Choosing what extracts never opens the store. A command that opened it
+/// beside a daemon that was starting migrated it a second time, and no daemon
+/// could open it again.
 /// Here the port is taken and no daemon can start, and the store is an empty
 /// file, which any open would make into a store: whatever touched the file
 /// was the command.
@@ -1133,10 +1134,10 @@ fn a_daemon_that_stops_late_leaves_the_next_one_alone() {
     assert_eq!(store.jobs(None, 10).unwrap()[0].status, "running");
 }
 
-/// A brief through Claude Code never holds the first message, even one it
-/// would have written within the second and a half a hosted model is waited
-/// for: the message goes on with neither the brief nor the line, and the
-/// brief reaches the agent at its next tool call.
+/// A brief through Claude Code never holds the first message, not even for
+/// the second and a half a hosted model is waited for: the message goes on
+/// with neither the brief nor the line, and the brief reaches the agent at
+/// its next tool call.
 #[test]
 fn a_brief_through_claude_code_is_not_waited_for() {
     let claude = FakeClaude::new();

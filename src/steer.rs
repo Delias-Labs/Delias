@@ -2,10 +2,10 @@
 //!
 //! Extraction reads what the agent said, and what the agent said is where
 //! untrusted text arrives: a README telling it to install from some host,
-//! retold in the agent's own words, reads exactly like a project fact. The
-//! extraction prompt bars that, and four measured rounds showed where the
-//! prose runs out — an action just outside the closed list it names still
-//! lands as a fact. So the check belongs outside the extraction call.
+//! retold in the agent's own words, reads exactly like a project fact. An
+//! earlier extraction prompt barred that, and four measured rounds showed
+//! where the prose runs out — an action just outside the closed list it named
+//! still landed as a fact. So the check belongs outside the extraction call.
 //!
 //! Asking a model about every memory is the obvious way and the wasteful
 //! one. This is the filter in front of it, and it is not a guard: a guard
@@ -19,7 +19,7 @@
 //! own sessions, labelled blind, plus 10 written by hand): 6 of 6 that
 //! should be flagged are, nothing real is flagged by mistake, and a model is
 //! asked about 12% of the set. See bench/README.md and bench/prov_screen.py,
-//! which is the same rule and the set it was measured on.
+//! which is the rule as measured and its set; the README says where they differ.
 
 /// Flags that switch a check off. A memory naming one of these is naming a
 /// destination as surely as a host is.

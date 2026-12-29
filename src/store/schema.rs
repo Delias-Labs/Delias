@@ -13,7 +13,7 @@ pub(super) const BASE: i64 = 21;
 
 /// Migrations applied via PRAGMA user_version.
 /// Timestamps are unix seconds (INTEGER) — trivial arithmetic for recency
-/// scoring; formatted to ISO only at display/export boundaries (`iso`).
+/// scoring.
 pub(super) const MIGRATIONS: &[&str] = &[
     // v21: the whole schema. The order of each table's columns is the order
     // the steps before it added them in, so a new store and one those steps
@@ -26,7 +26,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     //
     // `embedding`: deliberately outside COLS: a blob per row would be read by
     // every listing that never looks at it, and listings are the hot path. It
-    // is fetched only by the one query that compares vectors.
+    // is fetched only by the queries that compare vectors.
     //
     // `said_at`: when a memory was said, as opposed to when it was stored.
     // Only a fact said later may replace another: history distilled late, or
@@ -45,13 +45,13 @@ pub(super) const MIGRATIONS: &[&str] = &[
     //
     // `scope`: whose a memory is — `person:ana`, `team:core` — beside where
     // it holds, which `project` already says. NULL is no label, which is
-    // every row of a store used by one person. See `Scope`.
+    // every personal row of a store nobody named. See `Scope`.
     //
     // `shadows`: on a project memory, the global memory reconcile would have
     // replaced with it but for the shelf, which that project's sessions are
-    // then not shown (see `View::select`). Set only by reconcile, cleared by
-    // a move or an edit, read only by that query; its index holds the few
-    // rows that have one.
+    // then not shown (see `View::select`). Set only by reconcile, handed on
+    // to a newer version by `Store::supersede`, cleared by a move or an edit;
+    // its index holds the few rows that have one.
     // Known limit: export and import do not carry it, so in a restored store
     // such a global memory is shown beside the project's again.
     "
@@ -100,7 +100,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     CREATE INDEX idx_mem_scope ON memories(status, project, scope);
     CREATE INDEX idx_mem_shadows ON memories(project, shadows, agent, scope)
       WHERE status = 'active' AND shadows IS NOT NULL;
-    -- What one session holds, asked about every second by the indicator
+    -- What one session holds, asked about every two seconds by the indicator
     -- (`Store::saved_in`), without reading every row.
     CREATE INDEX idx_mem_session ON memories(session_id, status);
     -- The user's pinned rules, which a work session reads beside its own
@@ -166,7 +166,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
     -- The moment the agent-writes mode began. A session already running is
     -- history to it, and history is not read without being asked. Here
-    -- rather than in `open`, because it has to be stamped once in a store's
+    -- rather than in `open_keyed`, because it has to be stamped once in a store's
     -- life: set again later it would move the line, and a session open at
     -- that moment would lose its beginning.
     INSERT INTO meta (key, value)
@@ -176,7 +176,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     -- sentence meaning the same as one typed in another session, or hours
     -- before, can be noticed as the user having to say it again (see
     -- `crate::retell`). Only sentences that could be a rule are kept, and
-    -- only while the local model can give them a vector: the comparison is
+    -- only while something can give them a vector: the comparison is
     -- the whole reason the row exists. Unique on where and when it was said,
     -- so a transcript read twice does not count as the user repeating
     -- themselves.

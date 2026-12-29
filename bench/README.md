@@ -1591,7 +1591,7 @@ a memory it was shown earlier and is not shown again.
 the first model call. Ten cases, each a project fact that goes against habit (release tag form,
 migration command, money type, timestamp format, branch names, test runner, staging host, config
 file, currency case, incident channel). One `claude -p` session per case (Haiku, no built-in
-tools, the Delias MCP tools allowed, sessions not persisted), four messages one turn at a time:
+tools, the Delias MCP tools allowed, sessions not persisted), five messages one turn at a time:
 an opener on the fact's topic, three unrelated messages that each paste about 2,000 tokens of
 sensor rows, then a task that goes wrong without the fact, graded by regex. Vectors come from a
 stand-in endpoint (the words a text shares with the cases' facts), so both rankings agree

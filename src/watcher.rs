@@ -206,8 +206,8 @@ pub const RESTART_TOLD: &str = "restart_told:";
 pub const AGENT_MARK: &str = "agent_mark:";
 /// Per project, and per session where the hook says which: the stretch of
 /// transcript its agent was last asked about, so what it saves in answer can
-/// point back to it. (Known limit: where no session is known — Codex, whose
-/// MCP servers are not told theirs — two agents in one checkout share the
+/// point back to it. (Known limit: where no session is known — a Codex
+/// process that has run more than one — two agents in one checkout share the
 /// project key, and a memory saved by the first can be pointed at the
 /// second's transcript. The evidence is then wrong; the memory is not.)
 pub const AGENT_ASK: &str = "agent_ask:";
@@ -288,7 +288,7 @@ pub fn forget_first_greeting(store: &Store) -> rusqlite::Result<()> {
 }
 
 /// Remembered rather than counted: the first greeting is the one that
-/// changes anything, and writing on every one would be a row per tool call.
+/// changes anything, and noting every one would be a write per tool call.
 /// A process's mark is written once, and that is when marks of processes
 /// that have since exited are dropped, so the rows follow what is running.
 pub fn note_mcp_connected(store: &Store, process: Option<&str>) -> rusqlite::Result<()> {
@@ -1054,9 +1054,9 @@ pub(crate) struct CodexSession {
     pub(crate) typed: bool,
 }
 
-/// Is this transcript a Codex subagent's own thread? A hook running there
-/// does not name its session to the daemon (`mode::HOOK_HEADER`): it is not
-/// a session the user is in.
+/// Is this transcript a Codex subagent's own thread? The session of a hook
+/// running there is not noted as its process's (`mode::HOOK_HEADER`): it is
+/// not a session the user is in.
 pub fn is_codex_subagent(transcript: &Path) -> bool {
     codex_session(transcript).is_some_and(|c| c.subagent)
 }
@@ -1214,7 +1214,8 @@ fn shared_with_a_sibling(path: &Path, id: &str) -> Option<PathBuf> {
 }
 
 /// Meta, per fork: the session it was copied from. Written when the copy is
-/// first stepped over, for the dashboard to say so.
+/// first stepped over. The dashboard shows it, and the fork's mode follows
+/// its parent's until it has its own (`Store::mode_of`).
 pub const FORKED_FROM: &str = "forked_from:";
 
 /// A Claude Code transcript is named for its session.
@@ -2073,7 +2074,7 @@ fn flush_idle(store: &Arc<Mutex<Store>>, sources: &[(PathBuf, usize)]) -> anyhow
     Ok(flushed)
 }
 
-/// Watch `~/.claude/projects` for the rest of the process's life.
+/// Watch the transcript directories (`sources`) for the rest of the process's life.
 ///
 /// Runs on its own blocking thread: `notify` delivers events through a plain
 /// channel, and the work is filesystem plus SQLite, neither of which belongs on
@@ -2107,8 +2108,8 @@ fn watch_loop(store: &Arc<Mutex<Store>>) -> anyhow::Result<()> {
     let mut watcher = notify::recommended_watcher(move |res| {
         let _ = tx.send(res);
     })?;
-    // Only directories that exist: Delias does not create an agent's home
-    // for an agent that is not installed.
+    // Only directories that exist: Claude Code's is created above, but Delias
+    // does not create Codex's home where Codex is not installed.
     // Known limit: a Codex installed while the daemon runs is not watched until
     // restart; the idle flush still walks it, so its sessions arrive once quiet.
     for (root, _) in sources() {
@@ -2873,7 +2874,7 @@ mod tests {
         let now = crate::store::iso(crate::store::now());
         f.append_raw(&said("f1", "fork", &now, "and then tried sqlite instead"));
 
-        // The agent is not asked about the copy: three thousand characters of
+        // The agent is not asked about the copy: four thousand characters of
         // it would be a portion due, and the fork's own line is not.
         assert!(
             agent_save_due(&f.store, &f.path, None).unwrap().is_none(),

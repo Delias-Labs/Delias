@@ -1430,8 +1430,6 @@ mod tests {
         assert_eq!(found(global), 0);
     }
 
-    /// With more matches than are ranked, the rarest words are looked for;
-    /// with none rare, the newest passages that hold them all.
     /// Lines that name the folder by its old path, read after it moved, are
     /// kept where it is now.
     #[test]
@@ -1464,6 +1462,8 @@ mod tests {
         assert_eq!((found(&to), found("/tmp/p")), (2, 0));
     }
 
+    /// With more matches than are ranked, the rarest words are looked for;
+    /// with none rare, the newest passages that hold them all.
     #[test]
     fn a_word_most_passages_hold_does_not_decide() {
         let s = Said::new("s-common");
@@ -1520,8 +1520,6 @@ mod tests {
         assert_eq!(both.len(), 3);
     }
 
-    /// The hook speaks unasked: only what both halves agree on, and never
-    /// what was said in the session it speaks in or the one that was forked.
     /// What the agent said can be a page it read, so it is never given
     /// unasked, and a page that writes itself a turn of the user's is still
     /// the agent's words: no line of it stands at the margin.
@@ -1665,6 +1663,8 @@ mod tests {
         assert_eq!(passages(&[&reply, &queued])[0].said_at, Some(9));
     }
 
+    /// The hook speaks unasked: only what both halves agree on, and never
+    /// what was said in the session it speaks in or the one that was forked.
     #[test]
     fn a_message_is_given_excerpts_of_other_sessions_only() {
         let s = Said::new("s-other");

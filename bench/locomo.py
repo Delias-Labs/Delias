@@ -7,7 +7,7 @@ in this space quote, which is the only reason to use it: it measures Delias
 somewhere other than where Delias lives.
 
 That gap is the headline caveat and is not hidden. The extraction prompt says
-"a transcript of a developer working with an AI coding agent", the salience
+"the long-term memory of a developer's AI coding agents", the salience
 filter is built to throw away tool traffic that does not exist here, and the
 memory types were chosen for engineering work. A number from this run measures
 a port of the system, not the system.
@@ -19,7 +19,7 @@ What it does, per conversation:
   1. writes each session as a Claude Code transcript
   2. lets the daemon capture, filter and extract it as it would a real session
   3. answers each question from recall alone, with no access to the transcript
-  4. grades with an LLM judge, on the same model, against the reference answer
+  4. grades with an LLM judge (BENCH_JUDGE_MODEL) against the reference answer
 """
 
 import argparse, json, os, re, sys, threading, time, urllib.error, urllib.parse, urllib.request
@@ -243,7 +243,7 @@ def write_transcript(home, project, session_id, speaker_a, turns, when):
     return path
 
 
-# Above STALE_RUN in src/extract/queue.rs: a job left running by a killed daemon is
+# Below STALE_RUN in src/extract/queue.rs: a job left running by a killed daemon is
 # only put back after that, and until then it is counted as work in flight.
 def drain(timeout=1800):
     """Wait for the extraction queue to empty."""
@@ -391,8 +391,6 @@ def judge(items):
 
 def answer_one(q, project):
     question = q["question"]
-    # No limit: the product's own default is what gets measured. Passing one
-    # here would tune the benchmark instead of the thing being benchmarked.
     # No limit by default: the product's own default is what gets measured,
     # and passing one here would tune the benchmark instead of the thing being
     # benchmarked. BENCH_RECALL exists only to measure what that default
@@ -527,9 +525,9 @@ def main():
         print(f"    answering {len(qa)} questions", flush=True)
         # Written to disk as it goes, because a quota two hundred questions in
         # should cost the next question rather than the previous two hundred.
-        # Its own file when the store was built elsewhere, and never resumed
-        # from: those answers came from whatever store the last run had, and
-        # would otherwise be reported as this one's.
+        # Its own file when the store was built elsewhere: the other arm's
+        # answers came from another store, and would otherwise be reported as
+        # this one's.
         partial = f"{args.out}.{sample['sample_id']}" + (".answered" if args.no_ingest else "") + ".partial"
         # Keyed to this arm by the suffix above, so resuming cannot take the
         # other arm's answers.

@@ -16,12 +16,12 @@ use std::sync::{Arc, Mutex};
 /// summarise — which is the wall of text this product exists to avoid. Two and
 /// a half thousand is a few turns from where the fact came from.
 ///
-/// Caps the prose, and separately what the user typed: the two are disjoint
-/// now, so a call can hand back up to twice this, and what goes to a steering
-/// provider is the pair.
+/// Caps the prose, and separately what the user typed, whose last turn is
+/// kept whole and can run past this; what goes to a steering provider is the
+/// pair.
 ///
-/// Known limit: a memory names the byte its range began at, not where it
-/// ended, so a range whose own turns come to less than this is topped up with
+/// Known limit: a memory names the byte its piece began at, not where it
+/// ended, so a piece whose own turns come to less than this is topped up with
 /// whatever was said next — which on a quiet stretch can be a conversation
 /// hours later. Storing the end byte would fix it, and would also give the
 /// tail below an exact end rather than a budget.
@@ -54,7 +54,7 @@ const EVIDENCE_SCAN: u64 = 4 << 20;
 /// How much of the transcript to hold at once while looking. Big enough that
 /// an ordinary stretch is one read, small enough that a request costs a
 /// quarter of a megabyte — and it is also the longest line the search will
-/// step over rather than parse. (Known limit: a single turn longer than this,
+/// parse rather than step over. (Known limit: a single turn longer than this,
 /// a very large paste, is skipped whole rather than truncated to
 /// `MAX_CHARS`.)
 const EVIDENCE_WINDOW: usize = 256 << 10;
@@ -150,7 +150,7 @@ pub fn evidence_parts(
         let line = rendered(&e) + "\n";
         // The same three tests as a range's: not a report, not the model
         // recounting what it read, and opening no tag but the few a
-        // person writes. See `conversation_parts`.
+        // person writes. See `render_parts`.
         let typed = e.role == Role::User
             && !e.is_report
             && !e.is_summary

@@ -87,8 +87,8 @@ def start_or_collect(prompt):
 
             threading.Thread(target=run, daemon=True).start()
     if not slot["ready"].wait(WAIT):
-        # A batch nobody comes back for — parked, or the run gave up — would
-        # otherwise hold its answer for the life of the process.
+        # An hour on, the next ask for the same batch starts again. Known limit:
+        # one nobody comes back for holds its answer for the life of the process.
         if time.time() - slot["since"] > 3600:
             with SLOTS:
                 PENDING.pop(key, None)
@@ -111,7 +111,7 @@ def start_or_collect(prompt):
 def only_json(text):
     """The JSON the daemon asked for, without the sentence `claude -p` likes
     to put around it. A batch answered with prose is parked as unreadable, so
-    every candidate span is tried and the first one that parses wins."""
+    a few candidate spans are tried and the first one that parses wins."""
     bodies = re.findall(r"```(?:json)?\s*(.+?)```", text, re.S)[::-1] + [text]
     for body in bodies:
         # Every pair of brackets in turn, longest first: the model's sentence

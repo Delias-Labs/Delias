@@ -22,7 +22,7 @@ pub const CHECKED_AT_KEY: &str = "latest_checked_at";
 /// Meta, per version: the user has been told it is out.
 pub const TOLD: &str = "update_told:";
 /// Meta, per version: an automatic update was started for it, so a failing
-/// one is not retried every hour.
+/// one is not retried every day.
 pub const TRIED: &str = "update_tried:";
 
 /// Where the newest release is described. `DELIAS_UPDATE_URL` points it

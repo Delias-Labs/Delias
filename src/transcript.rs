@@ -396,9 +396,9 @@ const TYPED_TAGS: &[&str] = &[
 /// conversation — it is part of what happened — it simply cannot vouch for
 /// anything.
 pub fn typed_by_user(text: &str) -> bool {
-    // Whitespace only: a leading NUL or zero-width space would slip a tag
-    // past this, and nothing upstream can produce one — the harness writes
-    // its tag at offset zero and `clean_user` removes whole spans — but the
+    // Whitespace and control characters only: a leading zero-width space would
+    // slip a tag past this, and nothing upstream can produce one — the harness
+    // writes its tag at offset zero and `clean_user` removes whole spans — but the
     // next person should not have to know that to read this.
     let text = text.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
     let Some(rest) = text.strip_prefix('<') else {
@@ -1289,7 +1289,8 @@ mod tests {
 mod live_probe {
     use super::*;
     /// Not an assertion suite — prints what the filter does to a real
-    /// transcript so the reduction can be eyeballed. `cargo test -- --nocapture live_probe`
+    /// transcript so the reduction can be eyeballed.
+    /// `DELIAS_PROBE=<file> cargo test live_probe -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn against_a_real_transcript() {

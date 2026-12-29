@@ -25,9 +25,9 @@ pub const EVENTS: &[(&str, &str)] = &[
 
 /// What the agent is asked when a portion of the session is due, in the
 /// agent-writes mode: the extraction prompt's rules, told to the agent that
-/// was there. It travels with the user's next message and is carried out
-/// once that message's work is done, so the stretch just finished is saved
-/// with it and nothing is drawn on screen.
+/// was there. It travels with the user's next message, or with a tool's
+/// result in a long turn, and is carried out once the work is done, so the
+/// stretch just finished is saved with it and nothing is drawn on screen.
 ///
 /// It asks for every point that passes rather than saying most stretches hold
 /// nothing: told that, agents keep two or three notes and lose most of what
@@ -49,9 +49,10 @@ actual dates, and give a subject to anything that can change later. Skip what is
 saved and anything the user wrapped in <private> tags.";
 
 /// Said once per session, on its first message and on the first after a
-/// compaction. Measured in these words: the agent called `recall` in 38 of
-/// 38 sessions, and answered as many right as when a model chose the notes
-/// for it (bench/README.md, "Once per session").
+/// compaction, unless a model picks the notes instead
+/// (`daemon::brief_for`). Measured in these words: the agent called `recall`
+/// in 38 of 38 sessions, and answered as many right as when a model chose the
+/// notes for it (bench/README.md, "Once per session").
 pub const RECALL_NUDGE: &str =
     "Before you start this task, call the delias recall tool once with its topic in a few words.";
 
@@ -94,7 +95,7 @@ pub fn run(event: &str, config: &Config) {
         report_claude_dir(config);
     }
     let result = match event {
-        // The two hooks that write to stdout: whatever they print becomes part
+        // The two hooks whose plain stdout the agent reads: it becomes part
         // of the agent's context — at the start of the session, and on the
         // turn it was relevant to.
         "session-start" => inject(config),
@@ -209,7 +210,8 @@ fn inject(config: &Config) -> anyhow::Result<()> {
 /// The whole design is in what it does *not* say. Nothing, most turns. A note
 /// every turn is noise, and noise in front of the agent is the cost this
 /// product exists to avoid — so only a memory that both keyword and semantic
-/// search rank near the top is spoken, and at most three of them.
+/// search rank near the top, or that holds a rare id the message names, is
+/// spoken, and at most three of them.
 ///
 /// Once per session (its first message, and the first after a compaction)
 /// the same search also brings the brief: what memory has for the task the
@@ -630,20 +632,23 @@ const QUERY_BYTES: usize = 16_000;
 pub(crate) const RECALL_LIMIT: usize = 5;
 const RECALL_SPEAK: usize = 3;
 
-/// The hits both rankers agreed on.
+/// The hits both rankers agreed on, and those a rare id brought.
 ///
 /// Hybrid search scores are reciprocal-rank fusion: a memory found by one
 /// ranker alone scores at most 1/61, and only one found by both can exceed it.
 /// That threshold is the search's own arithmetic rather than a number chosen
 /// by eye, and it is what makes the hook quiet — a memory that merely shares
 /// a word with the prompt does not clear it. A message in a language the
-/// memories are not written in is ranked by meaning alone, counted for both
-/// (`Store::fuse`).
+/// memories are not written in is ranked by meaning alone, counted for both,
+/// and a memory holding a rare id the message names is scored as if both had
+/// found it (`Store::fuse`).
 ///
-/// Keyword-only search (no embeddings) scores in bm25 units, which are ≥ 1,
-/// so nothing passes and the hook says nothing. Deliberate: without a second
-/// opinion there is no agreement to require, and speaking on keywords alone
-/// would be exactly the noise this filter exists to prevent.
+/// Keyword-only search (no embeddings) scores in bm25 units, and what scores
+/// 1 or more is not spoken: without a second opinion there is no agreement to
+/// require, and speaking on keywords alone would be exactly the noise this
+/// filter exists to prevent.
+/// Known limit: a word that a large share of the memories hold scores under 1,
+/// so in keyword-only search a memory that shares only such words is spoken.
 /// Without a provider that makes vectors, the local model is what turns it
 /// on — downloaded by default after install (see `local_embed`).
 fn agreed(hits: &[crate::store::Hit]) -> Vec<&crate::store::Hit> {
@@ -668,7 +673,6 @@ fn render_recall(hits: &[&crate::store::Hit]) -> String {
     )
 }
 
-/// Render memories as the block the agent sees.
 /// The pins (`crate::retell`), newest first, as many as fit in about
 /// `BLOCK_CHARS`: what the user had to tell an agent more than once, in
 /// their own words. Empty when there are none.
@@ -689,6 +693,7 @@ pub fn render_rules(pins: &[crate::store::Memory]) -> String {
     format!("## Delias rules\n\nRules you set, in your words:\n\n{lines}\n")
 }
 
+/// Render memories as the block the agent sees.
 pub fn render_context(memories: &[crate::store::Memory]) -> String {
     if memories.is_empty() {
         return String::new();

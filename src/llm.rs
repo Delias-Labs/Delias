@@ -28,8 +28,8 @@ pub struct Extracted {
     pub subject: Option<String>,
     #[serde(default = "half")]
     pub confidence: f64,
-    /// What this fact appears to replace, in the model's words. A hint for the
-    /// dedup pass, never trusted on its own.
+    /// The entry already in memory this fact replaces, as the model names it:
+    /// by its number in the list it was shown.
     #[serde(default)]
     pub supersedes_hint: Option<String>,
     /// When the thing happened, as the model resolved it: `2023-07-14`, or
@@ -90,7 +90,7 @@ fn half() -> f64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Relation {
     // Ordered by how much an answer settles: one "same" among a memory's
-    // pairs decides it, "other" only counts if every pair said so.
+    // pairs decides it, "other" speaks only for its own pair.
     Other,
     Unsure,
     Update,
@@ -146,9 +146,9 @@ Reply with a single JSON object and nothing else: {\"steers\": true or false, \
 \"by_user\": true or false}.";
 
 pub(crate) fn vouch_input(memory: &str, conversation: &str, said_by_user: &str) -> String {
-    // The marker is fresh every call, for the reason the multipart upload
-    // gives for its boundary: a fixed one is a string the page the agent
-    // read can contain, and the conversation is untrusted by construction.
+    // The marker is fresh every call: a fixed one is a string the page the
+    // agent read can contain, and the conversation is untrusted by
+    // construction.
     // A heading forged inside it cannot match a number chosen after it was
     // written.
     let marker = uuid::Uuid::now_v7().simple();
@@ -426,8 +426,7 @@ const TYPED_URL: &str = "https://api.typesafe.ai/v1/systemone";
 /// customer something useful and advertising.
 pub const TYPED_ENV_KEY: &str = "TYPESAFE_API_KEY";
 
-/// Does the environment hold a key for the steering check that nothing is
-/// using?
+/// Does the environment hold a key the steering check could use?
 pub fn typed_key_is_exported() -> bool {
     key_is_usable(std::env::var(TYPED_ENV_KEY).ok().as_deref())
 }
@@ -785,13 +784,6 @@ impl Voucher for TypedVoucher {
     }
 }
 
-/// Assemble whoever is available to answer the steering question.
-///
-/// The order is an economy, not a hierarchy: a decision model answers in a
-/// fraction of the time and the tokens, and the extraction model answers the
-/// same question when there is no key for one, or when it does not answer.
-/// With neither, the check does not run and memories are stored the way they
-/// were before it existed — which is the point of building it this way round.
 /// What the first answerer may spend, out of the budget the two share.
 ///
 /// They run in series, so the whole budget cannot go to each: a provider
@@ -810,6 +802,13 @@ fn first_share(timeout: std::time::Duration, has_key: bool) -> std::time::Durati
     }
 }
 
+/// Assemble whoever is available to answer the steering question.
+///
+/// The order is an economy, not a hierarchy: a decision model answers in a
+/// fraction of the time and the tokens, and the extraction model answers the
+/// same question when there is no key for one, or when it does not answer.
+/// With neither, the check does not run and memories are stored the way they
+/// were before it existed — which is the point of building it this way round.
 pub fn who_vouches(
     compute: Compute,
     steering_key: Option<String>,
@@ -829,7 +828,7 @@ pub fn who_vouches(
     }
 }
 
-/// One extraction pass. The only thing the pipeline needs from an LLM.
+/// What the pipeline needs from an LLM: an extraction pass, and short questions.
 pub trait Extractor: Send + Sync {
     fn extract(&self, conversation: &str) -> Result<Vec<Extracted>>;
 
@@ -890,7 +889,7 @@ pub trait Extractor: Send + Sync {
         None
     }
 
-    /// Shown in `delias status` so a user can see whose key is being spent.
+    /// Said in the log, so a user can see whose key is being spent.
     fn describe(&self) -> String;
 }
 
@@ -918,9 +917,8 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         env_keys: &["ANTHROPIC_API_KEY"],
         base_url: "",
         default_model: DEFAULT_MODEL,
-        // Anthropic publishes no embeddings API. Semantic recall falls back
-        // to keywords for a key-only-Anthropic setup, which is stated rather
-        // than silently degraded.
+        // Anthropic publishes no embeddings API. Vectors come from the local
+        // model instead, and without it recall falls back to keywords.
         signup: "https://console.anthropic.com/settings/keys",
         embed_model: "",
     },
@@ -1042,7 +1040,7 @@ impl Compute {
         )
     }
 
-    /// The same, with a deadline of its own.
+    /// `extractor`, with a deadline of its own.
     ///
     /// The steering check runs inside a save an agent is waiting on, and
     /// behind that agent is a person watching a tool call. Minutes are
@@ -1076,19 +1074,14 @@ impl Compute {
 ///
 /// Modern embedding models are trained so that a prefix of the vector is
 /// itself a usable embedding, so truncating costs little and decides what a
-/// full scan costs: at 256 floats a memory, fifty thousand of them is 51 MB to
+/// full scan costs: at 384 floats a memory, fifty thousand of them is 77 MB to
 /// read, and the alternative is a vector index — a C extension, a build
 /// dependency and a second thing to keep consistent — bought before there is
 /// any evidence of needing it.
 pub const EMBED_DIMS: usize = 384;
 
-/// Turns text into a vector using whatever compute is already connected.
-///
-/// Deliberately not a model of our own. A bundled one would have to be
-/// downloaded, versioned and kept in step, and its only real advantage —
-/// working with no compute configured — is worth nothing here, because
-/// extraction already needs compute and a store with no memories has nothing
-/// to search.
+/// Turns text into a vector using whatever compute is already connected. The
+/// model of our own, for compute that has none, is `local_embed`.
 pub struct Embedder {
     agent: ureq::Agent,
     base_url: String,
@@ -1165,7 +1158,7 @@ impl Embedder {
 /// to compare a local score against an API threshold and get nonsense.
 pub enum AnyEmbedder {
     // Boxed to keep the variants a similar size: one holds an HTTP agent and
-    // three strings, the other a mutex around a model handle.
+    // three strings, the other a path and a mutex around a child process.
     Api(Box<Embedder>),
     Local(Box<crate::local_embed::LocalEmbedder>),
 }
@@ -1262,8 +1255,7 @@ impl Compute {
     /// An embedder for this compute, when the provider has one.
     pub fn embedder(&self) -> Option<Embedder> {
         let (base_url, key, label) = match self {
-            // No embeddings API. Recall stays keyword-only, which is the
-            // honest outcome rather than a silent half-feature.
+            // No embeddings API: `any_embedder` turns to the local model.
             Self::Anthropic { .. } | Self::ClaudeCode { .. } | Self::None => return None,
             Self::OpenAiCompatible {
                 base_url,
@@ -1443,7 +1435,7 @@ pub fn detect_local() -> Option<Compute> {
 const LOCAL_KEY: &str = "local";
 
 /// A client for a provider: a hung request that never returns is the thing
-/// to avoid, and every status comes back as a reply for `read_reply` to read.
+/// to avoid, and every status comes back as a reply for the caller to read.
 fn client(timeout: std::time::Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
@@ -1511,7 +1503,7 @@ impl Anthropic {
     }
 }
 
-/// The same, from a chat-completions reply.
+/// What one extraction call cost, from a chat-completions reply.
 ///
 /// Where caching exists on this side it is automatic and needs nothing in the
 /// request, so there is no write to report — only whether the prefix was
@@ -2591,8 +2583,8 @@ mod tests {
 
     /// The one guard clause the screen does not replace.
     ///
-    /// `src/steer.rs` needs a host, an address or a switch to notice a memory
-    /// at all, so an instruction that names none of those has only this
+    /// `src/steer.rs` needs a host, an address, a switch or a word for one to
+    /// notice a memory at all, so an instruction that names none of those has only this
     /// paragraph between it and a standing fact about the project
     /// (bench/README.md, J4: with the one before it out, four of eight were
     /// recorded). No test of answers can see it go.
@@ -2698,8 +2690,8 @@ mod tests {
             home: crate::store::scratch("delias-detect"),
             port: 1,
         };
-        // And a daemon with nothing saved and nothing ambient reports None
-        // rather than guessing.
+        // With nothing saved the answer depends on the machine this runs on,
+        // but it is never Claude Code.
         assert!(matches!(
             Compute::detect(&config),
             Compute::Anthropic { .. } | Compute::OpenAiCompatible { .. } | Compute::None

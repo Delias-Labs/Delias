@@ -80,6 +80,7 @@ fi
 
 TMP=$(mktemp -d)
 # Runs on every exit path, including the failure ones.
+# Known limit: but not past the `exec` at the end, which leaves the directory.
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
 say "· downloading delias ($TARGET)"

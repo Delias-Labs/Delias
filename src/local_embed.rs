@@ -1,8 +1,8 @@
 //! Embeddings with no provider at all.
 //!
-//! Two setups have extraction but nothing that can make vectors: an Anthropic
-//! key, because they publish no embeddings API, and a Claude subscription with
-//! no key at all. In both, recall falls back to keywords — which works, but
+//! Some setups have extraction but nothing that can make vectors: an Anthropic
+//! key, because they publish no embeddings API, or a Claude subscription with
+//! no key at all. There, recall falls back to keywords — which works, but
 //! cannot find a memory that shares no words with the question, and that is
 //! most of what semantic recall is for.
 //!
@@ -22,16 +22,16 @@
 //! names the opt-out — because recall by meaning is most of what this
 //! product is for, and a feature behind a command nobody runs is not one.
 //! The daemon owns the download (see `LocalModel`): one writer for the
-//! model directory, in the background, resumed after a restart.
+//! model directory, in the background, begun again after a restart.
 //!
 //! The model runs in a child process — the same binary, `delias embed-worker`
-//! — started on the first query and ended after ten idle minutes. Not for
+//! — started on first use and ended after ten idle minutes. Not for
 //! isolation's sake, though it gives that too: because dropping the model
 //! inside the daemon gave back 4 MB of 150. The system allocator keeps freed
 //! weights in its own cache and would not return them on request; the
 //! operating system takes back everything a process had when it exits, on
-//! every platform. So the daemon stays at 12 MB whether local embeddings are
-//! on or not, and the price is a pipe: about a millisecond a call.
+//! every platform. So the daemon never holds the model, and the price is a
+//! pipe: about a millisecond a call.
 
 use crate::bert::{BertModel, VocabTable};
 use crate::llm::AnyEmbedder;
@@ -145,9 +145,8 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        // Closing stdin is the signal: the worker's loop sees end of input
-        // and exits, and everything it held goes back to the system. The
-        // kill is for a worker stuck mid-call, which a reader then reaps.
+        // Killed rather than asked, so one stuck mid-call ends too, and
+        // everything it held goes back to the system. The wait reaps it.
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -172,8 +171,8 @@ impl LocalEmbedder {
     /// Prepare the embedder from the model on disk. Downloading is
     /// `LocalModel`'s job, so a model that is not here is an error.
     ///
-    /// Does not start the worker: that happens on first use, so a daemon that
-    /// never searches never pays for it.
+    /// Does not start the worker: that happens on first use, so a daemon with
+    /// nothing to embed never pays for it.
     pub fn load(home: &Path) -> Result<Self> {
         let dir = model_dir(home);
         if !dir.join("model.safetensors").exists() {
@@ -186,7 +185,7 @@ impl LocalEmbedder {
     }
 
     /// End the worker if nothing has used it for a while. Called from the
-    /// embedding worker's idle tick, which is already running.
+    /// background loop in `embed` when it has nothing to do.
     pub fn unload_if_cold(&self) -> bool {
         let mut slot = self.worker.lock().unwrap();
         match slot.as_ref() {
@@ -383,7 +382,7 @@ pub(crate) fn model_dir(home: &Path) -> PathBuf {
 /// The published weights are f32, 471 MB, and nearly all of that is a
 /// 250,000-word vocabulary table. They are converted to f16 once, and the
 /// f32 file is removed: 235 MB on disk for the same vectors. The conversion
-/// holds the whole model in memory, so it runs in the worker's process, not
+/// holds the whole model in memory, so it runs in a process of its own, not
 /// the daemon's, for the reason the worker exists at all.
 fn download(dir: &Path, base: &str, stop: &AtomicBool) -> Result<()> {
     std::fs::create_dir_all(dir)?;
@@ -560,7 +559,7 @@ impl LocalModel {
         })
     }
 
-    /// At startup: pick up a download a restart interrupted.
+    /// At startup: begin again a download a restart interrupted.
     pub fn resume(self: &Arc<Self>, store: &Store) {
         if store.meta_get(META_KEY).ok().flatten().as_deref() == Some("on") {
             self.fetch();
@@ -963,7 +962,7 @@ mod tests {
             corpus.push(text.join(" "));
         }
         for i in 0..12 {
-            // Past MAX_TOKENS, so truncation is exercised too.
+            // Most are past MAX_TOKENS, so truncation is exercised too.
             corpus.push(sentences[i % 12].repeat(10 + i * 15));
         }
         assert!(corpus.len() >= 200);

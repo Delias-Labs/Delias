@@ -3,9 +3,9 @@
 use super::*;
 use crate::mode::Mode;
 
-/// Every shelf with and without a project, crossed with every way of
-/// naming scopes, by the rows `select` returns — with an argument of the
-/// caller's in each branch.
+/// Every shelf with and without a project, with every way of naming
+/// scopes but a work session's, by the rows `select` returns — with an
+/// argument of the caller's in each branch.
 #[test]
 fn a_view_selects_its_shelves_and_scopes() {
     let mut s = store();
@@ -471,7 +471,7 @@ fn a_newer_version_is_shared_as_the_older_was() {
 }
 
 /// Made personal, a memory is shown to nobody else; made work again it
-/// stays so. A hard forget leaves no grant of any version behind.
+/// stays so. A hard forget leaves no grant behind.
 #[test]
 fn what_becomes_personal_or_is_deleted_is_shared_no_more() {
     let mut s = store();

@@ -18,12 +18,13 @@ pub(super) const DUPLICATE: f64 = 0.9;
 
 /// Above this two texts are about the same claim — the same fact, stated
 /// with a different value. Below it they are different facts that happen to
-/// share a subject. Calibrated on the cases that matter: "budget is $50K" vs
-/// "budget is now $70K" measures 0.67; "Caroline is an artist" vs "Caroline
-/// wants to adopt" measures 0.40.
+/// share a subject. Calibrated on the cases that matter: "the project budget
+/// is $50K" vs "the project budget is now $70K" measures 0.67; "Caroline is an
+/// artist" vs "Caroline wants to adopt" measures 0.40.
 pub(super) const RELATED: f64 = 0.5;
 
-/// What the model said about a candidate and the stored memory nearest it.
+/// What a model or the saving agent said about a candidate and a stored memory
+/// close to it.
 #[derive(Debug, Clone)]
 pub struct Verdict {
     pub id: String,
@@ -86,8 +87,8 @@ fn said_order(
 /// When in doubt this inserts.
 ///
 /// Between a clear rule and doubt sits the gray zone, where `verdicts` — one
-/// judgment per neighbour, from the extraction model or the saving agent —
-/// decide: word overlap cannot tell "Tuesdays" from "Thursdays" as
+/// judgment per neighbour, from the extraction model, a decision model or the
+/// saving agent — decide: word overlap cannot tell "Tuesdays" from "Thursdays" as
 /// a changed value, nor "Caroline" from "Caroline's sister" as a different
 /// person. Without a verdict — no model, a failed call, "unsure" — the rules
 /// stand alone, as before.
@@ -291,8 +292,8 @@ fn is_same_claim(existing: &str, candidate: &Extracted) -> bool {
 /// them different claims.
 ///
 /// Embeddings were measured for this and rejected (bench/README.md, "Telling a
-/// repeat from an update"): they place a changed value closer to the original
-/// than most paraphrases are.
+/// repeat from an update"): they can place a changed value closer to the
+/// original than any paraphrase.
 pub(super) fn is_duplicate(a: &str, b: &str) -> bool {
     similarity(a, b) >= DUPLICATE && numbers(a) == numbers(b)
 }
@@ -306,8 +307,8 @@ fn numbers(s: &str) -> Vec<&str> {
     n
 }
 
-/// Word-level Jaccard overlap: cheap, language-agnostic, and good enough to
-/// catch a restatement. The gray zone deliberately falls through to "insert".
+/// Word-level Dice overlap: cheap, language-agnostic, and good enough to
+/// catch a restatement.
 pub fn similarity(a: &str, b: &str) -> f64 {
     let (a, b) = (words(a), words(b));
     if a.is_empty() || b.is_empty() {
@@ -394,7 +395,7 @@ pub(super) fn gray_neighbours(
 }
 
 /// Ask the model about every candidate that has a stored neighbour the rules
-/// cannot settle — one call per job, not one per memory.
+/// cannot settle — up to `RELATE_BATCH` pairs a call, not one call per memory.
 ///
 /// Neighbours are the closest stored memory by text and the one on the same
 /// subject, which are the two the rules in `reconcile` act on. The store is
@@ -402,8 +403,8 @@ pub(super) fn gray_neighbours(
 /// alone to decide: the extraction has already been paid for, and a missing
 /// verdict costs a duplicate at worst.
 ///
-/// Known limit: candidates in one job are not compared with each other, and a
-/// paraphrase sharing no words with its neighbour is never found. Vector
+/// Known limit: candidates judged together are not asked about against each
+/// other, and a paraphrase sharing no words with its neighbour is never found. Vector
 /// neighbours would catch the second when an embedder is running.
 pub(super) fn judge_gray_zone(
     store: &Arc<Mutex<Store>>,

@@ -297,8 +297,9 @@ fn a_bad_key_is_parked_after_max_attempts() {
     assert_eq!((job.status.as_str(), job.attempts), ("error", MAX_ATTEMPTS));
 }
 
-/// ...unless it has been interrupted MAX_ATTEMPTS times: a job that takes
-/// the daemon down with it must not do so on every start.
+/// A restart gives the attempt back, but a job interrupted MAX_DEFERRALS
+/// times is parked: one that takes the daemon down with it must not do so on
+/// every start.
 #[test]
 fn a_job_that_keeps_killing_the_daemon_is_parked() {
     let s = Arc::new(Mutex::new(store()));

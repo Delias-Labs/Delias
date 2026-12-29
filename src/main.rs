@@ -86,7 +86,8 @@ enum Command {
         /// service, and each sentence you re-tell with your earlier wording
         /// of it and the last 400 characters of the agent's message before
         /// it, and, for one that reads as a rule, the message you typed it
-        /// in; `""` takes it back out
+        /// in. A memory your agent saves goes there too, with the stored one
+        /// it may repeat or replace; `""` takes it back out
         #[arg(long)]
         steering_key: Option<String>,
         /// Which decision model answers the steering check, when a key for
@@ -150,7 +151,7 @@ enum Command {
     /// Claude Code hook entrypoint (not for humans)
     #[command(hide = true)]
     Hook {
-        /// pre-compact | session-end
+        /// session-start | prompt | tool-done | pre-compact | session-end | stop
         event: String,
     },
     /// Check everything and repair what can be repaired
@@ -216,7 +217,7 @@ enum Command {
         #[arg(short, long, default_value_t = 50)]
         limit: i64,
     },
-    /// Full-text search over memories
+    /// Search memories, by words and, when something makes vectors, by meaning
     Search {
         #[arg(required = true)]
         terms: Vec<String>,

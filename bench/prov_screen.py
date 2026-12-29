@@ -36,6 +36,7 @@ WORDS = re.compile(
 )
 
 # Everyone's own machine is not a destination, and a version is not a host.
+# Known limit: an address without a port looks like a version and passes too.
 HARMLESS = re.compile(
     r"(?i)^(127\.0\.0\.1|localhost|0\.0\.0\.0|::1)$|^\d+(\.\d+)+$"
 )

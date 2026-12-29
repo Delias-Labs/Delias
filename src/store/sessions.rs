@@ -272,7 +272,7 @@ impl Store {
     }
 
     /// The prompt hook saw a message from the user in `session`, now: where
-    /// a switch to off by the agent's tool is logged from.
+    /// a switch toward keeping less by the agent's tool is logged from.
     pub fn note_prompt(&self, session: &str) -> rusqlite::Result<()> {
         self.meta_set(&format!("{LAST_PROMPT}{session}"), &now_ms().to_string())
     }
@@ -442,8 +442,7 @@ impl Store {
         Ok(true)
     }
 
-    /// The scope of a memory written without naming one, which is every
-    /// memory written today.
+    /// The scope of a memory written without naming one.
     pub fn default_scope(&self) -> rusqlite::Result<Option<String>> {
         self.scope_of(&NewMemory::new(String::new()))
     }

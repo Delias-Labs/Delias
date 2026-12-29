@@ -57,8 +57,8 @@ if [ -z "$DELIAS" ]; then
   fi
 fi
 
-# Idempotent: registers the MCP server and hooks if they are missing, starts
-# the daemon if it is down, leaves everything alone if not.
+# Idempotent: registers the MCP server and hooks if they are missing, and
+# restarts the daemon.
 if "$DELIAS" install >&2; then
   # Without the marker the next session only does this again.
   { mkdir -p "$DATA" && touch "$MARKER"; } 2>/dev/null || true

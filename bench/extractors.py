@@ -23,8 +23,8 @@ KEY = (os.environ.get("BENCH_API_KEY") or os.environ["GEMINI_API_KEY"]).strip().
 PROMPT = open(os.environ.get("BENCH_EXTRACT_PROMPT") or
               os.path.join(os.path.dirname(__file__), "prompt-general.txt")).read()
 
-# The shape the daemon asks for, kept in step with SHAPE_IN_WORDS and
-# MEMORY_SCHEMA in src/llm.rs. Not imported from there because a Python
+# A smaller form of the shape the daemon asks for (SHAPE_IN_WORDS and
+# MEMORY_SCHEMA in src/llm.rs). Not imported from there because a Python
 # transcription of a Rust constant that drifts is still a better trade than
 # building a bridge to read it.
 SCHEMA = {
@@ -51,7 +51,7 @@ def extract(model, text):
         "user-agent": "delias-bench/1.0"})
 
     def call():
-        # Matches the daemon's own global timeout. A reasoning model can spend
+        # A reasoning model can spend
         # two minutes on a single session, and it is fairer to let it than to
         # score it as an empty extraction — though a model that needs that
         # long is disqualified for a job that runs after every session anyway.

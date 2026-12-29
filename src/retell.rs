@@ -13,9 +13,9 @@
 //! asked about, with the end of the agent's message the user was answering
 //! and, if it reads as a rule, the typed message around it, and only a
 //! standing rule of the user's own is pinned; what it turns down is not
-//! listed at all, and what it did not answer about — like everything,
-//! without a key — waits as a candidate the user approves with
-//! `delias rules --pin`.
+//! listed at all, and what it did not answer about, where no pin covers it
+//! already — like everything, without a key — waits as a candidate the user
+//! approves with `delias rules --pin`.
 //! Without a key a shown pin is never changed by what is typed: a re-telling
 //! of it, the reverse of it too, waits beside it, and approving that takes
 //! the pin's place.
@@ -70,7 +70,8 @@ pub struct Said {
 pub enum Seen {
     /// Kept; it repeats nothing.
     New,
-    /// Already kept: the same line read twice.
+    /// Already kept (the same line read twice), or said where nothing is kept:
+    /// a discarded session, or one that was off.
     Again,
     /// A re-telling. `asked`: whether the decision model was asked about it;
     /// `active`: pinned (shown), else a candidate; `merged`: earlier pins and
@@ -2146,7 +2147,7 @@ mod tests {
 
     #[test]
     fn a_rule_forgotten_is_known_through_the_sentence_it_repeats() {
-        // The new line is 0.89 from the earlier sentence, 0.866 from the
+        // The new line is 0.89 from the earlier sentence, 0.865 from the
         // forgotten pin: only the earlier sentence's vector finds the pin.
         let b = Bench::new(&[
             ("stop breaking the tests again", at(0.0)),
@@ -2476,7 +2477,7 @@ mod tests {
         b.say("always deploy to staging first", "s1", 0, Some(&yes));
         b.say("deploy to staging first, always", "s2", 10, Some(&yes));
         let covered = |seen: Seen| matches!(seen, Seen::Retold { covered: true, .. });
-        // Without a key a question would otherwise take the pin's place.
+        // Without a key a question would otherwise wait beside the pin.
         assert!(covered(b.say(
             "do we always deploy to staging first?",
             "s3",

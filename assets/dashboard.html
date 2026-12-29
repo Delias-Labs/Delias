@@ -323,7 +323,7 @@ function facets(m) {
   // Work sessions are shown these, the rules and what was shared with them.
   if (m.scope && m.scope.startsWith("work:")) f.append(el("span", "state", "work"));
   f.append(el("span", "tag", m.type));
-  // "conf 0.91" is a number the extractor invented; "confirmed 4 times" is a
+  // "conf 0.91" is a number the extractor invented; "said again 4 times" is a
   // thing that happened, and it is what makes the number believable.
   f.append(el("span", null, `conf ${m.confidence.toFixed(2)}`));
   if (m.corroborations > 0) {
@@ -389,8 +389,8 @@ function card(m, reload) {
 
   const forget = el("button", "act danger", "Forget");
   forget.onclick = async () => {
-    // Soft by default: hidden from search, still recoverable in history.
-    if (!confirm("Hide this memory? It stays in history and can be restored.")) return;
+    // Soft by default: hidden from search, still kept in history.
+    if (!confirm("Hide this memory? It stays in history.")) return;
     try { await api(`/api/memories/${m.id}`, { method: "DELETE" }); reload(); }
     catch (e) { details.replaceChildren(el("div", "err", e.message)); details.classList.remove("hide"); }
   };
@@ -582,11 +582,11 @@ function emptyMemories(searching) {
   return e;
 }
 
-// Both the list and the map read the same rows through here, so a filter set
-// on one is honoured by the other.
 // The project selector's value for the global shelf; not a path anyone has.
 const GLOBAL = "\u0000global";
 
+// Both the list and the map read the same rows through here, so a filter set
+// on one is honoured by the other.
 async function fetchMemories(limit) {
   const q = $("#q").value.trim();
   const p = new URLSearchParams();
@@ -855,7 +855,7 @@ async function loadActivity() {
         if (behind > 0) {
           meta.append(el("span", "sep", "·"));
           // Not a backlog to worry about: text waits in the file until there
-          // is enough of it to be worth one extraction call.
+          // is enough of it to queue, or the session goes quiet.
           meta.append(el("span", null, "rest waiting for more of it"));
         }
         if (m) { meta.append(el("span", "sep", "·")); meta.append(el("span", null, `session ${m[2].slice(0, 8)}`)); }

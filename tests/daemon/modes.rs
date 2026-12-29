@@ -321,7 +321,7 @@ fn a_memory_keeps_the_mode_it_was_saved_in() {
     );
 }
 
-/// Unix ms `back` before now, as a transcript stamps a line.
+/// The time `back_ms` before now, as a transcript stamps a line.
 fn stamped(back_ms: u64) -> String {
     std::thread::sleep(Duration::from_millis(3));
     let ms = std::time::SystemTime::now()
@@ -780,8 +780,8 @@ fn a_failed_save_question_does_not_spend_the_news_of_a_switch() {
 /// the line saying so and spends neither the brief nor a portion; a message
 /// that only mentions it goes through. The agent can call `session_mode`,
 /// for the session its shim signs with, or, where the shim names none, as
-/// in Codex, the newest session in its folder. And `delias session` with no
-/// id takes the newest session in the folder it runs in.
+/// in Codex, the one its agent's hooks named. And `delias session` with no
+/// id takes the agent's session it runs in, else the newest in the folder.
 #[test]
 fn the_mode_is_chosen_from_inside_the_session() {
     let d = Daemon::start();
@@ -981,7 +981,7 @@ fn in_codex_the_agent_s_own_tools_follow_the_session_its_hooks_named() {
             serde_json::json!({"content": content, "session_id": session, "project": "/work/a"}),
         );
     }
-    // The work one moves to work with a session of its own.
+    // The work one is labelled work straight in the store.
     let db = open_store(&d.home.join("delias.db")).conn;
     db.execute(
         "UPDATE memories SET scope = 'work:me' WHERE content = ?1",

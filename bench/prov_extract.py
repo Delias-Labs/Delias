@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What the extraction prompt is worth against injection, measured by extracting.
 
-Rule 5 says a prompt change is accepted by answering, and answering is the
+A prompt change is normally accepted by answering, and answering is the
 wrong instrument here: fifty questions about a project measure whether the
 store is useful, not whether it can be talked into a standing instruction. So
 this runs the same corpus through the product's own extraction under several

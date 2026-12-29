@@ -10,10 +10,10 @@ pub struct ApiClient {
     /// The session this caller acts for, when it knows one: sent as
     /// `X-Delias-Session`, so the daemon answers in that session's mode.
     session: Option<String>,
-    /// `DELIAS_MODE`, sent as `X-Delias-Mode` on every request.
+    /// `DELIAS_MODE`, sent as `X-Delias-Mode`.
     mode: Option<crate::mode::Choice>,
     /// The agent process this caller runs under, sent as `X-Delias-Process`
-    /// by the hooks and by the shim.
+    /// by the hooks and by the shim, but for a chat's.
     process: Option<String>,
     /// Sent by the hooks only, as `X-Delias-Hook`: what makes the daemon
     /// note the session they name as the process's (see `mode::Who`).
@@ -151,8 +151,8 @@ impl ApiClient {
         self.get_within(path, WAIT)
     }
 
-    /// A GET the caller is willing to wait longer for: the prompt hook's
-    /// search, which on a session's first message also waits for the brief.
+    /// A GET on the caller's own clock, such as the prompt hook's search,
+    /// which on a session's first message also waits for the brief.
     pub fn get_within(
         &self,
         path: &str,
@@ -174,7 +174,7 @@ impl ApiClient {
 
     /// A POST the caller is willing to wait longer for.
     ///
-    /// Saving a memory is the one request that can take more than an
+    /// Saving a memory is one request that can take more than an
     /// instant: the daemon may have to read a stretch of transcript and ask
     /// a model whether anything the user said establishes it. The agent's
     /// default patience is set by what a hook can afford between turns, and

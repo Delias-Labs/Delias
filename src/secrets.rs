@@ -9,13 +9,14 @@
 //! recognised) are matched on the shape alone. The generic `name = value`
 //! rule redacts any value with letters and digits under a name that always
 //! holds a credential, code included, and elsewhere only a value that looks
-//! generated: a leaked password costs more than a lost line of code.
+//! generated or, under a name like `apiKey`, a quoted one: a leaked password costs
+//! more than a lost line of code.
 //!
 //! Known limit: a secret with no shape is not caught — `password = hunter2`
 //! (too short to look generated), a passphrase of words, a key pasted with no
 //! name in front of it and no provider prefix. `<private>` is for those.
-//! And a quoted value with digits under a name ending in `Token`, such as a
-//! protocol's `progressToken`, is redacted although it is not a credential,
+//! And a value with letters and digits under a name ending in `Token`, such as
+//! a protocol's `progressToken`, is redacted although it is not a credential,
 //! and so is a generated-looking value under an upper-case name ending in
 //! `_KEY` that is public, such as `PUBLIC_KEY=AAAAC3Nz…`. Under such a name,
 //! or one with `private` in it, a value that does not look generated or that

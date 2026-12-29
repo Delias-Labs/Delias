@@ -13,7 +13,7 @@ compares against what competitors publish.
 """
 import json, re, sys
 
-# Porter, as in the SQuAD/LoCoMo evaluation scripts. Written out rather than
+# Porter, as in the LoCoMo evaluation script. Written out rather than
 # imported so the benchmark has no dependency to install and no version of
 # nltk to disagree about.
 _STEP2 = {"ational": "ate", "tional": "tion", "enci": "ence", "anci": "ance",

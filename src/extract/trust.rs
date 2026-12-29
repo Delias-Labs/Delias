@@ -24,8 +24,8 @@ pub(super) fn takes_a_pushed_fact_away(new: &str, existing: &str) -> bool {
 /// shim posts to, and the Streamable HTTP transport's direct backend — so
 /// neither is a way round the check.
 ///
-/// The store is locked twice, briefly, and deliberately not held across the
-/// middle: reading the stretch is up to four megabytes and asking the model
+/// The store is locked only briefly, and deliberately not held across the
+/// slow part: reading the stretch is up to four megabytes and asking the model
 /// is a call over the network, and everything else in the daemon — every
 /// recall, every hook, every other save — waits on that one lock.
 pub fn prepare_saved(
@@ -158,8 +158,8 @@ pub fn held_back(content: &str, parts: &Parts, llm: &(dyn crate::llm::Voucher + 
     // as of the range — `evidence_parts` reaches one budget further for a
     // first turn precisely because the window used to cut one off — so what
     // arrives empty really is a stretch with nobody in it. The one case that excuses the check is a
-    // stretch that can no longer be read at all, and that arrives as
-    // `None` rather than as emptiness.
+    // stretch that can no longer be read at all, and that never gets here:
+    // `prepare_saved` lets the memory through.
     crate::steer::needs_vouching(content, &parts.said_by_user) && unvouched(content, &[parts], llm)
 }
 

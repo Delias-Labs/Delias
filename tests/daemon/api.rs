@@ -477,8 +477,7 @@ fn a_memory_held_back_can_be_let_through_from_the_dashboard() {
     assert!(offered["markdown"].as_str().unwrap().contains("mirror"));
 }
 
-/// A job that ran out of attempts must be recoverable from the dashboard —
-/// otherwise a transient outage silently costs the user those memories.
+/// Retrying a job that is not parked is a 404, not a success.
 #[test]
 fn a_parked_job_can_be_put_back_in_the_queue() {
     let d = Daemon::start();
