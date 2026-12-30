@@ -2,7 +2,7 @@
 //! restart.
 
 use super::*;
-use crate::extract::queue::{STALE_RUN, drop_gone};
+use crate::extract::queue::{LAST_ERROR, STALE_RUN, drop_gone, key_refused, note_compute};
 
 #[test]
 fn a_failing_provider_backs_off_and_keeps_the_error_visible() {
@@ -295,6 +295,135 @@ fn a_bad_key_is_parked_after_max_attempts() {
     }
     let job = &s.lock().unwrap().jobs(None, 10).unwrap()[0];
     assert_eq!((job.status.as_str(), job.attempts), ("error", MAX_ATTEMPTS));
+}
+
+/// What the last call ran into is kept until one is answered: through a job
+/// given up on, and one done without asking the model anything.
+#[test]
+fn the_last_error_stays_until_a_call_is_answered() {
+    let s = Arc::new(Mutex::new(store()));
+    let last = || s.lock().unwrap().meta_get(LAST_ERROR).unwrap();
+    let run = |llm: &dyn Extractor| {
+        s.lock().unwrap().make_jobs_due();
+        drain_once(&s, llm, None).unwrap();
+    };
+    let refused = "anthropic api 401 Unauthorized: authentication_error";
+    queued_job(&s);
+    for _ in 0..MAX_ATTEMPTS {
+        run(&MockExtractor::failing(refused));
+        assert_eq!(last().as_deref(), Some(refused));
+    }
+    assert_eq!(statuses(&s), ["error"]);
+
+    let answers = MockExtractor::returning(Vec::new());
+    s.lock()
+        .unwrap()
+        .enqueue(
+            "extract",
+            &serde_json::json!({"path": "/nowhere/gone.jsonl", "start": 0, "end": 9}),
+        )
+        .unwrap();
+    run(&answers);
+    assert!(answers.seen.lock().unwrap().is_empty());
+    assert_eq!(last().as_deref(), Some(refused));
+
+    queued_job(&s);
+    run(&MockExtractor::failing("openai api 429 Too Many Requests"));
+    assert_eq!(last().as_deref(), Some("openai api 429 Too Many Requests"));
+    run(&answers);
+    assert_eq!(answers.seen.lock().unwrap().len(), 1);
+    assert_eq!(last(), None);
+
+    struct TurnedAway;
+    impl Extractor for TurnedAway {
+        fn extract(&self, _c: &str) -> Result<Vec<Extracted>> {
+            Err(crate::claude_code::Held {
+                why: crate::claude_code::Why::PlanLimit,
+                until: i64::MAX,
+                said: String::new(),
+            }
+            .into())
+        }
+        fn describe(&self) -> String {
+            "turned away".into()
+        }
+    }
+    queued_job(&s);
+    run(&TurnedAway);
+    assert_eq!(last(), None);
+}
+
+/// Why there was no answer is kept with the error, and nothing else of what
+/// lies under it: a reply that would not parse is quoted there.
+#[test]
+fn why_there_was_no_answer_is_kept_and_a_quoted_reply_is_not() {
+    struct Fails(fn() -> anyhow::Error);
+    impl Extractor for Fails {
+        fn extract(&self, _c: &str) -> Result<Vec<Extracted>> {
+            Err(self.0())
+        }
+        fn describe(&self) -> String {
+            "fails".into()
+        }
+    }
+    let unanswered = Fails(|| anyhow::Error::new(ureq::Error::HostNotFound).context("calling x"));
+    let unread = Fails(|| anyhow::anyhow!("invalid type: \"we use Postgres\"").context("not JSON"));
+    for (llm, kept) in [
+        (unanswered, "calling x: host not found"),
+        (unread, "not JSON"),
+    ] {
+        let s = Arc::new(Mutex::new(store()));
+        queued_job(&s);
+        s.lock().unwrap().make_jobs_due();
+        drain_once(&s, &llm, None).unwrap();
+        let last = s.lock().unwrap().meta_get(LAST_ERROR).unwrap();
+        assert_eq!(last.as_deref(), Some(kept));
+    }
+}
+
+/// A restart does not cure a refused key; another key, model or provider
+/// starts clean.
+#[test]
+fn the_last_error_goes_with_the_key_it_was_met_with() {
+    let with = |key: &str, model: &str| crate::llm::Compute::Anthropic {
+        key: key.into(),
+        model: model.into(),
+    };
+    let s = store();
+    note_compute(&s, &with("old", "haiku")).unwrap();
+    for (next, kept) in [
+        (with("old", "haiku"), true),
+        (with("new", "haiku"), false),
+        (with("new", "sonnet"), false),
+        (crate::llm::Compute::None, false),
+        (with("new", "sonnet"), false),
+    ] {
+        s.meta_set(LAST_ERROR, "anthropic api 401 Unauthorized")
+            .unwrap();
+        note_compute(&s, &next).unwrap();
+        assert_eq!(s.meta_get(LAST_ERROR).unwrap().is_some(), kept, "{next:?}");
+    }
+}
+
+#[test]
+fn a_refused_key_is_told_from_other_failures() {
+    for key in [
+        "openai api 401 Unauthorized: invalid_api_key",
+        "gemini api 400 Bad Request: API_KEY_INVALID",
+    ] {
+        assert!(key_refused(key), "{key}");
+    }
+    for other in [
+        "gemini api 400 Bad Request: INVALID_ARGUMENT",
+        "anthropic api 400 Bad Request: credit_balance_too_low",
+        "openai api 403 Forbidden: unsupported_country_region_territory",
+        "openrouter api 403 Forbidden",
+        "openai api 404 Not Found: model_not_found",
+        "openai api 429 Too Many Requests: insufficient_quota",
+        "calling openrouter",
+    ] {
+        assert!(!key_refused(other), "{other}");
+    }
 }
 
 /// A restart gives the attempt back, but a job interrupted MAX_DEFERRALS

@@ -25,6 +25,9 @@ or local model that it finds.
 
 With no model at all, your agent still saves memories itself.
 
+If no notes come, run `delias doctor`. It names the error the last call ran into, and says so when
+the provider did not accept your key.
+
 ## What a model is asked to do
 
 - **Write notes.** One call for each stretch of up to 40,000 characters, or 8,000 for a local

@@ -349,6 +349,19 @@ fn extraction(config: &Config, status: &serde_json::Value, tally: &mut Tally) ->
                 found.label()
             );
         }
+        (_, Some(provider)) if running["last_error"].is_string() => {
+            tally.problems += 1;
+            let error = running["last_error"].as_str().unwrap_or_default();
+            match crate::extract::key_refused(error) {
+                true => println!(
+                    "· extraction     {provider} — its key was not accepted ({error}). Give Delias \
+                     a new one the way you gave this one: `delias setup --key <KEY>`, or the \
+                     variable in your shell, then `delias daemon stop` and `delias daemon start` \
+                     in a new terminal"
+                ),
+                false => println!("· extraction     {provider} — the last call failed: {error}"),
+            }
+        }
         (crate::llm::Compute::ClaudeCode { .. }, Some(provider)) if provider == compute.label() => {
             println!(
                 "· extraction     {provider} — your own Claude Code, on its login and its \

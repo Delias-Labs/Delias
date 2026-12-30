@@ -229,6 +229,7 @@ async fn serve(
     if compute != crate::llm::Compute::None && config.saved_compute().is_none() {
         store.meta_set(COMPUTE_FOUND, &compute.label())?;
     }
+    crate::extract::note_compute(&store, &compute)?;
     let local_off = store
         .meta_get(crate::local_embed::META_KEY)?
         .is_some_and(|v| v == "off");
@@ -498,6 +499,7 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
         "available": crate::update::available(&store),
     });
     counts["capture_paused"] = serde_json::json!(crate::watcher::capture_paused(&store));
+    let last_error = store.meta_get(crate::extract::LAST_ERROR)?;
     drop(store);
     counts["extraction"] = match &state.compute {
         crate::llm::Compute::None => serde_json::json!({
@@ -517,6 +519,9 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
             }),
         },
     };
+    if let Some(error) = last_error {
+        counts["extraction"]["last_error"] = error.into();
+    }
     Ok(Json(counts))
 }
 

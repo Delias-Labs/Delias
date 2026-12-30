@@ -3,7 +3,7 @@
   "name": "delias",
   "displayName": "Delias",
   "description": "Memory that survives compaction. Captures what your sessions establish, hands it back at the start of the next one.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "license": "Apache-2.0",
   "repository": "https://github.com/Delias-Labs/Delias",
   "keywords": ["memory", "context", "mcp", "local-first"],

@@ -74,7 +74,11 @@ fn run_stretch(
                 .collect();
             match said.is_empty() {
                 true => Ok(Vec::new()),
-                false => llm.extract(&reading(&stored, &said.join("\n\n"))),
+                false => {
+                    let found = llm.extract(&reading(&stored, &said.join("\n\n")));
+                    note_outcome(&store.lock().unwrap(), found.as_ref().err());
+                    found
+                }
             }
         };
         let (from_prose, from_reports) = (extract(prose)?, extract(reports)?);
@@ -485,12 +489,61 @@ pub const MAX_DEFERRALS: i64 = 24;
 /// The HTTP status a provider answered with, if it answered at all. `None`
 /// is the interesting case: the request never got a reply, so whether the
 /// other end did the work is not knowable from here.
-fn api_status(e: &anyhow::Error) -> Option<u16> {
-    format!("{e:#}")
+fn api_status(error: &str) -> Option<u16> {
+    error
         .split(" api ")
         .nth(1)
         .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
         .and_then(|d| d.parse::<u16>().ok())
+}
+
+/// The meta key of what the last call to the extraction model ran into, until
+/// one is answered.
+pub(crate) const LAST_ERROR: &str = "extraction_error";
+
+/// The meta key of a hash of the model and key that error was met with.
+const LAST_USED: &str = "extraction_used";
+
+/// Called as the daemon starts: another model or key has met no error yet,
+/// and the same one has not been cured by a restart.
+pub(crate) fn note_compute(store: &Store, compute: &crate::llm::Compute) -> rusqlite::Result<()> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    serde_json::to_string(compute)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    let used = format!("{:x}", hasher.finish());
+    if store.meta_get(LAST_USED)?.as_ref() != Some(&used) {
+        store.meta_delete(LAST_ERROR)?;
+        store.meta_set(LAST_USED, &used)?;
+    }
+    Ok(())
+}
+
+/// What a job ends as does not say this: one with nothing to ask is done too.
+fn note_outcome(store: &Store, error: Option<&anyhow::Error>) {
+    match error {
+        None => store.meta_delete(LAST_ERROR),
+        // The status names what Claude Code waits for by itself.
+        Some(e) if e.is::<crate::claude_code::Held>() => Ok(()),
+        Some(e) => store.meta_set(LAST_ERROR, &with_cause(e)),
+    }
+    .ok();
+}
+
+/// The error, and why there was no answer. Of its causes only the connection's
+/// is kept: another may quote the reply.
+fn with_cause(e: &anyhow::Error) -> String {
+    match e.chain().find_map(|c| c.downcast_ref::<ureq::Error>()) {
+        Some(cause) => format!("{e}: {cause}"),
+        None => e.to_string(),
+    }
+}
+
+/// Whether the provider turned the key down. A 403 does not say so: it is also
+/// for a country, a model or a text. Gemini calls a wrong key a bad request.
+pub(crate) fn key_refused(error: &str) -> bool {
+    api_status(error) == Some(401) || error.ends_with(": API_KEY_INVALID")
 }
 
 /// Of no connection, in lower case: a cause that waiting does not mend.
@@ -517,7 +570,7 @@ pub(crate) const NOT_AN_OUTAGE: [&str; 10] = [
 /// and a stretch too big to answer in time will be too big every time.
 fn transient(e: &anyhow::Error) -> bool {
     let text = format!("{e:#}");
-    match api_status(e) {
+    match api_status(&text) {
         Some(code) => code == 408 || code == 429 || code >= 500,
         // No HTTP status: the request never got an answer, or the answer
         // was cut off while it was being read.

@@ -400,6 +400,39 @@ fn what_a_provider_quotes_from_a_request_is_kept_nowhere() {
     }
 }
 
+/// A key the provider turns down is `doctor`'s to name, and what to do about
+/// it: until then the only sign is that no notes come.
+#[test]
+fn doctor_says_that_the_key_was_not_accepted() {
+    let url = stub(|_| {
+        let error = r#"{"error": {"code": "invalid_api_key"}}"#;
+        ("401 Unauthorized", error.into())
+    });
+    let env = [
+        ("DELIAS_EXTRACT_BASE_URL", url.as_str()),
+        ("DELIAS_EXTRACT_API_KEY", "test"),
+        ("DELIAS_EXTRACT_MODEL", "test"),
+    ];
+    let d = daemon_with(&env, 1, serde_json::json!({}), "we deploy on fridays");
+    d.log_with("custom api 401 Unauthorized");
+    d.cli(&["doctor"]);
+    let (out, _) = d.cli(&["doctor"]);
+    let said = "custom (test) — its key was not accepted (custom api 401 Unauthorized: \
+                invalid_api_key). Give Delias a new one";
+    assert!(out.contains(said), "{out}");
+    // The other is that no agent has saved anything here.
+    assert!(out.contains("Fixed 0 of 2 problem(s)"), "{out}");
+
+    // The error of a key this daemon was not started with.
+    let d = Daemon::start_seeded(&env, |store| {
+        store
+            .meta_set("extraction_error", "custom api 401 Unauthorized")
+            .unwrap()
+    });
+    let (out, _) = d.cli(&["doctor"]);
+    assert!(out.contains("· extraction     custom (test)\n"), "{out}");
+}
+
 /// What answers under an address with a slash at its end is asked there too.
 #[test]
 fn a_local_model_under_an_address_with_a_slash_is_asked() {
