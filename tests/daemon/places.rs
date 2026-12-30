@@ -243,8 +243,10 @@ fn a_folder_is_one_project_however_it_is_spelled() {
     start(&moved);
     for folder in &spelled {
         assert_eq!(read(folder), (4, true), "{folder}");
-        let again = d.save(notes[0], "claude-code", folder);
-        assert_eq!(again["project"], moved, "{folder}");
+    }
+    for folder in &spelled {
+        let later = d.save("the last invoice was paid", "claude-code", folder);
+        assert_eq!(later["project"], moved, "{folder}");
     }
     d.said_in("s2", &spelled[2], "the heron flew away at dusk");
     d.status_when("kept", |s| s["archive"]["passages"] == 2);
