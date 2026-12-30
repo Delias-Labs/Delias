@@ -1236,10 +1236,16 @@ pub fn setup(
     if let Some(key) = key {
         // Providers issue distinctively-shaped keys, so the right one can
         // usually be inferred rather than asked for.
-        let spec = PROVIDERS
-            .iter()
-            .find(|p| guess_provider(&key) == Some(p.label))
-            .unwrap_or(&PROVIDERS[0]);
+        let guessed = guess_provider(&key);
+        let Some(spec) = PROVIDERS.iter().find(|p| guessed == Some(p.label)) else {
+            // Sent to the wrong one, it would take the conversations with it.
+            anyhow::bail!(
+                "this does not look like a key from Anthropic, Google, OpenAI, OpenRouter or \
+                 Groq, so it was not saved. If it is one, put it in your shell profile under its \
+                 provider's name, such as GEMINI_API_KEY, then run `delias daemon stop` and \
+                 `delias daemon start` in a new terminal"
+            );
+        };
         let model = model.unwrap_or_else(|| spec.default_model.to_string());
         let compute = if spec.base_url.is_empty() {
             Compute::Anthropic { key, model }
@@ -1541,7 +1547,7 @@ pub(crate) fn guess_provider(key: &str) -> Option<&'static str> {
         Some("groq")
     } else if k.starts_with("sk-") {
         Some("openai")
-    } else if k.starts_with("AIza") {
+    } else if k.starts_with("AIza") || k.starts_with("AQ.") {
         Some("gemini")
     } else {
         None

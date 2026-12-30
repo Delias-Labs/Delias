@@ -121,6 +121,12 @@ const RULES: &[Rule] = &[
         pattern: r"\b(?P<s>AIza[0-9A-Za-z_-]{35})(?:[^0-9A-Za-z_-]|$)",
         accept: |_, _| true,
     },
+    // What Google AI Studio gives out since May 2026.
+    Rule {
+        kind: "google-api-key",
+        pattern: r"\bAQ\.[0-9A-Za-z_-]{30,}",
+        accept: |v, _| letters_and_digits(v),
+    },
     Rule {
         kind: "stripe-live-key",
         pattern: r"\b[rs]k_live_[A-Za-z0-9]{16,}",
@@ -742,10 +748,15 @@ mod tests {
         redacted(&fake("xoxp-", "98765-zyXw", 40), "slack-token");
         kept("xoxb-tokens are bot tokens");
         redacted(
+            &format!("key={}&q=1", fake("AQ.Ab8", "RN6x_k-3Lm", 47)),
+            "google-api-key",
+        );
+        redacted(
             &format!("key={}&q=1", fake("AIza", "SyD9x_k-3Lm", 35)),
             "google-api-key",
         );
         kept("AIzaSy is how they begin");
+        kept("AQ.Ab8 is how the new ones begin");
         redacted(
             &fake("sk_live_", "4eC39HqLyjWDarjtT1zdp7dc", 24),
             "stripe-live-key",

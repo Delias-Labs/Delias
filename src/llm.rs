@@ -2647,6 +2647,7 @@ mod tests {
         for (key, expected) in [
             ("sk-ant-api03-xxx", "anthropic"),
             ("AIzaSyXXXX", "gemini"),
+            ("AQ.Ab8XXXX", "gemini"),
             ("sk-or-v1-xxx", "openrouter"),
             ("gsk_xxx", "groq"),
             ("sk-proj-xxx", "openai"),

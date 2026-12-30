@@ -81,6 +81,25 @@ fn a_google_key_is_routed_to_the_openai_compatible_client() {
     );
 }
 
+/// A key of an unknown shape is not somebody's by default: saved as one
+/// provider's, it would be sent there, and conversations with it.
+#[test]
+fn a_key_of_an_unknown_shape_is_not_saved() {
+    let d = Daemon::start();
+    let before = d.config_file();
+    let out = delias(&d.home, d.port)
+        .args(["setup", "--key", "xy-Test0nly-not-real"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && said.contains("not saved"),
+        "{said}"
+    );
+    assert!(!said.contains("xy-Test0nly"), "repeats the key: {said}");
+    assert_eq!(d.config_file(), before);
+}
+
 /// Most of this product's audience runs Claude Code on a subscription with no
 /// API key exported. That must degrade, not break: capture keeps running, the
 /// queue keeps filling, and the reason is stated plainly.
