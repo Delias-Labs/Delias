@@ -173,10 +173,11 @@ if WINDOWS:
     chosen = home / "tools [x]"
     lasting(f"{chosen}\\;{without}")
     slashed = str(chosen).replace("\\", "/") + "/"
-    for time_ in ("first", "second"):
+    # Each install puts the one before aside, and takes away what the last one put there.
+    for time_, aside in (("first", 0), ("second", 1), ("third", 1)):
         code, out, took = run(*again, timeout=300, more={"DELIAS_BIN_DIR": slashed, "DELIAS_SKIP_INSTALL": "1"})
-        there = sorted(os.listdir(chosen)) if chosen.is_dir() else None
-        check(f"a folder with brackets and slashes is taken as it is, {time_} time", code == 0 and "is not on your PATH" not in out and there == ["delias.exe"], (code, out, there))
+        there = sorted(os.listdir(chosen)) if chosen.is_dir() else []
+        check(f"a folder with brackets and slashes is taken as it is, {time_} time", code == 0 and "is not on your PATH" not in out and there[:1] == ["delias.exe"] and len(there) == 1 + aside, (code, out, there))
     lasting(without)
     # The user's name in letters that Windows here is not set to.
     letters = home / "größe 名前"
