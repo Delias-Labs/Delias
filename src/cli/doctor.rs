@@ -136,11 +136,7 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
 }
 
 fn daemon(config: &Config, client: &ApiClient, check_only: bool, tally: &mut Tally) {
-    let was = match client.outdated() {
-        Some(why) => Some(why.to_string()),
-        None => client.down(),
-    };
-    match was {
+    match client.amiss() {
         None => println!("· daemon         running on {}", config.base_url()),
         Some(was) if check_only => {
             tally.problems += 1;

@@ -1701,12 +1701,11 @@ pub fn status(config: &Config) -> Result<()> {
             }
             println!("{}", for_saving(serde_json::to_string_pretty(&s)?));
         }
-        Err(e) => match client.down() {
-            Some(why) if why == crate::api_client::NOT_RUNNING => {
-                println!("daemon: {why} (try `delias daemon start`)");
-            }
-            why => println!("daemon: {}", why.unwrap_or_else(|| format!("{e:#}"))),
-        },
+        // By this very answer: asked again, one that has come up would say so.
+        Err(e) if e.is::<ureq::Error>() => {
+            println!("daemon: not running (try `delias daemon start`)");
+        }
+        Err(e) => println!("daemon: {e}"),
     }
     Ok(())
 }

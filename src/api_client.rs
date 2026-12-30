@@ -235,14 +235,21 @@ impl ApiClient {
     /// Why this home's daemon does not answer, for the user to read: none runs,
     /// or another home's has the port. `None` when it does.
     pub fn down(&self) -> Option<String> {
+        self.health().err()
+    }
+
+    /// What this home's daemon says of itself, or why it does not. Whoever
+    /// decides by it asks once: between two answers one may come or leave.
+    fn health(&self) -> std::result::Result<serde_json::Value, String> {
         let asked = self.who(self.agent.get(self.url("/api/health"))).call();
-        let said = match asked {
-            Ok(r) if r.status().is_success() => return None,
-            Ok(mut r) if r.status() == OF_ANOTHER_HOME => r.body_mut().read_json().ok(),
-            _ => None,
-        };
-        let said = said.unwrap_or(serde_json::Value::Null);
-        Some(said["error"].as_str().unwrap_or(NOT_RUNNING).to_string())
+        let not_running = |_| NOT_RUNNING.to_string();
+        let mut answer = asked.map_err(not_running)?;
+        let said = answer.body_mut().read_json().unwrap_or_default();
+        match answer.status() {
+            s if s.is_success() => Ok(said),
+            s if s == OF_ANOTHER_HOME => Err(said["error"].as_str().unwrap_or_default().into()),
+            _ => Err(NOT_RUNNING.into()),
+        }
     }
 
     /// The same question on a caller's own clock.
@@ -295,12 +302,18 @@ impl ApiClient {
         self.start_daemon(LEAVES_WITHIN + 2 * WAIT, &|| self.current())
     }
 
-    /// Does a daemon answer that an upgrade has nothing to do with? By one
-    /// answer: between two, an older one may have left.
+    /// Does a daemon answer that an upgrade has nothing to do with?
     pub fn current(&self) -> bool {
+        self.amiss().is_none()
+    }
+
+    /// `down`, or else `outdated`, by one answer.
+    pub fn amiss(&self) -> Option<String> {
         let own = self.running().is_some();
-        self.get("/api/health")
-            .is_ok_and(|health| !own || gives_way(&health, starts_apart()).is_none())
+        match self.health() {
+            Ok(health) if own => gives_way(&health, starts_apart()).map(str::to_string),
+            said => said.err(),
+        }
     }
 
     /// What a new daemon does first: an older one is told to stop, and one
@@ -424,7 +437,7 @@ impl ApiClient {
     }
 }
 
-pub const NOT_RUNNING: &str = "not running";
+const NOT_RUNNING: &str = "not running";
 
 /// The status of an answer to a client whose memory is in another home:
 /// "Misdirected Request".

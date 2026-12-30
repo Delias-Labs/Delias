@@ -809,6 +809,39 @@ fn a_daemon_of_another_home_is_not_taken_for_ours() {
     assert!(ok, "{said}");
 }
 
+/// One that comes up right after a command has asked is not there for it: the
+/// command says so, and does not ask again to say something else.
+#[test]
+fn what_a_command_says_of_the_daemon_is_one_answer() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (send, asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for (nth, peer) in listener.incoming().enumerate() {
+            let mut peer = peer.unwrap();
+            let read = peer.read(&mut [0; 4096]);
+            send.send(()).unwrap();
+            // The first of each command's gets no answer, any other a good one.
+            if nth % 2 == 1 && read.is_ok() {
+                let answer = b"HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n\r\n{}";
+                peer.write_all(answer).ok();
+            }
+        }
+    });
+    let home = scratch("delias-one-answer");
+    for args in [&["status"][..], &["daemon", "stop"]] {
+        let out = delias(&home, port).args(args).output().unwrap();
+        let said = String::from_utf8(out.stdout).unwrap();
+        assert!(said.starts_with("daemon: not running"), "{args:?}: {said}");
+        assert_eq!(asked.try_iter().count(), 1, "{args:?} asked again");
+        // The other half of the pair, for the next command to begin anew.
+        let mut rest = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        rest.write_all(b"x").unwrap();
+        asked.recv().unwrap();
+    }
+}
+
 /// A company's proxy, named in the environment, knows nothing of this machine.
 #[test]
 fn a_proxy_is_not_asked_for_the_daemon() {
