@@ -1,0 +1,59 @@
+name: Windows trial, shells
+
+on:
+  push:
+    branches: [windows-trial]
+    paths: ['.github/workflows/windows-trial-ps.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  shells:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      # The published 0.1.3 has no file for Windows: how far the script comes is
+      # the question, so a made-up archive is served here.
+      - name: An archive
+        shell: bash
+        run: |
+          mkdir -p served && cp "$(command -v whoami.exe || echo /c/Windows/System32/whoami.exe)" served/delias.exe
+          cd served && /c/Windows/System32/tar.exe -czf delias-x86_64-pc-windows-msvc.tar.gz delias.exe
+          sha256sum delias-x86_64-pc-windows-msvc.tar.gz > delias-x86_64-pc-windows-msvc.tar.gz.sha256
+          cat *.sha256
+      - name: From PowerShell 7, through node
+        shell: pwsh
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          $env:PSModulePath
+          Set-Content try.js @'
+          const { spawnSync } = require('child_process');
+          const run = (name, env, args) => {
+            const r = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', ...args], { encoding: 'utf8', env });
+            console.log(`=== ${name}: status ${r.status}\n${r.stdout}${r.stderr}`);
+          };
+          const without = { ...process.env };
+          for (const k of Object.keys(without)) if (k.toLowerCase() === 'psmodulepath') delete without[k];
+          for (const [name, env] of [['inherited', process.env], ['without', without]]) {
+            run(name + ' path', env, ['-Command', '$PSVersionTable.PSVersion.ToString(); $env:PSModulePath']);
+            for (const c of ['Get-FileHash try.js -Algorithm SHA256', 'Write-Host hi', 'New-Item -ItemType Directory made-' + name, 'Test-Path try.js',
+              'Get-Content try.js -Raw | Out-Null', 'Remove-Item none -ErrorAction SilentlyContinue',
+              '1,2 | Where-Object { $_ } | ForEach-Object { $_ }', 'Join-Path a b', '(Get-Command Invoke-WebRequest).Source'])
+              run(name + ' ' + c.slice(0, 40), env, ['-Command', "$ErrorActionPreference = 'Stop'; " + c]);
+          }
+          '@
+          node try.js
+      - name: The installer from PowerShell 7, through node
+        shell: pwsh
+        run: |
+          $server = Start-Process python -ArgumentList '-I','-m','http.server','8099','--bind','127.0.0.1','-d','served' -PassThru -NoNewWindow
+          Start-Sleep 3
+          $env:DELIAS_BASE_URL = 'http://127.0.0.1:8099'
+          $env:DELIAS_SKIP_INSTALL = '1'
+          $env:DELIAS_BIN_DIR = "$env:RUNNER_TEMP\bin"
+          node -e "const r = require('child_process').spawnSync('powershell', ['-NoProfile','-ExecutionPolicy','Bypass','-File','install.ps1'], {stdio: 'inherit'}); console.log('status', r.status)"
+          Get-ChildItem $env:DELIAS_BIN_DIR -ErrorAction SilentlyContinue
+          Stop-Process $server.Id
+          exit 0
