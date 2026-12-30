@@ -5,6 +5,7 @@ UNIT, DAEMON = ("--lib",), ("--test", "daemon")
 CASES = [
     ("the number of a held file", "src/os/windows.rs", ".access_mode(0)", ".read(true)", UNIT, "a_file_that_another_program_holds_keeps_its_number"),
     ("a program no job takes", "src/os/windows.rs", "TerminateProcess(self.0.1.as_raw_handle() as HANDLE, 1);", "", UNIT, "a_program_that_no_job_takes_is_ended_all_the_same"),
+    ("ending a program", "src/os/windows.rs", "|p| p.kill());", "|_| true);", UNIT, "npx_is_stepped_over_and_a_process_that_ended_is_gone"),
     ("a number asked for twice", "src/os/windows.rs", "[usize::from(pid == own)..]", "[..]", UNIT, "npx_is_stepped_over_and_a_process_that_ended_is_gone"),
     ("the port of one that has ended", "src/daemon.rs", "let listener = listen(addr)?;", "let listener = std::net::TcpListener::bind(addr)?;", DAEMON, "an_older_daemon_is_replaced_by_whoever_finds_it"),
     ("the mark of the one before", "src/api_client.rs", "false => replaces.env_remove(REPLACES_TIED),", "false => replaces,", DAEMON, "a_daemon_that_would_end_with_its_agent_is_replaced"),

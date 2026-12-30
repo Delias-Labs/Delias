@@ -1,102 +1,15 @@
-diff --git a/src/llm.rs b/src/llm.rs
-index e31c1f3..0e8904d 100644
---- a/src/llm.rs
-+++ b/src/llm.rs
-@@ -1355,7 +1355,14 @@ fn listed_models(base_url: &str, timeout: std::time::Duration, local: bool) -> O
-         .timeout_global(Some(std::time::Duration::from_secs(3)))
-         .build()
-         .into();
--    let mut resp = agent.get(format!("{base_url}/models")).call().ok()?;
-+    let since = std::time::Instant::now();
-+    tracing::warn!("TRIAL asks {base_url}");
-+    let mut resp = agent
-+        .get(format!("{base_url}/models"))
-+        .call()
-+        .inspect_err(|e| tracing::warn!("TRIAL models: {e:?} after {:?}", since.elapsed()))
-+        .ok()?;
-+    tracing::warn!("TRIAL models came after {:?}", since.elapsed());
-     let body: serde_json::Value = resp.body_mut().read_json().ok()?;
-     let tags = format!("{}/api/tags", base_url.trim_end_matches("/v1"));
-     let asked = agent
-diff --git a/tests/daemon/claude_code.rs b/tests/daemon/claude_code.rs
-index b4e31bb..5354bc4 100644
---- a/tests/daemon/claude_code.rs
-+++ b/tests/daemon/claude_code.rs
-@@ -305,11 +305,26 @@ fn a_cloud_model_is_not_taken_for_a_local_one() {
-             &local,
-         ),
-     ] {
-+        mark(format!("case {case} at {url}"));
-+        let still = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-+        let ended = still.clone();
-+        std::thread::spawn(move || {
-+            let mut last = Instant::now();
-+            while !ended.load(std::sync::atomic::Ordering::Relaxed) {
-+                std::thread::sleep(Duration::from_millis(50));
-+                if last.elapsed() > Duration::from_millis(300) {
-+                    mark(format!("the test process stood still for {:?}", last.elapsed()));
-+                }
-+                last = Instant::now();
-+            }
-+        });
-         let d = Daemon::start_with(&[("DELIAS_LOCAL_URL", &url)]);
-+        still.store(true, std::sync::atomic::Ordering::Relaxed);
-         assert_eq!(
-             &d.get("/api/status")["extraction"]["provider"],
-             found,
--            "{case}"
-+            "{case}: {}",
-+            std::fs::read_to_string(d.home.join("stderr")).unwrap()
-         );
-     }
- }
 diff --git a/tests/daemon/main.rs b/tests/daemon/main.rs
-index ba0c119..95b0399 100644
+index ba0c119..fc15f5b 100644
 --- a/tests/daemon/main.rs
 +++ b/tests/daemon/main.rs
-@@ -466,10 +466,15 @@ fn stub(reply: impl Fn(&str) -> (&'static str, Vec<u8>) + Send + Sync + 'static)
-     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-     let url = format!("http://{}", listener.local_addr().unwrap());
-     let reply = std::sync::Arc::new(reply);
-+    let port = listener.local_addr().unwrap().port();
-+    mark(format!("{port} listens"));
+@@ -469,7 +469,10 @@ fn stub(reply: impl Fn(&str) -> (&'static str, Vec<u8>) + Send + Sync + 'static)
      std::thread::spawn(move || {
--        for mut stream in listener.incoming().flatten() {
-+        for stream in listener.incoming() {
-+            mark(format!("{port} accepted {:?}", stream.as_ref().map(|s| s.peer_addr())));
-+            let Ok(mut stream) = stream else { continue };
+         for mut stream in listener.incoming().flatten() {
              let reply = reply.clone();
++            let accepted = Instant::now();
              std::thread::spawn(move || {
-+                mark(format!("{port} its thread runs"));
++                let late = accepted.elapsed().as_millis();
++                std::io::Write::write_all(&mut std::io::stderr(), format!("MARK {late}\n").as_bytes()).ok();
                  let mut raw = Vec::new();
                  let mut buf = [0u8; 8192];
                  // Headers, then as much body as they announce.
-@@ -495,19 +500,27 @@ fn stub(reply: impl Fn(&str) -> (&'static str, Vec<u8>) + Send + Sync + 'static)
-                         break;
-                     }
-                 }
-+                mark(format!("{port} was asked {:?}", String::from_utf8_lossy(&raw).lines().next()));
-                 let (status, body) = reply(&String::from_utf8_lossy(&raw));
-                 let _ = write!(
-                     stream,
-                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                     body.len()
-                 );
--                let _ = stream.write_all(&body);
-+                let wrote = stream.write_all(&body);
-+                mark(format!("{port} answered {wrote:?}"));
-             });
-         }
-+        mark(format!("{port} listens no more"));
-     });
-     url
- }
- 
-+fn mark(what: String) {
-+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
-+    eprintln!("MARK {}.{:03} {what}", now.as_secs() % 100_000, now.subsec_millis());
-+}
-+
- /// What a request `stub` was given carries after its headers.
- fn body_of(request: &str) -> &str {
-     request.split_once("\r\n\r\n").map_or("", |(_, body)| body)

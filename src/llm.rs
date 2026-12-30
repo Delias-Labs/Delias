@@ -1344,22 +1344,24 @@ pub fn unsure_of() -> Option<&'static str> {
     UNSURE.get().map(String::as_str)
 }
 
-/// The models a runtime at `base_url` runs itself, if it is found there within
+/// The models a runtime at `base_url` runs itself, if it answers within
 /// `timeout`. Ollama lists its cloud models among the pulled ones, under any
 /// name, and only its own API tells which they are. Where it does not tell,
 /// the answer is none if they are to be `local` for certain, and all if not.
 fn listed_models(base_url: &str, timeout: std::time::Duration, local: bool) -> Option<Vec<String>> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_connect(Some(timeout))
-        // Somebody is there, so a slow answer is worth the wait.
-        .timeout_global(Some(std::time::Duration::from_secs(3)))
+        .timeout_global(Some(timeout))
         .build()
         .into();
     let mut resp = agent.get(format!("{base_url}/models")).call().ok()?;
     let body: serde_json::Value = resp.body_mut().read_json().ok()?;
     let tags = format!("{}/api/tags", base_url.trim_end_matches("/v1"));
+    // Somebody is there, so a slow answer is worth the wait.
     let asked = agent
         .get(tags)
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(3)))
+        .build()
         .call()
         .and_then(|mut r| r.body_mut().read_to_string());
     let tags: serde_json::Value = match asked {

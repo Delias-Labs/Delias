@@ -22,16 +22,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: alone
-            tests: a_cloud_model_is_not_taken_for_a_local_one
-            times: 8
-          - name: together
-            tests: 'api:: archive:: brief:: claude_code:: hooks::'
-            times: 3
+        name: [first, second, third]
     name: ${{ matrix.name }}
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -46,9 +40,13 @@ jobs:
       - name: Rounds
         shell: bash
         run: |
-          for i in $(seq ${{ matrix.times }}); do
+          failed=0
+          for i in 1 2 3 4; do
             echo "--- round $i"
-            cargo test --test daemon -- ${{ matrix.tests }} > round.txt 2>&1 || true
-            grep -aE '^test result' round.txt
-            grep -aE 'MARK|TRIAL|FAILED$|panicked at' round.txt || true
+            cargo test --test daemon -- > round.txt 2>&1 || failed=$((failed + 1))
+            grep -aE '^test result|FAILED$|panicked at' round.txt
+            grep -aoE 'MARK [0-9]+' round.txt | cut -d' ' -f2 | sort -n | awk '{a[NR]=$1} END {print NR " threads, ms late: median " a[int((NR+1)/2)] ", 99% " a[int(NR*0.99)] ", worst " a[NR]}'
+            grep -a -A25 'panicked at' round.txt | head -60 || true
           done
+          echo "$failed rounds failed"
+          test "$failed" -eq 0

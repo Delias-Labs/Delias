@@ -99,12 +99,19 @@ fn daemons_naming(dir: &str) -> Vec<String> {
         .collect()
 }
 
+/// By name first, which is quick: this runs as a thread of a test ends, and
+/// Windows starts no other thread of the process until it has.
 #[cfg(windows)]
 fn daemons_naming(dir: &str) -> Vec<String> {
-    sysinfo::System::new_all()
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    let mut system = System::new();
+    let names = ProcessRefreshKind::nothing();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, names);
+    system
         .processes()
-        .keys()
-        .map(|pid| pid.as_u32())
+        .iter()
+        .filter(|(_, p)| p.name().eq_ignore_ascii_case("delias.exe"))
+        .map(|(pid, _)| pid.as_u32())
         .filter(|pid| {
             delias::os::process(*pid).is_some_and(|(args, env)| {
                 args.ends_with("delias daemon run")

@@ -295,6 +295,8 @@ mod tests {
         let found = [&npx, &other].map(|p| seen(p.id()).flatten().unwrap());
         assert_eq!([found[0].shell, found[1].shell], [true, false]);
         assert_eq!(found[0].parent, std::process::id());
+        // Not closed by `wait`, which would end them too.
+        let _open = [npx.stdin.take(), other.stdin.take()];
         for p in [&mut npx, &mut other] {
             end(p.id());
             p.wait().unwrap();
@@ -339,6 +341,8 @@ mod tests {
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
+        // Not closed by `wait`, which would end it too.
+        let _open = child.stdin.take();
         Group::around(&child).unwrap().kill();
         child.wait().unwrap();
     }
