@@ -19,8 +19,13 @@ env:
 
 jobs:
   port:
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [a, b, c, d, e]
+    name: ${{ matrix.name }}
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -35,8 +40,10 @@ jobs:
       - name: Rounds
         shell: bash
         run: |
-          for i in $(seq 25); do
-            cargo test --test daemon -- an_older_daemon_is_replaced > round.txt 2>&1 && r=ok || r=FAILED
+          for i in 1 2 3 4; do
+            cargo test --test daemon -- mcp:: modes:: places:: scopes:: setup:: store_file:: > round.txt 2>&1 && r=ok || r=FAILED
             echo "--- round $i $r"
-            sed 's/\\n/\n/g' round.txt | grep -aE 'PORT|no next daemon' | head -60 || true
+            grep -aE '^test result|FAILED$|panicked at' round.txt || true
+            cat /c/port-trace.txt 2>/dev/null | cut -c1-200 | head -150 || true
+            : > /c/port-trace.txt
           done

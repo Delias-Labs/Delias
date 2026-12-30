@@ -2,31 +2,40 @@ diff --git a/src/daemon.rs b/src/daemon.rs
 index f468b80..4aca8c3 100644
 --- a/src/daemon.rs
 +++ b/src/daemon.rs
-@@ -220,9 +220,27 @@ pub fn run(config: Config) -> anyhow::Result<()> {
+@@ -220,9 +220,36 @@ pub fn run(config: Config) -> anyhow::Result<()> {
  /// Take the port. Windows may keep that of a daemon that has just ended for a
  /// moment, when nobody answers there any more: that is waited for.
  fn listen(addr: std::net::SocketAddr) -> std::io::Result<std::net::TcpListener> {
 -    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
++    macro_rules! port_trace {
++        ($($a:tt)*) => {{
++            use std::io::Write;
++            let line = format!("{} {}\n", addr.port(), format!($($a)*));
++            let mut to = std::fs::File::options().append(true).create(true).open("C:/port-trace.txt").unwrap();
++            to.write_all(line.as_bytes()).unwrap();
++            eprint!("{line}");
++        }};
++    }
 +    let begun = std::time::Instant::now();
 +    let until = begun + std::time::Duration::from_secs(3);
      loop {
          let port = std::net::TcpListener::bind(addr);
 +        if port.is_err() {
 +            let answers = std::net::TcpStream::connect_timeout(&addr, crate::api_client::CONNECT);
-+            eprintln!("PORT {:?} {port:?} connect: {answers:?}", begun.elapsed());
++            port_trace!("PORT {:?} {port:?} connect: {answers:?}", begun.elapsed());
 +            let table = std::process::Command::new("netstat").arg("-ano").output().unwrap();
 +            for line in String::from_utf8_lossy(&table.stdout).lines() {
 +                if line.contains(&format!(":{} ", addr.port())) {
-+                    eprintln!("PORT   {line}");
++                    port_trace!("PORT   {line}");
 +                }
 +            }
 +            let table = std::process::Command::new("tasklist").arg("/fo").arg("csv").output().unwrap();
 +            for line in String::from_utf8_lossy(&table.stdout).lines() {
 +                if ["delias", "daemon-", "netstat"].iter().any(|n| line.contains(n)) {
-+                    eprintln!("PORT   {line}");
++                    port_trace!("PORT   {line}");
 +                }
 +            }
-+            eprintln!("PORT me {}", std::process::id());
++            port_trace!("PORT me {}", std::process::id());
 +        }
          let taken = |e: &std::io::Error| e.kind() == std::io::ErrorKind::AddrInUse;
          if !port.as_ref().is_err_and(taken)
