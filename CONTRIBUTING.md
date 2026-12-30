@@ -8,7 +8,7 @@ a CLI, and a dashboard. [How memory works](docs/memory.md) describes what it doe
 
 - **For a bug,** open an issue with the version, what you did, and what happened. Remove private
   text from logs and transcripts first.
-- **For a fix,** send a pull request with a test that fails without it.
+- **For a fix,** send a pull request to `develop` with a test that fails without it.
 - **For a feature,** open an issue first. The architecture is still moving, and a pull request
   without an agreed issue may be declined.
 - **For a vulnerability,** do not open an issue. Follow [SECURITY.md](SECURITY.md).

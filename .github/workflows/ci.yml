@@ -1,8 +1,10 @@
 name: CI
 
+# A commit goes to `develop` first. The repository's rules let into main only
+# what passed every job here, and let a `v*` tag only onto a commit that did.
 on:
   push:
-    branches: [main]
+    branches: [develop, main]
   pull_request:
 
 env:

@@ -13,7 +13,24 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Nothing is built for a tag on a commit that CI has not passed on main.
+  green:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          passed=$(gh run list --workflow ci.yml --branch main --event push \
+            --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          echo "CI runs passed on main: $passed"
+          test "$passed" -gt 0
+
   build:
+    needs: green
     strategy:
       fail-fast: false
       matrix:
