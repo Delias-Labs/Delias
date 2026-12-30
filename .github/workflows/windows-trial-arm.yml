@@ -1,0 +1,59 @@
+name: Windows trial, the built program
+
+# Only on this branch, which never goes to main.
+on:
+  push:
+    branches: [windows-trial]
+    paths: ['.github/workflows/windows-trial-arm.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  built:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: delias-x86_64-pc-windows-msvc
+          run-id: 52800118412
+          github-token: ${{ github.token }}
+          path: built
+      - name: The archive
+        run: |
+          cd built && ls -l && cat ./*.sha256 && sha256sum -c ./*.sha256
+          tar -xzf ./*.tar.gz && ls -l && ./delias.exe --version && file delias.exe
+      - name: The real agents
+        timeout-minutes: 15
+        run: |
+          npm install -g @anthropic-ai/claude-code @openai/codex
+          mkdir -p "$RUNNER_TEMP/e2e"
+          python -I -u -X utf8 probe/e2e.py built/delias.exe "$RUNNER_TEMP/e2e"
+      - name: Search by meaning
+        if: '!cancelled()'
+        run: |
+          uname -sm
+          python -m http.server 8099 -d built >/dev/null 2>&1 &
+          sleep 2
+          # As people type it: through a pipe.
+          sed "s#/main/install.ps1#/windows-trial/install.ps1#" install.sh | DELIAS_BASE_URL=http://127.0.0.1:8099 sh
+          export PATH="$HOME/.local/bin:$PATH"
+          command -v delias
+          delias remember "Releases are cut from the main branch every Friday"
+          for _ in $(seq 1 100); do
+            delias status | grep '"embedded": 1,' && break
+            sleep 5
+          done
+          time delias search "when do we ship" | tee found
+          grep Friday found
+          delias doctor
