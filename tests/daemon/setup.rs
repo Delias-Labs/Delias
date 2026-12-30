@@ -86,6 +86,7 @@ fn a_google_key_is_routed_to_the_openai_compatible_client() {
 #[test]
 fn a_key_of_an_unknown_shape_is_not_saved() {
     let d = Daemon::start();
+    d.cli(&["setup", "--key", "sk-ant-api03-testonly"]);
     let before = d.config_file();
     let out = delias(&d.home, d.port)
         .args(["setup", "--key", "xy-Test0nly-not-real"])
@@ -98,6 +99,16 @@ fn a_key_of_an_unknown_shape_is_not_saved() {
     );
     assert!(!said.contains("xy-Test0nly"), "repeats the key: {said}");
     assert_eq!(d.config_file(), before);
+
+    // What it advises instead wins over the model that is saved.
+    let named = [
+        ("DELIAS_EXTRACT_BASE_URL", "http://127.0.0.1:1/v1"),
+        ("DELIAS_EXTRACT_API_KEY", "xy-Test0nly-not-real"),
+        ("DELIAS_EXTRACT_MODEL", "theirs"),
+    ];
+    assert!(named.iter().all(|(name, _)| said.contains(name)), "{said}");
+    let (out, _) = d.cli_with(&named, &["setup"]);
+    assert!(out.contains("custom (theirs)"), "{out}");
 }
 
 /// Most of this product's audience runs Claude Code on a subscription with no

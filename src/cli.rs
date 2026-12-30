@@ -1241,9 +1241,10 @@ pub fn setup(
             // Sent to the wrong one, it would take the conversations with it.
             anyhow::bail!(
                 "this does not look like a key from Anthropic, Google, OpenAI, OpenRouter or \
-                 Groq, so it was not saved. If it is one, put it in your shell profile under its \
-                 provider's name, such as GEMINI_API_KEY, then run `delias daemon stop` and \
-                 `delias daemon start` in a new terminal"
+                 Groq, so it was not saved. To use it anyway, or another provider's, set \
+                 DELIAS_EXTRACT_BASE_URL, DELIAS_EXTRACT_API_KEY and DELIAS_EXTRACT_MODEL in your \
+                 shell profile, then run `delias daemon stop` and `delias daemon start` in a new \
+                 terminal"
             );
         };
         let model = model.unwrap_or_else(|| spec.default_model.to_string());

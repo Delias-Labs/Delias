@@ -14,10 +14,12 @@ delias setup --claude-code false              # never use Claude Code
 
 Delias takes the first of these that it finds:
 
-1. the model you chose with `delias setup`
-2. a key in your environment, for Anthropic, Gemini, OpenAI, OpenRouter, or Groq
-3. a model running on your machine, in Ollama or LM Studio
-4. your Claude Code, if it is signed in to a Pro, Max, Ultra, or Team plan
+1. the model that `DELIAS_EXTRACT_BASE_URL`, `DELIAS_EXTRACT_API_KEY`, and `DELIAS_EXTRACT_MODEL`
+   name where the daemon starts, at any address that speaks OpenAI's chat completions
+2. the model you chose with `delias setup`
+3. a key in your environment, for Anthropic, Gemini, OpenAI, OpenRouter, or Groq
+4. a model running on your machine, in Ollama or LM Studio
+5. your Claude Code, if it is signed in to a Pro, Max, Ultra, or Team plan
 
 `delias install` makes this choice without asking. Only `delias install` and `delias setup` choose
 Claude Code. The daemon never switches to it by itself, but when it starts it does use another key

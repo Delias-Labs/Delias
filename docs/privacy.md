@@ -74,7 +74,8 @@ or sent, and again before a row is written. It recognizes:
 **It misses** a key of any other shape, a short password made of words, and, under another `…_KEY`
 name, a short value or one that contains `/`. A password with a quote in it can stay in part or
 whole. So can one whose closing quote is missing, and one deep in a long `.env` file pasted as a
-single line. Wrap those in `<private>`.
+single line. Wrap those in `<private>`. When a new version learns another shape, what is already
+stored stays as it is: `delias discard <session>` deletes a conversation that holds such a key.
 
 **It also removes some things that are not secrets.** Code assigned to such a name goes when it
 contains a digit, so `token = tokens[0]` becomes `token = [redacted secret]`. So does a public
