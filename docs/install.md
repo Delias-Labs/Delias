@@ -176,7 +176,7 @@ To check the signature, use GitHub's CLI and put the tag of your release in `--s
 ```sh
 gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo Delias-Labs/Delias \
   --signer-workflow Delias-Labs/Delias/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.1.2 --hostname github.com
+  --source-ref refs/tags/v0.1.3 --hostname github.com
 ```
 
 Each tarball holds the binary, its license, and the license texts of the libraries inside it.
@@ -188,7 +188,7 @@ belongs to the tarball, add the predicate type:
 ```sh
 gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo Delias-Labs/Delias \
   --signer-workflow Delias-Labs/Delias/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.1.2 --hostname github.com \
+  --source-ref refs/tags/v0.1.3 --hostname github.com \
   --predicate-type https://cyclonedx.org/bom
 ```
 
