@@ -305,6 +305,28 @@ fn free_port() -> u16 {
     }
 }
 
+/// Writes a script that is then run. Another process writes it, and copies a
+/// program below: a program that another test starts at that moment gets a copy
+/// of every file open here, and Linux runs no file that is open for writing.
+fn write_script(path: &std::path::Path, text: &str) {
+    use std::io::Write;
+    let mut child = Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(text.as_bytes()).unwrap();
+    drop(stdin);
+    assert!(child.wait().unwrap().success(), "{}", path.display());
+}
+
+fn copy_program(from: &std::path::Path, to: &std::path::Path) {
+    let copied = Command::new("cp").args([from, to]).status().unwrap();
+    assert!(copied.success(), "{}", to.display());
+}
+
 /// macOS checks a program when it first runs, which takes seconds and on a
 /// busy machine longer than a daemon is waited for.
 fn run_once(exe: &std::path::Path) {
@@ -440,7 +462,7 @@ fn update(d: &Daemon, release: &str, installer: &str, args: &[&str]) -> (String,
     let exe = d.home.join("bin/delias");
     if !exe.exists() {
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        std::fs::copy(env!("CARGO_BIN_EXE_delias"), &exe).unwrap();
+        copy_program(env!("CARGO_BIN_EXE_delias").as_ref(), &exe);
     }
     let out = delias_at(&exe, &d.home, d.port)
         .arg("update")

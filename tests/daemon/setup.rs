@@ -493,16 +493,10 @@ fn install_and_doctor_keep_a_second_profile_as_it_was() {
     // write the entry anew, without its env.
     let calls = d.home.join("claude-calls");
     let claude = bin.join("claude");
-    std::fs::write(
+    write_script(
         &claude,
-        format!("#!/bin/sh\necho \"$@\" >> {}\n", calls.display()),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+        &format!("#!/bin/sh\necho \"$@\" >> {}\n", calls.display()),
+    );
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let dir = config_dir.to_string_lossy().into_owned();
     let extra = [("CLAUDE_CONFIG_DIR", dir.as_str()), ("PATH", path.as_str())];
@@ -667,12 +661,10 @@ fn install_writes_the_mode_commands_and_doctor_repairs_them() {
 /// it, a script standing for `delias` that writes down what it was asked. No
 /// network, and nothing that could reach an install of the developer's own.
 fn offline_release(home: &std::path::Path) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let (stubs, pack) = (home.join("stubs"), home.join("pack"));
     let program = |path: &std::path::Path, text: String| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(path, &text);
     };
     program(
         &pack.join("delias"),
@@ -884,9 +876,7 @@ fn the_plugins_first_session_installs_and_the_next_does_nothing() {
             "#!/bin/sh\n[ \"$1\" = --version ] && echo delias {version} && exit\n\
              echo brew \"$*\" >> \"$HOME/asked\"\n"
         );
-        std::fs::write(&kept, script).unwrap();
-        std::fs::set_permissions(&kept, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        write_script(&kept, &script);
         let out = shell("plugins/delias/bootstrap.sh", &home, &stubs)
             .env("CLAUDE_PLUGIN_DATA", home.join("plugin").join(version))
             .env("HOMEBREW_PREFIX", &brew)
@@ -898,7 +888,7 @@ fn the_plugins_first_session_installs_and_the_next_does_nothing() {
 
     // With `delias` already there and nowhere to note it, the session still
     // starts.
-    std::fs::copy(home.join(".local/bin/delias"), stubs.join("delias")).unwrap();
+    copy_program(&home.join(".local/bin/delias"), &stubs.join("delias"));
     let out = shell("plugins/delias/bootstrap.sh", &home, &stubs)
         .env("CLAUDE_PLUGIN_DATA", home.join("asked/not-a-folder"))
         .output()
@@ -910,7 +900,10 @@ fn the_plugins_first_session_installs_and_the_next_does_nothing() {
 pub(super) fn in_homebrew(d: &Daemon) -> std::path::PathBuf {
     let cellar = d.home.join("brew/Cellar/delias/0.0.1/bin");
     std::fs::create_dir_all(&cellar).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_delias"), cellar.join("delias")).unwrap();
+    copy_program(
+        env!("CARGO_BIN_EXE_delias").as_ref(),
+        &cellar.join("delias"),
+    );
     run_once(&cellar.join("delias"));
     let opt = d.home.join("brew/opt");
     std::fs::create_dir_all(&opt).unwrap();
@@ -954,7 +947,10 @@ fn a_homebrew_with_its_cellar_elsewhere_is_named_by_a_path_that_exists() {
         std::fs::create_dir_all(home.join(".claude")).unwrap();
         let keg = home.join(cellar).join("Cellar/delias/0.0.1");
         std::fs::create_dir_all(keg.join("bin")).unwrap();
-        std::fs::copy(env!("CARGO_BIN_EXE_delias"), keg.join("bin/delias")).unwrap();
+        copy_program(
+            env!("CARGO_BIN_EXE_delias").as_ref(),
+            &keg.join("bin/delias"),
+        );
         run_once(&keg.join("bin/delias"));
         if let Some(prefix) = prefix {
             std::fs::create_dir_all(home.join(prefix).join("opt")).unwrap();
@@ -980,7 +976,6 @@ fn a_homebrew_with_its_cellar_elsewhere_is_named_by_a_path_that_exists() {
 /// Homebrew's file is replaced by Homebrew, never by the installer.
 #[test]
 fn update_asks_homebrew_for_what_homebrew_placed() {
-    use std::os::unix::fs::PermissionsExt;
     let d = Daemon::start();
     let brew = in_homebrew(&d);
     let newer = serve(r#"{"tag_name": "v999.0.0"}"#);
@@ -988,8 +983,7 @@ fn update_asks_homebrew_for_what_homebrew_placed() {
     let command = brew.join("bin/brew");
     std::fs::create_dir_all(command.parent().unwrap()).unwrap();
     let run = |script: &str| {
-        std::fs::write(&command, script).unwrap();
-        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&command, script);
         let exe = brew.join("opt/delias/bin/delias");
         let out = delias_at(&exe, &d.home, d.port)
             .args(["update", "--yes"])
@@ -1407,8 +1401,7 @@ fn the_npm_package_places_the_binary_and_runs_it() {
     assert_eq!(run(), placed);
     let as_version = |version: &str| {
         let said = format!("#!/bin/sh\n[ $1 != --version ] || echo delias {version}\n");
-        std::fs::write(&bin, said).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&bin, &said);
         run()
     };
     assert_eq!(as_version("0.0.9"), placed, "an older one is replaced");
@@ -1433,8 +1426,7 @@ fn the_npm_package_places_the_binary_and_runs_it() {
     std::fs::remove_dir_all(&elsewhere).unwrap();
     std::fs::remove_file(&bin).unwrap();
     let shim = format!("#!/bin/sh\nexec node {} \"$@\"\n", script.display());
-    std::fs::write(&bin, &shim).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(&bin, &shim);
     assert_eq!(run(), placed);
     assert!(elsewhere.join("delias").is_file());
     assert_eq!(std::fs::read_to_string(&bin).unwrap(), shim);

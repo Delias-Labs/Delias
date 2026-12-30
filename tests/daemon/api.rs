@@ -703,7 +703,6 @@ fn an_edit_with_empty_or_overlong_content_is_refused() {
 /// open, and nothing of it is left whether the editor saved or gave up.
 #[test]
 fn an_edited_memory_is_not_left_in_the_temp_folder() {
-    use std::os::unix::fs::PermissionsExt;
     let d = Daemon::start();
     let id = d.save("deploys go out on Tuesdays", "", "")["id"]
         .as_str()
@@ -716,15 +715,13 @@ fn an_edited_memory_is_not_left_in_the_temp_folder() {
         (0, "deploys go out on Fridays"),
     ] {
         let editor = d.home.join("editor");
-        std::fs::write(
+        write_script(
             &editor,
-            format!(
+            &format!(
                 "#!/bin/sh\nls -ld \"$(dirname \"$1\")\" > '{}'\ncp \"$1\" \"$1~\"\necho 'deploys go out on Fridays' > \"$1\"\nexit {exit}\n",
                 d.home.join("seen").display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let (_, ok) = d.cli_with(
             &[
                 ("EDITOR", editor.to_str().unwrap()),
@@ -751,8 +748,7 @@ fn an_edit_that_leaves_its_folder_behind_says_so() {
     let d = Daemon::start();
     let id = d.save("deploys go out on Tuesdays", "", "")["id"].to_string();
     let editor = d.home.join("editor");
-    std::fs::write(&editor, "#!/bin/sh\nchmod 500 \"$(dirname \"$1\")\"\n").unwrap();
-    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(&editor, "#!/bin/sh\nchmod 500 \"$(dirname \"$1\")\"\n");
     let temp = d.home.join("temp");
     std::fs::create_dir(&temp).unwrap();
     let out = delias(&d.home, d.port)

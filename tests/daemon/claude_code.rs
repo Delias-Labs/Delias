@@ -50,9 +50,7 @@ cat $answer
             dir.display()
         );
         let path = dir.join("claude");
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        write_script(&path, &script);
         let fake = Self { dir };
         fake.write("stderr", "");
         fake.write("opening", &format!("{}\n", opening("none")));
