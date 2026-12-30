@@ -2312,6 +2312,15 @@ mod tests {
             Self { store, path }
         }
 
+        /// Install a second ago, and say what time it is. Linux dates a new
+        /// file by a clock some milliseconds behind: made right as a second
+        /// begins, it would pass for older than an install in that second.
+        fn installed_now(&self) -> i64 {
+            let now = crate::store::now();
+            self.meta("history_at", &(now - 1).to_string());
+            now
+        }
+
         /// Say yes to history, as the daemon does: returns what was queued.
         fn allow_history(&self) -> usize {
             self.meta(HISTORY_KEY, HISTORY_DISTIL);
@@ -2692,11 +2701,9 @@ mod tests {
         const N: usize = FILE.len();
         let run =
             |f: &mut Fixture, n: usize, (yes, flush, half, looks): (usize, bool, bool, u32)| {
-                let now = crate::store::now();
                 let fast = "PRAGMA synchronous=OFF";
                 f.store.lock().unwrap().conn.execute_batch(fast).unwrap();
-                f.meta("history_at", &now.to_string());
-                let now = crate::store::iso(now);
+                let now = crate::store::iso(f.installed_now());
                 f.meta(HISTORY_KEY, "forward");
                 f.path = f.path.with_file_name(format!("{n}.jsonl"));
                 let (mut ends, mut asked, mut read_by) = (vec![0], Vec::new(), [N; N]);
@@ -2810,7 +2817,7 @@ mod tests {
     #[test]
     fn history_between_new_lines_is_stepped_over() {
         let f = Fixture::new();
-        f.meta("history_at", &crate::store::now().to_string());
+        f.installed_now();
         let say = |at: &str, text: &str| {
             let from = std::fs::metadata(&f.path).map_or(0, |m| m.len());
             f.say(at, text);
