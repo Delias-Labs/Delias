@@ -1226,7 +1226,9 @@ fn an_older_daemon_is_replaced_by_whoever_finds_it() {
                         if !out.contains("not running") {
                             break out;
                         }
-                        assert!(Instant::now() < until, "{command}: no next daemon: {out}");
+                        let log = || std::fs::read_to_string(home.join("deliasd.log"));
+                        let late = Instant::now() > until;
+                        assert!(!late, "{command}: no next daemon: {out}{:?}", log());
                         std::thread::sleep(Duration::from_millis(50));
                     };
                     // One started by hand has the environment it was given.
@@ -1239,6 +1241,53 @@ fn an_older_daemon_is_replaced_by_whoever_finds_it() {
             });
         }
     });
+}
+
+/// An agent on Windows may end all that its MCP server started, the daemon
+/// too. The hook at the end of its answer puts one there that goes on.
+#[cfg(windows)]
+#[test]
+fn a_daemon_that_would_end_with_its_agent_is_replaced() {
+    let home = scratch("delias-tied");
+    let port = free_port();
+    let hold = std::process::Stdio::piped;
+    let mut mcp = delias(&home, port);
+    mcp.arg("mcp").stdin(hold()).stdout(hold()).stderr(hold());
+    let (_mcp, agent) = delias::os::start_group(&mut mcp).unwrap();
+    let pid = || std::fs::read_to_string(home.join("deliasd.pid")).unwrap_or_default();
+    let status = || {
+        let out = delias(&home, port).arg("status").output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let until = Instant::now() + Duration::from_secs(30);
+        while !done() {
+            assert!(Instant::now() < until, "{what}: {}", status());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    wait("the agent's", &|| !status().contains("not running"));
+    let first = pid();
+    let mut stop = delias(&home, port)
+        .args(["hook", "stop"])
+        .stdin(hold())
+        .spawn()
+        .unwrap();
+    let input = serde_json::json!({"transcript_path": "/none", "session_id": "s"});
+    serde_json::to_writer(stop.stdin.take().unwrap(), &input).unwrap();
+    stop.wait().unwrap();
+    wait("the next", &|| {
+        !["", &first].contains(&pid().as_str()) && !status().contains("not running")
+    });
+    let next = pid();
+    agent.kill();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!status().contains("not running"), "it ended with the agent");
+    assert_eq!(pid(), next);
+    delias(&home, port)
+        .args(["daemon", "stop"])
+        .output()
+        .unwrap();
 }
 
 /// Where the store cannot be opened, the daemon that has it open goes on, and

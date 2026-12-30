@@ -54,6 +54,11 @@ pub fn open_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 /// what a hook can afford between turns.
 pub const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long the daemon may take to be connected to, which a listening port on
+/// this machine does at once. A closed one is refused at once too, except on
+/// Windows, which goes on trying it for two seconds.
+const CONNECT: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// Percent-encode a query-string value (avoids a urlencoding dependency).
 pub fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -72,6 +77,7 @@ impl ApiClient {
     pub fn new(config: &Config) -> Self {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(WAIT))
+            .timeout_connect(cfg!(windows).then_some(CONNECT))
             // Read error bodies ourselves so the daemon's message reaches the user.
             .http_status_as_error(false)
             .build()
@@ -251,21 +257,21 @@ impl ApiClient {
         (here && args.contains("delias daemon run")).then_some(Running { pid, env })
     }
 
-    /// Does a daemon answer that is older than this binary, which is what an
-    /// upgrade leaves running? One that is not this home's own is used as it is.
-    pub fn outdated(&self) -> bool {
-        self.running().is_some()
-            && self.get("/api/health").is_ok_and(|health| {
-                crate::update::older(health["version"].as_str().unwrap_or_default())
-            })
+    /// Why the daemon that answers should be replaced, if it should: an upgrade
+    /// leaves an older one than this binary running, and an agent on Windows may
+    /// take along the one it started. One that is not this home's own is used
+    /// as it is.
+    pub fn outdated(&self) -> Option<&'static str> {
+        self.running()?;
+        gives_way(&self.get("/api/health").ok()?)
     }
 
     /// `ensure_daemon`, and no older one than this binary: this is how an
     /// upgrade takes effect, whoever replaced the file. An older one is used
     /// only where the new cannot open the store.
     pub fn ensure_current(&self) -> Result<()> {
-        if self.outdated() {
-            eprintln!("· replacing the daemon, which is of an older version");
+        if let Some(why) = self.outdated() {
+            eprintln!("· replacing the daemon, which is {why}");
         }
         self.start_daemon(LEAVES_WITHIN + 2 * WAIT, &|| self.current())
     }
@@ -274,21 +280,20 @@ impl ApiClient {
     /// answer: between two, an older one may have left.
     pub fn current(&self) -> bool {
         let own = self.running().is_some();
-        self.get("/api/health").is_ok_and(|health| {
-            !own || !crate::update::older(health["version"].as_str().unwrap_or_default())
-        })
+        self.get("/api/health")
+            .is_ok_and(|health| !own || gives_way(&health).is_none())
     }
 
     /// What a new daemon does first: an older one is told to stop, and one
     /// that is leaving is waited for, because it closes its port before it has
     /// finished. Two over one store would each run the watcher and the queue.
     pub fn take_over(&self) {
-        if self.outdated() {
+        if self.outdated().is_some() {
             return self.stop_daemon();
         }
         // One that has only begun listens already, and is left alone.
-        let port = self.base.trim_start_matches("http://");
-        if std::net::TcpStream::connect(port).is_err()
+        let port = self.base.trim_start_matches("http://").parse();
+        if port.is_ok_and(|port| std::net::TcpStream::connect_timeout(&port, CONNECT).is_err())
             && let Some(last) = self.running()
         {
             self.wait_until_gone(Some(last.pid));
@@ -363,6 +368,9 @@ impl ApiClient {
         // happens to run this.
         if let Some(last) = self.running() {
             daemon.env_clear().envs(last.env);
+            if self.outdated() == Some(TIED) {
+                daemon.env(REPLACES_TIED, "1");
+            }
         }
         // A terminal that closes, or a Ctrl-C at the command that started it,
         // ends that command, and the daemon has to outlive both.
@@ -399,6 +407,21 @@ impl ApiClient {
 /// save, the slowest thing an agent asks for, is waited for.
 pub const LEAVES_WITHIN: std::time::Duration = std::time::Duration::from_secs(40);
 
+/// Set for a daemon that takes over from one that would have ended with its
+/// agent. If this one would too, nobody can do better, and it is left alone.
+pub const REPLACES_TIED: &str = "DELIAS_REPLACES_TIED";
+
+const TIED: &str = "about to end with the agent that started it";
+
+/// Why a daemon that says this of itself should give way to one that this
+/// process starts, if it should.
+fn gives_way(health: &serde_json::Value) -> Option<&'static str> {
+    if crate::update::older(health["version"].as_str().unwrap_or_default()) {
+        return Some("of an older version");
+    }
+    (health["ends_with_agent"] == true && crate::os::may_start_apart()).then_some(TIED)
+}
+
 /// A daemon that runs, and the environment it was started with.
 pub struct Running {
     pub pid: u32,
@@ -423,6 +446,21 @@ mod tests {
         };
         assert_eq!(named(true), (true, false));
         assert_eq!(named(false), (true, true));
+    }
+
+    /// Every hook asks, also while no daemon runs.
+    #[test]
+    fn a_daemon_that_is_not_there_is_not_waited_for() {
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        drop(taken);
+        let client = ApiClient::new(&crate::config::Config {
+            home: crate::store::scratch("delias-nobody"),
+            port,
+        });
+        let begun = std::time::Instant::now();
+        assert!(!client.healthy());
+        assert!(begun.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]

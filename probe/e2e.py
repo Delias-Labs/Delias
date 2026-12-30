@@ -5,7 +5,7 @@ the real Codex with a made-up model server, in a home folder with a space.
 
 Every check prints one line; the exit code is the number of failures.
 """
-import hashlib, http.server, json, os, pathlib, re, shutil, subprocess, sys, tarfile, threading, time, urllib.request
+import hashlib, http.server, json, os, pathlib, re, shutil, socket, subprocess, sys, tarfile, threading, time, urllib.request
 
 WINDOWS = os.name == "nt"
 program, work = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve()
@@ -45,7 +45,8 @@ class Server(http.server.BaseHTTPRequestHandler):
         file = served / self.path.split("?")[0].lstrip("/")
         if file.is_file():
             return self.reply(file.read_bytes(), "text/plain; charset=utf-8" if file.suffix == ".ps1" else "application/octet-stream")
-        self.reply(b'{"data": [], "models": []}')
+        ollama = self.server.server_port == 11434
+        self.reply(b'{"data": [{"id": "qwen"}], "models": [{"model": "qwen"}]}' if ollama else b'{"data": [], "models": []}')
 
     def do_POST(self):
         text = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8", "replace")
@@ -234,6 +235,21 @@ for agent in agents:
     check(f"the daemon that {agent} started outlives it", health(), (home / ".delias" / "deliasd.log").read_text(encoding="utf-8", errors="replace")[-900:])
     status = json.loads(re.search(r"\{.*\}", run(exe, "status")[1], re.S)[0])
     print("      " + json.dumps(status)[:600])
+# A model on this machine is found by itself, where Ollama listens by default.
+if WINDOWS:
+    for name in ("localhost", "127.0.0.1"):
+        begun = time.time()
+        try:
+            socket.create_connection((name, 11434), 10)
+        except OSError as e:
+            print(f"      a closed port at {name}: {type(e).__name__} after {time.time() - begun:.2f} s")
+    ollama = http.server.ThreadingHTTPServer(("127.0.0.1", 11434), Server)
+    ollama.handle_error = lambda *_: None
+    threading.Thread(target=ollama.serve_forever, daemon=True).start()
+    run(exe, "daemon", "stop")
+    del env["DELIAS_LOCAL_URL"]
+    code, out, _ = run(exe, "setup")
+    check("a local model is found", "ollama (qwen)" in run(exe, "status")[1], out[-900:] + run(exe, "status")[1])
 code, out, _ = run(exe, "list", "--all")
 print(out)
 check("the project is the folder as people write it", str(app) in run(exe, "export")[1].replace("\\\\", "\\"), out)

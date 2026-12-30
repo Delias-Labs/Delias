@@ -8,9 +8,10 @@ use std::sync::Arc;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject,
+    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
@@ -111,6 +112,33 @@ pub fn start_apart(cmd: &mut Command) -> io::Result<Child> {
     cmd.creation_flags(APART | CREATE_BREAKAWAY_FROM_JOB)
         .spawn()
         .or_else(|_| cmd.creation_flags(APART).spawn())
+}
+
+/// The limits of what holds this process, a job, if one does.
+fn held() -> Option<u32> {
+    // SAFETY: the limits are a plain structure of the size given with it.
+    unsafe {
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        let said = QueryInformationJobObject(
+            std::ptr::null_mut(),
+            JobObjectExtendedLimitInformation,
+            (&raw mut limits).cast(),
+            size_of_val(&limits) as u32,
+            std::ptr::null_mut(),
+        );
+        (said != 0).then_some(limits.BasicLimitInformation.LimitFlags)
+    }
+}
+
+/// Will this process be ended with the agent it was started by?
+pub fn ends_with_agent() -> bool {
+    held().is_some_and(|limits| limits & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE != 0)
+}
+
+/// Can what this process starts go on after that agent?
+pub fn may_start_apart() -> bool {
+    let leaves = JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+    !ends_with_agent() || held().is_some_and(|limits| limits & leaves != 0)
 }
 
 /// A program and everything it started. They end with the last of its clones,

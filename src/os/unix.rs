@@ -121,6 +121,15 @@ pub fn start_apart(cmd: &mut Command) -> io::Result<Child> {
     cmd.process_group(0).spawn()
 }
 
+/// Nothing a process started is ended with it here, once it is `apart`.
+pub fn ends_with_agent() -> bool {
+    false
+}
+
+pub fn may_start_apart() -> bool {
+    true
+}
+
 /// A program and everything it started.
 #[derive(Clone, PartialEq)]
 pub struct Group(u32);

@@ -468,7 +468,11 @@ async fn check_host(
 }
 
 async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({"ok": true, "version": env!("CARGO_PKG_VERSION")}))
+    let tied = crate::os::ends_with_agent()
+        && std::env::var_os(crate::api_client::REPLACES_TIED).is_none();
+    Json(serde_json::json!({
+        "ok": true, "version": env!("CARGO_PKG_VERSION"), "ends_with_agent": tied,
+    }))
 }
 
 async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {

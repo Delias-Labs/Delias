@@ -75,6 +75,9 @@ an older one there is replaced. After `npm install -g @delias-labs/delias` the c
 
 The plugin downloads the same binary to `~/.local/bin` during the first session, and runs
 `delias install`. If that folder cannot be written, the binary stays in the plugin's own folder.
+On Windows, run the PowerShell line above instead: the plugin starts a shell script, which Windows
+cannot run by itself.
+
 In Claude Code:
 
 ```
