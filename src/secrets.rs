@@ -643,7 +643,8 @@ mod tests {
         let out = scrub(&text);
         let took = started.elapsed();
         assert_eq!(out, "[redacted private-key] x\n".repeat(20_000));
-        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+        // In proportion it takes 0.2 s here, text times headers 131 s; a busy CI machine needed 2.6 s.
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
     }
 
     #[test]
