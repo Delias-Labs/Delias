@@ -1,0 +1,19 @@
+name: Windows probe
+
+# Only on this branch, which never goes to main.
+on:
+  push:
+    branches: [windows-trial]
+    paths: ['probe/**']
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        working-directory: probe
+        run: ./probe.ps1

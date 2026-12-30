@@ -4,6 +4,7 @@ name: Windows trial
 on:
   push:
     branches: [windows-trial]
+    paths: ['src/**', 'tests/**', 'Cargo.*', '.cargo/**']
 
 permissions:
   contents: read
