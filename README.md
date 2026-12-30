@@ -49,16 +49,16 @@ Or run one of these yourself.
 curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.sh | sh
 ```
 
-**npx**
-
-```sh
-npx @delias-labs/delias install
-```
-
 **brew**
 
 ```sh
 brew install delias-labs/tap/delias && delias install
+```
+
+**npx**
+
+```sh
+npx @delias-labs/delias install
 ```
 
 Each puts one binary on your machine and runs `delias install`, which registers Delias with

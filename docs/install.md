@@ -37,15 +37,6 @@ not checked Delias. If you did use a browser, unpack the archive and run
 
 ## Install with a package manager
 
-With npm, on a machine that has Node.js 18 or later:
-
-```sh
-npx @delias-labs/delias install
-```
-
-The package runs the script above for its own version, so the binary is in `~/.local/bin` too, and
-an older one there is replaced. After `npm install -g @delias-labs/delias` the command is `delias` in any terminal.
-
 With Homebrew:
 
 ```sh
@@ -54,6 +45,15 @@ delias install
 ```
 
 Homebrew keeps the binary in its own folder and compares it with the sha256 in the formula.
+
+With npm, on a machine that has Node.js 18 or later:
+
+```sh
+npx @delias-labs/delias install
+```
+
+The package runs the script above for its own version, so the binary is in `~/.local/bin` too, and
+an older one there is replaced. After `npm install -g @delias-labs/delias` the command is `delias` in any terminal.
 
 ## Install through the plugin
 
