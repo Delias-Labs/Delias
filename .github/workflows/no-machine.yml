@@ -1,0 +1,41 @@
+name: No machine
+
+# When GitHub has no machine for a job, it cancels the job after 15 minutes. A
+# release would then stand until a person started that job again. This does it.
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+  # Delias-Labs/homebrew-tap calls this for its own workflow.
+  workflow_call:
+
+permissions:
+  actions: write
+
+jobs:
+  again:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    # The end of a repeated run may start this anew, and one at a time is enough.
+    concurrency: no-machine-${{ github.event.workflow_run.id }}
+    steps:
+      # A job without a machine is cancelled before its first step. Where a job
+      # failed, or a person cancelled the run, nothing is started again.
+      # Known limit: GitHub ends this job too, after six hours.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          while sleep 60; do
+            state=$(gh run view "$RUN" --json status,conclusion,jobs --jq '
+              if .status != "completed" then "running"
+              elif .conclusion == "failure" and all(.jobs[]; .conclusion != "failure")
+                and any(.jobs[]; .conclusion == "cancelled" and (.steps | length) == 0)
+              then "no machine" else "over" end') || continue
+            echo "$(date +%T) $state"
+            case $state in
+              "no machine") gh run rerun "$RUN" --failed || true ;;
+              over) exit 0 ;;
+            esac
+          done
