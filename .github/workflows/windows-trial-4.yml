@@ -1,0 +1,42 @@
+name: Windows trial 4
+
+# Only on this branch, which never goes to main: who holds the port.
+on:
+  push:
+    branches: [windows-trial]
+    paths: ['probe/port.patch', '.github/workflows/windows-trial-4.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-trial-4
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  OPENSSL_SRC_PERL: C:/Strawberry/perl/bin/perl
+
+jobs:
+  port:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.92.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-trial
+          save-if: false
+      - run: git apply probe/port.patch
+      - run: cargo test --no-run --test daemon
+      - name: Rounds
+        shell: bash
+        run: |
+          for i in $(seq 25); do
+            cargo test --test daemon -- an_older_daemon_is_replaced > round.txt 2>&1 && r=ok || r=FAILED
+            echo "--- round $i $r"
+            sed 's/\\n/\n/g' round.txt | grep -aE 'PORT|no next daemon' | head -60 || true
+          done
