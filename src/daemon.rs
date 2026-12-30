@@ -3,6 +3,7 @@ use crate::config::Config;
 use crate::mode::{Choice, Who};
 use crate::project::Asked;
 use crate::store::{ListFilter, Memory, NewMemory, Scopes, Shelf, Store, View};
+use anyhow::Context;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{delete, get, post, put};
@@ -198,9 +199,11 @@ pub fn run(config: Config) -> anyhow::Result<()> {
     // leaving that job stranded. (Jobs a stopped daemon left running are put
     // back by the extraction loop, once they are older than any job runs.)
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.port));
-    let listener = listen(addr, &client)?;
+    let listener = listen(addr, &client)
+        .with_context(|| format!("taking port {}; DELIAS_PORT names another", config.port))?;
     listener.set_nonblocking(true)?;
     config.ensure_home()?;
+    leave_the_folder(&config.home);
     // Before the store, whose upgrade may take a while: others see who is coming.
     std::fs::write(config.pid_path(), std::process::id().to_string())?;
     let store = Store::open(&config.db_path())?;
@@ -216,6 +219,21 @@ pub fn run(config: Config) -> anyhow::Result<()> {
     // been answered by now; what is cut off is a call nobody waits for.
     rt.shutdown_timeout(std::time::Duration::from_secs(1));
     result
+}
+
+/// Not in the project of the agent that started this: Windows lets nobody
+/// rename, move or delete a folder that a process works in. Agents' folders
+/// that are named from there would no longer be found.
+fn leave_the_folder(home: &std::path::Path) {
+    let from_here = |name| {
+        std::env::var_os(name)
+            .is_some_and(|dir| !dir.is_empty() && !std::path::Path::new(&dir).is_absolute())
+    };
+    if !["CLAUDE_CONFIG_DIR", "CODEX_HOME"].iter().any(from_here)
+        && let Err(e) = std::env::set_current_dir(home)
+    {
+        tracing::warn!("could not leave the folder this was started from: {e}");
+    }
 }
 
 /// Take the port. Windows may keep that of a daemon that has just ended for a
@@ -292,6 +310,7 @@ async fn serve(
         }
     });
 
+    let home: Arc<str> = config.home_id().into();
     let mcp = Router::new()
         .nest_service(
             "/mcp",
@@ -345,6 +364,7 @@ async fn serve(
         .route("/api/sessions/latest", get(latest_session))
         .route("/api/sessions/own", get(own_session))
         .route("/api/indicator", get(indicator))
+        .layer(axum::middleware::from_fn_with_state(home, check_home))
         .layer(axum::middleware::from_fn(check_host))
         .with_state(state.clone());
 
@@ -449,7 +469,7 @@ async fn until_stopping(
     answer.map(|body| axum::body::Body::from_stream(body.into_data_stream().take_until(stopping)))
 }
 
-fn is_local(host: &str) -> bool {
+pub(crate) fn is_local(host: &str) -> bool {
     let host = host.rsplit_once(':').map_or(host, |(h, port)| {
         if port.chars().all(|c| c.is_ascii_digit()) {
             h
@@ -458,6 +478,31 @@ fn is_local(host: &str) -> bool {
         }
     });
     host == "127.0.0.1" || host == "localhost" || host == "[::1]"
+}
+
+/// Refuse a client of ours whose memory is in another home: a second user of
+/// this machine, or Delias in WSL and on Windows, which share the port. Each
+/// would otherwise read and fill the other's store.
+async fn check_home(
+    State(home): State<Arc<str>>,
+    headers: HeaderMap,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    match headers.get(crate::mode::HOME_HEADER) {
+        Some(theirs) if theirs.as_bytes() != home.as_bytes() => {
+            let status = StatusCode::from_u16(crate::api_client::OF_ANOTHER_HOME);
+            err(
+                status.expect("a status"),
+                "a Delias of another user or another DELIAS_HOME already runs on this port. \
+                 Give this one a port of its own: set DELIAS_PORT, such as to 5759, where your \
+                 agents start, and run `delias install`",
+            )
+            .into_response()
+        }
+        _ => next.run(req).await,
+    }
 }
 
 /// Reject non-localhost Host headers (DNS-rebinding guard), and writes from
@@ -1833,6 +1878,9 @@ async fn shelf(
 #[derive(Deserialize)]
 struct RelocateBody {
     from: String,
+    /// As it was typed: what is stored may be a path of another system.
+    #[serde(default)]
+    given: Option<String>,
     to: String,
 }
 
@@ -1855,7 +1903,13 @@ async fn relocate(
         Ok(to) if to.is_dir() => to.to_string_lossy().into_owned(),
         _ => return refused(format!("{} is not a folder", body.to)),
     };
-    let from = crate::project::once_at(from);
+    let mut from = crate::project::once_at(from);
+    if let Some(given) = body.given {
+        let store = state.store.lock().unwrap();
+        if !store.holds_project(&from)? && store.holds_project(&given)? {
+            from = given;
+        }
+    }
     if from == to || crate::project::stands(&from) {
         return refused(format!(
             "{from} is still there, so nothing was moved from it"
@@ -1894,8 +1948,7 @@ fn gone(sizes: Vec<(String, i64, i64)>) -> Vec<String> {
     sizes
         .into_iter()
         .filter(|(project, ..)| {
-            let p = std::path::Path::new(project);
-            p.is_absolute() && !p.is_dir()
+            crate::project::is_full(project) && !std::path::Path::new(project).is_dir()
         })
         .map(|(project, notes, passages)| format!("{project} ({notes} notes, {passages} passages)"))
         .collect()

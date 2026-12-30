@@ -41,6 +41,12 @@ jobs:
             shard: 4
           - name: broken5
             shard: 5
+          - name: broken6
+            shard: 6
+          - name: broken7
+            shard: 7
+          - name: broken8
+            shard: 8
     name: ${{ matrix.name }}
     runs-on: windows-latest
     timeout-minutes: 45
@@ -81,4 +87,4 @@ jobs:
           python -I -u -X utf8 probe/e2e.py target/debug/delias.exe "$RUNNER_TEMP/e2e"
       - name: Without each fix its test fails
         if: matrix.shard
-        run: python -I -u -X utf8 probe/broken.py ${{ matrix.shard }} 5
+        run: python -I -u -X utf8 probe/broken.py ${{ matrix.shard }} 8

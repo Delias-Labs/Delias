@@ -79,7 +79,7 @@ pub(super) fn register_codex_mcp(
     };
     let want = agent_writes.unwrap_or_else(|| has(&text));
     let mut changed = false;
-    if !text.contains(&block) {
+    if !text.replace("\r\n", "\n").contains(&block) {
         // Missing or stale: our table is written anew where it stands, and
         // only the keys we write are replaced. An `env` the user put in it,
         // or under it as `[mcp_servers.delias.env]`, stays: that is what

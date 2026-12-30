@@ -21,9 +21,12 @@
     elseif ($env:DELIAS_VERSION -and $env:DELIAS_VERSION -ne 'latest') { "https://github.com/$repo/releases/download/$env:DELIAS_VERSION" }
     else { "https://github.com/$repo/releases/latest/download" }
   $own = Join-Path $env:USERPROFILE '.local\bin'
-  $bin = if ($env:DELIAS_BIN_DIR) { $env:DELIAS_BIN_DIR } else { $own }
+  # In full, and as Windows spells it: `C:/tools` is a folder too, and PATH is
+  # compared by its text.
+  $bin = if ($env:DELIAS_BIN_DIR) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:DELIAS_BIN_DIR) } else { $own }
   $exe = Join-Path $bin 'delias.exe'
-  $first = -not (Test-Path $exe)
+  # Literal, here and below: in a plain path PowerShell takes [ ] for a pattern.
+  $first = -not (Test-Path -LiteralPath $exe)
 
   $tmp = Join-Path ([IO.Path]::GetTempPath()) "delias-$([Guid]::NewGuid())"
   New-Item -ItemType Directory $tmp | Out-Null
@@ -42,7 +45,10 @@
     Write-Host '- checksum ok'
 
     # The one of Windows: Git's takes C: for the name of another machine.
-    & "$env:SystemRoot\System32\tar.exe" -xzf "$tmp\$asset" -C $tmp
+    # And from inside the folder: it reads no path with letters of a language
+    # that Windows is not set to, and this one has the user's name in it.
+    Push-Location -LiteralPath $tmp
+    try { & "$env:SystemRoot\System32\tar.exe" -xzf $asset } finally { Pop-Location }
     if (-not (Test-Path "$tmp\delias.exe")) { throw "could not unpack $asset" }
     # Windows may refuse to run it, and then the one that works has to stay.
     $version = & "$tmp\delias.exe" --version
@@ -54,8 +60,9 @@
     $path = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
     # What a new terminal gets. The one that runs this may have added more itself.
     $all = "$path;" + [Environment]::GetEnvironmentVariable('Path', 'Machine')
-    $there = [Environment]::ExpandEnvironmentVariables($all) -split ';' | ForEach-Object { $_.TrimEnd('\') }
-    if ($there -contains $bin.TrimEnd('\')) {
+    $there = [Environment]::ExpandEnvironmentVariables($all) -split ';' | ForEach-Object { $_.Replace('/', '\').TrimEnd('\') }
+    $known = $there -contains $bin.TrimEnd('\')
+    if ($known) {
       # Nothing to do.
     } elseif (-not $first -or $bin -ne $own) {
       # A folder the user chose, or has taken out of PATH since, is theirs to add.
@@ -64,20 +71,24 @@
       $key.SetValue('Path', (@($bin) + @($path -split ';' | Where-Object { $_ }) -join ';'), 'ExpandString')
       # Only this call tells the programs that run, so that a new terminal knows.
       [Environment]::SetEnvironmentVariable('DELIAS_PATH_SET', $null, 'User')
-      Write-Host "- added $bin to your PATH; terminals open now do not know it yet"
+      $known = $true
+      Write-Host "- added $bin to your PATH; other terminals open now do not know it yet"
     }
+    # And the one that runs this, so that `delias` works in it at once.
+    if ($known -and ($env:Path -split ';') -notcontains $bin) { $env:Path = "$bin;$env:Path" }
     $key.Close()
 
     # The program comes last: where it is, an install has done all the rest.
     # Into its folder first: from another disk it is copied, which can fail.
-    Move-Item -Force "$tmp\delias.exe" "$exe.new"
+    [IO.File]::Delete("$exe.new")
+    [IO.File]::Move("$tmp\delias.exe", "$exe.new")
     # A program that runs can be renamed and not replaced. What the last
     # install put aside goes now, unless something still runs it.
-    Remove-Item "$exe.*.old" -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath $bin -Filter 'delias.exe.*.old' | Remove-Item -ErrorAction SilentlyContinue
     $old = "$exe.$([Guid]::NewGuid()).old"
-    if (Test-Path $exe) { Move-Item $exe $old }
-    try { Move-Item "$exe.new" $exe } catch {
-      if (Test-Path $old) { Move-Item $old $exe }
+    if (Test-Path -LiteralPath $exe) { [IO.File]::Move($exe, $old) }
+    try { [IO.File]::Move("$exe.new", $exe) } catch {
+      if (Test-Path -LiteralPath $old) { [IO.File]::Move($old, $exe) }
       throw
     }
   } finally {

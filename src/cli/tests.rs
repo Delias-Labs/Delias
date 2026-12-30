@@ -603,8 +603,16 @@ fn a_moved_binary_is_repointed_not_duplicated() {
 /// folded when two are the same.
 #[test]
 fn hooks_on_windows_name_a_path_with_spaces() {
-    let (old, new) = (r"C:\Old\delias.exe", r"C:\Users\Jane O'Neil\bin\delias.exe");
     for start in [Start::Directly, Start::PowerShell] {
+        for name in ["O'Neil", "O\u{2019}Neil", "O''\u{2018}Neil"] {
+            a_path_with_spaces(start, &format!(r"C:\Users\Jane {name}\bin\delias.exe"));
+        }
+    }
+}
+
+fn a_path_with_spaces(start: Start, new: &str) {
+    let old = r"C:\Old\delias.exe";
+    {
         let path = tmp_config(
             r#"{"hooks":{"Stop":[{"hooks":[
                 {"type":"command","command":"C:\\tools\\notify.exe","args":["hook","stop"]},
@@ -633,7 +641,13 @@ fn hooks_on_windows_name_a_path_with_spaces() {
         let ours = match start {
             Start::Directly => json!({"type": "command", "command": new, "args": ["hook", "stop"]}),
             _ => {
-                json!({"type": "command", "command": r"& 'C:\Users\Jane O''Neil\bin\delias.exe' hook stop"})
+                let twice = |path: String, quote: char| {
+                    path.replace(quote, &String::from_iter([quote, quote]))
+                };
+                let path = ['\'', '\u{2018}', '\u{2019}']
+                    .into_iter()
+                    .fold(new.to_string(), twice);
+                json!({"type": "command", "command": format!("& '{path}' hook stop")})
             }
         };
         assert_eq!(stop(), std::slice::from_ref(&ours));
@@ -642,7 +656,20 @@ fn hooks_on_windows_name_a_path_with_spaces() {
         root["hooks"]["Stop"] = json!([{ "hooks": [ours.clone()] }, { "hooks": [ours.clone()] }]);
         std::fs::write(&path, root.to_string()).unwrap();
         install_hooks(&path, new, start).unwrap();
-        assert_eq!(stop(), [ours], "the same command twice runs twice");
+        let twice = "the same command twice runs twice";
+        assert_eq!(stop(), std::slice::from_ref(&ours), "{twice}");
+
+        // From a Mac's settings, with what the user set beside it.
+        if start == Start::Directly {
+            root["hooks"]["Stop"] = json!([{ "hooks": [
+                {"type": "command", "command": "/Users/me/.local/bin/delias hook stop", "timeout": 7}
+            ]}]);
+            std::fs::write(&path, root.to_string()).unwrap();
+            install_hooks(&path, new, start).unwrap();
+            let mut kept = ours;
+            kept["timeout"] = json!(7);
+            assert_eq!(stop(), [kept]);
+        }
     }
 }
 

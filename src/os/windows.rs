@@ -44,9 +44,12 @@ pub fn seen(pid: u32) -> Option<Option<Seen>> {
     let what = ProcessRefreshKind::nothing;
     let found = look(pid, what().with_cmd(UpdateKind::Always), |p| {
         let name = p.name().to_string_lossy().to_lowercase();
-        // npx is a `node` with a script of this name.
-        let npx = |a: &std::ffi::OsString| Path::new(a).ends_with("npm/bin/npx-cli.js");
-        let shell = runs_others(name.trim_end_matches(".exe")) || p.cmd().iter().any(npx);
+        // npx, and `npm exec`, are a `node` with a script of this name.
+        let npm = |a: &std::ffi::OsString| {
+            let script = Path::new(a);
+            script.ends_with("npm/bin/npx-cli.js") || script.ends_with("npm/bin/npm-cli.js")
+        };
+        let shell = runs_others(name.trim_end_matches(".exe")) || p.cmd().iter().any(npm);
         (p.parent().map(Pid::as_u32), p.start_time(), shell)
     })?;
     // The system tells no start time of a process that may not be opened.
@@ -223,6 +226,101 @@ impl PartialEq for Group {
     }
 }
 
+/// Keep a file or a folder, and what is put into it from now on, to its owner.
+/// In the user's own folder Windows does so by itself.
+pub fn owner_only(path: &Path) -> io::Result<()> {
+    let path = std::path::absolute(path)?;
+    if home().is_some_and(|home| path.starts_with(home)) {
+        return Ok(());
+    }
+    // Such as a FAT disk, which keeps no rights. What was asked for is done.
+    if let Err(e) = give_to_owner(&path) {
+        let path = path.display();
+        eprintln!("· other users of this computer may be able to read {path}: {e}");
+    }
+    Ok(())
+}
+
+fn give_to_owner(path: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    };
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GetTokenInformation, SetFileSecurityW, TOKEN_QUERY, TOKEN_USER,
+        TokenUser,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let done = |ok: i32| match ok {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    };
+    let wide = |text: &std::ffi::OsStr| -> Vec<u16> {
+        std::os::windows::ffi::OsStrExt::encode_wide(text)
+            .chain([0])
+            .collect()
+    };
+    // SAFETY: each buffer is as long as is said with it, and what the system
+    // hands out is freed once and not used after.
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        done(OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY,
+            &mut token,
+        ))?;
+        let token = OwnedHandle::from_raw_handle(token);
+        // The user's name in the system is at most 68 bytes, after 16 of these.
+        let (mut user, mut long) = ([0u64; 16], 0);
+        done(GetTokenInformation(
+            token.as_raw_handle() as HANDLE,
+            TokenUser,
+            user.as_mut_ptr().cast(),
+            size_of_val(&user) as u32,
+            &mut long,
+        ))?;
+        // Not "the owner": what an administrator makes belongs to them all.
+        let mut name = std::ptr::null_mut();
+        let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        done(ConvertSidToStringSidW(sid, &mut name))?;
+        let long = (0..).take_while(|at| *name.add(*at) != 0).count();
+        let me = String::from_utf16_lossy(std::slice::from_raw_parts(name, long));
+        LocalFree(name.cast());
+        // This user, the system and the administrators, as in a user's folder.
+        let within = if path.is_dir() { "OICI" } else { "" };
+        let rights = ["SY", "BA", &me].map(|who| format!("(A;{within};FA;;;{who})"));
+        let rights = wide(format!("D:P{}", rights.concat()).as_ref());
+        let mut made = std::ptr::null_mut();
+        done(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            rights.as_ptr(),
+            1,
+            &mut made,
+            std::ptr::null_mut(),
+        ))?;
+        let path = wide(path.as_os_str());
+        let set = done(SetFileSecurityW(
+            path.as_ptr(),
+            DACL_SECURITY_INFORMATION,
+            made,
+        ));
+        LocalFree(made);
+        set
+    }
+}
+
+/// A new folder that only its owner can open.
+pub fn private_dir(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir(dir)?;
+    owner_only(dir)
+}
+
+/// An empty file that only its owner can read, in place of what was there.
+pub fn private_file(path: &Path) -> io::Result<std::fs::File> {
+    let file = std::fs::File::create(path)?;
+    owner_only(path)?;
+    Ok(file)
+}
+
 /// The number a file or a folder keeps when it is renamed.
 pub fn number(path: &Path, _meta: &std::fs::Metadata) -> Option<u64> {
     // Asking for no access, as the metadata was read: whoever holds the file
@@ -323,13 +421,14 @@ mod tests {
             cmd.spawn().unwrap()
         };
         let mut npx = start(r"C:\nodejs\node_modules\npm\bin\npx-cli.js");
+        let mut exec = start(r"C:\nodejs\node_modules\npm\bin\npm-cli.js");
         let mut other = start("npx-cli.js");
-        let found = [&npx, &other].map(|p| seen(p.id()).flatten().unwrap());
-        assert_eq!([found[0].shell, found[1].shell], [true, false]);
+        let found = [&npx, &exec, &other].map(|p| seen(p.id()).flatten().unwrap());
+        assert_eq!(found.each_ref().map(|f| f.shell), [true, true, false]);
         assert_eq!(found[0].parent, std::process::id());
         // Not closed by `wait`, which would end them too.
-        let _open = [npx.stdin.take(), other.stdin.take()];
-        for p in [&mut npx, &mut other] {
+        let _open = [npx.stdin.take(), exec.stdin.take(), other.stdin.take()];
+        for p in [&mut npx, &mut exec, &mut other] {
             end(p.id());
             p.wait().unwrap();
             assert_eq!(seen(p.id()), Some(None));
@@ -442,6 +541,29 @@ mod tests {
         let _open = child.stdin.take();
         Group::around(&child).unwrap().kill();
         child.wait().unwrap();
+    }
+
+    /// Every user may read what is made at the top of a disk.
+    #[test]
+    fn a_private_file_outside_the_users_folder_is_the_owners() {
+        let top = Path::new(r"C:\").join(format!("delias-private-{}", std::process::id()));
+        let who = |path: &Path| {
+            let said = Command::new("icacls").arg(path).output().unwrap();
+            let said = String::from_utf8_lossy(&said.stdout).into_owned();
+            (said.matches(":(").count(), said.contains(r"BUILTIN\Users"))
+        };
+        std::fs::create_dir(&top).unwrap();
+        assert!(who(&top).1, "the test shows nothing");
+        let (dir, file) = (top.join("keys"), top.join("export.json"));
+        private_dir(&dir).unwrap();
+        std::fs::write(dir.join("one"), "x").unwrap();
+        std::fs::write(&file, "an older one").unwrap();
+        io::Write::write_all(&mut private_file(&file).unwrap(), b"x").unwrap();
+        let found = [dir.clone(), dir.join("one"), file.clone()].map(|p| who(&p));
+        let read = std::fs::read_to_string(&file);
+        std::fs::remove_dir_all(&top).unwrap();
+        assert_eq!(found, [(3, false); 3]);
+        assert_eq!(read.unwrap(), "x");
     }
 
     /// A scanner or a backup may hold a transcript for itself for a moment.

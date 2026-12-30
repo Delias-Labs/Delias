@@ -184,6 +184,19 @@ const RULES: &[Rule] = &[
         pattern: r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@]*:(?P<s>[^\s/@]+)@[^\s/@]",
         accept: |v, _| not_a_word(v),
     },
+    // The same without a sign between them: `--password value`, `setx NAME value`,
+    // `[Environment]::SetEnvironmentVariable("NAME", "value")`, and
+    // `Set-Item Env:NAME -Value value`.
+    Rule {
+        kind: "secret",
+        pattern: r#"(?i)(?:\bsetx(?:\.exe)?(?:[ \t]+/m)?[ \t]+["']?|\bSetEnvironmentVariable\([ \t]*["']|\benv:\\?|(?:^|[\s"'`])--?)(?P<n>[a-z0-9_.-]*?(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)(?:_?key)?|(?-i:[A-Z][A-Z0-9_]*_KEY))["']?(?:[ \t]*,[ \t]*|[ \t]+-value[ \t]+|[ \t]+)(?P<s>"[^"\n]*"|'[^'\n]*'|\\+"[^"\s]*"|\\+'[^'\s]*'|[^\s"'`;,]+)"#,
+        accept: assigned_secret,
+    },
+    Rule {
+        kind: "secret",
+        pattern: r#"(?i)\bConvertTo-SecureString(?:[ \t]+-(?:String|AsPlainText|Force))*[ \t]+(?P<s>"[^"\n]*"|'[^'\n]*'|[^\s"'`;,()|&<>-][^\s"'`;,()]*)"#,
+        accept: |v, _| not_a_placeholder(v.trim_matches(['"', '\''])),
+    },
     // Last, so a value one of the rules above recognised keeps its kind.
     // The name must end in the word (`DEPLOY_TOKEN`, `apiKey`, `SECRET_KEY`):
     // `max_tokens`, `tokenizer` and `api_key_id` name something else. Any
@@ -374,7 +387,7 @@ fn assigned_secret(value: &str, name: &str) -> bool {
         return !(is_a_path(inner) || inner.contains("://")) && long_mixed;
     }
     if not_always_a_secret(name) {
-        let path = is_a_path(inner) || inner.contains('/');
+        let path = is_a_path(inner) || inner.contains(['/', '\\']);
         return !path && looks_random(inner) && switches(inner) >= 3;
     }
     if quoted {
@@ -943,6 +956,52 @@ mod tests {
         ] {
             assert_eq!(scrub(text), want);
         }
+        // Named and given with no sign between them, as a command takes it.
+        for (text, want) in [
+            (
+                "setx DB_PASSWORD kX9mP2vL7qR4",
+                "setx DB_PASSWORD [redacted secret]",
+            ),
+            (
+                r#"setx.exe /M API_TOKEN "gh8Kq2mZ9pL4xW7""#,
+                "setx.exe /M API_TOKEN [redacted secret]",
+            ),
+            (
+                r#"[Environment]::SetEnvironmentVariable("DB_PASSWORD", "kX9mP2vL7qR4", "User")"#,
+                r#"[Environment]::SetEnvironmentVariable("DB_PASSWORD", [redacted secret], "User")"#,
+            ),
+            (
+                "Set-Item Env:DB_PASSWORD kX9mP2vL7qR4",
+                "Set-Item Env:DB_PASSWORD [redacted secret]",
+            ),
+            (
+                r"Set-Item -Path Env:\DB_PASSWORD -Value 'kX9mP2vL7qR4'",
+                r"Set-Item -Path Env:\DB_PASSWORD -Value [redacted secret]",
+            ),
+            (
+                "mysqldump --user root --password kX9mP2vL7qR4 shop",
+                "mysqldump --user root --password [redacted secret] shop",
+            ),
+            (
+                "Connect-Shop -Token gh8Kq2mZ9pL4 -Verbose",
+                "Connect-Shop -Token [redacted secret] -Verbose",
+            ),
+            (
+                r#"ConvertTo-SecureString "correct horse battery" -AsPlainText -Force"#,
+                "ConvertTo-SecureString [redacted secret] -AsPlainText -Force",
+            ),
+            (
+                "ConvertTo-SecureString -String kX9mP2vL7qR4 -AsPlainText",
+                "ConvertTo-SecureString -String [redacted secret] -AsPlainText",
+            ),
+        ] {
+            assert_eq!(scrub(text), want);
+        }
+        kept("setx PATH C:/tools2 and setx DELIAS_PORT 5801 and Set-Item Env:MODE dev2");
+        kept("use --password-stdin or --password <KEY> or --token $TOKEN2 or --token \"$env:T2\"");
+        kept("the --secret flag of 2 commands, and --max-tokens 4096 with --token-limit 8k");
+        kept("ConvertTo-SecureString $plain -AsPlainText -Force");
+        kept(r"SECRET_FILE=keys\db2.txt");
         // Code without a digit under the same names stays; code with one goes
         // too, because its shape cannot tell it from a password.
         kept("password = getpass() and secret = os.environ[\"S\"] and token = getToken()");

@@ -1034,10 +1034,31 @@ fn a_choice_that_cannot_be_saved_is_an_error() {
             &["setup"][..],
             &["install"][..],
         ] {
-            let (_, ok) = d.cli_with(&[(name, &path)], choice);
-            assert!(!ok, "{choice:?} passed over {broken}");
+            let mut command = delias(&d.home, d.port);
+            let out = command.args(choice).env(name, &path).output().unwrap();
+            assert!(!out.status.success(), "{choice:?} passed over {broken}");
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(said.contains("config.json"), "{choice:?}: {said}");
             assert_eq!(d.config_file(), broken, "{choice:?}");
         }
+    }
+}
+
+/// Nor does a daemon take the key in its environment for what the user chose in
+/// a file it cannot read: the conversations would go to another service.
+#[test]
+fn a_config_that_cannot_be_read_sends_nothing_to_another_model() {
+    for broken in [
+        "{\"extraction\": {\"key\": \"sk-kept\"},}",
+        "{\"extraction\": {\"key\": \"sk-kept\"}}",
+    ] {
+        let env = [("ANTHROPIC_API_KEY", "sk-ant-api03-testonly")];
+        let d = Daemon::start_in(&env, |home| {
+            std::fs::write(home.join("config.json"), broken).unwrap();
+        });
+        let chosen = &d.get("/api/status")["extraction"]["provider"];
+        assert!(chosen.is_null(), "{broken}: {chosen}");
+        d.log_with("no model is used");
     }
 }
 

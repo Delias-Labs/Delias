@@ -769,6 +769,78 @@ fn an_edit_that_leaves_its_folder_behind_says_so() {
     assert!(out.status.success(), "{said}");
 }
 
+/// Two people on one computer, or Windows and its Linux, share the ports. What
+/// one says is not put into the memory of the other, whose daemon was first.
+#[test]
+fn a_daemon_of_another_home_is_not_taken_for_ours() {
+    let theirs = Daemon::start();
+    let ours = scratch("delias-other-home");
+    let run = |args: &[&str]| {
+        let out = delias(&ours, theirs.port).args(args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (said, out.status.success())
+    };
+    for args in [
+        &["remember", "the heron waits by the weir"][..],
+        &["list"],
+        &["daemon", "start"],
+    ] {
+        let (said, ok) = run(args);
+        assert!(!ok && said.contains("DELIAS_PORT"), "{args:?}: {said}");
+    }
+    let all = theirs.get("/api/memories?all=true");
+    assert_eq!(all.as_array().unwrap().len(), 0, "{all}");
+    // And it runs on, for its own.
+    let (said, ok) = theirs.cli(&["remember", "the heron waits by the weir"]);
+    assert!(ok, "{said}");
+}
+
+/// A company's proxy, named in the environment, knows nothing of this machine.
+#[test]
+fn a_proxy_is_not_asked_for_the_daemon() {
+    let d = Daemon::start();
+    let nowhere = "http://127.0.0.1:9";
+    let proxy = ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "http_proxy"].map(|n| (n, nowhere));
+    let (said, ok) = d.cli_with(&proxy, &["remember", "the heron waits by the weir"]);
+    assert!(ok, "{said}");
+    let (shown, _) = d.hook_with("session-start", serde_json::json!({"cwd": "/p"}), &proxy);
+    assert!(shown.contains("heron"), "{shown}");
+}
+
+/// Windows renames and deletes no folder that a program works in, and a daemon
+/// is started from whatever project the first session is in.
+#[cfg(windows)]
+#[test]
+fn a_daemon_does_not_hold_the_folder_it_was_started_from() {
+    let mut d = Daemon::start();
+    let project = d.home.join("project");
+    std::fs::create_dir(&project).unwrap();
+    d.child.kill().unwrap();
+    d.child.wait().unwrap();
+    d.child = delias(&d.home, d.port)
+        .args(["daemon", "run"])
+        .current_dir(&project)
+        .spawn()
+        .unwrap();
+    d.await_health();
+    std::fs::rename(&project, d.home.join("renamed")).unwrap();
+}
+
+/// An `EDITOR` that is not there is named, not only what the system says of it.
+#[test]
+fn an_editor_that_does_not_start_is_named() {
+    let d = Daemon::start();
+    let id = d.save("deploys go out on Tuesdays", "", "")["id"].to_string();
+    let out = delias(&d.home, d.port)
+        .args(["edit", id.trim_matches('"')])
+        .env("EDITOR", "no-such-editor")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("no-such-editor"), "{said}");
+    assert!(!out.status.success(), "{said}");
+}
+
 /// `delias list | head -1`: the reader has gone before the command prints.
 #[test]
 fn a_printing_command_whose_reader_has_gone_ends_quietly() {

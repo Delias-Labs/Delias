@@ -123,7 +123,13 @@ impl Place {
         match self {
             Self::File(path) => {
                 let tmp = write_private(path, &key)?;
-                let linked = std::fs::hard_link(&tmp, path);
+                let linked = std::fs::hard_link(&tmp, path).or_else(|e| match path.exists() {
+                    true => Err(std::io::ErrorKind::AlreadyExists.into()),
+                    // A disk without such links, as a USB stick is.
+                    // Known limit: of two stores that make their first key
+                    // there at one moment, one takes the other's place.
+                    false => std::fs::rename(&tmp, path).map_err(|_| e),
+                });
                 std::fs::remove_file(&tmp).ok();
                 match linked {
                     Ok(()) => {
@@ -221,24 +227,19 @@ fn keys_in(base: &Path, dir: &Path) -> PathBuf {
 fn write_private(path: &Path, key: &Key) -> Result<PathBuf> {
     let dir = dir_of(path);
     let made: Vec<&Path> = dir.ancestors().take_while(|d| !d.exists()).collect();
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder
-        .create(dir)
-        .with_context(|| format!("creating {}", dir.display()))?;
+    for d in made.iter().rev() {
+        match crate::os::private_dir(d) {
+            // Another process has made it meanwhile.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            made => made.with_context(|| format!("creating {}", d.display()))?,
+        }
+    }
     for d in made {
         flush_dir(dir_of(d));
     }
     let tmp = with_suffix(path, &format!(".tmp-{}", std::process::id()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options
-        .open(&tmp)
-        .with_context(|| format!("writing {}", tmp.display()))?;
+    let mut file =
+        crate::os::private_file(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
     std::io::Write::write_all(&mut file, format!("{}\n", key.hex()).as_bytes())?;
     file.sync_all()?;
     Ok(tmp)

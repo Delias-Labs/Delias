@@ -148,6 +148,9 @@ fn the_key_can_be_kept_and_restored_and_export_reads_the_store_alone() {
         shown.trim_start_matches("delias-key-"),
         "a key that does not open the store replaced the one that does"
     );
-    let (said, ok) = restore(&shown);
-    assert!(ok, "{said}");
+    // As PowerShell may pipe it: a mark before it, and two characters an end.
+    for shown in [shown.clone(), format!("\u{feff}{shown}\r")] {
+        let (said, ok) = restore(&shown);
+        assert!(ok, "{said}");
+    }
 }

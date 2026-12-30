@@ -196,6 +196,38 @@ fn a_move_made_unseen_is_told_with_a_command() {
     assert!(!said.contains("moved?"), "{said}");
 }
 
+/// A store brought from another system names its folders by that one's paths:
+/// `doctor` says that they are gone, and the command takes them as they stand.
+/// A folder named with a separator at its end is the same folder.
+#[test]
+fn a_project_from_another_system_is_moved_by_its_name() {
+    let theirs = match cfg!(windows) {
+        true => "/Users/me/app",
+        false => r"C:\Users\me\app",
+    };
+    let d = Daemon::start_seeded(&[], |s| {
+        let mut note = delias::store::NewMemory::new("the parser is written by hand");
+        note.project = Some(theirs.into());
+        s.insert(note).unwrap();
+    });
+    let base = delias::os::real(&d.home).unwrap();
+    let ours = under(&base, "app");
+    std::fs::create_dir_all(under(&base, "app/.git")).unwrap();
+    let (said, _) = d.cli(&["doctor"]);
+    let gone = format!("folder is gone: {theirs} (1 notes, 0 passages)");
+    assert!(said.contains(&gone), "{said}");
+    let (said, ok) = d.cli(&["relocate", theirs, &ours]);
+    assert!(ok && said.contains("moved 1 notes"), "{said}");
+
+    let ended = format!("{ours}{}", std::path::MAIN_SEPARATOR);
+    let (said, _) = d.cli(&["list", "--project", &ended]);
+    assert!(said.contains("written by hand"), "{said}");
+    let (said, ok) = d.cli(&["remember", "deploys go out on Fridays", "--project", &ended]);
+    assert!(ok, "{said}");
+    let held = d.get(&format!("/api/memories?project={ours}"));
+    assert_eq!(held.as_array().unwrap().len(), 2, "{held}");
+}
+
 /// On Windows a folder is spelled in several ways: git writes `C:/app`, its
 /// shell says `/c/app`, and some editors `c:\app`. What is saved or asked for
 /// by any of them is that folder's, and still is once the folder has moved.

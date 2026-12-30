@@ -119,6 +119,10 @@ pub const PROCESS_HEADER: &str = "x-delias-process";
 /// its session and process too, and is not noted.
 pub const HOOK_HEADER: &str = "x-delias-hook";
 
+/// The home the caller's memory is in (`Config::home_id`). Not sent by an agent
+/// that speaks to `/mcp` itself, nor by the dashboard.
+pub const HOME_HEADER: &str = "x-delias-home";
+
 /// Meta, per agent process (`<pid>:<started at>`): the sessions its hooks
 /// named, space-separated in the order first named. In the store, not in
 /// memory, so a daemon restarted under a running agent (as `install` does)

@@ -1,0 +1,34 @@
+name: Windows trial 7
+
+# What the certificates and the proxy of Windows add to the program.
+on:
+  push:
+    branches: [windows-trial]
+    paths: ['.github/workflows/windows-trial-7.yml']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  OPENSSL_SRC_PERL: C:/Strawberry/perl/bin/perl
+
+jobs:
+  size:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.92.0
+      - shell: bash
+        run: |
+          cargo build --release --bin delias
+          stat -c 'now %s' target/release/delias.exe
+          git checkout ac2dc71 -- src Cargo.toml Cargo.lock
+          git rm -q --cached src/net.rs
+          cargo build --release --bin delias
+          stat -c 'before %s' target/release/delias.exe

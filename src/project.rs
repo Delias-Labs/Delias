@@ -92,12 +92,20 @@ pub fn resolve_str(dir: &str) -> String {
 /// repository encloses where it was, and a relative path is not resolved
 /// against wherever this process happens to run.
 pub fn named(project: &str) -> String {
-    let project = crate::os::spelled(project);
+    let project = bare(&crate::os::spelled(project)).to_string();
     let path = Path::new(&project);
     if path.is_absolute() && path.is_dir() {
         resolve_str(&project)
     } else {
         project
+    }
+}
+
+/// `path` without the separator at its end, which no stored one has but a root.
+fn bare(path: &str) -> &str {
+    match Path::new(path).parent() {
+        Some(_) => path.trim_end_matches(std::path::is_separator),
+        None => path,
     }
 }
 
@@ -111,6 +119,7 @@ pub struct Asked {
 }
 
 pub fn asked(given: String) -> Asked {
+    let given = bare(&crate::os::spelled(&given)).to_string();
     let leads_to = (!stands(&given))
         .then(|| named(&given))
         .filter(|to| *to != given);
@@ -150,7 +159,7 @@ impl Moves {
 
     /// The folder at `from` is at `to`, and so is everything inside it.
     pub fn went(&mut self, from: &str, to: &str) {
-        let now = |at: &str| Some(format!("{to}{}", below(from, at)?));
+        let now = |at: &str| moved(from, to, at);
         // Every name of every project that moves, those from before a folder
         // around it moved as well. Its own, not only that folder's: another
         // can take one of the two names.
@@ -232,7 +241,8 @@ impl Moves {
         let (from, to) = self.nearest(dir)?;
         let there = |path: &str| canonical(Path::new(path));
         (from != to && (!is_dir(from) || there(from) == there(to)))
-            .then(|| format!("{to}{}", &dir[from.len()..]))
+            .then(|| moved(from, to, dir))
+            .flatten()
     }
 }
 
@@ -245,8 +255,29 @@ pub fn stands(path: &str) -> bool {
 /// What of `dir` comes after `folder`, when it is that folder or inside it:
 /// whole names, so `/a/bc` is not inside `/a/b`.
 pub fn below<'a>(folder: &str, dir: &'a str) -> Option<&'a str> {
-    dir.strip_prefix(folder)
-        .filter(|rest| rest.is_empty() || rest.starts_with(std::path::is_separator))
+    if dir == folder {
+        return Some("");
+    }
+    // The root of a disk ends in one already.
+    dir.strip_prefix(folder.trim_end_matches(std::path::is_separator))
+        .filter(|rest| rest.starts_with(std::path::is_separator))
+}
+
+/// The name of `dir`, inside the folder `from`, once that is at `to`.
+pub fn moved(from: &str, to: &str, dir: &str) -> Option<String> {
+    Some(match below(from, dir)? {
+        "" => to.to_string(),
+        rest => {
+            let to = to.trim_end_matches(std::path::is_separator);
+            crate::os::spelled(&format!("{to}{rest}"))
+        }
+    })
+}
+
+/// Is this a full path, here or on the system a store was brought from?
+pub fn is_full(path: &str) -> bool {
+    path.starts_with(['/', '\\'])
+        || matches!(path.as_bytes(), [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic())
 }
 
 /// A folder that is gone, spelled as `resolve` stored it: the way to it
@@ -258,7 +289,7 @@ pub fn once_at(dir: &Path) -> String {
         Some(real.join(dir.strip_prefix(above).ok()?))
     });
     let there = there.unwrap_or_else(|| dir.to_path_buf());
-    there.to_string_lossy().into_owned()
+    crate::os::spelled(&there.to_string_lossy())
 }
 
 /// What stays the same about a folder that is renamed or moved on its disk:
@@ -411,6 +442,8 @@ mod tests {
         let gone = s(&repo.join("deleted"));
         for named_so in spellings(gone.clone()) {
             assert_eq!(named(&named_so), gone, "not the repository around it");
+            let ended = format!("{named_so}{}", std::path::MAIN_SEPARATOR);
+            assert_eq!(named(&ended), gone, "a folder with a separator at its end");
         }
         assert_eq!(named("src"), "src", "a relative path is not this process's");
         assert_eq!(named(""), "");
@@ -430,6 +463,38 @@ mod tests {
     fn a_directory_outside_any_repository_is_left_alone() {
         let d = tmp();
         assert_eq!(resolve(&d), d);
+    }
+
+    /// The root of a disk is written with a separator at its end, and a folder
+    /// is not. What moves out of the one or into it has one between names.
+    #[test]
+    fn what_moves_from_a_root_or_to_one_is_named_in_full() {
+        let (root, app) = match cfg!(windows) {
+            true => (r"D:\", r"C:\app"),
+            false => ("/", "/srv/app"),
+        };
+        let at = |dir: &str, name: &str| {
+            let dir = dir.trim_end_matches(std::path::is_separator);
+            format!("{dir}{}{name}", std::path::MAIN_SEPARATOR)
+        };
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(moved(app, root, app), some(root));
+        assert_eq!(moved(app, root, &at(app, "src")), Some(at(root, "src")));
+        assert_eq!(moved(root, app, root), some(app));
+        assert_eq!(moved(root, app, &at(root, "src")), Some(at(app, "src")));
+        assert_eq!(moved(app, root, &format!("{app}le")), None);
+        assert_eq!((bare(root), bare(&at(app, ""))), (root, app));
+        for (path, full) in [
+            ("/srv/app", true),
+            (r"C:\app", true),
+            ("c:/app", true),
+            (r"\\server\share", true),
+            ("app", false),
+            ("cc:/app", false),
+            ("", false),
+        ] {
+            assert_eq!(is_full(path), full, "{path}");
+        }
     }
 
     /// Only what was in the folder is followed, by whole names, the nearest

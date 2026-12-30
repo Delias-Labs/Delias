@@ -74,4 +74,6 @@ libc = "0.2.189"
 [target.'cfg(windows)'.dependencies]
 sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
 winapi-util = "0.1.11"
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
+# The certificates and the proxy that a company sets for Windows.
+ureq = { version = "3.4.0", features = ["platform-verifier", "win-system-proxy"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }

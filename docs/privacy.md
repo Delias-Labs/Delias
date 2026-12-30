@@ -22,7 +22,7 @@ The key of the store is somewhere else. See [Encryption](#encryption).
 |---|---|---|
 | Writing, comparing, and checking notes, and writing briefs | What you and the agent said, after redaction, and stored memories and rules: what the session already has in memory, up to 30 memories for each brief, and pairs to compare. This goes to [the model in use](models.md#which-model-delias-picks). `delias install` picks one without asking: a key from your environment, a local model, or your Claude Code | [Use only local models](models.md#fully-local). `delias setup --claude-code false` stops what goes through Claude Code |
 | Vectors, if your provider makes them | All stored conversation and memories, to that provider, and each message you type, as a search query | Use a local model. `delias setup --archive false` stops only the stored conversation. Search queries are sent in a paused or off session too |
-| Decision model, if you set a key | See [the table](models.md#decision-model) | `delias setup --steering-key ""` |
+| Decision model, if you set a key | See [the table](models.md#decision-model) | `delias setup --steering-key=`, with nothing after the sign |
 | Daily version check, to GitHub | The version you run | `delias update --daily-check false` |
 | Downloading an update, from GitHub | Nothing of yours | It happens only when you run `delias update`, or after `--auto true` |
 | One download of the local search model, from Hugging Face | Nothing of yours | `delias setup --local-embeddings false` |
@@ -80,7 +80,7 @@ stored stays as it is.
 **It also removes some things that are not secrets.** Code assigned to such a name goes when it
 contains a digit, so `token = tokens[0]` becomes `token = [redacted secret]`. So does a public
 value that looks generated under a `_KEY` name. Placeholders such as `$DB_PASSWORD`, URLs, and
-paths that start with `/`, `.`, or `~` stay.
+paths that start with `/`, `.`, `~`, or a drive such as `C:\` stay.
 
 ## Encryption
 
@@ -125,5 +125,6 @@ Claude Code session the command refuses unless you add `--here`.
 
 `delias export -o memory.jsonld` writes every memory and every version as plain JSON-LD. That
 includes hidden memories. It does not include stored conversations. It works
-with the daemon stopped and needs only the store's key. The file is not encrypted, and only your
-user can read it. `delias import` reads it back.
+with the daemon stopped and needs only the store's key. The file is not encrypted. Only your
+user can read it, except on a disk that keeps no rights, such as a USB stick. `delias import` reads
+it back.

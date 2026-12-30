@@ -143,6 +143,29 @@ impl Group {
     }
 }
 
+/// Keep a file or a folder to its owner.
+pub fn owner_only(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if path.is_dir() { 0o700 } else { 0o600 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+/// A new folder that only its owner can open.
+pub fn private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(dir)
+}
+
+/// An empty file that only its owner can read, in place of what was there.
+pub fn private_file(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut new = std::fs::OpenOptions::new();
+    let file = (new.write(true).create(true).truncate(true).mode(0o600)).open(path)?;
+    // `mode` is only of a new file; an older one keeps its own.
+    owner_only(path)?;
+    Ok(file)
+}
+
 /// The number a file or a folder keeps when it is renamed.
 pub fn number(_path: &Path, meta: &std::fs::Metadata) -> Option<u64> {
     Some(meta.ino())

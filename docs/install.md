@@ -70,8 +70,17 @@ With npm, on a machine that has Node.js 18 or later:
 npx @delias-labs/delias install
 ```
 
+In PowerShell write `npx.cmd` and `npm.cmd`: by default it refuses to run them by their bare names.
+
 The package runs the script above for its own version, so the binary is in `~/.local/bin` too, and
 an older one there is replaced. After `npm install -g @delias-labs/delias` the command is `delias` in any terminal.
+
+Known limits on Windows: run the command in a terminal, not inside an app from the Microsoft Store,
+which can keep the change to your `PATH` to itself. The Claude desktop app is not found if your
+company keeps the `AppData` folder on a server.
+
+If two people use one computer, or you run Delias both on Windows and in WSL, give each its own
+[port](cli.md#environment-variables). Delias says so when it meets the other one.
 
 ## Install through the plugin
 
@@ -108,6 +117,15 @@ cargo build --release
 mkdir -p ~/.local/bin
 cp target/release/delias ~/.local/bin/
 ~/.local/bin/delias install
+```
+
+On Windows you also need the C++ build tools that Rust's installer offers and
+[Strawberry Perl](https://strawberryperl.com). In PowerShell the last three lines are:
+
+```powershell
+mkdir -Force ~\.local\bin
+copy target\release\delias.exe ~\.local\bin
+~\.local\bin\delias.exe install
 ```
 
 Put the binary in its permanent place before you run `delias install`. The hooks record the
@@ -168,7 +186,7 @@ restart them. If Homebrew placed the binary, the command has Homebrew replace it
 once the new version has reached the tap.
 
 Update with the package manager that you installed with: `brew upgrade delias`, or
-`npx @delias-labs/delias@latest install`. After `brew upgrade`, the new version takes over when an agent next
+`npx @delias-labs/delias@latest install` (`npx.cmd` in PowerShell). After `brew upgrade`, the new version takes over when an agent next
 finishes an answer, or at your next command such as `delias search`: whichever comes first restarts
 the older daemon. A conversation that the daemon was reading at that moment is read again. If `delias history` was
 running, run it once more.
@@ -195,9 +213,7 @@ the sha256 published beside it, which shows that the download arrived whole.
 To check the signature, use GitHub's CLI and put the tag of your release in `--source-ref`:
 
 ```sh
-gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo Delias-Labs/Delias \
-  --signer-workflow Delias-Labs/Delias/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.1.4 --hostname github.com
+gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo Delias-Labs/Delias --signer-workflow Delias-Labs/Delias/.github/workflows/release.yml --source-ref refs/tags/v0.1.4 --hostname github.com
 ```
 
 Each tarball holds the binary, its license, and the license texts of the libraries inside it.
@@ -207,10 +223,7 @@ used only during the build and crates behind optional features that are off. To 
 belongs to the tarball, add the predicate type:
 
 ```sh
-gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo Delias-Labs/Delias \
-  --signer-workflow Delias-Labs/Delias/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.1.4 --hostname github.com \
-  --predicate-type https://cyclonedx.org/bom
+gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo Delias-Labs/Delias --signer-workflow Delias-Labs/Delias/.github/workflows/release.yml --source-ref refs/tags/v0.1.4 --hostname github.com --predicate-type https://cyclonedx.org/bom
 ```
 
 A passing check proves that this repository's release workflow built the file for that tag. It
@@ -232,8 +245,9 @@ again. If you installed the plugin, uninstall it too, or it downloads Delias aga
 1. In Claude Code's configuration, run `claude mcp remove delias` and take the Delias hooks
    out of `~/.claude/settings.json`.
 2. Run `delias setup --claude-indicator false` and `delias setup --codex-statusline false`.
-3. In Codex's configuration, remove `[mcp_servers.delias]` from `~/.codex/config.toml` and the
-   Delias hooks from `~/.codex/hooks.json`.
+3. In Codex's configuration, remove `[mcp_servers.delias]` and every table whose name begins with
+   `mcp_servers.delias.` from `~/.codex/config.toml`. Codex does not start with only one of them
+   left. Then take the Delias hooks out of `~/.codex/hooks.json`.
 4. Remove `delias` from `mcpServers` in the settings of the Claude desktop app. On a Mac they are in
    `~/Library/Application Support/Claude/claude_desktop_config.json`. On Windows look for that file in
    `%APPDATA%\Claude` and in

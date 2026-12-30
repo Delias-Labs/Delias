@@ -80,9 +80,15 @@ You can let the readers of another label see one memory. It is not copied: they 
 memory and its newer versions until you stop sharing it. Only the local API does this today:
 
 ```sh
-curl -X POST http://127.0.0.1:5757/api/memories/<id>/share \
-  -H 'content-type: application/json' -d '{"scope":"team:core"}'
+curl -X POST http://127.0.0.1:5757/api/memories/<id>/share -H 'content-type: application/json' -d '{"scope":"team:core"}'
 curl -X DELETE 'http://127.0.0.1:5757/api/memories/<id>/share?scope=team:core'
+```
+
+In PowerShell:
+
+```powershell
+irm -Method Post http://127.0.0.1:5757/api/memories/<id>/share -ContentType application/json -Body '{"scope":"team:core"}'
+irm -Method Delete 'http://127.0.0.1:5757/api/memories/<id>/share?scope=team:core'
 ```
 
 You cannot share personal memories, memories that are held back, or rules you repeated. The

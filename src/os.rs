@@ -28,7 +28,11 @@ pub struct Seen {
 /// on Windows some programs begin one with a mark, which is no part of it, and
 /// its own PowerShell writes UTF-16.
 pub fn read_text(path: &std::path::Path) -> std::io::Result<String> {
-    let bytes = std::fs::read(path)?;
+    text(std::fs::read(path)?)
+}
+
+/// `read_text`, of what was read already.
+pub fn text(bytes: Vec<u8>) -> std::io::Result<String> {
     let text = match bytes.strip_prefix(&[0xff, 0xfe]) {
         Some(wide) => {
             let wide = wide

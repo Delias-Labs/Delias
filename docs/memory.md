@@ -178,7 +178,9 @@ name of a moved folder, start a session in the moved one first. Otherwise the ne
 the memory over.
 
 Known limits: what both places already had stays there twice, and a session started in a git
-worktree does not show by itself that its repository moved.
+worktree does not show by itself that its repository moved. On a disk that does not number its
+folders for good, such as a USB stick with FAT, say every move yourself. On Windows a folder on a
+network drive is known by the drive's address, so keep the drive connected while you work there.
 
 ## Correcting memory
 

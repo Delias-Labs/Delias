@@ -46,7 +46,7 @@ pub fn latest() -> Result<Option<String>> {
     let Some(url) = latest_url() else {
         return Ok(None);
     };
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::net::asking(&url)
         .timeout_global(Some(Duration::from_secs(10)))
         .build()
         .into();
@@ -90,11 +90,11 @@ pub fn lasting_exe() -> std::io::Result<PathBuf> {
 
 /// What the binary at `exe` says its version is.
 pub fn version_at(exe: &Path) -> String {
-    std::process::Command::new(exe)
-        .arg("--version")
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default()
+    let mut asked = std::process::Command::new(exe);
+    asked.arg("--version");
+    let said = crate::claude_code::run(asked, "", crate::claude_code::LOGIN_DEADLINE, |_| false);
+    let (out, _) = said.ok().flatten().unwrap_or_default();
+    out.trim().to_string()
 }
 
 fn is_newer(tag: &str, current: &str) -> bool {
@@ -210,7 +210,9 @@ pub fn tick(store: &Arc<Mutex<Store>>, log: &std::path::Path) {
     s.meta_set(LATEST_KEY, &tag).ok();
     s.meta_set(CHECKED_AT_KEY, &crate::store::now().to_string())
         .ok();
-    if !newer(&tag) || !auto_on(&s) {
+    // One that ends with its agent would take the installer along, half done:
+    // the daemon that replaces it tries.
+    if !newer(&tag) || !auto_on(&s) || crate::api_client::is_tied() {
         return;
     }
     let exe = lasting_exe().and_then(|exe| crate::os::real(&exe));
@@ -270,7 +272,7 @@ fn run_installer(tag: &str, exe: &Path) -> Result<()> {
             INSTALLER.0
         )
     });
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::net::asking(&url)
         .timeout_global(Some(Duration::from_secs(60)))
         .build()
         .into();

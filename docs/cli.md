@@ -18,7 +18,7 @@
 When a fact changes, replace it:
 
 ```sh
-delias remember "project budget is \$70K, deadline in May" --supersedes <id>
+delias remember 'project budget is $70K, deadline in May' --supersedes <id>
 ```
 
 ## Sessions and projects

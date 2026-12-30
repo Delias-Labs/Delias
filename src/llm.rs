@@ -440,7 +440,7 @@ fn key_is_usable(value: Option<&str>) -> bool {
 
 impl TypedVoucher {
     pub fn new(key: String, model: String, timeout: std::time::Duration) -> Self {
-        let agent = client(timeout);
+        let agent = client(TYPED_URL, timeout);
         Self { key, model, agent }
     }
 
@@ -1006,6 +1006,17 @@ impl Compute {
         if let Some(c) = env_override().or_else(|| config.saved_compute()) {
             return c;
         }
+        // Never another in its place: the conversation would go to a service
+        // the user has not chosen.
+        let unreadable = match config.unreadable_compute() {
+            Ok(false) => None,
+            Ok(true) => Some("config.json has an \"extraction\" Delias cannot read".to_string()),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(why) = unreadable {
+            tracing::error!("no model is used: {why}");
+            return Self::None;
+        }
         for spec in PROVIDERS {
             let Some(key) = spec.env_keys.iter().find_map(non_empty_env) else {
                 continue;
@@ -1288,7 +1299,7 @@ impl Compute {
             // whatever the user pulled — so ask it what it has.
             .or_else(|| local_embed_model(&base_url, key == LOCAL_KEY))?;
         Some(Embedder {
-            agent: client(std::time::Duration::from_secs(60)),
+            agent: client(&base_url, std::time::Duration::from_secs(60)),
             base_url,
             key,
             model,
@@ -1349,7 +1360,7 @@ pub fn unsure_of() -> Option<&'static str> {
 /// name, and only its own API tells which they are. Where it does not tell,
 /// the answer is none if they are to be `local` for certain, and all if not.
 fn listed_models(base_url: &str, timeout: std::time::Duration, local: bool) -> Option<Vec<String>> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::net::asking(base_url)
         .timeout_global(Some(timeout))
         .build()
         .into();
@@ -1444,8 +1455,8 @@ const LOCAL_KEY: &str = "local";
 
 /// A client for a provider: a hung request that never returns is the thing
 /// to avoid, and every status comes back as a reply for the caller to read.
-fn client(timeout: std::time::Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
+fn client(base_url: &str, timeout: std::time::Duration) -> ureq::Agent {
+    crate::net::asking(base_url)
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .build()
@@ -1468,7 +1479,7 @@ impl Anthropic {
     /// The client, on the leash its caller picks: extraction is off the hot
     /// path and can wait minutes; a save an agent is waiting on cannot.
     pub fn within(key: String, model: String, timeout: std::time::Duration) -> Self {
-        let agent = client(timeout);
+        let agent = client("", timeout);
         Self { key, model, agent }
     }
 
@@ -1608,7 +1619,7 @@ impl OpenAiCompatible {
         model: String,
         timeout: std::time::Duration,
     ) -> Self {
-        let agent = client(timeout);
+        let agent = client(&base_url, timeout);
         Self {
             label,
             base_url: base_url.trim_end_matches('/').to_string(),

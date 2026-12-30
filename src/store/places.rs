@@ -118,10 +118,7 @@ impl Store {
         // Under any of its names, not only the last: a session open since
         // before saves by the old one, and the folder may have been back there.
         let there = |old: &str| {
-            let new = match crate::project::below(from, old) {
-                Some(rest) => format!("{to}{rest}"),
-                None => moves.follow(old),
-            };
+            let new = crate::project::moved(from, to, old).unwrap_or_else(|| moves.follow(old));
             // A project inside goes by its name alone, and waits there for a
             // session to show where it is.
             let new = match moves.known.values().any(|at| *at == new) {

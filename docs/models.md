@@ -22,8 +22,9 @@ Delias takes the first of these that it finds:
 4. a model running on your machine, in Ollama or LM Studio
 5. your Claude Code, if it is signed in to a Pro, Max, Ultra, or Team plan
 
-Set a variable for good, such as in your shell profile. Then open a new terminal and run
-`delias daemon stop` and `delias daemon start`: a running daemon keeps the ones it started with.
+Set a variable for good, in your shell profile or, on Windows, with `setx NAME value`. Then open a
+new terminal and run `delias daemon stop` and `delias daemon start`: a running daemon keeps the ones
+it started with.
 
 `delias install` makes this choice without asking. Only `delias install` and `delias setup` choose
 Claude Code. The daemon never switches to it by itself, but when it starts it does use another key
@@ -112,7 +113,7 @@ Run Ollama or LM Studio and set no decision model. No conversation or memory the
 Ollama also lists cloud models, which run on its servers. By itself, Delias picks none that
 Ollama marks as a cloud model. Behind a proxy that hides `/api/tags`, it can tell one only by a name
 that ends in `cloud`. To use one, set `DELIAS_EXTRACT_BASE_URL=http://localhost:11434/v1` and `DELIAS_EXTRACT_MODEL=<name>` for good
-where the daemon starts, such as in your shell profile. Then open a new terminal and run
+where the daemon starts, in your shell profile or with `setx` on Windows. Then open a new terminal and run
 `delias daemon stop` and `delias daemon start`. If you name a model that runs on your machine this way,
 set `DELIAS_BATCH_CHARS=8000` too, so that a stretch of conversation fits in its context.
 
@@ -128,7 +129,7 @@ answer the short ones. Setting it sends data to that second service, so Delias n
 such a key from your environment.
 
 ```sh
-delias setup --steering-key <KEY>   # "" removes it
+delias setup --steering-key <KEY>   # --steering-key= with nothing after it removes the key
 ```
 
 | Question | What is sent | Without the key |

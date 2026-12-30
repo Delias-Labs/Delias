@@ -386,7 +386,7 @@ pub(crate) fn model_dir(home: &Path) -> PathBuf {
 /// the daemon's, for the reason the worker exists at all.
 fn download(dir: &Path, base: &str, stop: &AtomicBool) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::net::asking(base)
         .timeout_global(Some(std::time::Duration::from_secs(1800)))
         .build()
         .into();

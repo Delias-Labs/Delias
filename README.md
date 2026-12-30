@@ -61,6 +61,8 @@ brew install delias-labs/tap/delias && delias install
 npx @delias-labs/delias install
 ```
 
+In PowerShell write `npx.cmd` in place of `npx`.
+
 **PowerShell**, on Windows
 
 ```powershell

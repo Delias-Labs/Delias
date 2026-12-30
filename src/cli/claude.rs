@@ -239,9 +239,27 @@ pub(super) fn takes_no_arguments(version: &str) -> bool {
     crate::update::version(number).is_some_and(|version| version < TAKES_ARGUMENTS)
 }
 
+/// What PowerShell takes for a single quote: the typographic ones too.
+const QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
+
 /// `exe` as PowerShell calls it, whatever the path holds.
 fn called(exe: &str) -> String {
-    format!("& '{}'", exe.replace('\'', "''"))
+    let mut path = String::new();
+    for c in exe.chars() {
+        path.extend(std::iter::repeat_n(c, 1 + usize::from(QUOTES.contains(&c))));
+    }
+    format!("& '{path}'")
+}
+
+/// Is this between the quotes of `called`: with each quote in it doubled?
+fn is_quoted(path: &str) -> bool {
+    let mut rest = path.chars();
+    while let Some(c) = rest.next() {
+        if QUOTES.contains(&c) && !rest.next().is_some_and(|c| QUOTES.contains(&c)) {
+            return false;
+        }
+    }
+    true
 }
 
 /// A hook as one line, whichever way it is written.
@@ -298,6 +316,20 @@ pub(super) fn install_hooks(path: &std::path::Path, exe: &str, start: Start) -> 
                 hooks.retain_mut(|h| {
                     if !is_ours(h, subcommand, exe) {
                         return true;
+                    }
+                    // Such as one brought from a Mac. No line with this path
+                    // runs in both of the shells Claude Code takes here.
+                    let bare = h["args"].is_null()
+                        && h["command"].as_str().is_some_and(|command| {
+                            command
+                                .strip_suffix(&format!(" hook {subcommand}"))
+                                .is_some_and(|program| {
+                                    !program.contains(|c: char| c.is_whitespace())
+                                })
+                        });
+                    if start == Start::Directly && bare {
+                        h["args"] = json!(["hook", subcommand]);
+                        h["command"] = json!("");
                     }
                     let new = match h["args"].get(0) {
                         Some(first) => (first == "hook").then(|| exe.to_string()),
@@ -373,7 +405,7 @@ pub(super) fn repoint(command: &str, exe: &str, subcommand: &str) -> Option<Stri
         .strip_prefix("& '")
         .and_then(|b| b.strip_suffix('\''))
     {
-        Some(path) if !path.replace("''", "").contains('\'') => called(exe),
+        Some(path) if is_quoted(path) => called(exe),
         _ if plain => exe.to_string(),
         _ => return None,
     };

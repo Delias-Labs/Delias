@@ -169,6 +169,20 @@ if WINDOWS:
     for theirs in (str(home / "their own"), "relative"):
         code, out, took = run(*again, timeout=300, more={"DELIAS_BIN_DIR": theirs, "DELIAS_SKIP_INSTALL": "1"})
         check(f"a folder the user chose is not put on PATH: {theirs}", code == 0 and "is not on your PATH" in out and lasting() == without, (code, out, lasting()))
+    # The same folder, written another way than PATH has it.
+    chosen = home / "tools [x]"
+    lasting(f"{chosen}\\;{without}")
+    slashed = str(chosen).replace("\\", "/") + "/"
+    for time_ in ("first", "second"):
+        code, out, took = run(*again, timeout=300, more={"DELIAS_BIN_DIR": slashed, "DELIAS_SKIP_INSTALL": "1"})
+        there = sorted(os.listdir(chosen)) if chosen.is_dir() else None
+        check(f"a folder with brackets and slashes is taken as it is, {time_} time", code == 0 and "is not on your PATH" not in out and there == ["delias.exe"], (code, out, there))
+    lasting(without)
+    # The user's name in letters that Windows here is not set to.
+    letters = home / "größe 名前"
+    letters.mkdir()
+    code, out, took = run(*again, timeout=300, more={"TEMP": str(letters), "TMP": str(letters), "DELIAS_SKIP_INSTALL": "1"})
+    check("a user's name in any letters", code == 0 and "installed delias" in out and not list(letters.glob("delias-*")), (code, out, os.listdir(letters)))
     aside = exe.with_name("aside.exe")
     exe.rename(aside)
     # A first install that is cut short before the program is in place: a folder stands where it goes.
@@ -181,6 +195,10 @@ if WINDOWS:
     lasting(without)
     code, out, took = run(*again, timeout=300, more={"PATH": folder + ";" + env.get("PATH", env.get("Path", ""))})
     check("a first install adds it where only the shell has it", code == 0 and folder in lasting().split(";"), (code, out, lasting()))
+    # And `delias` works at once in the terminal that ran it.
+    code, out, took = run("powershell", "-NoProfile", "-Command", f"irm {site}/install.ps1 | iex; '=='; delias --version; (Get-Location).Path", timeout=300)
+    last = out.split("==")[-1]
+    check("the command works in the terminal that installed it", code == 0 and "delias 0." in last and str(app) in last, (code, out))
     # curl in Git Bash, and npx: both end in the same installer.
     (work / "install.sh").write_bytes((repo / "install.sh").read_bytes().replace(b"https://raw.githubusercontent.com/$REPO/main", site.encode()))
     code, out, took = run(r"C:\Program Files\Git\bin\sh.exe", work / "install.sh", timeout=300)

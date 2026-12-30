@@ -151,7 +151,7 @@ pub fn search(
     ]);
     let body = client(config)?.get(&format!("/api/search{q}"))?;
     if as_json {
-        println!("{}", serde_json::to_string_pretty(&body)?);
+        println!("{}", for_saving(serde_json::to_string_pretty(&body)?));
         return Ok(());
     }
     let memories = parse_list(&body["memories"])?;
@@ -249,17 +249,19 @@ fn via_editor(initial: &str) -> Result<String> {
     // the owner can open, removed with whatever the editor left in it.
     // Known limit: a signal that ends `delias` meanwhile leaves the folder.
     let dir = std::env::temp_dir().join(format!("delias-edit-{}", uuid::Uuid::now_v7()));
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(false);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder
-        .create(&dir)
-        .with_context(|| format!("creating {}", dir.display()))?;
+    crate::os::private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let edited = (|| {
         let path = dir.join("memory.txt");
         std::fs::write(&path, initial)?;
-        let status = std::process::Command::new(&editor).arg(&path).status()?;
+        let open = |editor: &str| std::process::Command::new(editor).arg(&path).status();
+        let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        let status = open(&editor)
+            // Windows itself finds only an `.exe` by its bare name.
+            .or_else(|e| match cfg!(windows) && missing(&e) {
+                true => open(&format!("{editor}.cmd")),
+                false => Err(e),
+            })
+            .with_context(|| format!("starting the editor {editor:?}, which EDITOR names"))?;
         if !status.success() {
             anyhow::bail!("{editor} exited with {status}");
         }
@@ -295,10 +297,11 @@ pub fn move_label(config: &Config, id: &str, mode: &str) -> Result<()> {
 /// A project folder is somewhere else now, and no session start could tell
 /// (`delias relocate`).
 pub fn relocate(config: &Config, from: &std::path::Path, to: &std::path::Path) -> Result<()> {
+    let given = from;
     let (from, to) = (std::path::absolute(from)?, std::path::absolute(to)?);
     let out = client(config)?.post_within(
         "/api/projects/relocate",
-        &json!({ "from": from, "to": to }),
+        &json!({ "from": from, "given": given, "to": to }),
         Duration::from_secs(60),
     )?;
     println!(
@@ -521,7 +524,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     // Codex is asked too: a greeting may have come from there, and its
     // sessions lean on the store-wide flag alone.
     let was_missing = !has_mcp_entry(&path)?
-        && !std::fs::read_to_string(Config::codex_home().join("config.toml"))
+        && !crate::os::read_text(&Config::codex_home().join("config.toml"))
             .is_ok_and(|t| t.contains("[mcp_servers.delias]"));
 
     if registered_with(&path, &exe)? {
@@ -689,7 +692,7 @@ fn settle_compute(
     use crate::claude_code::{DEFAULT_MODEL, LOGIN_DEADLINE, Why, usable};
     use crate::llm::Compute;
 
-    let unreadable = config.unreadable_compute().then(|| unreadable(config));
+    let unreadable = config.unreadable_compute()?.then(|| unreadable(config));
     let found = Compute::detect(config);
     if found != Compute::None {
         return Ok((found, unreadable));
@@ -785,7 +788,7 @@ fn through_claude_code(
     use crate::claude_code::{LOGIN_DEADLINE, Login, usable};
     // One login for everything Delias follows, whichever account a session
     // itself ran on.
-    let codex = std::fs::read_to_string(Config::codex_home().join("hooks.json"))
+    let codex = crate::os::read_text(&Config::codex_home().join("hooks.json"))
         .is_ok_and(|t| t.contains("delias"));
     let sessions = match codex {
         true => "sessions, Codex's too,",
@@ -1375,7 +1378,7 @@ pub fn claude_code(config: &Config, on: bool, model: Option<String>) -> Result<(
         ),
         Err(why) => anyhow::bail!(why.reason()),
     }
-    if config.unreadable_compute() {
+    if config.unreadable_compute()? {
         anyhow::bail!(unreadable(config));
     }
     // Choosing a model is no yes to being billed, unless it takes one to run.
@@ -1639,7 +1642,12 @@ fn print_steering(config: &Config, has_model: bool) {
         println!("                 with your earlier wording of it and the last 400 characters");
         println!("                 of the agent's message before it, and for one that reads as");
         println!("                 a rule the message you typed it in, would go to it.");
-        println!("                   delias setup --steering-key \"${var}\"");
+        // As the shell there names it.
+        let var = match cfg!(windows) {
+            true => format!("$env:{var}"),
+            false => format!("${var}"),
+        };
+        println!("                   delias setup --steering-key \"{var}\"");
     }
 }
 
@@ -1725,14 +1733,7 @@ pub fn export(config: &Config, out: Option<std::path::PathBuf>) -> Result<()> {
     match out {
         Some(path) => {
             // Everything the agent knows about the user: owner-only, like the store.
-            let mut f = std::fs::OpenOptions::new();
-            f.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut f, 0o600);
-            let mut file = f.open(&path)?;
-            // `mode` only applies to a new file; an older export keeps its own.
-            #[cfg(unix)]
-            file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+            let mut file = crate::os::private_file(&path)?;
             std::io::Write::write_all(&mut file, text.as_bytes())?;
             println!("· {} memories written to {}", rows.len(), path.display());
         }
@@ -1740,12 +1741,19 @@ pub fn export(config: &Config, out: Option<std::path::PathBuf>) -> Result<()> {
             // Not before the store is open: opening can hand a new key to a
             // child process, where a failed write has to stay an error.
             end_quietly_on_a_closed_pipe();
-            // PowerShell reads what a program prints in its console's own code
-            // page, and `>` saves what it read.
-            println!("{}", if cfg!(windows) { ascii(&text) } else { text });
+            println!("{}", for_saving(text));
         }
     }
     Ok(())
+}
+
+/// JSON for a program or a file to take from our output. PowerShell reads what
+/// a program prints in its console's own code page, and passes on what it read.
+fn for_saving(json: String) -> String {
+    match cfg!(windows) {
+        true => ascii(&json),
+        false => json,
+    }
 }
 
 /// The same JSON in ASCII alone, which every code page reads alike.
@@ -1827,9 +1835,10 @@ pub fn key_restore(config: &Config) -> Result<()> {
     if std::io::stdin().is_terminal() {
         eprintln!("Paste the key, as `delias key show` printed it, and press Enter:");
     }
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line)?;
-    let key = crate::encrypt::Key::parse(&line).context(
+    // One line, in whatever way a program or a file writes it.
+    let mut line = Vec::new();
+    std::io::BufRead::read_until(&mut std::io::stdin().lock(), b'\n', &mut line)?;
+    let key = crate::encrypt::Key::parse(&crate::os::text(line).unwrap_or_default()).context(
         "that is not a Delias key: it is `delias-key-` and 64 hex characters, as `delias key show` prints",
     )?;
     if !crate::encrypt::opens(&db, &key) {

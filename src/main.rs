@@ -87,7 +87,7 @@ enum Command {
         /// of it and the last 400 characters of the agent's message before
         /// it, and, for one that reads as a rule, the message you typed it
         /// in. A memory your agent saves goes there too, with the stored one
-        /// it may repeat or replace; `""` takes it back out
+        /// it may repeat or replace; `--steering-key=` alone takes it back out
         #[arg(long)]
         steering_key: Option<String>,
         /// Which decision model answers the steering check, when a key for

@@ -18,11 +18,20 @@ impl Config {
             },
             PathBuf::from,
         );
+        // The daemon does not stay in the folder it was started from.
+        let home = std::path::absolute(&home).unwrap_or(home);
         let port = std::env::var("DELIAS_PORT")
             .ok()
             .and_then(|p| p.parse().ok())
             .unwrap_or(DEFAULT_PORT);
         Self { home, port }
+    }
+
+    /// The home as a request names it. One that is not there yet is no
+    /// running daemon's.
+    pub fn home_id(&self) -> String {
+        let home = crate::os::real(&self.home).unwrap_or_else(|_| self.home.clone());
+        crate::api_client::encode(&home.to_string_lossy())
     }
 
     pub fn db_path(&self) -> PathBuf {
@@ -50,8 +59,9 @@ impl Config {
 
     /// Whether the file says what extracts in a way nobody can read: edited by
     /// hand, perhaps, and with a key in it. `delias setup --key` replaces it.
-    pub fn unreadable_compute(&self) -> bool {
-        !self.read()["extraction"].is_null() && self.saved_compute().is_none()
+    /// An error when that is the whole file.
+    pub fn unreadable_compute(&self) -> std::io::Result<bool> {
+        Ok(!self.whole()?["extraction"].is_null() && self.saved_compute().is_none())
     }
 
     pub fn save_compute(&self, compute: &crate::llm::Compute) -> std::io::Result<()> {
@@ -111,12 +121,29 @@ impl Config {
         self.read()[name].as_bool()
     }
 
-    /// The whole file; `Null` when it is not there or is no JSON.
+    /// The whole file; `Null` when it is not there or cannot be read.
     fn read(&self) -> serde_json::Value {
-        crate::os::read_text(&self.config_path())
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default()
+        self.whole().unwrap_or_default()
+    }
+
+    /// The whole file, `Null` only when it is not there or is empty: what the
+    /// user chose in one that cannot be read is not known, and not nothing.
+    fn whole(&self) -> std::io::Result<serde_json::Value> {
+        let path = self.config_path();
+        let read = match crate::os::read_text(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(serde_json::Value::Null);
+            }
+            Ok(raw) if raw.trim().is_empty() => return Ok(serde_json::Value::Null),
+            raw => raw.and_then(|raw| match serde_json::from_str(&raw)? {
+                root @ serde_json::Value::Object(_) => Ok(root),
+                _ => Err(std::io::Error::other("it is not a JSON object")),
+            }),
+        };
+        read.map_err(|e| {
+            let why = format!("Delias cannot read {}: {e}", path.display());
+            std::io::Error::new(e.kind(), why)
+        })
     }
 
     /// The key for the optional decision model that answers the steering
@@ -179,30 +206,16 @@ impl Config {
     fn write_config(&self, change: impl FnOnce(&mut serde_json::Value)) -> std::io::Result<()> {
         self.ensure_home()?;
         let path = self.config_path();
-        let text = match crate::os::read_text(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
-            Ok(text) if text.trim().is_empty() => "{}".to_string(),
-            text => text?,
+        let mut root = match self.whole()? {
+            serde_json::Value::Null => serde_json::json!({}),
+            root => root,
         };
-        let mut root = serde_json::from_str(&text)
-            .ok()
-            .filter(serde_json::Value::is_object)
-            .ok_or_else(|| {
-                std::io::Error::other(format!(
-                    "nothing was saved: {} is not a JSON object",
-                    path.display()
-                ))
-            })?;
         change(&mut root);
 
         // Holds an API key, so it is written owner-only and atomically.
         let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&root)?)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-        }
+        let text = serde_json::to_string_pretty(&root)?;
+        std::io::Write::write_all(&mut crate::os::private_file(&tmp)?, text.as_bytes())?;
         std::fs::rename(&tmp, &path)
     }
 
@@ -263,11 +276,6 @@ impl Config {
     /// Ensure ~/.delias exists with owner-only permissions.
     pub fn ensure_home(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.home)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&self.home, std::fs::Permissions::from_mode(0o700))?;
-        }
-        Ok(())
+        crate::os::owner_only(&self.home)
     }
 }

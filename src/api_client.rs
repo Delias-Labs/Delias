@@ -7,6 +7,8 @@ pub struct ApiClient {
     base: String,
     log: std::path::PathBuf,
     pid: std::path::PathBuf,
+    /// Sent as `X-Delias-Home`, so that no other home's daemon answers.
+    home: String,
     agent: ureq::Agent,
     /// The session this caller acts for, when it knows one: sent as
     /// `X-Delias-Session`, so the daemon answers in that session's mode.
@@ -42,7 +44,9 @@ pub fn open_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
         .map(|m| m.len() > LOG_ROTATE_AT)
         .unwrap_or(false)
     {
-        std::fs::rename(path, path.with_extension("log.1"))?;
+        // Windows renames no file that an older daemon still writes to: the log
+        // then grows until the next start.
+        std::fs::rename(path, path.with_extension("log.1")).ok();
     }
     std::fs::File::options()
         .create(true)
@@ -75,7 +79,8 @@ pub fn encode(s: &str) -> String {
 
 impl ApiClient {
     pub fn new(config: &Config) -> Self {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let base = config.base_url();
+        let agent: ureq::Agent = crate::net::asking(&base)
             .timeout_global(Some(WAIT))
             .timeout_connect(cfg!(windows).then_some(CONNECT))
             // Read error bodies ourselves so the daemon's message reaches the user.
@@ -83,9 +88,10 @@ impl ApiClient {
             .build()
             .into();
         Self {
-            base: config.base_url(),
+            base,
             log: config.log_path(),
             pid: config.pid_path(),
+            home: config.home_id(),
             agent,
             session: None,
             mode: crate::mode::Choice::from_env(),
@@ -120,7 +126,8 @@ impl ApiClient {
     }
 
     /// Who is asking, on a request.
-    fn who<B>(&self, mut req: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+    fn who<B>(&self, req: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+        let mut req = req.header(crate::mode::HOME_HEADER, &self.home);
         if let Some(s) = &self.session {
             req = req.header(crate::mode::SESSION_HEADER, s);
         }
@@ -232,8 +239,7 @@ impl ApiClient {
     /// a probe begun a moment before it can run five seconds past it, and
     /// no amount of checking the clock around the call changes that.
     pub fn healthy_within(&self, timeout: std::time::Duration) -> bool {
-        self.agent
-            .get(self.url("/api/health"))
+        self.who(self.agent.get(self.url("/api/health")))
             .config()
             .timeout_global(Some(timeout))
             .build()
@@ -352,6 +358,18 @@ impl ApiClient {
         if up() {
             return Ok(());
         }
+        // Another home's: none of ours can have the port while it does.
+        if let Ok(mut other) = self.who(self.agent.get(self.url("/api/health"))).call()
+            && other.status() == OF_ANOTHER_HOME
+        {
+            let said: serde_json::Value = other.body_mut().read_json().unwrap_or_default();
+            anyhow::bail!(
+                "{}",
+                said["error"]
+                    .as_str()
+                    .unwrap_or("another daemon has the port")
+            );
+        }
         let exe = crate::update::lasting_exe()?;
         // Everything the daemon logs goes to a file next to the database.
         // It used to go to /dev/null, which meant a daemon that failed after
@@ -400,6 +418,10 @@ impl ApiClient {
         )
     }
 }
+
+/// The status of an answer to a client whose memory is in another home:
+/// "Misdirected Request".
+pub const OF_ANOTHER_HOME: u16 = 421;
 
 /// How long a daemon told to stop may take: longer than the 30 seconds that a
 /// save, the slowest thing an agent asks for, is waited for.
@@ -539,5 +561,12 @@ mod tests {
             LOG_ROTATE_AT + 1,
             "and the old one kept once"
         );
+
+        // Where it cannot be put aside, as a file in use on Windows, the
+        // daemon starts all the same and writes on in it.
+        std::fs::write(&path, vec![b'x'; LOG_ROTATE_AT as usize + 1]).unwrap();
+        std::fs::remove_file(path.with_extension("log.1")).unwrap();
+        std::fs::create_dir_all(path.with_extension("log.1").join("in the way")).unwrap();
+        assert!(open_log(&path).is_ok());
     }
 }

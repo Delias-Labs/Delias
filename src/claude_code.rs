@@ -308,6 +308,11 @@ fn behind_a_gateway() -> bool {
 /// started from, and keys that would be billed. `CLAUDE_CONFIG_DIR` and
 /// `CLAUDE_CODE_OAUTH_TOKEN` stay: they say whose login it is.
 fn not_for_the_child(name: &str) -> bool {
+    // Windows does not tell `path` from `PATH`.
+    let name = &*match cfg!(windows) {
+        true => name.to_ascii_uppercase(),
+        false => name.to_string(),
+    };
     [
         "CLAUDECODE",
         "ANTHROPIC_API_KEY",
@@ -413,7 +418,7 @@ fn stopping() -> ! {
 /// Run it with `input` on stdin: stdout and stderr, or `None` past the
 /// deadline, when it and everything it started are killed. The same end, at
 /// once, for one that prints a line `unwanted` picks.
-fn run(
+pub fn run(
     mut cmd: Command,
     input: &str,
     timeout: Duration,
