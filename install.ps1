@@ -65,7 +65,9 @@
   # As it is written there: a part such as %JAVA_HOME% has to stay one.
   $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
   $path = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-  $there = [Environment]::ExpandEnvironmentVariables("$path;$env:Path") -split ';' | ForEach-Object { $_.TrimEnd('\') }
+  # What a new terminal gets. The one that runs this may have added more itself.
+  $all = "$path;" + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+  $there = [Environment]::ExpandEnvironmentVariables($all) -split ';' | ForEach-Object { $_.TrimEnd('\') }
   if ($there -notcontains $bin.TrimEnd('\')) {
     $key.SetValue('Path', (@($bin) + @($path -split ';' | Where-Object { $_ }) -join ';'), 'ExpandString')
     # Only this call tells the programs that run, so that a new terminal knows.

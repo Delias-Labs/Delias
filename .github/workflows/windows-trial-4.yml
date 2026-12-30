@@ -35,7 +35,6 @@ jobs:
         with:
           shared-key: windows-trial
           save-if: false
-      - run: git apply probe/port.patch
       - run: cargo test --no-run --test daemon
       - name: Rounds
         shell: bash
@@ -44,6 +43,6 @@ jobs:
             cargo test --test daemon -- mcp:: modes:: places:: scopes:: setup:: store_file:: > round.txt 2>&1 && r=ok || r=FAILED
             echo "--- round $i $r"
             grep -aE '^test result|FAILED$|panicked at' round.txt || true
-            cat /c/port-trace.txt 2>/dev/null | cut -c1-200 | head -150 || true
-            : > /c/port-trace.txt
+            grep -a -A12 'panicked at' round.txt | cut -c1-600 | head -40 || true
           done
+          ! grep -aq FAILED round.txt

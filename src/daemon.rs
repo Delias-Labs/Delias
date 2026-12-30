@@ -157,7 +157,7 @@ const LINK_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 /// `project::asked`, off the executor and not waited for past `LINK_WAIT`: a
 /// mount that does not answer costs the link, not the answer from the store.
 async fn asked(project: Option<String>) -> Option<Asked> {
-    let given = project?;
+    let given = crate::os::spelled(&project?);
     let name = given.clone();
     let look = tokio::task::spawn_blocking(|| crate::project::asked(name));
     match tokio::time::timeout(LINK_WAIT, look).await {
@@ -191,13 +191,14 @@ pub fn run(config: Config) -> anyhow::Result<()> {
     if db.exists() {
         crate::encrypt::connect(&db, &crate::encrypt::Place::for_store(&db)?)?;
     }
-    crate::api_client::ApiClient::new(&config).take_over();
+    let client = crate::api_client::ApiClient::new(&config);
+    client.take_over();
     // The port first. A second daemon started in a race used to spawn its
     // workers, claim a job, and only then find the port taken and exit —
     // leaving that job stranded. (Jobs a stopped daemon left running are put
     // back by the extraction loop, once they are older than any job runs.)
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.port));
-    let listener = listen(addr)?;
+    let listener = listen(addr, &client)?;
     listener.set_nonblocking(true)?;
     config.ensure_home()?;
     // Before the store, whose upgrade may take a while: others see who is coming.
@@ -218,15 +219,19 @@ pub fn run(config: Config) -> anyhow::Result<()> {
 }
 
 /// Take the port. Windows may keep that of a daemon that has just ended for a
-/// moment, when nobody answers there any more: that is waited for.
-fn listen(addr: std::net::SocketAddr) -> std::io::Result<std::net::TcpListener> {
+/// moment, and take connections there too, but nobody answers them any more:
+/// that is waited for.
+fn listen(
+    addr: std::net::SocketAddr,
+    client: &crate::api_client::ApiClient,
+) -> std::io::Result<std::net::TcpListener> {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
         let port = std::net::TcpListener::bind(addr);
         let taken = |e: &std::io::Error| e.kind() == std::io::ErrorKind::AddrInUse;
         if !port.as_ref().is_err_and(taken)
             || std::time::Instant::now() > until
-            || std::net::TcpStream::connect_timeout(&addr, crate::api_client::CONNECT).is_ok()
+            || client.healthy_within(std::time::Duration::from_millis(500))
         {
             return port;
         }
@@ -2575,24 +2580,49 @@ async fn search(
 mod tests {
     use std::time::Duration;
 
-    /// The port of a daemon that has ended may be taken by nobody who answers.
+    /// The port of a daemon that has ended may be taken, and connections too,
+    /// by nobody who answers.
     #[test]
     fn a_port_that_is_about_to_be_free_is_waited_for() {
-        let left = tokio::net::TcpSocket::new_v4().unwrap();
-        left.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let addr = left.local_addr().unwrap();
-        assert!(std::net::TcpListener::bind(addr).is_err());
-        let gone = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(500));
-            drop(left);
-        });
-        let port = super::listen(addr).unwrap();
-        gone.join().unwrap();
-        // One that answers is another daemon, and not waited for.
-        let begun = std::time::Instant::now();
-        assert!(super::listen(addr).is_err());
-        assert!(begun.elapsed() < Duration::from_secs(1));
-        drop(port);
+        use std::io::{Read, Write};
+        for connects in [false, true] {
+            let any = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+            let (left, addr): (Box<dyn Send>, _) = match connects {
+                true => {
+                    let left = std::net::TcpListener::bind(any).unwrap();
+                    let addr = left.local_addr().unwrap();
+                    (Box::new(left), addr)
+                }
+                false => {
+                    let left = tokio::net::TcpSocket::new_v4().unwrap();
+                    left.bind(any).unwrap();
+                    let addr = left.local_addr().unwrap();
+                    (Box::new(left), addr)
+                }
+            };
+            let client = crate::api_client::ApiClient::new(&crate::config::Config {
+                home: crate::store::scratch("delias-port"),
+                port: addr.port(),
+            });
+            assert!(std::net::TcpListener::bind(addr).is_err());
+            let gone = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(700));
+                drop(left);
+            });
+            let port = super::listen(addr, &client).unwrap();
+            gone.join().unwrap();
+            // One that answers is another daemon, and not waited for.
+            std::thread::spawn(move || {
+                let (mut peer, _) = port.accept().unwrap();
+                assert!(peer.read(&mut [0; 1024]).unwrap() > 0);
+                peer.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                    .unwrap();
+                std::thread::sleep(Duration::from_secs(5));
+            });
+            let begun = std::time::Instant::now();
+            assert!(super::listen(addr, &client).is_err());
+            assert!(begun.elapsed() < Duration::from_secs(1));
+        }
     }
 
     /// An answer that took half of what the hook's client waits, or more,

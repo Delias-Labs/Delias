@@ -60,7 +60,8 @@ fn walk_up(dir: &Path) -> PathBuf {
 /// included — their gitdir sits under `.git/modules/` instead.
 fn main_worktree(here: &Path, gitdir_line: &str) -> Option<PathBuf> {
     let raw = gitdir_line.trim().strip_prefix("gitdir:")?.trim();
-    let path = Path::new(raw);
+    let raw = crate::os::spelled(raw);
+    let path = Path::new(&raw);
     // git writes an absolute path, but a relative one is legal and resolves
     // against the directory holding the `.git` file.
     let path = if path.is_absolute() {
@@ -80,7 +81,8 @@ fn main_worktree(here: &Path, gitdir_line: &str) -> Option<PathBuf> {
 
 /// `resolve`, for the string form the rest of the system passes around.
 pub fn resolve_str(dir: &str) -> String {
-    resolve(Path::new(dir)).to_string_lossy().into_owned()
+    let dir = crate::os::spelled(dir);
+    resolve(Path::new(&dir)).to_string_lossy().into_owned()
 }
 
 /// A project someone names — an agent's tool call, a request to the API, a
@@ -90,11 +92,12 @@ pub fn resolve_str(dir: &str) -> String {
 /// repository encloses where it was, and a relative path is not resolved
 /// against wherever this process happens to run.
 pub fn named(project: &str) -> String {
-    let path = Path::new(project);
+    let project = crate::os::spelled(project);
+    let path = Path::new(&project);
     if path.is_absolute() && path.is_dir() {
-        resolve_str(project)
+        resolve_str(&project)
     } else {
-        project.to_string()
+        project
     }
 }
 
@@ -176,15 +179,17 @@ impl Moves {
 
     /// `dir` where it is now, when it was moved; as given otherwise.
     pub fn follow(&self, dir: &str) -> String {
-        match self.renamed(dir) {
-            Some(_) => self.resolve(dir),
-            None => dir.to_string(),
+        let dir = crate::os::spelled(dir);
+        match self.renamed(&dir) {
+            Some(_) => self.resolve(&dir),
+            None => dir,
         }
     }
 
     /// `resolve_str`, for a working directory that may have moved since.
     pub fn resolve(&self, dir: &str) -> String {
-        self.project_at(&self.renamed(dir).unwrap_or_else(|| dir.to_string()))
+        let dir = crate::os::spelled(dir);
+        self.project_at(&self.renamed(&dir).unwrap_or(dir))
     }
 
     /// The project `at` is in, by the name it has now. One whose folder is
@@ -278,6 +283,11 @@ mod tests {
         crate::os::real(&d).unwrap()
     }
 
+    /// The line git writes, with `/` on Windows too.
+    fn gitdir(to: &Path) -> String {
+        format!("gitdir: {}\n", to.display()).replace('\\', "/")
+    }
+
     #[test]
     fn a_plain_checkout_is_its_own_project() {
         let root = tmp();
@@ -337,7 +347,7 @@ mod tests {
         std::fs::create_dir_all(&tree).unwrap();
         std::fs::write(
             tree.join(".git"),
-            format!("gitdir: {}\n", repo.join(".git/worktrees/review").display()),
+            gitdir(&repo.join(".git/worktrees/review")),
         )
         .unwrap();
 
@@ -355,10 +365,7 @@ mod tests {
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(
             sub.join(".git"),
-            format!(
-                "gitdir: {}\n",
-                repo.join(".git/modules/vendor/lib").display()
-            ),
+            gitdir(&repo.join(".git/modules/vendor/lib")),
         )
         .unwrap();
 
@@ -417,7 +424,7 @@ mod tests {
         std::fs::create_dir_all(base.join("new/.git/worktrees/w")).unwrap();
         std::fs::create_dir_all(base.join("new/trees/w")).unwrap();
         std::fs::create_dir_all(base.join("docs")).unwrap();
-        let stale = format!("gitdir: {}\n", at("old/.git/worktrees/w"));
+        let stale = gitdir(&base.join("old/.git/worktrees/w"));
         std::fs::write(base.join("new/trees/w/.git"), stale).unwrap();
         let mut moves = Moves::default();
         moves.seen(Some("x".into()), &at("lost"));

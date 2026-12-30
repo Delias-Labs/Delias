@@ -148,6 +148,11 @@ pub fn number(_path: &Path, meta: &std::fs::Metadata) -> Option<u64> {
     Some(meta.ino())
 }
 
+/// A full path has one spelling here.
+pub fn spelled(path: &str) -> String {
+    path.to_string()
+}
+
 /// `canonicalize`, as Windows needs more than that.
 pub fn real(path: &Path) -> io::Result<PathBuf> {
     std::fs::canonicalize(path)

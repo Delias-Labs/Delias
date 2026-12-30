@@ -196,6 +196,62 @@ fn a_move_made_unseen_is_told_with_a_command() {
     assert!(!said.contains("moved?"), "{said}");
 }
 
+/// On Windows a folder is spelled in several ways: git writes `C:/app`, its
+/// shell says `/c/app`, and some editors `c:\app`. What is saved or asked for
+/// by any of them is that folder's, and still is once the folder has moved.
+#[cfg(windows)]
+#[test]
+fn a_folder_is_one_project_however_it_is_spelled() {
+    let d = Daemon::start();
+    let base = delias::os::real(&d.home).unwrap();
+    let (app, moved) = (under(&base, "app"), under(&base, "moved"));
+    std::fs::create_dir_all(under(&base, "app/.git")).unwrap();
+    let (drive, rest) = app.split_once(r":\").unwrap();
+    let (drive, slashed) = (drive.to_lowercase(), rest.replace('\\', "/"));
+    let spelled = [
+        app.clone(),
+        app.replace('\\', "/"),
+        format!("/{drive}/{slashed}"),
+        format!(r"{drive}:\{rest}"),
+    ];
+    let notes = [
+        "the walrus eats at noon",
+        "releases are cut every Friday",
+        "the parser is written by hand",
+        "invoices go out in euros",
+    ];
+    let start = |cwd: &str| d.hook("session-start", serde_json::json!({ "cwd": cwd }));
+    let read = |project: &str| {
+        let kept = d.get(&format!("/api/memories?project={project}"));
+        let found = d.get(&format!("/api/search?q=heron&project={project}"));
+        (
+            kept.as_array().unwrap().len(),
+            found["passages"][0].is_object(),
+        )
+    };
+
+    for (note, folder) in notes.iter().zip(&spelled) {
+        assert_eq!(d.save(note, "claude-code", folder)["project"], app);
+    }
+    d.said_in("s", &spelled[3], "a heron waits by the river");
+    d.status_when("kept", |s| s["archive"]["passages"] == 1);
+    for folder in &spelled {
+        assert_eq!(read(folder), (4, true), "{folder}");
+        start(folder);
+    }
+    std::fs::rename(&app, &moved).unwrap();
+    start(&moved);
+    for folder in &spelled {
+        assert_eq!(read(folder), (4, true), "{folder}");
+        let again = d.save(notes[0], "claude-code", folder);
+        assert_eq!(again["project"], moved, "{folder}");
+    }
+    d.said_in("s2", &spelled[2], "the heron flew away at dusk");
+    d.status_when("kept", |s| s["archive"]["passages"] == 2);
+    let found = d.get(&format!("/api/search?q=dusk&project={moved}"));
+    assert!(found["passages"][0].is_object(), "{found}");
+}
+
 /// A project named by a link to it is read where a save through the link is
 /// stored. A folder with memory of its own is still read by its name, even
 /// with a repository around it, and so is a path that became a link.
@@ -273,7 +329,7 @@ fn a_project_named_through_a_link_is_read_where_it_is_saved() {
     // old path.
     std::fs::create_dir_all(at("app/.git/worktrees/wt")).unwrap();
     std::fs::create_dir(at("wt")).unwrap();
-    let gitdir = format!("gitdir: {}", at("app/.git/worktrees/wt"));
+    let gitdir = format!("gitdir: {}", at("app/.git/worktrees/wt")).replace('\\', "/");
     std::fs::write(at("wt/.git"), gitdir).unwrap();
     link(at("wt"), at("to-wt")).unwrap();
     d.hook("session-start", serde_json::json!({"cwd": at("app")}));

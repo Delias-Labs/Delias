@@ -462,7 +462,7 @@ fn a_project_inside_a_moved_folder_keeps_its_own_old_names() {
 #[test]
 fn only_a_project_that_is_there_is_seen() {
     let f = Folders::new(&["app"]);
-    let link = format!("gitdir: {}", f.at("app/.git/worktrees/wt"));
+    let link = format!("gitdir: {}", f.at("app/.git/worktrees/wt")).replace('\\', "/");
     std::fs::create_dir_all(f.at("wt")).unwrap();
     std::fs::write(f.at("wt/.git"), link).unwrap();
     f.go("app", "app2");

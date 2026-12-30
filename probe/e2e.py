@@ -149,6 +149,23 @@ if WINDOWS:
         print(out)
         check(f"installed through {shell} in {took:.0f} s", code == 0 and exe.is_file() and "checksum ok" in out, (code, out))
         check("the daemon runs after the install", health(), run(exe, "status")[1])
+    # A shell that adds the folder for itself alone does not put it on PATH for good.
+    import winreg
+
+    def lasting(new=None):
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_ALL_ACCESS) as own:
+            if new is not None:
+                winreg.SetValueEx(own, "Path", 0, winreg.REG_EXPAND_SZ, new)
+            return winreg.QueryValueEx(own, "Path")[0]
+
+    folder, before = str(exe.parent), lasting()
+    check("the installer put its folder on PATH", folder in before.split(";"), before)
+    lasting(";".join(part for part in before.split(";") if part != folder))
+    code, out, took = run("powershell", "-NoProfile", "-Command", f"irm {site}/install.ps1 | iex", timeout=300, more={"PATH": folder + ";" + env.get("PATH", env.get("Path", ""))})
+    check("and where only the shell has it", code == 0 and folder in lasting().split(";"), (code, out, lasting()))
+    once = lasting()
+    run("powershell", "-NoProfile", "-Command", f"irm {site}/install.ps1 | iex", timeout=300)
+    check("and once only", lasting() == once, lasting())
     # curl in Git Bash, and npx: both end in the same installer.
     (work / "install.sh").write_bytes((repo / "install.sh").read_bytes().replace(b"https://raw.githubusercontent.com/$REPO/main", site.encode()))
     code, out, took = run(r"C:\Program Files\Git\bin\sh.exe", work / "install.sh", timeout=300)

@@ -226,6 +226,22 @@ pub fn number(path: &Path, _meta: &std::fs::Metadata) -> Option<u64> {
     Some(winapi_util::file::information(&file).ok()?.file_index())
 }
 
+/// A full path spelled as `real` spells it, for a folder that may be gone: git
+/// writes `C:/app`, its shell `/c/app`, and some editors `c:\app`.
+pub fn spelled(path: &str) -> String {
+    let mut own = path.replace('/', r"\");
+    if let [b'\\', drive, b'\\', ..] = *own.as_bytes()
+        && drive.is_ascii_alphabetic()
+    {
+        own = format!("{}:{}", drive as char, &own[2..]);
+    }
+    if !Path::new(&own).is_absolute() {
+        return path.to_string();
+    }
+    own[..1].make_ascii_uppercase();
+    own
+}
+
 /// `canonicalize`, spelled as programs and people spell it: it answers
 /// `\\?\C:\app`, and an agent says `C:\app` of the same folder.
 pub fn real(path: &Path) -> io::Result<PathBuf> {
@@ -315,6 +331,21 @@ mod tests {
             "{}",
             found.display()
         );
+        for (path, own) in [
+            ("C:/Users/me/app", r"C:\Users\me\app"),
+            ("/c/Users/me/app", r"C:\Users\me\app"),
+            (r"c:\Users\me/app", r"C:\Users\me\app"),
+            (r"C:\Users\me\app", r"C:\Users\me\app"),
+            ("//server/share/app", r"\\server\share\app"),
+            // Not a full path: a name, or what only the shell knows.
+            ("src/app", "src/app"),
+            ("/home/me", "/home/me"),
+            ("c:app", "c:app"),
+            ("/é/app", "/é/app"),
+            ("", ""),
+        ] {
+            assert_eq!(spelled(path), own, "{path}");
+        }
     }
 
     /// A group ends with what it started, and not before.
