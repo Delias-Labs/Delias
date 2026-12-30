@@ -139,6 +139,17 @@ if WINDOWS:
         print(out)
         check(f"installed through {shell} in {took:.0f} s", code == 0 and exe.is_file() and "checksum ok" in out, (code, out))
         check("the daemon runs after the install", health(), run(exe, "status")[1])
+    # curl in Git Bash, and npx: both end in the same installer.
+    (work / "install.sh").write_bytes((repo / "install.sh").read_bytes().replace(b"https://raw.githubusercontent.com/$REPO/main", site.encode()))
+    code, out, took = run(r"C:\Program Files\Git\bin\sh.exe", work / "install.sh", timeout=300)
+    check(f"installed through Git Bash in {took:.0f} s", code == 0 and "checksum ok" in out, (code, out))
+    package = work / "package"
+    shutil.copytree(repo / "npm", package)
+    shutil.copy(repo / "install.ps1", package)
+    script = package / "delias.js"
+    script.write_text(script.read_text(encoding="utf-8").replace("DELIAS_BASE_URL: undefined,", ""), encoding="utf-8")
+    code, out, took = run(shutil.which("node"), script, "--version", timeout=300, more={"DELIAS_BIN_DIR": str(home / "from npm")})
+    check(f"installed through npm's launcher in {took:.0f} s", code == 0 and "checksum ok" in out and (home / "from npm" / "delias.exe").is_file(), (code, out))
     (served / f"{asset}.sha256").write_text("0" * 64)
     code, out, _ = run("powershell", "-NoProfile", "-Command", f"irm {site}/install.ps1 | iex")
     check("a wrong checksum installs nothing", code != 0 and "checksum mismatch" in out and exe.is_file(), out)

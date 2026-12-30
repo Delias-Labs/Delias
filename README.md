@@ -35,7 +35,7 @@ Code, Codex, and any other MCP client share the same memory.
 
 ## Quick start
 
-You need macOS or Linux. The easiest way is to send your agent this:
+You need macOS, Linux, or Windows. The easiest way is to send your agent this:
 
 ```
 Set up Delias for me. Follow what this prints: curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/plugins/delias/skills/setup/SKILL.md
@@ -60,6 +60,15 @@ brew install delias-labs/tap/delias && delias install
 ```sh
 npx @delias-labs/delias install
 ```
+
+**PowerShell**, on Windows
+
+```powershell
+irm https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.ps1 | iex
+```
+
+On Windows you need Claude Code 2.1.139 or later. The program is not signed yet, so Smart App
+Control, where it is turned on, can block it.
 
 Each puts one binary on your machine and runs `delias install`, which registers Delias with
 Claude Code, Codex, and the Claude desktop app, starts the daemon, and connects a model to

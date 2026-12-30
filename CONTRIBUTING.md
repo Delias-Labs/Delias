@@ -54,7 +54,9 @@ If you change search or the store, also run the performance checks, which need a
 cargo test --release --test perf -- --nocapture
 ```
 
-CI runs all of this on Linux and macOS, except the performance checks, which run on Linux only.
+CI runs all of this on Linux, macOS, and Windows, except the performance checks, which run on Linux
+only. To build on Windows you need [Strawberry Perl](https://strawberryperl.com), and
+`OPENSSL_SRC_PERL` set to its `perl.exe` if Git's `perl` comes first on your `PATH`.
 
 ## Code map
 

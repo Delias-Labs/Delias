@@ -17,6 +17,13 @@ your messages short and plain. Run these commands outside your sandbox, if you h
    ~/.local/bin/delias install </dev/null
    ```
 
+   In PowerShell on Windows, these two are:
+
+   ```powershell
+   $env:DELIAS_SKIP_INSTALL = 1; irm https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.ps1 | iex
+   $null | ~/.local/bin/delias.exe install
+   ```
+
    If the user named a model, connect it between the two commands, as
    [Models and cost](https://github.com/Delias-Labs/Delias/blob/main/docs/models.md) says. For a
    local one, do all that "Fully local" there says, and put its variables in front of every `delias`

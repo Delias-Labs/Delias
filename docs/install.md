@@ -1,6 +1,6 @@
 # Installation
 
-Delias is one binary for macOS and Linux. It needs no runtime, container, or database.
+Delias is one binary for macOS, Linux, and Windows. It needs no runtime, container, or database.
 
 ## Let your agent install it
 
@@ -29,6 +29,22 @@ release tag and `DELIAS_BIN_DIR` for another folder.
 
 If `~/.local/bin` is not on your `PATH`, the script prints the line that adds it. Until you run
 that line, call the program as `~/.local/bin/delias`.
+
+On Windows, run this in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.ps1 | iex
+```
+
+It does the same and reads the same two variables, except that it stops if it cannot compare the
+sha256, and it puts `%USERPROFILE%\.local\bin` on your `PATH` itself. A terminal that was open before
+does not know the new `PATH`. The first command works in Git Bash too, and ends up in the same place.
+Three things to know:
+
+- Delias needs Claude Code 2.1.139 or later there, because it is started without a shell.
+- The program is not signed yet. Smart App Control, where it is turned on, blocks an unsigned program
+  that Microsoft does not know, and Windows has no way to allow a single one.
+- There is one build, for 64-bit x86. Windows on ARM runs it through its own emulation.
 
 On a Mac, install with one of the commands on this page rather than by downloading the archive in a
 browser. macOS blocks a program that a browser downloaded unless Apple has checked it, and Apple has
@@ -176,7 +192,7 @@ To check the signature, use GitHub's CLI and put the tag of your release in `--s
 ```sh
 gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo Delias-Labs/Delias \
   --signer-workflow Delias-Labs/Delias/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.1.3 --hostname github.com
+  --source-ref refs/tags/v0.1.4 --hostname github.com
 ```
 
 Each tarball holds the binary, its license, and the license texts of the libraries inside it.
@@ -188,7 +204,7 @@ belongs to the tarball, add the predicate type:
 ```sh
 gh attestation verify delias-aarch64-apple-darwin.tar.gz --repo Delias-Labs/Delias \
   --signer-workflow Delias-Labs/Delias/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.1.3 --hostname github.com \
+  --source-ref refs/tags/v0.1.4 --hostname github.com \
   --predicate-type https://cyclonedx.org/bom
 ```
 
@@ -221,7 +237,7 @@ again. If you installed the plugin, uninstall it too, or it downloads Delias aga
    this key.** `delias export` saves your memories first, but not the stored conversations.
    - On macOS:
      `security delete-generic-password -s delias -a "$(cd ~/.delias && pwd -P)"`
-   - On Linux, delete the store's file in `~/.config/delias/keys/`. The folder has one file for
+   - On Linux and Windows, delete the store's file in `~/.config/delias/keys/`. The folder has one file for
      each store, so delete all of it only if you have no other Delias store.
    - If you set `DELIAS_KEY_FILE`, delete that file.
 8. Delete `~/.delias` and the binary. If a package manager placed it, run

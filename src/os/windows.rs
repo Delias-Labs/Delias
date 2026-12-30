@@ -26,9 +26,11 @@ fn look<T>(pid: u32, what: ProcessRefreshKind, take: impl Fn(&sysinfo::Process) 
 /// The process with this number; the outer `None` where the system cannot say.
 pub fn seen(pid: u32) -> Option<Option<Seen>> {
     let what = ProcessRefreshKind::nothing;
-    let found = look(pid, what(), |p| {
+    let found = look(pid, what().with_cmd(UpdateKind::Always), |p| {
         let name = p.name().to_string_lossy().to_lowercase();
-        let shell = runs_others(name.trim_end_matches(".exe"));
+        // npx is a `node` with a script of this name.
+        let npx = |a: &std::ffi::OsString| Path::new(a).ends_with("npm/bin/npx-cli.js");
+        let shell = runs_others(name.trim_end_matches(".exe")) || p.cmd().iter().any(npx);
         (p.parent().map(Pid::as_u32), p.start_time(), shell)
     });
     Some(found.map(|(parent, started, shell)| {
@@ -208,4 +210,60 @@ pub fn lock_dir(dir: &Path) -> io::Result<std::fs::File> {
 /// Nothing to do: NTFS writes its own journal of names.
 pub fn flush_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Stdio;
+
+    #[test]
+    fn npx_is_stepped_over_and_a_process_that_ended_is_gone() {
+        // Reads its input until that is closed.
+        let start = |arg: &str| {
+            let mut cmd = Command::new("findstr");
+            cmd.arg(arg).stdin(Stdio::piped()).stdout(Stdio::null());
+            cmd.spawn().unwrap()
+        };
+        let mut npx = start(r"C:\nodejs\node_modules\npm\bin\npx-cli.js");
+        let mut other = start("npx-cli.js");
+        let found = [&npx, &other].map(|p| seen(p.id()).flatten().unwrap());
+        assert_eq!([found[0].shell, found[1].shell], [true, false]);
+        assert_eq!(found[0].parent, std::process::id());
+        for p in [&mut npx, &mut other] {
+            end(p.id());
+            p.wait().unwrap();
+            assert_eq!(seen(p.id()), Some(None));
+        }
+    }
+
+    #[test]
+    fn a_path_is_spelled_as_people_spell_it() {
+        let dir = crate::store::scratch("delias-spelling");
+        std::fs::create_dir(dir.join("Work")).unwrap();
+        let found = real(&dir.join("WORK")).unwrap();
+        assert!(found.ends_with("Work"), "{}", found.display());
+        assert!(
+            !found.to_string_lossy().starts_with(r"\\"),
+            "{}",
+            found.display()
+        );
+    }
+
+    /// A group ends with what it started, and not before.
+    #[test]
+    fn a_group_ends_with_all_it_started() {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/c", "ping -n 60 127.0.0.1"])
+            .stdout(Stdio::piped());
+        let (mut child, group) = start_group(&mut cmd).unwrap();
+        let mut out = child.stdout.take().unwrap();
+        // The first words of `ping`: it runs.
+        io::Read::read_exact(&mut out, &mut [0; 8]).unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+        group.kill();
+        child.wait().unwrap();
+        // The pipe is closed by the last process that holds it.
+        io::Read::read_to_end(&mut out, &mut Vec::new()).unwrap();
+    }
 }

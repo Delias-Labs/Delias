@@ -79,7 +79,7 @@ one, and `delias update` moves to it.
   local API. The API has no authentication.
 - **Someone with write access to the store** can alter its pages or put older ones back undetected.
   They cannot read them.
-- **On Linux, a copy of your whole home directory** holds the key file with the data.
+- **On Linux and Windows, a copy of your whole home directory** holds the key file with the data.
 - **Session modes and labels are filters,** not a security boundary between people.
 - **Your agent reads `<private>` text** and can still save it with a call of its own.
 - **Redaction misses** a credential of an unknown shape and a short password made of words.

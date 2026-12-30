@@ -19,6 +19,9 @@ SAME_AS = {"candle-nn": "candle-core", "candle-transformers": "candle-core", "pu
 # A crate that moves it must not drop it unseen.
 C_CODE = {"openssl-src": "openssl/LICENSE.txt", "sqlcipher-src": "sqlcipher/LICENSE-sqlcipher"}
 
+# Windows would write other line ends, and stop at a letter it does not know.
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+
 meta = json.loads(subprocess.run(
     ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", sys.argv[1]],
     stdout=subprocess.PIPE, check=True).stdout)

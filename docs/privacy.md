@@ -93,6 +93,8 @@ The key is kept apart from the data:
   store's directory.
 - On Linux it is in a file only you can read, under `~/.config/delias/keys/` or
   `$XDG_CONFIG_HOME`.
+- On Windows it is in a file under `.config\delias\keys` in your user folder, which Windows keeps
+  other users without administrator rights out of.
 - `DELIAS_KEY_FILE` puts it in a file of your choice. Give an absolute path.
 
 **It protects** the memories and conversations in a copy of `~/.delias` alone, such as a backup, a
@@ -102,7 +104,7 @@ provider's API key as you entered it.
 **It does not protect against:**
 
 - a program running as you, which can ask for the key the way Delias does
-- a backup of a whole home directory on Linux, which holds the key file too
+- a backup of a whole home directory on Linux or Windows, which holds the key file too
 - someone with write access to the file. Pages are not authenticated, so that person can alter
   pages or put older ones back undetected, although they cannot read them
 

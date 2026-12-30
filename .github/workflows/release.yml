@@ -37,6 +37,7 @@ jobs:
     env:
       # On Windows OpenSSL's build cannot use the perl that bash finds.
       OPENSSL_SRC_PERL: ${{ startsWith(matrix.os, 'windows') && 'C:/Strawberry/perl/bin/perl' || 'perl' }}
+      PROGRAM: ${{ startsWith(matrix.os, 'windows') && 'delias.exe' || 'delias' }}
     strategy:
       fail-fast: false
       matrix:
@@ -80,10 +81,9 @@ jobs:
 
       - name: Package
         run: |
-          program=delias${{ startsWith(matrix.os, 'windows') && '.exe' || '' }}
-          cp target/${{ matrix.target }}/release/$program .
+          cp "target/${{ matrix.target }}/release/$PROGRAM" .
           python3 .github/third-party-licenses.py ${{ matrix.target }} > THIRD-PARTY-LICENSES.txt
-          tar -czf delias-${{ matrix.target }}.tar.gz $program LICENSE THIRD-PARTY-LICENSES.txt
+          tar -czf delias-${{ matrix.target }}.tar.gz "$PROGRAM" LICENSE THIRD-PARTY-LICENSES.txt
           if command -v sha256sum >/dev/null; then
             sha256sum delias-${{ matrix.target }}.tar.gz > delias-${{ matrix.target }}.tar.gz.sha256
           else
@@ -94,7 +94,7 @@ jobs:
       # the binary is the moment to notice, not the next time someone measures.
       - name: Check the size budget
         run: |
-          bytes=$(cat target/${{ matrix.target }}/release/delias{,.exe} 2>/dev/null | wc -c)
+          bytes=$(wc -c < "$PROGRAM")
           echo "binary is $((bytes / 1048576)) MB ($bytes bytes)"
           test "$bytes" -lt 20971520 || {
             echo "over the 20 MB budget"; exit 1;
