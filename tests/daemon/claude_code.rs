@@ -309,7 +309,8 @@ fn a_cloud_model_is_not_taken_for_a_local_one() {
         assert_eq!(
             &d.get("/api/status")["extraction"]["provider"],
             found,
-            "{case}"
+            "{case}: {}",
+            std::fs::read_to_string(d.home.join("stderr")).unwrap()
         );
     }
 }

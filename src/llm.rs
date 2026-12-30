@@ -1355,13 +1355,20 @@ fn listed_models(base_url: &str, timeout: std::time::Duration, local: bool) -> O
         .timeout_global(Some(std::time::Duration::from_secs(3)))
         .build()
         .into();
-    let mut resp = agent.get(format!("{base_url}/models")).call().ok()?;
+    let since = std::time::Instant::now();
+    let mut resp = agent
+        .get(format!("{base_url}/models"))
+        .call()
+        .inspect_err(|e| tracing::warn!("TRIAL models: {e:?} after {:?}", since.elapsed()))
+        .ok()?;
+    tracing::warn!("TRIAL models came after {:?}", since.elapsed());
     let body: serde_json::Value = resp.body_mut().read_json().ok()?;
     let tags = format!("{}/api/tags", base_url.trim_end_matches("/v1"));
     let asked = agent
         .get(tags)
         .call()
         .and_then(|mut r| r.body_mut().read_to_string());
+    tracing::warn!("TRIAL tags: {:?} after {:?}", asked.as_ref().map(|_| ()), since.elapsed());
     let tags: serde_json::Value = match asked {
         Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
         // Not Ollama, which has no reason to refuse.

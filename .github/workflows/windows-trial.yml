@@ -24,13 +24,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: unit
-            tests: --lib --bins
-          - name: daemon
-            tests: '--test daemon -- api:: archive:: brief:: claude_code:: hooks::'
-          - name: daemon2
-            tests: '--test daemon -- mcp:: modes:: places:: scopes:: setup:: store_file::'
-          - name: e2e
+          - name: repeat1
+          - name: repeat2
+          - name: repeat3
     name: ${{ matrix.name }}
     runs-on: windows-latest
     timeout-minutes: 30
@@ -43,29 +39,20 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: windows-trial
-          save-if: ${{ matrix.name == 'daemon' }}
+          save-if: false
           cache-on-failure: true
-      - name: Tests
-        if: matrix.tests
-        run: cargo test --no-fail-fast ${{ matrix.tests }}
-      - name: Test without cargo (windows)
-        if: matrix.name == 'daemon2' && !cancelled()
+      - run: cargo test --no-run --test daemon
+      - name: Repeat for a quarter of an hour
         shell: bash
         run: |
-          tests=$(cargo test --no-run --test daemon 2>&1 | sed -n 's/.*(\(.*\.exe\))$/\1/p')
-          "${tests//\\//}" --ignored --exact setup::a_daemon_that_would_end_with_its_agent_is_replaced | tee ran
-          grep -q '1 passed' ran
-      - name: Lints
-        if: matrix.name == 'unit' && !cancelled()
-        run: cargo clippy --all-targets -- -D warnings
-      - name: Build
-        if: matrix.name == 'e2e'
-        run: cargo build
-      - name: The real agents
-        timeout-minutes: 12
-        if: matrix.name == 'e2e'
-        shell: bash
-        run: |
-          npm install -g @anthropic-ai/claude-code @openai/codex
-          mkdir -p "$RUNNER_TEMP/e2e"
-          python -I -u -X utf8 probe/e2e.py target/debug/delias.exe "$RUNNER_TEMP/e2e"
+          rounds=0 failed=0
+          while [ $SECONDS -lt 900 ]; do
+            rounds=$((rounds + 1))
+            cargo test --no-fail-fast --test daemon -- api:: archive:: brief:: claude_code:: hooks:: > round.txt 2>&1 || {
+              failed=$((failed + 1))
+              echo "--- round $rounds"
+              grep -A 30 -E '^test .* FAILED$|panicked at|^error' round.txt || tail -50 round.txt
+            }
+          done
+          echo "$rounds rounds, $failed with a failure"
+          test "$failed" -eq 0
