@@ -235,3 +235,31 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: gh workflow run update.yml -R Delias-Labs/homebrew-tap
+
+  # A copy of the repository as it was released. Hugging Face trusts this file
+  # by its name, as npm does. The page there wants a header, which GitHub would
+  # show as a table, and cannot follow some of the links that GitHub can.
+  huggingface:
+    needs: installed
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Copy to Hugging Face
+        env:
+          HF_OIDC_RESOURCE: Delias-Labs/Delias
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          topics=$(gh api "repos/$GITHUB_REPOSITORY/topics" --jq .names)
+          page=https://huggingface.co/Delias-Labs/Delias
+          {
+            printf '%s\n' --- 'license: apache-2.0' "tags: $topics" --- ''
+            sed -e "s|srcset=\"docs/|srcset=\"$page/resolve/main/docs/|" \
+              -e "s|](LICENSE)|]($page/blob/main/LICENSE)|" \
+              -e 's|<h1 align="center">|<div align="center">|' -e 's|</h1>|</div>|' README.md
+          } > card.md
+          mv card.md README.md
+          pipx run --spec huggingface_hub==2.8.0 hf upload Delias-Labs/Delias . \
+            --exclude '.git*' --delete '*' --commit-message "Delias ${GITHUB_REF_NAME#v}"
