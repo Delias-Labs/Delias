@@ -185,17 +185,21 @@ const RULES: &[Rule] = &[
         accept: |v, _| not_a_word(v),
     },
     // The same without a sign between them: `--password value`, `setx NAME value`,
-    // `[Environment]::SetEnvironmentVariable("NAME", "value")`, and
-    // `Set-Item Env:NAME -Value value`.
+    // `[Environment]::SetEnvironmentVariable("NAME", "value")`,
+    // `Set-Item Env:NAME -Value value`, and `"args": ["--token", "value"]`. The
+    // next option is no value: it may be the one that has it.
     Rule {
         kind: "secret",
-        pattern: r#"(?i)(?:\bsetx(?:\.exe)?(?:[ \t]+/m)?[ \t]+["']?|\bSetEnvironmentVariable\([ \t]*["']|\benv:\\?|(?:^|[\s"'`])--?)(?P<n>[a-z0-9_.-]*?(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)(?:_?key)?|(?-i:[A-Z][A-Z0-9_]*_KEY))["']?(?:[ \t]*,[ \t]*|[ \t]+-value[ \t]+|[ \t]+)(?P<s>"[^"\n]*"|'[^'\n]*'|\\+"[^"\s]*"|\\+'[^'\s]*'|[^\s"'`;,]+)"#,
-        accept: assigned_secret,
+        pattern: r#"(?i)(?:\bsetx(?:\.exe)?(?:[ \t]+/m)?[ \t]+{QUOTE}?|\bSetEnvironmentVariable\([ \t]*{QUOTE}|\benv:\\*|(?:^|[\s"'`]|{BREAK})--?){NAME}(?:{QUOTE}(?:\s|{BREAK})*,(?:\s|{BREAK})*|{QUOTE}?(?:[ \t]+-value)?[ \t]+)(?P<s>{QUOTED}|[^\s"'`;,-][^\s"'`;,]*)"#,
+        accept: |v, name| {
+            let option = v.trim_start_matches(['\\', '"', '\'']).starts_with("--");
+            !option && assigned_secret(v, name)
+        },
     },
     Rule {
         kind: "secret",
-        pattern: r#"(?i)\bConvertTo-SecureString(?:[ \t]+-(?:String|AsPlainText|Force))*[ \t]+(?P<s>"[^"\n]*"|'[^'\n]*'|[^\s"'`;,()|&<>-][^\s"'`;,()]*)"#,
-        accept: |v, _| not_a_placeholder(v.trim_matches(['"', '\''])),
+        pattern: r#"(?i)\bConvertTo-SecureString(?:[ \t]+-(?:String|AsPlainText|Force))*[ \t]+(?P<s>"[^"\n]*"|'[^'\n]*'|\\+"[^"\n]*"|\\+'[^'\n]*'|[^\s"'`;,()|&<>-][^\s"'`;,()]*)"#,
+        accept: |v, _| not_a_placeholder(v.trim_matches(['"', '\'', '\\'])),
     },
     // Last, so a value one of the rules above recognised keeps its kind.
     // The name must end in the word (`DEPLOY_TOKEN`, `apiKey`, `SECRET_KEY`):
@@ -204,12 +208,26 @@ const RULES: &[Rule] = &[
     // lower-case one: `cache_key` and `sort_key` are code. A bare value runs
     // to a space, a quote, a backtick, `;` or `,`, so a password with symbols in it
     // (`Str0ngP@ssw0rd!`) goes whole rather than up to its first symbol.
-    // Quotes may be escaped, once or more, as in JSON inside a string.
     Rule {
         kind: "secret",
-        pattern: r#"(?i)\b(?P<n>[a-z0-9_.-]*?(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)(?:_?key)?|(?-i:[A-Z][A-Z0-9_]*_KEY))(?:\\*["'])?[ \t]*[:=][ \t]*(?P<s>"[^"\n]*"|'[^'\n]*'|\\+"[^"\s]*"|\\+'[^'\s]*'|[^\s"'`;,]+)"#,
+        pattern: r#"(?i)\b{NAME}{QUOTE}?[ \t]*[:=][ \t]*(?P<s>{QUOTED}|[^\s"'`;,]+)"#,
         accept: assigned_secret,
     },
+];
+
+/// What the rules for a named value share. A quote may be escaped, once or
+/// more, as in JSON inside a string, and so may a line break.
+const SHARED: [(&str, &str); 4] = [
+    (
+        "{NAME}",
+        r"(?P<n>[a-z0-9_.-]*?(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)(?:_?key)?|(?-i:[A-Z][A-Z0-9_]*_KEY))",
+    ),
+    ("{QUOTE}", r#"(?:\\*["'])"#),
+    ("{BREAK}", r"\\+(?-i:[nrt])"),
+    (
+        "{QUOTED}",
+        r#""[^"\n]*"|'[^'\n]*'|\\+"[^"\s]*"|\\+'[^'\s]*'"#,
+    ),
 ];
 
 static COMPILED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
@@ -220,7 +238,10 @@ static COMPILED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // break escaped in a JSON string (`\nAuthorization: …`), so a rule also
         // begins there; the group keeps the break out of what is replaced.
         .map(|r| {
-            let pattern = r.pattern.replace(r"\b", r"(?-u:\b)");
+            let pattern = SHARED.iter().fold(
+                r.pattern.replace(r"\b", r"(?-u:\b)"),
+                |pattern, (name, part)| pattern.replace(name, part),
+            );
             let (flags, rest) = match pattern.strip_prefix("(?i)") {
                 Some(rest) => ("(?i)", rest),
                 None => ("", pattern.as_str()),
@@ -341,7 +362,7 @@ fn looks_random(value: &str) -> bool {
 fn not_a_placeholder(value: &str) -> bool {
     !(value.is_empty()
         || value.starts_with(['$', '<', '{', '%'])
-        || value.starts_with("[redacted ")
+        || value.starts_with("[redacted")
         || value
             .chars()
             .all(|c| c == '*' || c == 'x' || c == 'X' || c == '.'))
@@ -467,6 +488,25 @@ mod tests {
             out.contains(&format!("[redacted {kind}]")),
             "{kind} not caught in {text:?}: {out:?}"
         );
+    }
+
+    /// `text` loses its one secret, and so does the same text inside a JSON
+    /// string, and that inside another.
+    fn goes(text: &str, want: &str) {
+        assert_eq!(scrub(text), want);
+        let (before, after) = want.split_once("[redacted secret]").unwrap();
+        let secret = &text[before.len()..text.len() - after.len()];
+        let secret = secret.trim_matches(['"', '\'']);
+        let escape = |t: &str| {
+            let t = serde_json::to_string(t).unwrap();
+            t[1..t.len() - 1].to_string()
+        };
+        let once = escape(text);
+        for text in [escape(&once), once] {
+            let out = scrub(&text);
+            assert!(!out.contains(secret) && has_marker(&out), "{out}");
+            assert_eq!(scrub(&out), out);
+        }
     }
 
     fn kept(text: &str) {
@@ -954,7 +994,7 @@ mod tests {
                 "client_secret=[redacted secret] next",
             ),
         ] {
-            assert_eq!(scrub(text), want);
+            goes(text, want);
         }
         // Named and given with no sign between them, as a command takes it.
         for (text, want) in [
@@ -994,9 +1034,32 @@ mod tests {
                 "ConvertTo-SecureString -String kX9mP2vL7qR4 -AsPlainText",
                 "ConvertTo-SecureString -String [redacted secret] -AsPlainText",
             ),
+            // After an option that takes no value.
+            (
+                "tool --no-password --token gh8Kq2mZ9pL4xW7",
+                "tool --no-password --token [redacted secret]",
+            ),
+            (
+                "Connect-Shop -UseToken -Password kX9mP2vL7qR4",
+                "Connect-Shop -UseToken -Password [redacted secret]",
+            ),
+            (
+                r#"{"args": ["--no-token", "--api-key", "gh8Kq2mZ9pL4xW7"]}"#,
+                r#"{"args": ["--no-token", "--api-key", [redacted secret]]}"#,
+            ),
+            (
+                "\"args\": [\n  \"--token\",\n  \"gh8Kq2mZ9pL4xW7\"\n]",
+                "\"args\": [\n  \"--token\",\n  [redacted secret]\n]",
+            ),
+            (
+                "run\n--password kX9mP2vL7qR4",
+                "run\n--password [redacted secret]",
+            ),
         ] {
-            assert_eq!(scrub(text), want);
+            goes(text, want);
         }
+        kept("mysqldump -u root --password --port=3307 shop");
+        kept(r#"{"args": ["--password", "--port=3307"]} and --token, oauth2pkce"#);
         kept("setx PATH C:/tools2 and setx DELIAS_PORT 5801 and Set-Item Env:MODE dev2");
         kept("use --password-stdin or --password <KEY> or --token $TOKEN2 or --token \"$env:T2\"");
         kept("the --secret flag of 2 commands, and --max-tokens 4096 with --token-limit 8k");

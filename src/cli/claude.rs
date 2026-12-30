@@ -129,13 +129,15 @@ const INDICATOR: [(&str, &str); 3] = [
 /// Where the indicator lives under Claude Code's directory.
 pub const INDICATOR_DIR: &str = "skills/delias-indicator";
 
-/// Write the indicator under `claude_dir`, pointed at `base_url`, each file
-/// only where it is missing or differs. Returns how many were written.
-pub(super) fn install_indicator(claude_dir: &std::path::Path, base_url: &str) -> Result<usize> {
+/// Write the indicator under `claude_dir`, pointed at this home's daemon, each
+/// file only where it is missing or differs. Returns how many were written.
+pub(super) fn install_indicator(claude_dir: &std::path::Path, config: &Config) -> Result<usize> {
     let dir = claude_dir.join(INDICATOR_DIR);
     let mut written = 0;
     for (name, body) in INDICATOR {
-        let body = body.replace("http://127.0.0.1:5757", base_url);
+        let body = body
+            .replace("http://127.0.0.1:5757", &config.base_url())
+            .replace("HOME = ''", &format!("HOME = '{}'", config.home_id()));
         let path = dir.join(name);
         if std::fs::read_to_string(&path).is_ok_and(|b| b == body) {
             continue;
@@ -155,7 +157,7 @@ pub fn claude_indicator(config: &Config, on: bool) -> Result<()> {
     let dir = Config::claude_dir();
     match on {
         true => {
-            install_indicator(&dir, &config.base_url())?;
+            install_indicator(&dir, config)?;
         }
         false => match std::fs::remove_dir_all(dir.join(INDICATOR_DIR)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -224,7 +226,7 @@ const TAKES_ARGUMENTS: [u64; 3] = [2, 1, 139];
 pub(super) fn hooks_do_not_run() -> Option<String> {
     let direct = Start::CLAUDE_CODE == Start::Directly;
     let exe = direct.then(crate::claude_code::binary)?.ok()?;
-    let version = crate::update::version_at(&exe);
+    let version = crate::update::version_at(&exe, crate::claude_code::LOGIN_DEADLINE);
     takes_no_arguments(&version).then(|| {
         format!(
             "{version} cannot run them: Delias needs 2.1.139 or later. Run `claude update`, \

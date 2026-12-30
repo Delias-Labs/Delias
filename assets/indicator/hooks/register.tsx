@@ -5,6 +5,9 @@ import type { Register } from 'claude-code'
 // seconds; nothing leaves the machine.
 const BASE = 'http://127.0.0.1:5757'
 
+// Whose memory this shows: the daemon of another home does not answer it.
+const HOME = ''
+
 export const register: Register = on => {
   // What the indicator says now; undefined until the daemon was first asked.
   let line: string | undefined
@@ -21,6 +24,7 @@ export const register: Register = on => {
       try {
         const id = await $.session.id()
         const r = await $.http.fetch(`${BASE}/api/indicator?session=${encodeURIComponent(id)}`, {
+          headers: { 'X-Delias-Home': HOME },
           timeoutMs: 1500,
         })
         if (r.ok) {

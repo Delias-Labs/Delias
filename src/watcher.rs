@@ -1185,22 +1185,24 @@ fn copied_end_uncached(
 /// symmetric: a late-written file forked after its old run, and first met
 /// once the fork exists, skips that run too.
 ///
-/// One that cannot be read may be the parent, and that session one that is not
-/// recorded: an error then, and the file is looked at again.
+/// One that another program holds for a moment may be the parent, and that
+/// session one that is not recorded: an error then, and the file is looked at
+/// again. One that cannot be read for good is not waited for: nothing said in
+/// this session would ever be remembered.
 fn shared_with_a_sibling(path: &Path, id: &str) -> std::io::Result<Option<PathBuf>> {
     let needle = format!(r#""uuid":"{id}""#).into_bytes();
     let Some(dir) = path.parent() else {
         return Ok(None);
     };
     let mut unread = None;
-    for item in std::fs::read_dir(dir)? {
-        let p = item?.path();
+    for item in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = item.path();
         if p == path || p.extension().is_none_or(|e| e != "jsonl") {
             continue;
         }
         match holds(&p, &needle) {
             Ok(true) => return Ok(Some(p)),
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => unread = Some(e),
+            Err(e) if crate::os::is_held(&e) => unread = Some(e),
             _ => {}
         }
     }
@@ -1946,42 +1948,51 @@ fn distil_parked(
     let _one_at_a_time = INGEST.lock().unwrap_or_else(|e| e.into_inner());
     let parked = store.lock().unwrap().parked_history()?;
     let mut queued = 0;
-    for (path_str, history_end) in parked {
+    for (path, history_end) in parked {
         go_on()?;
-        let path = Path::new(&path_str);
-        let file = match std::fs::File::open(path) {
-            // Held by another program: it stays marked for the next time.
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                tracing::warn!("the history in {path_str} was not read: {e}");
-                continue;
-            }
-            file => file.ok(),
-        };
-        let meta = file.as_ref().and_then(|f| f.metadata().ok());
-        let cursor = store.lock().unwrap().cursor(&path_str)?;
-        // Gone, replaced or cut short since it was parked: the bytes below
-        // the mark are no longer that history, whatever they are now.
-        let same_file = meta.as_ref().is_some_and(|m| {
-            m.len() >= history_end && cursor.as_ref().is_some_and(|c| c.inode == file_id(path, m))
+        // It stays marked for the next time, and keeps no other from being read.
+        queued += distil_one(store, &path, history_end).unwrap_or_else(|e| {
+            tracing::warn!("the history in {path} was not read: {e:#}");
+            0
         });
-        let (Some(file), true) = (file, same_file) else {
-            store.lock().unwrap().clear_history_end(&path_str)?;
-            continue;
-        };
-        let codex = header(&file)?;
-        let mut file = file;
-        let mut pos = match (&codex, &meta) {
-            (Some(_), _) => import_end(&mut file)?.min(history_end),
-            // A fork made before the install is parked like its parent, and
-            // the parent's history is distilled from the parent.
-            (None, Some(m)) => copied_end(path, m)?.min(history_end),
-            (None, None) => 0,
-        };
-        while pos < history_end {
-            queued += distil_window(store, &path_str, &mut file, &codex, &mut pos, history_end)?;
-        }
-        store.lock().unwrap().clear_history_end(&path_str)?;
     }
+    Ok(queued)
+}
+
+fn distil_one(
+    store: &Arc<Mutex<Store>>,
+    path_str: &str,
+    history_end: u64,
+) -> anyhow::Result<usize> {
+    let path = Path::new(path_str);
+    let file = match std::fs::File::open(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        file => Some(file?),
+    };
+    let meta = file.as_ref().and_then(|f| f.metadata().ok());
+    let cursor = store.lock().unwrap().cursor(path_str)?;
+    // Gone, replaced or cut short since it was parked: the bytes below
+    // the mark are no longer that history, whatever they are now.
+    let same_file = meta.as_ref().is_some_and(|m| {
+        m.len() >= history_end && cursor.as_ref().is_some_and(|c| c.inode == file_id(path, m))
+    });
+    let (Some(mut file), true) = (file, same_file) else {
+        store.lock().unwrap().clear_history_end(path_str)?;
+        return Ok(0);
+    };
+    let codex = header(&file)?;
+    let mut pos = match (&codex, &meta) {
+        (Some(_), _) => import_end(&mut file)?.min(history_end),
+        // A fork made before the install is parked like its parent, and
+        // the parent's history is distilled from the parent.
+        (None, Some(m)) => copied_end(path, m)?.min(history_end),
+        (None, None) => 0,
+    };
+    let mut queued = 0;
+    while pos < history_end {
+        queued += distil_window(store, path_str, &mut file, &codex, &mut pos, history_end)?;
+    }
+    store.lock().unwrap().clear_history_end(path_str)?;
     Ok(queued)
 }
 
@@ -2986,8 +2997,9 @@ mod tests {
         let now = crate::store::iso(crate::store::now());
         f.append_raw(&said("f1", "fork", &now, "and then tried sqlite"));
         let read = || ingest_file(&f.store, &f.path, true);
+        #[cfg(windows)]
         assert!(while_held(&parent, read).is_err());
-        f.ingest(true);
+        read().unwrap();
         let jobs = f.queued();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0]["start"].as_u64(), Some(parted));
@@ -3000,6 +3012,43 @@ mod tests {
         assert!(!while_held(&file, || has_exited(&dir, "7:then")));
         std::fs::remove_file(&file).unwrap();
         assert!(has_exited(&dir, "7:then"));
+    }
+
+    /// A neighbour nobody can ever read keeps no session from being recorded, no
+    /// question from being asked, and no history from being read.
+    #[test]
+    fn a_neighbour_that_cannot_be_read_stops_nobody() {
+        let old = "2020-01-01T00:00:00.000Z";
+        let late = |f: &Fixture| {
+            let neighbour = f.path.with_file_name("neighbour.jsonl");
+            std::fs::create_dir(&neighbour).unwrap();
+            f.append_raw(&said("only-here", "late", old, &"we deploy ".repeat(300)));
+            let locked = f.path.with_file_name("locked.jsonl");
+            std::fs::write(&locked, "{}").unwrap();
+            locked
+        };
+        let f = Fixture::new();
+        // On Windows a held one is waited for instead.
+        let read = |f: &Fixture, locked: &Path| match cfg!(unix) {
+            true => while_held(locked, || ingest_file(&f.store, &f.path, true)).unwrap(),
+            false => ingest_file(&f.store, &f.path, true).unwrap(),
+        };
+        let locked = late(&f);
+        assert!(agent_save_due(&f.store, &f.path, None).unwrap().is_some());
+        read(&f, &locked);
+        assert_eq!(f.queued().len(), 1);
+
+        // History with a yes, where one of two files has lost its reader.
+        let f = Fixture::with_prior_history();
+        f.meta("history_at", &(crate::store::now() + 2).to_string());
+        let locked = late(&f);
+        read(&f, &locked);
+        let first = f.path.with_file_name("a.jsonl");
+        std::fs::write(&first, said("a1", "a", old, "we settled on postgres")).unwrap();
+        ingest_file(&f.store, &first, true).unwrap();
+        let allowed = || f.allow_history();
+        assert_eq!(while_held(&first, allowed), 1, "one file held the other up");
+        assert_eq!(f.allow_history(), 1, "and it is read later");
     }
 
     /// Old lines alone are not a copy: a transcript can be written late, and

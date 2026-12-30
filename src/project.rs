@@ -102,11 +102,25 @@ pub fn named(project: &str) -> String {
 }
 
 /// `path` without the separator at its end, which no stored one has but a root.
-fn bare(path: &str) -> &str {
-    match Path::new(path).parent() {
-        Some(_) => path.trim_end_matches(std::path::is_separator),
-        None => path,
+pub fn bare(path: &str) -> &str {
+    let bare = path.trim_end_matches(parts(path));
+    let root = Path::new(path).parent().is_none() || is_windows(path) && bare.ends_with(':');
+    if root { path } else { bare }
+}
+
+/// What parts the names in `path`, on the system it was written on: a store
+/// may come from another.
+fn parts(path: &str) -> fn(char) -> bool {
+    match cfg!(windows) || is_windows(path) {
+        true => |c| matches!(c, '/' | '\\'),
+        false => |c| c == '/',
     }
+}
+
+/// `C:\app` or `\\server\share`, which is no full path anywhere else.
+fn is_windows(path: &str) -> bool {
+    path.starts_with('\\')
+        || matches!(path.as_bytes(), [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic())
 }
 
 /// A project someone asks to read. The disk is looked at here, before the lock
@@ -259,8 +273,8 @@ pub fn below<'a>(folder: &str, dir: &'a str) -> Option<&'a str> {
         return Some("");
     }
     // The root of a disk ends in one already.
-    dir.strip_prefix(folder.trim_end_matches(std::path::is_separator))
-        .filter(|rest| rest.starts_with(std::path::is_separator))
+    dir.strip_prefix(folder.trim_end_matches(parts(folder)))
+        .filter(|rest| rest.starts_with(parts(folder)))
 }
 
 /// The name of `dir`, inside the folder `from`, once that is at `to`.
@@ -268,7 +282,11 @@ pub fn moved(from: &str, to: &str, dir: &str) -> Option<String> {
     Some(match below(from, dir)? {
         "" => to.to_string(),
         rest => {
-            let to = to.trim_end_matches(std::path::is_separator);
+            let rest = match is_windows(from) && !is_windows(to) {
+                true => rest.replace('\\', "/"),
+                false => rest.to_string(),
+            };
+            let to = to.trim_end_matches(parts(to));
             crate::os::spelled(&format!("{to}{rest}"))
         }
     })
@@ -276,8 +294,7 @@ pub fn moved(from: &str, to: &str, dir: &str) -> Option<String> {
 
 /// Is this a full path, here or on the system a store was brought from?
 pub fn is_full(path: &str) -> bool {
-    path.starts_with(['/', '\\'])
-        || matches!(path.as_bytes(), [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic())
+    path.starts_with('/') || is_windows(path)
 }
 
 /// A folder that is gone, spelled as `resolve` stored it: the way to it
@@ -484,6 +501,12 @@ mod tests {
         assert_eq!(moved(root, app, &at(root, "src")), Some(at(app, "src")));
         assert_eq!(moved(app, root, &format!("{app}le")), None);
         assert_eq!((bare(root), bare(&at(app, ""))), (root, app));
+        // Brought from Windows, whatever system this is.
+        let (theirs, lib) = (r"C:\app", r"C:\app\vendor\lib");
+        assert_eq!(moved(theirs, app, lib), Some(at(&at(app, "vendor"), "lib")));
+        assert_eq!(moved(r"C:\", app, lib).unwrap().len(), app.len() + 15);
+        assert_eq!(moved(theirs, app, r"C:\apple"), None);
+        assert_eq!((bare(r"C:\"), bare(r"C:\app\")), (r"C:\", theirs));
         for (path, full) in [
             ("/srv/app", true),
             (r"C:\app", true),

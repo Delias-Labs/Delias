@@ -218,12 +218,13 @@ fn update_installs_a_newer_version_only_when_asked() {
     let broken = serve("exit 3");
     // Places a stand-in for the new version where it was told to, beside the
     // one there and renamed over, as the real installer does: the file in
-    // place is the binary running this update.
+    // place is the binary running this update. Its start is slow, as a first
+    // one under a scanner is.
     #[cfg(unix)]
     let fine = serve(concat!(
         "cat > \"$DELIAS_BIN_DIR/delias.new\" <<'X'\n",
         "#!/bin/sh\n",
-        "case \"$1\" in --version) echo 'delias 999.0.0';; install) echo 'updated to 999.0.0';; esac\n",
+        "case \"$1\" in --version) sleep 6; echo 'delias 999.0.0';; install) echo 'updated to 999.0.0';; esac\n",
         "X\n",
         "chmod +x \"$DELIAS_BIN_DIR/delias.new\"\n",
         "mv \"$DELIAS_BIN_DIR/delias.new\" \"$DELIAS_BIN_DIR/delias\"\n",
@@ -233,7 +234,7 @@ fn update_installs_a_newer_version_only_when_asked() {
         let new = d.home.join("new");
         write_script(
             &new,
-            "case \"$1\" in --version) echo 'delias 999.0.0';; install) echo 'updated to 999.0.0';; esac\n",
+            "case \"$1\" in --version) sleep 6; echo 'delias 999.0.0';; install) echo 'updated to 999.0.0';; esac\n",
         );
         let new = new.display();
         serve(Box::leak(
@@ -671,6 +672,21 @@ fn install_writes_the_mode_commands_and_doctor_repairs_them() {
         source.contains(&format!("const BASE = 'http://127.0.0.1:{}'", d.port)),
         "{source}"
     );
+    let (_, home) = source.split_once("const HOME = '").unwrap();
+    let (home, _) = home.split_once('\'').unwrap();
+    let asked = |home: &str| {
+        let url = d.url("/api/indicator?session=s1");
+        let asked = d.agent.get(url).header("X-Delias-Home", home);
+        asked
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .call()
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    assert_eq!((asked(home), asked("another")), (200, 421), "{source}");
     assert!(
         d.home
             .join(".claude/skills/delias-indicator/.claude-plugin/plugin.json")

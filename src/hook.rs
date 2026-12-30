@@ -160,8 +160,8 @@ fn inject(config: &Config) -> anyhow::Result<()> {
     // Naming the agent process tells the daemon which session a shim that
     // cannot name one (Codex's) is in; see `mode::Who::from_headers`.
     let client = ApiClient::new(config).as_hook(in_subagent(&payload));
-    if !client.healthy() {
-        anyhow::bail!("daemon not running");
+    if let Some(why) = client.down() {
+        anyhow::bail!("daemon: {why}");
     }
     // The session and why it started: after a compaction its brief is due
     // again (see `recall`).
@@ -337,8 +337,8 @@ pub fn brought<'a>(
 fn on_prompt(config: &Config) -> anyhow::Result<()> {
     let payload = payload()?;
     let client = ApiClient::new(config).as_hook(in_subagent(&payload));
-    if !client.healthy() {
-        anyhow::bail!("daemon not running");
+    if let Some(why) = client.down() {
+        anyhow::bail!("daemon: {why}");
     }
     // A message that is only a Delias command is settled here and goes no
     // further: no model reads it, and it spends neither the brief nor a
@@ -747,8 +747,8 @@ fn tell_the_user(config: &Config) -> anyhow::Result<()> {
         .and_then(|p| p.as_str())
         .ok_or_else(|| anyhow::anyhow!("no transcript_path in hook input"))?;
     let client = ApiClient::new(config);
-    if !client.healthy() {
-        anyhow::bail!("daemon not running");
+    if let Some(why) = client.down() {
+        anyhow::bail!("daemon: {why}");
     }
     let body = client.post(
         "/api/stop",
@@ -828,8 +828,8 @@ fn nudge(event: &str, config: &Config) -> anyhow::Result<()> {
     let client = ApiClient::new(config);
     // Do not start a daemon from a hook: that would put daemon startup on the
     // agent's critical path. If it is down, the watcher catches up later.
-    if !client.healthy() {
-        anyhow::bail!("daemon not running, watcher will catch up");
+    if let Some(why) = client.down() {
+        anyhow::bail!("daemon: {why}; the watcher will catch up");
     }
     client.post(
         "/api/ingest",

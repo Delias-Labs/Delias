@@ -356,6 +356,12 @@ pub fn same_name(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
+/// Does another program hold this file, or a part of it, for the moment?
+pub fn is_held(e: &io::Error) -> bool {
+    let (sharing, lock) = (32, 33);
+    matches!(e.raw_os_error(), Some(code) if code == sharing || code == lock)
+}
+
 /// `canonicalize`, spelled as programs and people spell it: it answers
 /// `\\?\C:\app`, and an agent says `C:\app` of the same folder.
 pub fn real(path: &Path) -> io::Result<PathBuf> {

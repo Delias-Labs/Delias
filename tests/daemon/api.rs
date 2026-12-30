@@ -775,18 +775,32 @@ fn an_edit_that_leaves_its_folder_behind_says_so() {
 fn a_daemon_of_another_home_is_not_taken_for_ours() {
     let theirs = Daemon::start();
     let ours = scratch("delias-other-home");
+    let input = ours.join("input");
+    let event = serde_json::json!({"cwd": "/p", "prompt": "hi", "transcript_path": "/p/t.jsonl"});
+    std::fs::write(&input, event.to_string()).unwrap();
     let run = |args: &[&str]| {
-        let out = delias(&ours, theirs.port).args(args).output().unwrap();
-        let said = String::from_utf8_lossy(&out.stderr).into_owned();
-        (said, out.status.success())
+        let mut run = delias(&ours, theirs.port);
+        run.stdin(std::fs::File::open(&input).unwrap());
+        let out = run.args(args).output().unwrap();
+        let said = [out.stdout, out.stderr].concat();
+        (String::from_utf8(said).unwrap(), out.status.success())
     };
-    for args in [
-        &["remember", "the heron waits by the weir"][..],
-        &["list"],
-        &["daemon", "start"],
+    for (args, fine) in [
+        (&["remember", "the heron waits by the weir"][..], false),
+        (&["list"], false),
+        (&["daemon", "start"], false),
+        (&["daemon", "stop"], true),
+        (&["status"], true),
+        (&["doctor", "--report"], true),
+        (&["hook", "session-start"], true),
+        (&["hook", "prompt"], true),
+        (&["hook", "stop"], true),
+        (&["hook", "session-end"], true),
     ] {
         let (said, ok) = run(args);
-        assert!(!ok && said.contains("DELIAS_PORT"), "{args:?}: {said}");
+        assert!(ok == fine, "{args:?}: {said}");
+        assert!(said.contains("DELIAS_PORT"), "{args:?}: {said}");
+        assert!(!said.contains("not running"), "{args:?}: {said}");
     }
     let all = theirs.get("/api/memories?all=true");
     assert_eq!(all.as_array().unwrap().len(), 0, "{all}");

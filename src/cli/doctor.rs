@@ -136,15 +136,17 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
 }
 
 fn daemon(config: &Config, client: &ApiClient, check_only: bool, tally: &mut Tally) {
-    let (up, outdated) = (client.healthy(), client.outdated());
-    let was = outdated.unwrap_or("not running");
-    match up && outdated.is_none() {
-        true => println!("· daemon         running on {}", config.base_url()),
-        false if check_only => {
+    let was = match client.outdated() {
+        Some(why) => Some(why.to_string()),
+        None => client.down(),
+    };
+    match was {
+        None => println!("· daemon         running on {}", config.base_url()),
+        Some(was) if check_only => {
             tally.problems += 1;
             println!("· daemon         {was}");
         }
-        false => {
+        Some(was) => {
             tally.problems += 1;
             match client.ensure_current() {
                 Ok(()) if client.outdated().is_some() => println!("· daemon         still {was}"),
@@ -231,7 +233,7 @@ fn commands(tally: &mut Tally) -> Result<()> {
 
 fn indicator(config: &Config, tally: &mut Tally) -> Result<()> {
     let indicator = (!config.claude_indicator_off())
-        .then(|| install_indicator(&Config::claude_dir(), &config.base_url()))
+        .then(|| install_indicator(&Config::claude_dir(), config))
         .transpose()?;
     match indicator {
         None => println!(

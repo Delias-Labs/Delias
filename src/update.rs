@@ -88,11 +88,11 @@ pub fn lasting_exe() -> std::io::Result<PathBuf> {
     Ok(EXE.get_or_init(|| exe).clone())
 }
 
-/// What the binary at `exe` says its version is.
-pub fn version_at(exe: &Path) -> String {
+/// What the binary at `exe` says its version is, or nothing within `patience`.
+pub fn version_at(exe: &Path, patience: std::time::Duration) -> String {
     let mut asked = std::process::Command::new(exe);
     asked.arg("--version");
-    let said = crate::claude_code::run(asked, "", crate::claude_code::LOGIN_DEADLINE, |_| false);
+    let said = crate::claude_code::run(asked, "", patience, |_| false);
     let (out, _) = said.ok().flatten().unwrap_or_default();
     out.trim().to_string()
 }
@@ -406,7 +406,8 @@ pub fn run(check: bool, yes: bool) -> Result<()> {
     // What is at this path now has to be the version asked for: an installer
     // that placed nothing, or placed it under another name, would otherwise
     // be reported as an update.
-    let placed = version_at(&exe);
+    // Its first start may wait for a scanner.
+    let placed = version_at(&exe, std::time::Duration::from_secs(120));
     if version(placed.split_whitespace().last().unwrap_or("")) != version(&tag) {
         anyhow::bail!(
             "{tag} was not placed at {}: it reports {}",

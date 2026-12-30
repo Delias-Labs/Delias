@@ -552,7 +552,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
         written => println!("· wrote {} (new sessions)", command_names(written)),
     }
     let indicator = (!config.claude_indicator_off())
-        .then(|| install_indicator(&Config::claude_dir(), &config.base_url()))
+        .then(|| install_indicator(&Config::claude_dir(), config))
         .transpose()?;
     match indicator {
         None => println!(
@@ -1699,9 +1699,14 @@ pub fn status(config: &Config) -> Result<()> {
             if s["capture_paused"].as_bool().unwrap_or(false) {
                 println!("capture: PAUSED — run `delias resume` to start remembering again");
             }
-            println!("{}", serde_json::to_string_pretty(&s)?);
+            println!("{}", for_saving(serde_json::to_string_pretty(&s)?));
         }
-        Err(_) => println!("daemon: not running (try `delias daemon start`)"),
+        Err(e) => match client.down() {
+            Some(why) if why == crate::api_client::NOT_RUNNING => {
+                println!("daemon: {why} (try `delias daemon start`)");
+            }
+            why => println!("daemon: {}", why.unwrap_or_else(|| format!("{e:#}"))),
+        },
     }
     Ok(())
 }

@@ -390,8 +390,8 @@ fn main() -> anyhow::Result<()> {
                     // the settings of whoever asks for it.
                     client.stop_daemon();
                     println!("daemon stopped");
-                } else {
-                    println!("daemon not running");
+                } else if let Some(why) = client.down() {
+                    println!("daemon: {why}");
                 }
                 Ok(())
             }

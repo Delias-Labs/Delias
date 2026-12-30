@@ -229,7 +229,20 @@ impl ApiClient {
     }
 
     pub fn healthy(&self) -> bool {
-        self.get("/api/health").is_ok()
+        self.down().is_none()
+    }
+
+    /// Why this home's daemon does not answer, for the user to read: none runs,
+    /// or another home's has the port. `None` when it does.
+    pub fn down(&self) -> Option<String> {
+        let asked = self.who(self.agent.get(self.url("/api/health"))).call();
+        let said = match asked {
+            Ok(r) if r.status().is_success() => return None,
+            Ok(mut r) if r.status() == OF_ANOTHER_HOME => r.body_mut().read_json().ok(),
+            _ => None,
+        };
+        let said = said.unwrap_or(serde_json::Value::Null);
+        Some(said["error"].as_str().unwrap_or(NOT_RUNNING).to_string())
     }
 
     /// The same question on a caller's own clock.
@@ -359,16 +372,8 @@ impl ApiClient {
             return Ok(());
         }
         // Another home's: none of ours can have the port while it does.
-        if let Ok(mut other) = self.who(self.agent.get(self.url("/api/health"))).call()
-            && other.status() == OF_ANOTHER_HOME
-        {
-            let said: serde_json::Value = other.body_mut().read_json().unwrap_or_default();
-            anyhow::bail!(
-                "{}",
-                said["error"]
-                    .as_str()
-                    .unwrap_or("another daemon has the port")
-            );
+        if let Some(why) = self.down().filter(|why| why != NOT_RUNNING) {
+            anyhow::bail!(why);
         }
         let exe = crate::update::lasting_exe()?;
         // Everything the daemon logs goes to a file next to the database.
@@ -418,6 +423,8 @@ impl ApiClient {
         )
     }
 }
+
+pub const NOT_RUNNING: &str = "not running";
 
 /// The status of an answer to a client whose memory is in another home:
 /// "Misdirected Request".

@@ -223,17 +223,21 @@ pub fn run(config: Config) -> anyhow::Result<()> {
 
 /// Not in the project of the agent that started this: Windows lets nobody
 /// rename, move or delete a folder that a process works in. Agents' folders
-/// that are named from there would no longer be found.
+/// that are named from there would no longer be found, nor the home by what
+/// this starts.
 fn leave_the_folder(home: &std::path::Path) {
-    let from_here = |name| {
-        std::env::var_os(name)
-            .is_some_and(|dir| !dir.is_empty() && !std::path::Path::new(&dir).is_absolute())
-    };
-    if !["CLAUDE_CONFIG_DIR", "CODEX_HOME"].iter().any(from_here)
+    if !names_a_folder_from_here(|name| std::env::var_os(name))
         && let Err(e) = std::env::set_current_dir(home)
     {
         tracing::warn!("could not leave the folder this was started from: {e}");
     }
+}
+
+fn names_a_folder_from_here(set: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "DELIAS_HOME"]
+        .iter()
+        .filter_map(|name| set(name))
+        .any(|dir| !dir.is_empty() && !std::path::Path::new(&dir).is_absolute())
 }
 
 /// Take the port. Windows may keep that of a daemon that has just ended for a
@@ -1904,10 +1908,11 @@ async fn relocate(
         _ => return refused(format!("{} is not a folder", body.to)),
     };
     let mut from = crate::project::once_at(from);
-    if let Some(given) = body.given {
+    if let Some(given) = &body.given {
+        let given = crate::project::bare(given);
         let store = state.store.lock().unwrap();
-        if !store.holds_project(&from)? && store.holds_project(&given)? {
-            from = given;
+        if !store.holds_project(&from)? && store.holds_project(given)? {
+            from = given.to_string();
         }
     }
     if from == to || crate::project::stands(&from) {
@@ -2632,6 +2637,19 @@ async fn search(
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    #[test]
+    fn a_folder_named_from_here_keeps_the_daemon_here() {
+        let base = std::env::temp_dir();
+        for (dir, here) in [("", false), ("data", true), (base.to_str().unwrap(), false)] {
+            for name in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "DELIAS_HOME"] {
+                let found =
+                    super::names_a_folder_from_here(|asked| (asked == name).then(|| dir.into()));
+                assert_eq!(found, here, "{name}={dir}");
+            }
+        }
+        assert!(!super::names_a_folder_from_here(|_| None));
+    }
 
     /// The port of a daemon that has ended may be taken, and connections too,
     /// by nobody who answers. Elsewhere a port that is taken is refused at once.

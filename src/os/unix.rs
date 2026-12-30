@@ -181,6 +181,11 @@ pub fn same_name(a: &str, b: &str) -> bool {
     a == b
 }
 
+/// Does another program hold this file for the moment? Nobody can here.
+pub fn is_held(_: &io::Error) -> bool {
+    false
+}
+
 /// `canonicalize`, as Windows needs more than that.
 pub fn real(path: &Path) -> io::Result<PathBuf> {
     std::fs::canonicalize(path)
