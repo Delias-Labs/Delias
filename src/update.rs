@@ -1,8 +1,8 @@
 //! New versions: looked for once a day, installed only when the user says so
 //! — or, if they turned it on, by themselves.
 //!
-//! The install itself is the published `install.sh` of the new version, the
-//! same script a first install pipes to a shell: one place downloads the
+//! The install itself is the published `install.sh` of the new version, on
+//! Windows `install.ps1`, the same script a first install pipes to a shell: one place downloads the
 //! binary and checks its sum, not two that can drift apart.
 
 use crate::store::Store;
@@ -176,7 +176,9 @@ fn worth_trying(store: &Store, tag: &str, exe: &Path) -> bool {
 pub fn tick(store: &Arc<Mutex<Store>>, log: &std::path::Path) {
     {
         let s = store.lock().unwrap();
-        if !check_on(&s) {
+        // One that ends with its agent would take the installer along, half
+        // done: the look is left to the daemon that replaces it.
+        if !check_on(&s) || crate::api_client::is_tied() {
             return;
         }
         let checked = s
@@ -210,9 +212,7 @@ pub fn tick(store: &Arc<Mutex<Store>>, log: &std::path::Path) {
     s.meta_set(LATEST_KEY, &tag).ok();
     s.meta_set(CHECKED_AT_KEY, &crate::store::now().to_string())
         .ok();
-    // One that ends with its agent would take the installer along, half done:
-    // the daemon that replaces it tries.
-    if !newer(&tag) || !auto_on(&s) || crate::api_client::is_tied() {
+    if !newer(&tag) || !auto_on(&s) {
         return;
     }
     let exe = lasting_exe().and_then(|exe| crate::os::real(&exe));

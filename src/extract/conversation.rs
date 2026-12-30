@@ -223,8 +223,13 @@ fn read_on(
         anyhow::bail!("that transcript is outside the transcript directory");
     }
 
-    let mut file = std::fs::File::open(&resolved)
-        .with_context(|| format!("the transcript is gone: {}", resolved.display()))?;
+    let mut file = crate::os::open(&resolved).map_err(|e| {
+        let why = match e.kind() {
+            std::io::ErrorKind::NotFound => "the transcript is gone",
+            _ => "the transcript cannot be read now",
+        };
+        anyhow::Error::new(e).context(format!("{why}: {}", resolved.display()))
+    })?;
 
     // Read on until there is enough to show, rather than once and hope: the
     // turns a memory came from can sit a long way past the byte it names,

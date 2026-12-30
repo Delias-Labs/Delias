@@ -29,14 +29,14 @@
   $first = -not (Test-Path -LiteralPath $exe)
 
   $tmp = Join-Path ([IO.Path]::GetTempPath()) "delias-$([Guid]::NewGuid())"
-  New-Item -ItemType Directory $tmp | Out-Null
+  [IO.Directory]::CreateDirectory($tmp) | Out-Null
   try {
     Write-Host '- downloading delias'
     Invoke-WebRequest -UseBasicParsing "$base/$asset" -OutFile "$tmp\$asset"
     # Known limit: the checksum comes from the same release as the file, and so
     # does this script, so neither guards against someone who can replace both.
     Invoke-WebRequest -UseBasicParsing "$base/$asset.sha256" -OutFile "$tmp\sha256"
-    $want = ((Get-Content "$tmp\sha256" -Raw) -split '\s')[0]
+    $want = ([IO.File]::ReadAllText("$tmp\sha256") -split '\s')[0]
     # Not Get-FileHash: an older PowerShell started from a newer one, as npx and
     # `delias update` start it there, does not find that command.
     $file = [IO.File]::OpenRead("$tmp\$asset")
@@ -49,11 +49,11 @@
     # that Windows is not set to, and this one has the user's name in it.
     Push-Location -LiteralPath $tmp
     try { & "$env:SystemRoot\System32\tar.exe" -xzf $asset } finally { Pop-Location }
-    if (-not (Test-Path "$tmp\delias.exe")) { throw "could not unpack $asset" }
+    if (-not (Test-Path -LiteralPath "$tmp\delias.exe")) { throw "could not unpack $asset" }
     # Windows may refuse to run it, and then the one that works has to stay.
     $version = & "$tmp\delias.exe" --version
     if ($LASTEXITCODE) { throw 'the new delias.exe does not run here' }
-    New-Item -ItemType Directory -Force $bin | Out-Null
+    [IO.Directory]::CreateDirectory($bin) | Out-Null
 
     # As it is written there: a part such as %JAVA_HOME% has to stay one.
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
@@ -72,7 +72,7 @@
       # Only this call tells the programs that run, so that a new terminal knows.
       [Environment]::SetEnvironmentVariable('DELIAS_PATH_SET', $null, 'User')
       $known = $true
-      Write-Host "- added $bin to your PATH; other terminals open now do not know it yet"
+      Write-Host "- added $bin to your PATH; if this terminal does not find delias, open a new one"
     }
     # And the one that runs this, so that `delias` works in it at once.
     if ($known -and ($env:Path -split ';') -notcontains $bin) { $env:Path = "$bin;$env:Path" }
@@ -92,7 +92,7 @@
       throw
     }
   } finally {
-    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
   }
   Write-Host "- installed $version to $bin"
 

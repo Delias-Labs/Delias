@@ -226,13 +226,10 @@ impl PartialEq for Group {
     }
 }
 
-/// Keep a file or a folder, and what is put into it from now on, to its owner.
-/// In the user's own folder Windows does so by itself.
+/// Keep a file or a folder, with all that is in it, to its owner. In the user's
+/// own folder too: a second profile's may be anywhere.
 pub fn owner_only(path: &Path) -> io::Result<()> {
-    let path = std::path::absolute(path)?;
-    if home().is_some_and(|home| path.starts_with(home)) {
-        return Ok(());
-    }
+    let path = std::fs::canonicalize(path)?;
     // Such as a FAT disk, which keeps no rights. What was asked for is done.
     if let Err(e) = give_to_owner(&path) {
         let path = path.display();
@@ -245,10 +242,11 @@ fn give_to_owner(path: &Path) -> io::Result<()> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SE_FILE_OBJECT, SetNamedSecurityInfoW,
     };
     use windows_sys::Win32::Security::{
-        DACL_SECURITY_INFORMATION, GetTokenInformation, SetFileSecurityW, TOKEN_QUERY, TOKEN_USER,
-        TokenUser,
+        DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
+        PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER, TokenUser,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     let done = |ok: i32| match ok {
@@ -297,12 +295,30 @@ fn give_to_owner(path: &Path) -> io::Result<()> {
             &mut made,
             std::ptr::null_mut(),
         ))?;
-        let path = wide(path.as_os_str());
-        let set = done(SetFileSecurityW(
-            path.as_ptr(),
-            DACL_SECURITY_INFORMATION,
+        let (mut list, mut has, mut by_default) = (std::ptr::null_mut(), 0, 0);
+        let read = done(GetSecurityDescriptorDacl(
             made,
+            &mut has,
+            &mut list,
+            &mut by_default,
         ));
+        // It passes the rights on to what is in the folder already, such as a
+        // log begun before them.
+        let path = wide(path.as_os_str());
+        let set = read.and_then(|()| {
+            match SetNamedSecurityInfoW(
+                path.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                list,
+                std::ptr::null(),
+            ) {
+                0 => Ok(()),
+                code => Err(io::Error::from_raw_os_error(code as i32)),
+            }
+        });
         LocalFree(made);
         set
     }
@@ -322,20 +338,23 @@ pub fn private_file(path: &Path) -> io::Result<std::fs::File> {
 }
 
 /// The number a file or a folder keeps when it is renamed.
-pub fn number(path: &Path, _meta: &std::fs::Metadata) -> Option<u64> {
-    // Asking for no access, as the metadata was read: whoever holds the file
-    // for itself does not hide the number, which would look like another file.
-    let file = std::fs::OpenOptions::new()
-        .access_mode(0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)
-        .ok()?;
-    let file = winapi_util::Handle::from_file(file);
-    Some(winapi_util::file::information(&file).ok()?.file_index())
+pub fn number(path: &Path) -> io::Result<u64> {
+    // Asking for no access: whoever holds it for itself does not hide it.
+    let mut it = std::fs::OpenOptions::new();
+    let it = it.access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    number_of(&it.open(path)?)
+}
+
+/// `number`, of an open file.
+pub fn number_of(file: &std::fs::File) -> io::Result<u64> {
+    Ok(winapi_util::file::information(file)?.file_index())
 }
 
 /// A full path spelled as `real` spells it, for a folder that may be gone: git
 /// writes `C:/app`, its shell `/c/app`, and some editors `c:\app`.
+///
+/// Known limit: a folder of another system with one letter for its first name,
+/// such as `/d/app`, is taken for one on that drive.
 pub fn spelled(path: &str) -> String {
     let mut own = path.replace('/', r"\");
     if let [b'\\', drive, b'\\', ..] = *own.as_bytes()
@@ -350,8 +369,8 @@ pub fn spelled(path: &str) -> String {
     own
 }
 
-/// Do these name one folder, each made from a spelling of its path? An editor
-/// names a drive `c:` where a terminal says `C:`.
+/// Do these name one folder, each made from a spelling of its path, or one
+/// variable? An editor names a drive `c:` where a terminal says `C:`.
 pub fn same_name(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
@@ -563,12 +582,20 @@ mod tests {
         let (dir, file) = (top.join("keys"), top.join("export.json"));
         private_dir(&dir).unwrap();
         std::fs::write(dir.join("one"), "x").unwrap();
+        // A second profile, with what was made in it first, and by a link.
+        let (home, at) = (top.join("home"), top.join("link"));
+        std::fs::create_dir(&home).unwrap();
+        std::fs::write(home.join("log"), "x").unwrap();
+        link(&home, &at).unwrap();
+        owner_only(&at).unwrap();
         std::fs::write(&file, "an older one").unwrap();
         io::Write::write_all(&mut private_file(&file).unwrap(), b"x").unwrap();
-        let found = [dir.clone(), dir.join("one"), file.clone()].map(|p| who(&p));
+        let kept = [dir.clone(), dir.join("one"), file.clone()];
+        let kept = kept.into_iter().chain([home.clone(), home.join("log")]);
+        let found: Vec<_> = kept.map(|p| who(&p)).collect();
         let read = std::fs::read_to_string(&file);
         std::fs::remove_dir_all(&top).unwrap();
-        assert_eq!(found, [(3, false); 3]);
+        assert_eq!(found, [(3, false); 5]);
         assert_eq!(read.unwrap(), "x");
     }
 
@@ -577,7 +604,7 @@ mod tests {
     fn a_file_that_another_program_holds_keeps_its_number() {
         let path = crate::store::scratch("delias-held").join("a.jsonl");
         std::fs::write(&path, "x").unwrap();
-        let of = || number(&path, &std::fs::metadata(&path).unwrap());
+        let of = || number(&path).unwrap();
         let free = of();
         let _held = std::fs::OpenOptions::new()
             .read(true)
@@ -585,7 +612,11 @@ mod tests {
             .open(&path)
             .unwrap();
         assert!(std::fs::File::open(&path).is_err());
-        assert!(free.is_some());
         assert_eq!(of(), free);
+        drop(_held);
+        assert_eq!(
+            number_of(&std::fs::File::open(&path).unwrap()).unwrap(),
+            free
+        );
     }
 }

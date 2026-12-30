@@ -20,7 +20,7 @@
 //! and so is a generated-looking value under an upper-case name ending in
 //! `_KEY` that is public, such as `PUBLIC_KEY=AAAAC3Nz…`. Under such a name,
 //! or one with `private` in it, a value that does not look generated or that
-//! reads as a path (a `/` in it, or a leading `.` or `~`) is kept, so a
+//! reads as a path (a `/` in it, or a leading `.`, `~` or `C:\`) is kept, so a
 //! short key there, or a base64 one with a `/`, is not caught. An unquoted
 //! value runs to a space, a quote, a backtick, `;` or `,`, so the rest of a query string
 //! after `?token=…` goes with it. Under a name that says password, secret,
@@ -187,19 +187,26 @@ const RULES: &[Rule] = &[
     // The same without a sign between them: `--password value`, `setx NAME value`,
     // `[Environment]::SetEnvironmentVariable("NAME", "value")`,
     // `Set-Item Env:NAME -Value value`, and `"args": ["--token", "value"]`. The
-    // next option is no value: it may be the one that has it.
+    // next option is no value: it may be the one that has it. Nor has one that
+    // says there is none (`--no-password shop`).
     Rule {
         kind: "secret",
-        pattern: r#"(?i)(?:\bsetx(?:\.exe)?(?:[ \t]+/m)?[ \t]+{QUOTE}?|\bSetEnvironmentVariable\([ \t]*{QUOTE}|\benv:\\*|(?:^|[\s"'`]|{BREAK})--?){NAME}(?:{QUOTE}(?:\s|{BREAK})*,(?:\s|{BREAK})*|{QUOTE}?(?:[ \t]+-value)?[ \t]+)(?P<s>{QUOTED}|[^\s"'`;,-][^\s"'`;,]*)"#,
+        pattern: r#"(?i)(?:(?:\b|{BREAK})(?:setx(?:\.exe)?(?:[ \t]+/m)?[ \t]+{QUOTE}?|SetEnvironmentVariable\([ \t]*{QUOTE}|env:\\*)|(?:^|[\s"'`(\[{=]|{BREAK})--?){NAME}(?:{QUOTE}(?:\s|{BREAK})*,(?:\s|{BREAK})*|{QUOTE}?(?:[ \t]+-value[ \t:]|[ \t])[ \t]*)(?P<s>{QUOTED}|[^\s"'`;,-][^\s"'`;,]*)"#,
         accept: |v, name| {
             let option = v.trim_start_matches(['\\', '"', '\'']).starts_with("--");
-            !option && assigned_secret(v, name)
+            let none = name.to_ascii_lowercase().starts_with("no-");
+            !option && !none && assigned_secret(v, name)
         },
     },
     Rule {
         kind: "secret",
         pattern: r#"(?i)\bConvertTo-SecureString(?:[ \t]+-(?:String|AsPlainText|Force))*[ \t]+(?P<s>"[^"\n]*"|'[^'\n]*'|\\+"[^"\n]*"|\\+'[^'\n]*'|[^\s"'`;,()|&<>-][^\s"'`;,()]*)"#,
-        accept: |v, _| not_a_placeholder(v.trim_matches(['"', '\'', '\\'])),
+        // Without quotes it may be the next word of a sentence.
+        accept: |v, _| {
+            let quoted = v.ends_with(['"', '\'']);
+            not_a_placeholder(v.trim_matches(['"', '\'', '\\']))
+                && (quoted || letters_and_digits(v))
+        },
     },
     // Last, so a value one of the rules above recognised keeps its kind.
     // The name must end in the word (`DEPLOY_TOKEN`, `apiKey`, `SECRET_KEY`):
@@ -408,7 +415,7 @@ fn assigned_secret(value: &str, name: &str) -> bool {
         return !(is_a_path(inner) || inner.contains("://")) && long_mixed;
     }
     if not_always_a_secret(name) {
-        let path = is_a_path(inner) || inner.contains(['/', '\\']);
+        let path = is_a_path(inner) || inner.contains('/');
         return !path && looks_random(inner) && switches(inner) >= 3;
     }
     if quoted {
@@ -1055,9 +1062,31 @@ mod tests {
                 "run\n--password kX9mP2vL7qR4",
                 "run\n--password [redacted secret]",
             ),
+            // After a line break, which is a letter once it is escaped.
+            (
+                "run\nsetx DB_PASSWORD kX9mP2vL7qR4\nend",
+                "run\nsetx DB_PASSWORD [redacted secret]\nend",
+            ),
+            (
+                "run\nSet-Item env:DB_PASSWORD kX9mP2vL7qR4",
+                "run\nSet-Item env:DB_PASSWORD [redacted secret]",
+            ),
+            (
+                "export STORAGE_KEY=k3y9x2b7q4m1w8z5\nFOO=1",
+                "export STORAGE_KEY=[redacted secret]\nFOO=1",
+            ),
+            (
+                "Set-Item Env:DB_PASSWORD -Value:kX9mP2vL7qR4",
+                "Set-Item Env:DB_PASSWORD -Value:[redacted secret]",
+            ),
+            (
+                "(Connect-Shop @(-Token gh8Kq2mZ9pL4 -Verbose))",
+                "(Connect-Shop @(-Token [redacted secret] -Verbose))",
+            ),
         ] {
             goes(text, want);
         }
+        kept("tool --no-password shop2database and ConvertTo-SecureString makes one, as we saw");
         kept("mysqldump -u root --password --port=3307 shop");
         kept(r#"{"args": ["--password", "--port=3307"]} and --token, oauth2pkce"#);
         kept("setx PATH C:/tools2 and setx DELIAS_PORT 5801 and Set-Item Env:MODE dev2");

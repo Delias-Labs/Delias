@@ -400,7 +400,8 @@ impl Drop for Running {
 /// Whoever was waiting for an answer waits on until the process is gone
 /// (`stopping`), so the job is the daemon's to put back.
 ///
-/// Known limit: a daemon that is killed ends none; each runs out its one call.
+/// Known limit: a daemon that is killed ends none, except on Windows; each runs
+/// out its one call.
 pub fn stop_all() {
     for group in RUNNING.lock().unwrap().take().unwrap_or_default() {
         group.kill();

@@ -73,7 +73,8 @@ npx @delias-labs/delias install
 In PowerShell write `npx.cmd` and `npm.cmd`: by default it refuses to run them by their bare names.
 
 The package runs the script above for its own version, so the binary is in `~/.local/bin` too, and
-an older one there is replaced. After `npm install -g @delias-labs/delias` the command is `delias` in any terminal.
+an older one there is replaced. After `npm install -g @delias-labs/delias` the command is `delias` in any
+terminal. In PowerShell the first one is `delias.cmd install`; from then on `delias` works there too.
 
 Known limits on Windows: run the command in a terminal, not inside an app from the Microsoft Store,
 which can keep the change to your `PATH` to itself. The Claude desktop app is not found if your

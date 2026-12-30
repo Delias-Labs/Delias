@@ -167,8 +167,13 @@ pub fn private_file(path: &Path) -> io::Result<std::fs::File> {
 }
 
 /// The number a file or a folder keeps when it is renamed.
-pub fn number(_path: &Path, meta: &std::fs::Metadata) -> Option<u64> {
-    Some(meta.ino())
+pub fn number(path: &Path) -> io::Result<u64> {
+    Ok(std::fs::metadata(path)?.ino())
+}
+
+/// `number`, of an open file.
+pub fn number_of(file: &std::fs::File) -> io::Result<u64> {
+    Ok(file.metadata()?.ino())
 }
 
 /// A full path has one spelling here.
@@ -176,7 +181,8 @@ pub fn spelled(path: &str) -> String {
     path.to_string()
 }
 
-/// Do these name one folder, each made from a spelling of its path?
+/// Do these name one folder, each made from a spelling of its path, or one
+/// variable?
 pub fn same_name(a: &str, b: &str) -> bool {
     a == b
 }

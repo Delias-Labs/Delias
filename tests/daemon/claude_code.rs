@@ -1041,6 +1041,10 @@ fn a_choice_that_cannot_be_saved_is_an_error() {
             assert!(said.contains("config.json"), "{choice:?}: {said}");
             assert_eq!(d.config_file(), broken, "{choice:?}");
         }
+        // A model named in the environment does not need the file.
+        let (base, url) = ("DELIAS_EXTRACT_BASE_URL", "http://127.0.0.1:9/v1");
+        let (said, ok) = d.cli_with(&[(name, &path), (base, url)], &["setup"]);
+        assert!(ok && said.contains("custom"), "{broken}: {said}");
     }
 }
 
@@ -1056,9 +1060,14 @@ fn a_config_that_cannot_be_read_sends_nothing_to_another_model() {
         let d = Daemon::start_in(&env, |home| {
             std::fs::write(home.join("config.json"), broken).unwrap();
         });
-        let chosen = &d.get("/api/status")["extraction"]["provider"];
-        assert!(chosen.is_null(), "{broken}: {chosen}");
+        let chosen = &d.get("/api/status")["extraction"];
+        assert!(chosen["provider"].is_null(), "{broken}: {chosen}");
         d.log_with("no model is used");
+        // And whoever looks for why is told.
+        let why = chosen["reason"].as_str().unwrap();
+        assert!(why.contains("config.json"), "{why}");
+        let (said, _) = d.cli(&["doctor"]);
+        assert!(said.contains("config.json"), "{said}");
     }
 }
 

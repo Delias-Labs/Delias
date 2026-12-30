@@ -79,7 +79,8 @@ stored stays as it is.
 
 **It also removes some things that are not secrets.** Code assigned to such a name goes when it
 contains a digit, so `token = tokens[0]` becomes `token = [redacted secret]`. So does a public
-value that looks generated under a `_KEY` name. Placeholders such as `$DB_PASSWORD`, URLs, and
+value that looks generated under a `_KEY` name, and the word after a flag such as `--secret` when it
+has letters and digits in it. Placeholders such as `$DB_PASSWORD`, URLs, and
 paths that start with `/`, `.`, `~`, or a drive such as `C:\` stay.
 
 ## Encryption

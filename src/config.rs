@@ -56,15 +56,23 @@ impl Config {
     /// a key exported in a shell after it started would never reach it — and
     /// "paste your key, then restart the daemon with the right environment" is
     /// not an onboarding step anyone should have to follow.
-    pub fn saved_compute(&self) -> Option<crate::llm::Compute> {
-        serde_json::from_value(self.read()["extraction"].take()).ok()
-    }
-
-    /// Whether the file says what extracts in a way nobody can read: edited by
-    /// hand, perhaps, and with a key in it. `delias setup --key` replaces it.
-    /// An error when that is the whole file.
-    pub fn unreadable_compute(&self) -> std::io::Result<bool> {
-        Ok(!self.whole()?["extraction"].is_null() && self.saved_compute().is_none())
+    ///
+    /// An error when the file cannot be read. Its `extraction` alone may be one
+    /// nobody can read (`Err` inside): edited by hand, perhaps, and with a key
+    /// in it. `delias setup --key` replaces that.
+    pub fn saved_compute(&self) -> std::io::Result<Option<Result<crate::llm::Compute, String>>> {
+        let said = self.whole()?["extraction"].take();
+        let read = |said| {
+            serde_json::from_value(said).map_err(|_| {
+                format!(
+                    "{} says what extracts in a way Delias cannot read (\"extraction\"), so \
+                     nothing was chosen in its place. Correct it there, or replace it: \
+                     delias setup --key <KEY>",
+                    self.config_path().display()
+                )
+            })
+        };
+        Ok((!said.is_null()).then(|| read(said)))
     }
 
     pub fn save_compute(&self, compute: &crate::llm::Compute) -> std::io::Result<()> {

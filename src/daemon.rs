@@ -19,6 +19,8 @@ pub struct AppState {
     pub stops: tokio::sync::watch::Receiver<bool>,
     /// Where extraction compute comes from, resolved once at startup.
     pub compute: crate::llm::Compute,
+    /// Why there is none, where the user's choice could not be read.
+    pub no_compute: Option<String>,
     /// The client the extraction thread uses, patient by design.
     pub extractor: Arc<Option<Box<dyn crate::llm::Extractor>>>,
     /// Whoever answers the steering question: the optional decision model
@@ -270,8 +272,14 @@ async fn serve(
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::mpsc::channel::<()>(1);
     // Resolved once at startup: saved settings first, then whatever key or
     // local model the environment already offers.
-    let compute = crate::llm::Compute::detect(&config);
-    if compute != crate::llm::Compute::None && config.saved_compute().is_none() {
+    let (compute, no_compute) = match crate::llm::Compute::detect(&config) {
+        Ok(compute) => (compute, None),
+        Err(why) => {
+            tracing::error!("no model is used: {why}");
+            (crate::llm::Compute::None, Some(why))
+        }
+    };
+    if compute != crate::llm::Compute::None && matches!(config.saved_compute(), Ok(None)) {
         store.meta_set(COMPUTE_FOUND, &compute.label())?;
     }
     crate::extract::note_compute(&store, &compute)?;
@@ -288,6 +296,7 @@ async fn serve(
         store: Arc::new(Mutex::new(store)),
         shutdown: shutdown_tx,
         compute: compute.clone(),
+        no_compute,
         embedder: local.embedder.clone(),
         local,
         extractor: Arc::new(compute.clone().extractor()),
@@ -473,7 +482,7 @@ async fn until_stopping(
     answer.map(|body| axum::body::Body::from_stream(body.into_data_stream().take_until(stopping)))
 }
 
-pub(crate) fn is_local(host: &str) -> bool {
+fn is_local(host: &str) -> bool {
     let host = host.rsplit_once(':').map_or(host, |(h, port)| {
         if port.chars().all(|c| c.is_ascii_digit()) {
             h
@@ -497,15 +506,18 @@ async fn check_home(
     match headers.get(crate::mode::HOME_HEADER) {
         Some(theirs) if theirs.as_bytes() != home.as_bytes() => {
             let status = StatusCode::from_u16(crate::api_client::OF_ANOTHER_HOME);
-            err(
-                status.expect("a status"),
-                "a Delias of another user or another DELIAS_HOME already runs on this port. \
-                 Give this one a port of its own: set DELIAS_PORT, such as to 5759, where your \
-                 agents start, and run `delias install`",
-            )
-            .into_response()
+            let why = crate::api_client::ANOTHER_HOME;
+            err(status.expect("a status"), why).into_response()
         }
-        _ => next.run(req).await,
+        // Which says that this one looks at whose it is.
+        ours => {
+            let ours = ours.cloned();
+            let mut answer = next.run(req).await;
+            if let Some(ours) = ours {
+                answer.headers_mut().insert(crate::mode::HOME_HEADER, ours);
+            }
+            answer
+        }
     }
 }
 
@@ -579,8 +591,10 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
     counts["extraction"] = match &state.compute {
         crate::llm::Compute::None => serde_json::json!({
             "ready": false,
-            "reason": "no compute connected — run `delias setup` to use your Claude Code, \
-                       add a key or point at a local model. Capture keeps running meanwhile.",
+            "reason": state.no_compute.as_deref().unwrap_or(
+                "no compute connected — run `delias setup` to use your Claude Code, \
+                 add a key or point at a local model. Capture keeps running meanwhile.",
+            ),
             "last_found": state.store.lock().unwrap().meta_get(COMPUTE_FOUND)?,
         }),
         c => match crate::claude_code::held() {
@@ -1206,7 +1220,7 @@ async fn history(
     Json(body): Json<HistoryBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.clone();
-    let queued = tokio::task::spawn_blocking(move || -> anyhow::Result<usize> {
+    let (queued, unread) = tokio::task::spawn_blocking(move || {
         {
             let s = store.lock().unwrap();
             s.meta_set(
@@ -1221,13 +1235,15 @@ async fn history(
         if body.distil {
             crate::watcher::distil_history(&store, &|| *state.stops.borrow())
         } else {
-            Ok(0)
+            Ok((0, 0))
         }
     })
     .await?
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    Ok(Json(serde_json::json!({ "queued": queued })))
+    Ok(Json(
+        serde_json::json!({ "queued": queued, "unread": unread }),
+    ))
 }
 
 /// Read a transcript now rather than waiting for the debounce — this is what
@@ -1908,7 +1924,7 @@ async fn relocate(
         _ => return refused(format!("{} is not a folder", body.to)),
     };
     let mut from = crate::project::once_at(from);
-    if let Some(given) = &body.given {
+    if let Some(given) = body.given.as_deref().filter(|g| crate::project::is_full(g)) {
         let given = crate::project::bare(given);
         let store = state.store.lock().unwrap();
         if !store.holds_project(&from)? && store.holds_project(given)? {
@@ -1953,7 +1969,9 @@ fn gone(sizes: Vec<(String, i64, i64)>) -> Vec<String> {
     sizes
         .into_iter()
         .filter(|(project, ..)| {
-            crate::project::is_full(project) && !std::path::Path::new(project).is_dir()
+            // One of another system says nothing about a folder here.
+            let folder = std::path::Path::new(project);
+            crate::project::is_full(project) && !(folder.is_absolute() && folder.is_dir())
         })
         .map(|(project, notes, passages)| format!("{project} ({notes} notes, {passages} passages)"))
         .collect()

@@ -36,7 +36,7 @@ const LOG_ROTATE_AT: u64 = 5 * 1024 * 1024;
 pub fn open_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     // On a machine that has never run Delias the directory does not exist yet:
     // the first thing that starts the daemon is often `install`, before
-    // anything else has created it. The daemon narrows its permissions.
+    // anything else has created it. The daemon keeps it all to its owner.
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -147,8 +147,21 @@ impl ApiClient {
         format!("{}{}", self.base, path)
     }
 
-    fn finish(mut resp: ureq::http::Response<ureq::Body>, what: &str) -> Result<serde_json::Value> {
+    /// Did this home's daemon answer? One up to 0.1.3 answers whoever asks, and
+    /// does not say whose it is: ours is the one that the pid file here names.
+    fn is_ours<B>(&self, answer: &ureq::http::Response<B>) -> bool {
+        answer.headers().contains_key(crate::mode::HOME_HEADER) || self.running().is_some()
+    }
+
+    fn finish(
+        &self,
+        mut resp: ureq::http::Response<ureq::Body>,
+        what: &str,
+    ) -> Result<serde_json::Value> {
         let status = resp.status();
+        if status.is_success() && !self.is_ours(&resp) {
+            anyhow::bail!(ANOTHER_HOME);
+        }
         let body: serde_json::Value = resp
             .body_mut()
             .read_json()
@@ -180,7 +193,7 @@ impl ApiClient {
             .build()
             .call()
             .with_context(|| format!("GET {path}"))?;
-        Self::finish(resp, path)
+        self.finish(resp, path)
     }
 
     pub fn post(&self, path: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
@@ -209,7 +222,7 @@ impl ApiClient {
             .build()
             .send_json(body)
             .with_context(|| format!("POST {path}"))?;
-        Self::finish(resp, path)
+        self.finish(resp, path)
     }
 
     pub fn put(&self, path: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
@@ -217,7 +230,7 @@ impl ApiClient {
             .who(self.agent.put(self.url(path)))
             .send_json(body)
             .with_context(|| format!("PUT {path}"))?;
-        Self::finish(resp, path)
+        self.finish(resp, path)
     }
 
     pub fn delete(&self, path: &str) -> Result<serde_json::Value> {
@@ -225,7 +238,7 @@ impl ApiClient {
             .who(self.agent.delete(self.url(path)))
             .call()
             .with_context(|| format!("DELETE {path}"))?;
-        Self::finish(resp, path)
+        self.finish(resp, path)
     }
 
     pub fn healthy(&self) -> bool {
@@ -246,8 +259,8 @@ impl ApiClient {
         let mut answer = asked.map_err(not_running)?;
         let said = answer.body_mut().read_json().unwrap_or_default();
         match answer.status() {
-            s if s.is_success() => Ok(said),
-            s if s == OF_ANOTHER_HOME => Err(said["error"].as_str().unwrap_or_default().into()),
+            s if s.is_success() && self.is_ours(&answer) => Ok(said),
+            s if s.is_success() || s == OF_ANOTHER_HOME => Err(ANOTHER_HOME.into()),
             _ => Err(NOT_RUNNING.into()),
         }
     }
@@ -276,20 +289,21 @@ impl ApiClient {
             .parse()
             .ok()?;
         let (args, env) = crate::os::process(pid).filter(|_| pid != std::process::id())?;
-        let port = env.iter().find(|(name, _)| name == "DELIAS_PORT");
+        let named = |name: &std::ffi::OsStr| {
+            (name.to_str()).is_some_and(|name| crate::os::same_name(name, "DELIAS_PORT"))
+        };
+        let port = env.iter().find(|(name, _)| named(name));
         let port: Option<u16> = port.and_then(|(_, p)| p.to_str()?.parse().ok());
         let port = port.unwrap_or(crate::config::DEFAULT_PORT);
         let here = self.base.ends_with(&format!(":{port}"));
         (here && args.contains("delias daemon run")).then_some(Running { pid, env })
     }
 
-    /// Why the daemon that answers should be replaced, if it should: an upgrade
+    /// Why this home's daemon should be replaced, if it should: an upgrade
     /// leaves an older one than this binary running, and an agent on Windows may
-    /// take along the one it started. One that is not this home's own is used
-    /// as it is.
+    /// take along the one it started.
     pub fn outdated(&self) -> Option<&'static str> {
-        self.running()?;
-        gives_way(&self.get("/api/health").ok()?, starts_apart())
+        gives_way(&self.health().ok()?, starts_apart())
     }
 
     /// `ensure_daemon`, and no older one than this binary: this is how an
@@ -309,10 +323,9 @@ impl ApiClient {
 
     /// `down`, or else `outdated`, by one answer.
     pub fn amiss(&self) -> Option<String> {
-        let own = self.running().is_some();
         match self.health() {
-            Ok(health) if own => gives_way(&health, starts_apart()).map(str::to_string),
-            said => said.err(),
+            Ok(health) => gives_way(&health, starts_apart()).map(str::to_string),
+            Err(why) => Some(why),
         }
     }
 
@@ -442,6 +455,12 @@ const NOT_RUNNING: &str = "not running";
 /// The status of an answer to a client whose memory is in another home:
 /// "Misdirected Request".
 pub const OF_ANOTHER_HOME: u16 = 421;
+
+/// And what it is told.
+pub const ANOTHER_HOME: &str = "the Delias on this port is another user's, or keeps its memory \
+    in another folder. If it is the one you want, set DELIAS_HOME for this agent too. If not, \
+    give yours a port of its own: set DELIAS_PORT, such as to 5759, where your agents start, \
+    and run `delias install`";
 
 /// How long a daemon told to stop may take: longer than the 30 seconds that a
 /// save, the slowest thing an agent asks for, is waited for.

@@ -711,6 +711,13 @@ fn an_edited_memory_is_not_left_in_the_temp_folder() {
         .to_string();
     let temp = d.home.join("temp");
     std::fs::create_dir(&temp).unwrap();
+    // One written on Windows, closed as it was.
+    let lines = d.save("deploys\r\ngo out", "", "")["id"].clone();
+    let editor = d.home.join("editor");
+    write_script(&editor, "#!/bin/sh\nexit 0\n");
+    let vars = [("EDITOR", editor.to_str().unwrap())];
+    let (said, _) = d.cli_with(&vars, &["edit", lines.as_str().unwrap()]);
+    assert!(said.contains("unchanged"), "{said}");
     for (exit, content) in [
         (1, "deploys go out on Tuesdays"),
         // As Notepad may save it: a mark before it, and two characters an end
@@ -807,6 +814,39 @@ fn a_daemon_of_another_home_is_not_taken_for_ours() {
     // And it runs on, for its own.
     let (said, ok) = theirs.cli(&["remember", "the heron waits by the weir"]);
     assert!(ok, "{said}");
+}
+
+/// A daemon up to 0.1.3 answers whoever asks and does not say whose it is: only
+/// the home whose file names it takes it for its own.
+#[test]
+fn an_older_daemon_of_another_home_is_not_taken_for_ours() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (send, asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for peer in listener.incoming() {
+            let mut peer = peer.unwrap();
+            let mut text = [0; 4096];
+            let read = peer.read(&mut text).unwrap_or(0);
+            let line = String::from_utf8_lossy(&text[..read]);
+            send.send(line.lines().next().unwrap_or("").to_string())
+                .unwrap();
+            let said = r#"{"ok":true,"version":"0.1.3"}"#;
+            let long = said.len();
+            let head = format!("HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {long}");
+            peer.write_all(format!("{head}\r\n\r\n{said}").as_bytes())
+                .ok();
+        }
+    });
+    let home = scratch("delias-older-other");
+    for args in [&["status"][..], &["list"], &["remember", "the heron waits"]] {
+        let out = delias(&home, port).args(args).output().unwrap();
+        let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert!(said.contains("DELIAS_PORT"), "{args:?}: {said}");
+        let asked: Vec<_> = asked.try_iter().collect();
+        assert!(asked.iter().all(|a| a.starts_with("GET")), "{asked:?}");
+    }
 }
 
 /// One that comes up right after a command has asked is not there for it: the

@@ -112,7 +112,7 @@ delias setup --local-embeddings         # download it again
 Run Ollama or LM Studio and set no decision model. No conversation or memory then leaves your machine.
 Ollama also lists cloud models, which run on its servers. By itself, Delias picks none that
 Ollama marks as a cloud model. Behind a proxy that hides `/api/tags`, it can tell one only by a name
-that ends in `cloud`. To use one, set `DELIAS_EXTRACT_BASE_URL=http://localhost:11434/v1` and `DELIAS_EXTRACT_MODEL=<name>` for good
+that ends in `cloud`. To use one, set `DELIAS_EXTRACT_BASE_URL=http://127.0.0.1:11434/v1` and `DELIAS_EXTRACT_MODEL=<name>` for good
 where the daemon starts, in your shell profile or with `setx` on Windows. Then open a new terminal and run
 `delias daemon stop` and `delias daemon start`. If you name a model that runs on your machine this way,
 set `DELIAS_BATCH_CHARS=8000` too, so that a stretch of conversation fits in its context.

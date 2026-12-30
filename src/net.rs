@@ -25,7 +25,13 @@ pub fn asking(url: &str) -> ConfigBuilder<AgentScope> {
 fn on_this_machine(url: &str) -> bool {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    crate::daemon::is_local(host)
+    let name = match host.strip_prefix('[') {
+        Some(six) => six.split(']').next(),
+        None => host.split(':').next(),
+    }
+    .unwrap_or_default();
+    let own = |ip: std::net::IpAddr| ip.is_loopback() || ip.is_unspecified();
+    name.eq_ignore_ascii_case("localhost") || name.parse().is_ok_and(own)
 }
 
 #[cfg(test)]
@@ -38,6 +44,10 @@ mod tests {
             ("http://127.0.0.1:5757", true),
             ("http://localhost:11434/v1", true),
             ("http://[::1]:1234/v1", true),
+            ("http://LocalHost:11434/v1", true),
+            ("http://127.0.1.1:8080", true),
+            ("http://0.0.0.0:11434", true),
+            ("http://127.example.com/v1", false),
             ("https://api.example.com/v1", false),
             ("https://localhost.example.com", false),
             ("https://api.example.com/?to=http://localhost", false),

@@ -29,7 +29,9 @@ fn canonical(p: &Path) -> PathBuf {
 }
 
 fn walk_up(dir: &Path) -> PathBuf {
-    for anc in dir.ancestors() {
+    // The last one of a path of another system is empty: this process's folder.
+    let named = |anc: &&Path| !anc.as_os_str().is_empty();
+    for anc in dir.ancestors().filter(named) {
         let dot_git = anc.join(".git");
 
         // The ordinary case: a repository checkout.
@@ -91,6 +93,9 @@ pub fn resolve_str(dir: &str) -> String {
 /// one that is gone keeps its name rather than being matched to whatever
 /// repository encloses where it was, and a relative path is not resolved
 /// against wherever this process happens to run.
+///
+/// Known limit: what 0.1.3 and earlier kept under a folder that was not there,
+/// named with a separator at its end, is found in `delias export` only.
 pub fn named(project: &str) -> String {
     let project = bare(&crate::os::spelled(project)).to_string();
     let path = Path::new(&project);
@@ -103,9 +108,16 @@ pub fn named(project: &str) -> String {
 
 /// `path` without the separator at its end, which no stored one has but a root.
 pub fn bare(path: &str) -> &str {
+    match is_root(path) {
+        true => path,
+        false => path.trim_end_matches(parts(path)),
+    }
+}
+
+/// Is this a whole disk, or nothing but separators?
+fn is_root(path: &str) -> bool {
     let bare = path.trim_end_matches(parts(path));
-    let root = Path::new(path).parent().is_none() || is_windows(path) && bare.ends_with(':');
-    if root { path } else { bare }
+    bare.is_empty() || Path::new(path).parent().is_none() || is_windows(path) && bare.ends_with(':')
 }
 
 /// What parts the names in `path`, on the system it was written on: a store
@@ -119,7 +131,7 @@ fn parts(path: &str) -> fn(char) -> bool {
 
 /// `C:\app` or `\\server\share`, which is no full path anywhere else.
 fn is_windows(path: &str) -> bool {
-    path.starts_with('\\')
+    path.starts_with(r"\\")
         || matches!(path.as_bytes(), [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic())
 }
 
@@ -181,7 +193,7 @@ impl Moves {
         let inside: BTreeSet<String> = inside.cloned().chain([from.to_string()]).collect();
         for place in inside {
             let names: Vec<String> = (self.moved.iter())
-                .filter_map(|(old, at)| Some(format!("{old}{}", below(at, &place)?)))
+                .filter_map(|(old, at)| moved(at, old, &place))
                 .collect();
             for name in names {
                 self.moved.entry(name).or_insert_with(|| place.clone());
@@ -216,7 +228,8 @@ impl Moves {
     }
 
     /// The project `at` is in, by the name it has now. One whose folder is
-    /// gone, nobody knows where, is itself, not the repository around it.
+    /// gone, nobody knows where, is itself, not the repository around it. Not a
+    /// disk that is unplugged: what was on it was not one project.
     pub fn project_at(&self, at: &str) -> String {
         let of = |at: &str| {
             let known = self
@@ -224,7 +237,7 @@ impl Moves {
                 .values()
                 .filter(|known| below(known, at).is_some());
             match known.max_by_key(|known| known.len()) {
-                Some(known) if !is_dir(known) => known.clone(),
+                Some(known) if !is_dir(known) && !is_root(known) => known.clone(),
                 _ => resolve_str(at),
             }
         };
@@ -282,9 +295,10 @@ pub fn moved(from: &str, to: &str, dir: &str) -> Option<String> {
     Some(match below(from, dir)? {
         "" => to.to_string(),
         rest => {
-            let rest = match is_windows(from) && !is_windows(to) {
-                true => rest.replace('\\', "/"),
-                false => rest.to_string(),
+            let rest = match (is_windows(from), is_windows(to)) {
+                (true, false) => rest.replace('\\', "/"),
+                (false, true) => rest.replace('/', r"\"),
+                _ => rest.to_string(),
             };
             let to = to.trim_end_matches(parts(to));
             crate::os::spelled(&format!("{to}{rest}"))
@@ -292,9 +306,11 @@ pub fn moved(from: &str, to: &str, dir: &str) -> Option<String> {
     })
 }
 
-/// Is this a full path, here or on the system a store was brought from?
+/// Is this the full path of a folder, here or on the system a store was
+/// brought from?
 pub fn is_full(path: &str) -> bool {
-    path.starts_with('/') || is_windows(path)
+    let named = !path.trim_matches(['/', '\\']).is_empty();
+    named && (path.starts_with('/') || is_windows(path))
 }
 
 /// A folder that is gone, spelled as `resolve` stored it: the way to it
@@ -316,7 +332,7 @@ pub fn identity(dir: &str) -> Option<String> {
     let meta = std::fs::metadata(dir).ok().filter(|m| m.is_dir())?;
     let born = meta.created().ok()?;
     let born = born.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    let number = crate::os::number(Path::new(dir), &meta)?;
+    let number = crate::os::number(Path::new(dir)).ok()?;
     (born > 0).then(|| format!("{number}:{born}"))
 }
 
@@ -507,6 +523,10 @@ mod tests {
         assert_eq!(moved(r"C:\", app, lib).unwrap().len(), app.len() + 15);
         assert_eq!(moved(theirs, app, r"C:\apple"), None);
         assert_eq!((bare(r"C:\"), bare(r"C:\app\")), (r"C:\", theirs));
+        // And taken there.
+        let back = moved("/srv/app", theirs, "/srv/app/vendor/lib");
+        assert_eq!(back, some(lib));
+        assert_eq!((bare(r"\\"), bare("/")), (r"\\", "/"));
         for (path, full) in [
             ("/srv/app", true),
             (r"C:\app", true),
@@ -514,6 +534,9 @@ mod tests {
             (r"\\server\share", true),
             ("app", false),
             ("cc:/app", false),
+            ("/", false),
+            (r"\", false),
+            (r"\\", false),
             ("", false),
         ] {
             assert_eq!(is_full(path), full, "{path}");
@@ -560,6 +583,17 @@ mod tests {
         for inside in spellings(at("new/src")) {
             assert_eq!(moves.follow(&inside), at("new/src"), "nothing moved");
         }
+
+        // A disk that is unplugged was not one project.
+        let mut unplugged = Moves::default();
+        unplugged.seen(Some("d".into()), r"Q:\");
+        assert_eq!(unplugged.resolve(r"Q:\photos"), r"Q:\photos");
+
+        // A name from before a folder moved to a root and from it.
+        let mut twice = Moves::default();
+        twice.went("/a", r"Q:\");
+        twice.went(r"Q:\b", "/c");
+        assert_eq!(twice.moved.get("/a/b").map(String::as_str), Some("/c"));
 
         // Also where nothing tells which folder it is.
         let mut later = moves.clone();

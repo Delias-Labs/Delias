@@ -221,6 +221,9 @@ fn a_project_from_another_system_is_moved_by_its_name() {
     let (said, _) = d.cli(&["doctor"]);
     let gone = format!("folder is gone: {theirs} (1 notes, 0 passages)");
     assert!(said.contains(&gone), "{said}");
+    // Nothing but a separator is around every project, and moves none.
+    let (said, ok) = d.cli(&["relocate", "\\", &ours]);
+    assert!(!ok && !said.contains("moved"), "{said}");
     let (said, ok) = d.cli(&["relocate", &format!("{theirs}{sep}"), &ours]);
     assert!(ok && said.contains("moved 2 notes"), "{said}");
     let inside = d.get(&format!(

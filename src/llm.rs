@@ -1002,20 +1002,16 @@ impl Compute {
     /// the user's Claude Code, which only `install` and `setup` may choose
     /// (`cli::settle_compute`): chosen here, it would take over from a key or
     /// a local model that was merely missing when the daemon started.
-    pub fn detect(config: &crate::config::Config) -> Self {
-        if let Some(c) = env_override().or_else(|| config.saved_compute()) {
-            return c;
+    ///
+    /// An error where the user's choice is there and cannot be read. Never
+    /// another in its place: the conversation would go to a service the user
+    /// has not chosen.
+    pub fn detect(config: &crate::config::Config) -> Result<Self, String> {
+        if let Some(c) = env_override() {
+            return Ok(c);
         }
-        // Never another in its place: the conversation would go to a service
-        // the user has not chosen.
-        let unreadable = match config.unreadable_compute() {
-            Ok(false) => None,
-            Ok(true) => Some("config.json has an \"extraction\" Delias cannot read".to_string()),
-            Err(e) => Some(e.to_string()),
-        };
-        if let Some(why) = unreadable {
-            tracing::error!("no model is used: {why}");
-            return Self::None;
+        if let Some(saved) = config.saved_compute().map_err(|e| e.to_string())? {
+            return saved;
         }
         for spec in PROVIDERS {
             let Some(key) = spec.env_keys.iter().find_map(non_empty_env) else {
@@ -1023,7 +1019,7 @@ impl Compute {
             };
             let model = std::env::var("DELIAS_EXTRACT_MODEL")
                 .unwrap_or_else(|_| spec.default_model.to_string());
-            return if spec.base_url.is_empty() {
+            return Ok(if spec.base_url.is_empty() {
                 Self::Anthropic { key, model }
             } else {
                 Self::OpenAiCompatible {
@@ -1032,9 +1028,9 @@ impl Compute {
                     key,
                     model,
                 }
-            };
+            });
         }
-        detect_local().unwrap_or(Self::None)
+        Ok(detect_local().unwrap_or(Self::None))
     }
 
     pub fn label(&self) -> String {
@@ -2728,11 +2724,11 @@ mod tests {
         // but it is never Claude Code.
         assert!(matches!(
             Compute::detect(&config),
-            Compute::Anthropic { .. } | Compute::OpenAiCompatible { .. } | Compute::None
+            Ok(Compute::Anthropic { .. } | Compute::OpenAiCompatible { .. } | Compute::None)
         ));
         // Nothing in the environment: the saved choice is used as-is.
         config.save_compute(&saved).unwrap();
-        assert_eq!(Compute::detect(&config), saved);
+        assert_eq!(Compute::detect(&config), Ok(saved));
     }
 
     #[test]

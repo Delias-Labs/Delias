@@ -28,7 +28,21 @@ pub struct Seen {
 /// on Windows some programs begin one with a mark, which is no part of it, and
 /// its own PowerShell writes UTF-16.
 pub fn read_text(path: &std::path::Path) -> std::io::Result<String> {
-    text(std::fs::read(path)?)
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut open(path)?, &mut bytes)?;
+    text(bytes)
+}
+
+/// A file to read. One that another program holds for the moment, as a scanner
+/// or a backup does on Windows, is waited for, up to half a second.
+pub fn open(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    for _ in 0..10 {
+        match std::fs::File::open(path) {
+            Err(e) if is_held(&e) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            file => return file,
+        }
+    }
+    std::fs::File::open(path)
 }
 
 /// `read_text`, of what was read already.

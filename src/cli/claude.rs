@@ -205,6 +205,7 @@ impl Start {
     fn hook(self, exe: &str, subcommand: &str) -> serde_json::Value {
         match self {
             Self::Line => {
+                let exe = quoted(exe);
                 json!({ "type": "command", "command": format!("{exe} hook {subcommand}") })
             }
             Self::PowerShell => {
@@ -253,8 +254,26 @@ fn called(exe: &str) -> String {
     format!("& '{path}'")
 }
 
-/// Is this between the quotes of `called`: with each quote in it doubled?
-fn is_quoted(path: &str) -> bool {
+/// `exe` as a Unix shell reads it, whatever the path holds.
+fn quoted(exe: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-:".contains(c);
+    match exe.chars().all(plain) {
+        true => exe.into(),
+        false => format!("'{}'", exe.replace('\'', r"'\''")),
+    }
+}
+
+/// Is this one program as a shell is told of it: `called`, or a single word,
+/// `quoted` or not?
+fn is_program(text: &str) -> bool {
+    is_called(text) || !text.is_empty() && word(text) == Some(text.len())
+}
+
+/// Is this what `called` writes: with each quote in it doubled?
+fn is_called(text: &str) -> bool {
+    let Some(path) = (text.strip_prefix("& '")).and_then(|path| path.strip_suffix('\'')) else {
+        return false;
+    };
     let mut rest = path.chars();
     while let Some(c) = rest.next() {
         if QUOTES.contains(&c) && !rest.next().is_some_and(|c| QUOTES.contains(&c)) {
@@ -323,11 +342,8 @@ pub(super) fn install_hooks(path: &std::path::Path, exe: &str, start: Start) -> 
                     // runs in both of the shells Claude Code takes here.
                     let bare = h["args"].is_null()
                         && h["command"].as_str().is_some_and(|command| {
-                            command
-                                .strip_suffix(&format!(" hook {subcommand}"))
-                                .is_some_and(|program| {
-                                    !program.contains(|c: char| c.is_whitespace())
-                                })
+                            (command.strip_suffix(&format!(" hook {subcommand}")))
+                                .is_some_and(is_program)
                         });
                     if start == Start::Directly && bare {
                         h["args"] = json!(["hook", subcommand]);
@@ -337,7 +353,7 @@ pub(super) fn install_hooks(path: &std::path::Path, exe: &str, start: Start) -> 
                         Some(first) => (first == "hook").then(|| exe.to_string()),
                         None => h["command"]
                             .as_str()
-                            .and_then(|command| repoint(command, exe, subcommand)),
+                            .and_then(|command| repoint(command, exe, subcommand, start)),
                     };
                     if let Some(new) = new.filter(|new| h["command"] != *new) {
                         h["command"] = json!(new);
@@ -392,52 +408,59 @@ fn is_ours(hook: &serde_json::Value, subcommand: &str, exe: &str) -> bool {
 }
 
 /// A hook command of ours, `[NAME=value ...] <binary> hook <subcommand>[...]`,
-/// with only the binary pointed at `exe`. The leading assignments are the
-/// user's — a second profile's `HOME=... DELIAS_PORT=...` is what sends the
+/// with only the binary pointed at `exe`, written as the shell that `start`
+/// means reads it: the line may come from another system. The leading
+/// assignments are the user's — a second profile's `HOME=... DELIAS_PORT=...` is what sends the
 /// hook to that profile's daemon — and so is anything after the subcommand.
-/// `None` when it already points there, or when the binary is not one plain
-/// word: a wrapper the user wrote around us is theirs to keep.
-pub(super) fn repoint(command: &str, exe: &str, subcommand: &str) -> Option<String> {
+/// `None` when it already points there, or when the binary is not one word: a
+/// wrapper the user wrote around us is theirs to keep.
+///
+/// Known limit: assignments brought to Codex on Windows stay as they are, and
+/// PowerShell does not read them.
+pub(super) fn repoint(command: &str, exe: &str, subcommand: &str, start: Start) -> Option<String> {
     let rest = after_assignments(command);
     let prefix = &command[..command.len() - rest.len()];
     let at = rest.find(&format!(" hook {subcommand}"))?;
     let binary = &rest[..at];
-    let plain = !binary.is_empty() && !binary.contains(char::is_whitespace);
-    let exe = match binary
-        .strip_prefix("& '")
-        .and_then(|b| b.strip_suffix('\''))
-    {
-        Some(path) if is_quoted(path) => called(exe),
-        _ if plain => exe.to_string(),
-        _ => return None,
+    if !is_program(binary) {
+        return None;
+    }
+    let exe = match start {
+        Start::Line => quoted(exe),
+        Start::PowerShell => called(exe),
+        // A line that Claude Code on Windows gives to one of two shells: the
+        // assignments in front are Git Bash's, and `&` is PowerShell's.
+        Start::Directly if is_called(binary) => called(exe),
+        Start::Directly => quoted(&exe.replace('\\', "/")),
     };
     let new = format!("{prefix}{exe}{}", &rest[at..]);
     (new != command).then_some(new)
 }
 
-/// `command` past its leading `NAME=value` words, as a shell reads them: a
-/// quoted value may hold spaces. The last word is the program, never an
-/// assignment.
+/// Where the first word of `text` ends, as a shell reads it: a quoted part may
+/// hold spaces. `None` where a quote is left open.
+fn word(text: &str) -> Option<usize> {
+    let mut quote = None;
+    let mut rest = text.char_indices();
+    while let Some((at, c)) = rest.next() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == '\\' => _ = rest.next(),
+            None if c.is_whitespace() => return Some(at),
+            None => {}
+        }
+    }
+    quote.is_none().then_some(text.len())
+}
+
+/// `command` past its leading `NAME=value` words. The last word is the program,
+/// never an assignment.
 fn after_assignments(command: &str) -> &str {
     let mut rest = command.trim_start();
     loop {
-        let mut quote = None;
-        let end = rest
-            .char_indices()
-            .find(|&(_, c)| match quote {
-                Some(q) => {
-                    if c == q {
-                        quote = None;
-                    }
-                    false
-                }
-                None if c == '\'' || c == '"' => {
-                    quote = Some(c);
-                    false
-                }
-                None => c.is_whitespace(),
-            })
-            .map_or(rest.len(), |(i, _)| i);
+        let end = word(rest).unwrap_or(rest.len());
         let assigns = rest[..end].split_once('=').is_some_and(|(name, _)| {
             name.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
                 && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
@@ -474,7 +497,14 @@ pub(super) fn desktop_configs() -> Vec<std::path::PathBuf> {
 /// Point the chat's `delias` server at this binary, serving no single
 /// project. Everything else in the file is left as it was. Returns whether
 /// anything changed.
-pub(super) fn register_desktop(path: &std::path::Path, exe: &str) -> Result<bool> {
+///
+/// The app does not see what a terminal sets, so a new entry says where this
+/// Delias is (`env`). One that is there may be another profile's.
+pub(super) fn register_desktop(
+    path: &std::path::Path,
+    exe: &str,
+    env: serde_json::Value,
+) -> Result<bool> {
     let mut root = read_object(path)?;
     let args = json!(["mcp", "--no-project"]);
     match root.get("mcpServers") {
@@ -492,7 +522,12 @@ pub(super) fn register_desktop(path: &std::path::Path, exe: &str) -> Result<bool
             entry["command"] = json!(exe);
             entry["args"] = args;
         }
-        _ => root["mcpServers"]["delias"] = json!({ "command": exe, "args": args }),
+        _ => {
+            root["mcpServers"]["delias"] = json!({ "command": exe, "args": args });
+            if env.as_object().is_some_and(|env| !env.is_empty()) {
+                root["mcpServers"]["delias"]["env"] = env;
+            }
+        }
     }
     write_atomic(path, &root)?;
     Ok(true)

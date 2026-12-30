@@ -123,12 +123,15 @@ impl Place {
         match self {
             Self::File(path) => {
                 let tmp = write_private(path, &key)?;
-                let linked = std::fs::hard_link(&tmp, path).or_else(|e| match path.exists() {
-                    true => Err(std::io::ErrorKind::AlreadyExists.into()),
-                    // A disk without such links, as a USB stick is.
-                    // Known limit: of two stores that make their first key
-                    // there at one moment, one takes the other's place.
-                    false => std::fs::rename(&tmp, path).map_err(|_| e),
+                let linked = std::fs::hard_link(&tmp, path).or_else(|e| {
+                    match path.symlink_metadata().is_ok() {
+                        // A link to a key on a disk that is not here, too.
+                        true => Err(std::io::ErrorKind::AlreadyExists.into()),
+                        // A disk without such links, as a USB stick is.
+                        // Known limit: of two stores that make their first key
+                        // there at one moment, one takes the other's place.
+                        false => std::fs::rename(&tmp, path).map_err(|_| e),
+                    }
                 });
                 std::fs::remove_file(&tmp).ok();
                 match linked {
@@ -340,7 +343,15 @@ fn keyed(path: &Path, key: &Key) -> Result<Connection> {
     cipher_ready();
     // On Windows SQLite names its log after the link it is given: through two
     // links a store would have two, and neither would show what is in the other.
-    let conn = Connection::open(crate::os::real(path).unwrap_or_else(|_| path.into()))?;
+    // A link has to lead to a file for its name to be known.
+    let real = crate::os::real(path).or_else(|_| {
+        std::fs::File::options()
+            .append(true)
+            .create(true)
+            .open(path)?;
+        crate::os::real(path)
+    });
+    let conn = Connection::open(real.unwrap_or_else(|_| path.into()))?;
     conn.execute_batch(&format!("PRAGMA key = \"{}\"; {CIPHER}", key.sql()))?;
     Ok(conn)
 }
@@ -627,6 +638,31 @@ mod tests {
             .collect();
         ids.sort();
         ids
+    }
+
+    /// The key may be on a disk that is not here now: another in its place would
+    /// lose it, and every store it opens.
+    #[test]
+    fn a_key_that_a_link_does_not_reach_is_not_replaced() {
+        let dir = dir("key-away");
+        let (away, link) = (dir.join("away"), dir.join("key"));
+        crate::os::link(&away, &link).unwrap();
+        let place = Place::File(link.clone());
+        assert!(crate::store::Store::open_keyed(&dir.join("t.db"), &place).is_err());
+        assert_eq!(std::fs::read_link(&link).unwrap(), away);
+        assert!(!away.exists());
+    }
+
+    /// On Windows SQLite names its log after the path it is given.
+    #[test]
+    fn a_store_behind_a_link_to_nothing_yet_is_made_where_it_leads() {
+        let dir = dir("store-away");
+        let (away, link) = (dir.join("away.db"), dir.join("t.db"));
+        crate::os::link(&away, &link).unwrap();
+        let store = crate::store::Store::open(&link).unwrap();
+        assert!(dir.join("away.db-wal").exists());
+        assert!(!dir.join("t.db-wal").exists());
+        drop(store);
     }
 
     /// Two homes linking to one store take one lock, that of the directory of

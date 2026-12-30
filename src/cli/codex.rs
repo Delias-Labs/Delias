@@ -5,6 +5,7 @@ use super::claude::{Start, install_hooks};
 use super::files::{read_or_empty, write_text_atomic};
 use crate::config::Config;
 use anyhow::Result;
+use serde_json::json;
 
 /// Register with Codex, when Codex is on this machine: the same MCP server,
 /// and the same hooks — its `hooks.json` takes Claude Code's shape and events.
@@ -170,6 +171,17 @@ const CODEX_FORWARDS: [&str; 7] = [
     "CLAUDE_CONFIG_DIR",
     "XDG_CONFIG_HOME",
 ];
+
+/// Those of them that are set here, for an app that forwards none: not the
+/// mode, which is one session's.
+pub(super) fn set_here() -> serde_json::Value {
+    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    CODEX_FORWARDS
+        .iter()
+        .filter(|name| **name != "DELIAS_MODE")
+        .filter_map(|name| Some((name.to_string(), json!(set(name)?))))
+        .collect()
+}
 
 /// The names in `env_vars` of Codex's `[mcp_servers.delias]`, as the user
 /// left them, with ours added where they are missing.

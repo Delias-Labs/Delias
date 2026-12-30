@@ -450,7 +450,7 @@ fn a_text_is_read_whatever_program_saved_it() {
 
         let settings = r#"{"extraction": {"provider": "anthropic", "key": "k", "model": "größe"}}"#;
         save(&config.config_path(), settings);
-        let chosen = || config.saved_compute().unwrap().label();
+        let chosen = || config.saved_compute().unwrap().unwrap().unwrap().label();
         assert_eq!(chosen(), "anthropic (größe)");
         config.save_flag("codex_statusline", false).unwrap();
         assert_eq!(chosen(), "anthropic (größe)");
@@ -495,20 +495,28 @@ fn read_json_tolerates_empty_and_missing_but_not_garbage() {
 #[test]
 fn the_desktop_chat_entry_leaves_the_rest_of_its_file_alone() {
     let path = tmp_config(r#"{"preferences":{"x":1},"mcpServers":{"other":{"command":"o"}}}"#);
-    assert!(register_desktop(&path, "/bin/delias").unwrap());
+    assert!(register_desktop(&path, "/bin/delias", json!({})).unwrap());
     let root = read_json(&path).unwrap();
     assert_eq!(root["preferences"]["x"], 1);
     assert_eq!(root["mcpServers"]["other"]["command"], "o");
     assert_eq!(root["mcpServers"]["delias"]["args"][1], "--no-project");
     assert!(
-        !register_desktop(&path, "/bin/delias").unwrap(),
+        !register_desktop(&path, "/bin/delias", json!({})).unwrap(),
         "rewrote an entry in step"
     );
     assert!(
-        register_desktop(&path, "/elsewhere/delias").unwrap(),
+        register_desktop(&path, "/elsewhere/delias", json!({})).unwrap(),
         "kept a stale path"
     );
-    assert!(register_desktop(&tmp_config(r#"{"mcpServers":[1]}"#), "/n").is_err());
+    assert!(register_desktop(&tmp_config(r#"{"mcpServers":[1]}"#), "/n", json!({})).is_err());
+
+    // A new entry says where this Delias is; one that is there may be another's.
+    let here = || json!({"DELIAS_PORT": "5758"});
+    assert!(!register_desktop(&path, "/elsewhere/delias", here()).unwrap());
+    let path = tmp_config("{}");
+    assert!(register_desktop(&path, "/n", here()).unwrap());
+    let entry = &read_json(&path).unwrap()["mcpServers"]["delias"];
+    assert_eq!(entry["env"], here());
 }
 
 #[test]
@@ -710,7 +718,7 @@ fn a_hook_prefix_survives_install_and_a_moved_binary() {
 
 #[test]
 fn repointing_a_hook_changes_only_the_binary() {
-    let r = |c: &str| repoint(c, "/new/delias", "stop");
+    let r = |c: &str| repoint(c, "/new/delias", "stop", Start::Line);
     assert_eq!(r("/new/delias hook stop"), None, "already there");
     assert_eq!(
         r("/old/delias hook stop").as_deref(),
@@ -723,6 +731,54 @@ fn repointing_a_hook_changes_only_the_binary() {
     // A wrapper the user wrote around us is theirs.
     assert_eq!(r("bash -lc 'delias hook stop'"), None);
     assert_eq!(r("env DELIAS_PORT=1 delias hook stop"), None);
+}
+
+/// Settings brought from another system name a path that this one's shell has
+/// to be able to read, and a home may have a space in it.
+#[test]
+fn a_hook_line_is_written_for_the_shell_that_reads_it() {
+    let mac = "/Users/me/.local/bin/delias hook stop";
+    let spaced = "'/Users/John O'\\''Neil/bin/delias' hook stop";
+    let windows = r"& 'C:\Users\Jane Doe\bin\delias.exe' hook stop";
+    let to = r"C:\Users\Jane Doe\bin\delias.exe";
+    for (start, exe, line, want) in [
+        (Start::Line, "/new/delias", windows, "/new/delias hook stop"),
+        (Start::Line, "/new/delias", spaced, "/new/delias hook stop"),
+        (Start::Line, "/Users/John O'Neil/bin/delias", mac, spaced),
+        (Start::PowerShell, to, mac, windows),
+        (
+            Start::Directly,
+            to,
+            "DELIAS_PORT=5758 /Users/me/.local/bin/delias hook stop",
+            "DELIAS_PORT=5758 'C:/Users/Jane Doe/bin/delias.exe' hook stop",
+        ),
+    ] {
+        let written = repoint(line, exe, "stop", start);
+        assert_eq!(written.as_deref(), Some(want), "{line}");
+        assert_eq!(repoint(want, exe, "stop", start), None, "{want}: again");
+        let path = tmp_config("{}");
+        let hook = |line: &str| json!({"hooks": {"Stop": [{"hooks": [{"command": line}]}]}});
+        std::fs::write(&path, hook(line).to_string()).unwrap();
+        install_hooks(&path, exe, start).unwrap();
+        assert_eq!(
+            read_json(&path).unwrap()["hooks"]["Stop"],
+            hook(want)["hooks"]["Stop"]
+        );
+        assert_eq!(install_hooks(&path, exe, start).unwrap(), 0, "{want}");
+    }
+    // The same line with nothing around it needs no shell on Windows.
+    for line in [mac, spaced, windows] {
+        let path = tmp_config("{}");
+        let theirs = json!({"hooks": {"Stop": [{"hooks": [{"command": line}]}]}});
+        std::fs::write(&path, theirs.to_string()).unwrap();
+        install_hooks(&path, to, Start::Directly).unwrap();
+        let hook = &read_json(&path).unwrap()["hooks"]["Stop"][0]["hooks"][0];
+        assert_eq!(
+            *hook,
+            json!({"command": to, "args": ["hook", "stop"]}),
+            "{line}"
+        );
+    }
 }
 
 /// The MCP entry's `env` (a second profile's HOME and port) and any key
@@ -745,12 +801,12 @@ fn the_desktop_chat_entry_keeps_its_env() {
     let path = tmp_config(
         r#"{"mcpServers":{"delias":{"command":"/old/delias","args":["mcp"],"env":{"DELIAS_PORT":"5758"}}}}"#,
     );
-    assert!(register_desktop(&path, "/bin/delias").unwrap());
+    assert!(register_desktop(&path, "/bin/delias", json!({})).unwrap());
     assert_eq!(
         read_json(&path).unwrap()["mcpServers"]["delias"],
         json!({"command":"/bin/delias","args":["mcp","--no-project"],"env":{"DELIAS_PORT":"5758"}})
     );
-    assert!(!register_desktop(&path, "/bin/delias").unwrap());
+    assert!(!register_desktop(&path, "/bin/delias", json!({})).unwrap());
 }
 
 /// Registering over a table of ours written by hand: what is ours is

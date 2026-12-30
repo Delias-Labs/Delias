@@ -119,8 +119,13 @@ pub fn prepare_saved(
                 ) {
                     Ok(parts) => held_back(&content, &parts, llm),
                     Err(e) => {
-                        tracing::warn!("could not read the stretch behind {source_ref}: {e}");
-                        false
+                        tracing::warn!("could not read the stretch behind {source_ref}: {e:#}");
+                        // One that is gone excuses the check; one that is there
+                        // and cannot be read now vouches for nothing.
+                        let there = e
+                            .downcast_ref::<std::io::Error>()
+                            .is_some_and(|e| e.kind() != std::io::ErrorKind::NotFound);
+                        there && held_back(&content, &nobody, llm)
                     }
                 }
             });

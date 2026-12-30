@@ -223,7 +223,7 @@ pub fn edit(
             let body = client.get(&format!("/api/memories/{id}"))?;
             let current: Memory = serde_json::from_value(body["memory"].clone())?;
             let edited = via_editor(&current.content)?;
-            if edited == current.content {
+            if edited == lines(&current.content) {
                 println!("unchanged");
                 return Ok(());
             }
@@ -237,6 +237,12 @@ pub fn edit(
     println!("updated");
     print_memory(&updated);
     Ok(())
+}
+
+/// A text as an editor gives it back: the Notepad of Windows ends a line in two
+/// characters, and most editors end the last one too.
+fn lines(text: &str) -> String {
+    text.replace("\r\n", "\n").trim_end().to_string()
 }
 
 fn via_editor(initial: &str) -> Result<String> {
@@ -261,12 +267,11 @@ fn via_editor(initial: &str) -> Result<String> {
                 true => open(&format!("{editor}.cmd")),
                 false => Err(e),
             })
-            .with_context(|| format!("starting the editor {editor:?}, which EDITOR names"))?;
+            .with_context(|| format!("starting the editor {editor:?}; EDITOR names another"))?;
         if !status.success() {
             anyhow::bail!("{editor} exited with {status}");
         }
-        // The Notepad of Windows ends a line in two characters.
-        Ok(crate::os::read_text(&path)?.replace("\r\n", "\n"))
+        Ok(lines(&crate::os::read_text(&path)?))
     })();
     if let Err(e) = std::fs::remove_dir_all(&dir) {
         eprintln!(
@@ -274,7 +279,7 @@ fn via_editor(initial: &str) -> Result<String> {
             dir.display()
         );
     }
-    let edited = edited?.trim_end().to_string();
+    let edited = edited?;
     if edited.trim().is_empty() {
         anyhow::bail!("empty content — aborted");
     }
@@ -566,7 +571,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
         ),
     }
     for desktop in desktop_configs() {
-        match register_desktop(&desktop, &exe) {
+        match register_desktop(&desktop, &exe, codex::set_here()) {
             Ok(false) => println!("· Claude Desktop chat: MCP server already registered"),
             Ok(true) => println!(
                 "· registered MCP server for Claude Desktop chat — quit and reopen the app to use it"
@@ -692,13 +697,14 @@ fn settle_compute(
     use crate::claude_code::{DEFAULT_MODEL, LOGIN_DEADLINE, Why, usable};
     use crate::llm::Compute;
 
-    let unreadable = config.unreadable_compute()?.then(|| unreadable(config));
-    let found = Compute::detect(config);
-    if found != Compute::None {
-        return Ok((found, unreadable));
-    }
-    if unreadable.is_some() {
-        return Ok((Compute::None, unreadable));
+    match Compute::detect(config) {
+        Ok(Compute::None) => {}
+        Ok(found) => return Ok((found, None)),
+        Err(why) => {
+            // A file that cannot be read at all takes no other choice: an error.
+            config.saved_compute()?;
+            return Ok((Compute::None, Some(why)));
+        }
     }
     let Ok(mut status) = client.get("/api/status") else {
         return Ok((
@@ -763,15 +769,6 @@ fn settle_compute(
     client.stop_daemon();
     client.ensure_current()?;
     Ok((compute, None))
-}
-
-/// For a config file whose `extraction` nobody can read.
-fn unreadable(config: &Config) -> String {
-    format!(
-        "{} says what extracts in a way Delias cannot read (\"extraction\"), so nothing was\n\
-         chosen in its place. Correct it there, or replace it: delias setup --key <KEY>",
-        config.config_path().display()
-    )
 }
 
 /// What extracting through Claude Code means for whoever pays for it, or why
@@ -912,8 +909,14 @@ fn set_history(config: &Config, distil: bool) -> Result<()> {
     }
     let queued = out["queued"].as_u64().unwrap_or(0);
     println!("\n· queued {queued} entries from your history");
+    if let Some(unread) = out["unread"].as_u64().filter(|n| *n > 0) {
+        println!(
+            "· {unread} transcript(s) could not be read, which the log names \
+             (deliasd.log). To read them too:  delias history"
+        );
+    }
 
-    match crate::llm::Compute::detect(config) {
+    match crate::llm::Compute::detect(config).unwrap_or(crate::llm::Compute::None) {
         crate::llm::Compute::None => {
             println!("  Nothing is distilled until a model is connected — the queue waits.");
             println!("  Connect one with `delias setup`.\n");
@@ -1176,7 +1179,7 @@ fn steering(config: &Config, key: &str, model: Option<&str>) -> Result<()> {
         // The same distinction doctor draws: promising a fallback that is not
         // connected would mislead exactly the person who set this key
         // *because* they have no model of their own.
-        match crate::llm::Compute::detect(config) {
+        match crate::llm::Compute::detect(config).unwrap_or(crate::llm::Compute::None) {
             crate::llm::Compute::None => println!(
                 "The steering check will ask {}, and nothing is behind it: connect a \
                  model and it becomes the fallback.",
@@ -1354,7 +1357,7 @@ pub fn claude_code(config: &Config, on: bool, model: Option<String>) -> Result<(
         }
         config.refuse_claude_code()?;
         println!("· Delias no longer extracts through your Claude Code");
-        let left = Compute::detect(config);
+        let left = Compute::detect(config).unwrap_or(Compute::None);
         restart_daemon(config, &left);
         match left {
             Compute::None => {
@@ -1378,12 +1381,13 @@ pub fn claude_code(config: &Config, on: bool, model: Option<String>) -> Result<(
         ),
         Err(why) => anyhow::bail!(why.reason()),
     }
-    if config.unreadable_compute()? {
-        anyhow::bail!(unreadable(config));
-    }
+    let saved = config
+        .saved_compute()?
+        .transpose()
+        .map_err(anyhow::Error::msg)?;
     // Choosing a model is no yes to being billed, unless it takes one to run.
     let yes = model.is_none() || login(&config.home, LOGIN_DEADLINE) == Ok(Login::Billed);
-    let saved = match config.saved_compute() {
+    let saved = match saved {
         None => None,
         Some(Compute::ClaudeCode { model }) => Some(model),
         Some(saved) => {

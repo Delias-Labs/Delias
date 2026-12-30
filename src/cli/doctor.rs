@@ -177,7 +177,7 @@ fn mcp_server(exe: &str, tally: &mut Tally) {
 
 fn desktop_chat(exe: &str, tally: &mut Tally) {
     for desktop in desktop_configs() {
-        match register_desktop(&desktop, exe) {
+        match register_desktop(&desktop, exe, super::codex::set_here()) {
             Ok(false) => println!("· desktop chat   registered"),
             Ok(true) => {
                 tally.problems += 1;
@@ -316,14 +316,20 @@ fn codex(
 
 /// Returns whether the running daemon has a model.
 fn extraction(config: &Config, status: &serde_json::Value, tally: &mut Tally) -> bool {
-    // Bound rather than detected twice: with no key in the environment this
-    // probes every local runtime's port, and doctor would pay for it once per
-    // line that wanted the answer.
-    let compute = crate::llm::Compute::detect(config);
     // What the running daemon extracts with, which is what matters, and what
-    // its calls ran into. Detecting finds only what it would start with now.
+    // its calls ran into. Detecting finds only what it would start with now,
+    // and once: with no key here it probes every local runtime's port.
     let running = &status["extraction"];
     let has_model = running["provider"].is_string();
+    let compute = match crate::llm::Compute::detect(config) {
+        Ok(compute) => compute,
+        // Until its next start the daemon goes on with what it has.
+        Err(why) => {
+            tally.problems += 1;
+            println!("· extraction     {why}");
+            return has_model;
+        }
+    };
     match (&compute, running["provider"].as_str()) {
         (_, Some(provider)) if running["ready"] == false => {
             let until = running["paused_until"].as_i64();
