@@ -21,6 +21,9 @@ use serde_json::json;
 use std::io::IsTerminal;
 use std::time::{Duration, Instant};
 
+/// An install has no docs folder, so a message names the page's address.
+const MODELS_PAGE: &str = "https://github.com/Delias-Labs/Delias/blob/main/docs/models.md";
+
 fn client(config: &Config) -> Result<ApiClient> {
     // Run from an agent's shell, a command acts for that agent's session.
     let c = ApiClient::new(config).for_session(agent_session());
@@ -701,10 +704,11 @@ fn settle_compute(
     // sessions to go nowhere else.
     if let Some(was) = extraction["last_found"].as_str() {
         let cloud = match was.starts_with("ollama (") || was.starts_with("local (") {
-            true => {
-                "\nIf it is one of Ollama's cloud models, name it yourself: \"Fully local\" in docs/models.md."
-            }
-            false => "",
+            true => format!(
+                "\nIf it is one of Ollama's cloud models, name it yourself: \"Fully local\" in\n\
+                 {MODELS_PAGE}"
+            ),
+            false => String::new(),
         };
         return Ok((
             Compute::None,
@@ -723,7 +727,8 @@ fn settle_compute(
             Some(format!(
                 "A model server answers at {url}, but did not say which of its models run in a\n\
                  cloud, so none was chosen. Run `delias setup` again, or name the model yourself:\n\
-                 \"Fully local\" in docs/models.md. To use your Claude Code instead:\n\
+                 \"Fully local\" in {MODELS_PAGE}\n\
+                 To use your Claude Code instead:\n\
                  delias setup --claude-code"
             )),
         ));
@@ -1241,10 +1246,8 @@ pub fn setup(
             // Sent to the wrong one, it would take the conversations with it.
             anyhow::bail!(
                 "this does not look like a key from Anthropic, Google, OpenAI, OpenRouter or \
-                 Groq, so it was not saved. To use it anyway, or another provider's, set \
-                 DELIAS_EXTRACT_BASE_URL, DELIAS_EXTRACT_API_KEY and DELIAS_EXTRACT_MODEL in your \
-                 shell profile, then run `delias daemon stop` and `delias daemon start` in a new \
-                 terminal"
+                 Groq, so it was not saved. For any other: \"Which model Delias picks\" in \
+                 {MODELS_PAGE}"
             );
         };
         let model = model.unwrap_or_else(|| spec.default_model.to_string());
@@ -1577,7 +1580,8 @@ fn print_choices(agent_writes: bool) {
     println!("     then: delias setup --key <KEY>\n");
     println!("  3. A model already on this machine (Ollama, LM Studio)");
     println!("     start it and run: delias setup      (it will be found automatically,");
-    println!("     but not one of Ollama's cloud models: \"Fully local\" in docs/models.md)\n");
+    println!("     but not one of Ollama's cloud models: \"Fully local\" in");
+    println!("     {MODELS_PAGE})\n");
     println!("  4. A key you already have — Anthropic, OpenAI, OpenRouter, Groq");
     println!("     delias setup --key <KEY>            (the provider is inferred)\n");
     println!("Until then capture keeps running and the queue waits, so nothing is lost");
