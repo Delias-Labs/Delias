@@ -1,0 +1,19 @@
+name: Windows trial 6
+
+# Facts about Windows itself. Only on this branch, which never goes to main.
+on:
+  push:
+    branches: [windows-trial]
+    paths: ['probe/facts.py', '.github/workflows/windows-trial-6.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  facts:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - shell: bash
+        run: python -I -u -X utf8 probe/facts.py "$RUNNER_TEMP/facts"
