@@ -1492,3 +1492,34 @@ fn the_npm_package_places_the_binary_and_runs_it() {
     assert!(elsewhere.join("delias").is_file());
     assert_eq!(std::fs::read_to_string(&bin).unwrap(), shim);
 }
+
+/// The chat of the Claude desktop app reads settings of its own, and the app
+/// from the Store on Windows a copy of them.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn install_reaches_the_chat_of_the_desktop_app() {
+    let d = Daemon::start();
+    let folders = match cfg!(windows) {
+        true => vec![
+            "AppData/Roaming/Claude",
+            "AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude",
+        ],
+        false => vec!["Library/Application Support/Claude"],
+    };
+    let files = folders.iter().map(|folder| {
+        let folder = d.home.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder.join("claude_desktop_config.json")
+    });
+    let files: Vec<_> = files.collect();
+    std::fs::write(&files[0], r#"{"theme": "dark"}"#).unwrap();
+    d.install(&[]);
+    for file in &files {
+        let said = std::fs::read_to_string(file).unwrap();
+        let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+        let args = &said["mcpServers"]["delias"]["args"];
+        assert_eq!(*args, serde_json::json!(["mcp", "--no-project"]), "{said}");
+    }
+    let kept = std::fs::read_to_string(&files[0]).unwrap();
+    assert!(kept.contains("dark"), "{kept}");
+}

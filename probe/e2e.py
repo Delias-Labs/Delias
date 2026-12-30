@@ -92,12 +92,14 @@ class Server(http.server.BaseHTTPRequestHandler):
 
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+server.handle_error = lambda *_: None  # a client that hangs up
 threading.Thread(target=server.serve_forever, daemon=True).start()
 site = f"http://127.0.0.1:{server.server_port}"
 
 env = {k: v for k, v in os.environ.items() if not re.match(r"DELIAS_|CLAUDE|ANTHROPIC_|OPENAI_|CODEX_|GEMINI|GOOGLE_API", k)}
 env |= {
-    "HOME": str(home), "USERPROFILE": str(home), "DELIAS_PORT": str(PORT), "DELIAS_BASE_URL": site,
+    # Codex on Windows asks the system for the home folder, not the environment.
+    "HOME": str(home), "USERPROFILE": str(home), "CODEX_HOME": str(home / ".codex"), "DELIAS_PORT": str(PORT), "DELIAS_BASE_URL": site,
     "DELIAS_MODEL_URL": "", "DELIAS_UPDATE_URL": "", "DELIAS_LOCAL_URL": "", "DELIAS_CLAUDE": "",
     "ANTHROPIC_BASE_URL": site, "ANTHROPIC_AUTH_TOKEN": "made-up", "ENABLE_TOOL_SEARCH": "false", "FAKE_KEY": "made-up",
     "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",

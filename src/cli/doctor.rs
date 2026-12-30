@@ -1,7 +1,7 @@
 //! `delias doctor`: every check, and the repair of what can be repaired.
 
 use super::claude::{
-    COMMANDS, Start, command_names, desktop_config_path, has_mcp_entry, install_commands,
+    COMMANDS, Start, command_names, desktop_configs, has_mcp_entry, install_commands,
     install_hooks, install_indicator, register_desktop, register_via_cli, register_via_json,
     registered_with,
 };
@@ -181,7 +181,7 @@ fn mcp_server(exe: &str, tally: &mut Tally) {
 }
 
 fn desktop_chat(exe: &str, tally: &mut Tally) {
-    if let Some(desktop) = desktop_config_path() {
+    for desktop in desktop_configs() {
         match register_desktop(&desktop, exe) {
             Ok(false) => println!("· desktop chat   registered"),
             Ok(true) => {

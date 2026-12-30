@@ -435,7 +435,7 @@ function card(m, reload) {
       "A later change learned in one project sits beside it rather than replacing it.",
       "Move this memory to the global shelf, for every project?");
   } else if (m.status === "active" && here && here !== GLOBAL) {
-    const name = here.replace(/^.*\//, "") || here;
+    const name = here.replace(/^.*[/\\]/, "") || here;
     shelfButton = move(here, `Move to ${name}`,
       "Only true in this project: other projects stop being given it.",
       `Move this memory from the global shelf to ${name} only?`);
@@ -666,7 +666,7 @@ function drawMap(memories) {
   // a middle layer, subjects equal to memories means every fact stands alone.
   const chosen = $("#project").value;
   meta.textContent = [
-    chosen === GLOBAL ? "global" : chosen ? chosen.replace(/^.*\//, "") : "everything",
+    chosen === GLOBAL ? "global" : chosen ? chosen.replace(/^.*[/\\]/, "") : "everything",
     `${groups.length} subject${groups.length === 1 ? "" : "s"}`,
     `${memories.length} memories`,
   ].join(" · ");
@@ -842,7 +842,7 @@ async function loadActivity() {
         const row = el("div", "card");
         // Paths are long and repetitive; the project and a short session id
         // are what a person actually recognises.
-        const m = c.path.match(/([^/]+)\/([^/]+)\.jsonl$/);
+        const m = c.path.match(/([^/\\]+)[/\\]([^/\\]+)\.jsonl$/);
         const project = m ? m[1].replace(/^-/, "").replace(/-/g, "/") : c.path;
         row.append(el("div", "path", project));
 
@@ -901,7 +901,7 @@ async function loadStatus() {
     shelf.title = "Memories that belong to no project: every project's sessions are given them";
     sel.append(shelf);
     for (const p of status.projects || []) {
-      const o = el("option", null, p.replace(/^.*\//, "") || p);
+      const o = el("option", null, p.replace(/^.*[/\\]/, "") || p);
       o.value = p;
       o.title = p;
       sel.append(o);

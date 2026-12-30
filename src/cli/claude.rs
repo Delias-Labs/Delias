@@ -393,13 +393,25 @@ fn after_assignments(command: &str) -> &str {
 }
 
 /// Claude Desktop's own settings, which its chat reads (its Code tab reads
-/// Claude Code's). Only where the app is installed, and only on macOS.
-pub(super) fn desktop_config_path() -> Option<std::path::PathBuf> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
-    let dir = crate::os::home()?.join("Library/Application Support/Claude");
-    dir.is_dir().then(|| dir.join("claude_desktop_config.json"))
+/// Claude Code's). Only where the app is installed; there is none for Linux.
+pub(super) fn desktop_configs() -> Vec<std::path::PathBuf> {
+    let folders: &[&str] = if cfg!(target_os = "macos") {
+        &["Library/Application Support/Claude"]
+    } else if cfg!(windows) {
+        // The app from the Store reads a copy of its own, once it has made one.
+        &[
+            "AppData/Roaming/Claude",
+            "AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude",
+        ]
+    } else {
+        &[]
+    };
+    let home = crate::os::home().unwrap_or_default();
+    let folders = folders.iter().map(|folder| home.join(folder));
+    folders
+        .filter(|folder| folder.is_dir())
+        .map(|folder| folder.join("claude_desktop_config.json"))
+        .collect()
 }
 
 /// Point the chat's `delias` server at this binary, serving no single

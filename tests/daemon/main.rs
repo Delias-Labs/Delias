@@ -324,6 +324,12 @@ fn write_script(path: &std::path::Path, text: &str) {
     assert!(child.wait().unwrap().success(), "{}", path.display());
 }
 
+/// What the system itself brings, without what a developer has installed.
+const SYSTEM_PATH: &str = match cfg!(windows) {
+    true => r"C:\Windows\System32;C:\Windows\System32\WindowsPowerShell\v1.0",
+    false => "/usr/bin:/bin",
+};
+
 /// `path` in `base`, written with `/` and spelled as this system spells it.
 fn under(base: &std::path::Path, path: &str) -> String {
     let whole: PathBuf = base.join(path).components().collect();
@@ -517,6 +523,7 @@ fn serve(body: &'static str) -> String {
 fn update(d: &Daemon, release: &str, installer: &str, args: &[&str]) -> (String, bool) {
     // A copy, so what an installer places replaces it and not the build.
     let exe = d.home.join("bin/delias");
+    let exe = exe.with_extension(std::env::consts::EXE_EXTENSION);
     if !exe.exists() {
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         copy_program(env!("CARGO_BIN_EXE_delias").as_ref(), &exe);
@@ -524,7 +531,7 @@ fn update(d: &Daemon, release: &str, installer: &str, args: &[&str]) -> (String,
     let out = delias_at(&exe, &d.home, d.port)
         .arg("update")
         .args(args)
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", SYSTEM_PATH)
         .env("DELIAS_UPDATE_URL", release)
         .env("DELIAS_INSTALLER_URL", installer)
         .stdin(std::process::Stdio::null())
@@ -945,7 +952,8 @@ impl Daemon {
     fn said_in(&self, session: &str, cwd: &str, text: &str) {
         let path = self.write_transcript(session, &[text]);
         let lines = std::fs::read_to_string(&path).unwrap();
-        std::fs::write(&path, lines.replace("/test/project", cwd)).unwrap();
+        let cwd = serde_json::json!(cwd).to_string();
+        std::fs::write(&path, lines.replace("\"/test/project\"", &cwd)).unwrap();
         self.hook(
             "session-end",
             serde_json::json!({"transcript_path": path, "session_id": session}),

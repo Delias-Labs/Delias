@@ -171,8 +171,10 @@ impl Store {
         }
 
         let ask = crate::watcher::AGENT_ASK;
-        for key in self.meta_keys(&format!("{ask}/"))? {
-            let Some(new) = there(&key[ask.len()..]) else {
+        for key in self.meta_keys(ask)? {
+            // The others are of sessions (`record_agent_ask`).
+            let project = Some(&key[ask.len()..]).filter(|p| Path::new(p).is_absolute());
+            let Some(new) = project.and_then(there) else {
                 continue;
             };
             // What was asked in the new place already is the later of the two.

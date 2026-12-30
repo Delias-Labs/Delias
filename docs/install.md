@@ -111,8 +111,8 @@ path it runs from, so they break if you move the file later. If `~/.local/bin` i
 
 ## What `delias install` does
 
-1. It registers the MCP server and hooks with Claude Code and Codex. On a Mac it also
-   registers the server with the Claude desktop app.
+1. It registers the MCP server and hooks with Claude Code and Codex. On a Mac and on Windows it
+   also registers the server with the Claude desktop app.
 2. It starts the daemon.
 3. It connects a model to write notes with, and does not ask first: a key it finds in your
    environment, a local model, or your Claude Code if you have a plan. **From then on your
@@ -229,8 +229,10 @@ again. If you installed the plugin, uninstall it too, or it downloads Delias aga
 2. Run `delias setup --claude-indicator false` and `delias setup --codex-statusline false`.
 3. In Codex's configuration, remove `[mcp_servers.delias]` from `~/.codex/config.toml` and the
    Delias hooks from `~/.codex/hooks.json`.
-4. On a Mac, remove `delias` from `mcpServers` in
-   `~/Library/Application Support/Claude/claude_desktop_config.json`.
+4. Remove `delias` from `mcpServers` in the settings of the Claude desktop app. On a Mac they are in
+   `~/Library/Application Support/Claude/claude_desktop_config.json`. On Windows look for that file in
+   `%APPDATA%\Claude` and in
+   `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude`.
 5. Delete the folder `~/.claude/commands/delias`.
 6. Stop the daemon with `delias daemon stop`.
 7. Delete the store's key while `~/.delias` still exists. **Nobody can read the store without

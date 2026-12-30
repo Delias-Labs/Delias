@@ -11,7 +11,7 @@ use crate::store::{Memory, iso};
 use anyhow::{Context, Result};
 pub use claude::claude_indicator;
 use claude::{
-    COMMANDS, Start, command_names, desktop_config_path, has_mcp_entry, install_commands,
+    COMMANDS, Start, command_names, desktop_configs, has_mcp_entry, install_commands,
     install_hooks, install_indicator, register_desktop, register_via_cli, register_via_json,
     registered_with,
 };
@@ -556,7 +556,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
              (❖ work, ◇ off, ◌ down) (new sessions)"
         ),
     }
-    if let Some(desktop) = desktop_config_path() {
+    for desktop in desktop_configs() {
         match register_desktop(&desktop, &exe) {
             Ok(false) => println!("· Claude Desktop chat: MCP server already registered"),
             Ok(true) => println!(
