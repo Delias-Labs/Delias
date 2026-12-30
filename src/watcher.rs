@@ -1224,7 +1224,7 @@ pub fn newest_session(cwd: &str) -> Option<(String, &'static str, std::time::Sys
                 let dir = path.parent()?.file_name()?.to_str()?;
                 slugs
                     .iter()
-                    .any(|s| s == dir)
+                    .any(|s| crate::os::same_name(s, dir))
                     .then(|| Some((session_of(&path)?, "claude-code", written)))?
             }
         })

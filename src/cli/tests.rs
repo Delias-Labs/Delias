@@ -420,6 +420,17 @@ fn written_config_is_owner_only() {
     assert_eq!(mode & 0o777, 0o600, "config holds credentials");
 }
 
+/// Some programs on Windows begin a text file with a mark of its encoding.
+#[test]
+fn a_mark_before_the_text_is_not_part_of_it() {
+    let path = tmp_config("\u{feff}{\"model\": \"opus\"}");
+    assert_eq!(read_json(&path).unwrap()["model"], "opus");
+    let path = tmp_config("\u{feff}[mcp_servers.delias]\r\ncommand = \"old\"\r\n");
+    super::codex::register_codex_mcp(&path, "/bin/delias", None).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("[mcp_servers.delias]").count(), 1, "{text}");
+}
+
 #[test]
 fn read_json_tolerates_empty_and_missing_but_not_garbage() {
     assert_eq!(read_json(&tmp_config("")).unwrap(), json!({}));

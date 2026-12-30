@@ -242,6 +242,12 @@ pub fn spelled(path: &str) -> String {
     own
 }
 
+/// Do these name one folder, each made from a spelling of its path? An editor
+/// names a drive `c:` where a terminal says `C:`.
+pub fn same_name(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
 /// `canonicalize`, spelled as programs and people spell it: it answers
 /// `\\?\C:\app`, and an agent says `C:\app` of the same folder.
 pub fn real(path: &Path) -> io::Result<PathBuf> {

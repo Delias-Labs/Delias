@@ -30,11 +30,18 @@ jobs:
           DELIAS_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           uname -sm
+          # As in a shell whose own settings add this folder already.
+          export PATH="$HOME/.local/bin:$PATH"
           curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           got=$(~/.local/bin/delias --version)
           echo "$got"
           test -z "$DELIAS_VERSION" || test "$got" = "delias ${DELIAS_VERSION#v}"
+
+      # Where the installer itself puts the folder on PATH, for every new terminal.
+      - name: On PATH (windows)
+        if: runner.os == 'Windows'
+        run: powershell -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path', 'User')" | grep -F '\.local\bin'
 
       - name: Save and find by meaning
         run: |

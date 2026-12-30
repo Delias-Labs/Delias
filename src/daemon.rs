@@ -225,12 +225,13 @@ fn listen(
     addr: std::net::SocketAddr,
     client: &crate::api_client::ApiClient,
 ) -> std::io::Result<std::net::TcpListener> {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let patience = std::time::Duration::from_secs(if cfg!(windows) { 3 } else { 0 });
+    let until = std::time::Instant::now() + patience;
     loop {
         let port = std::net::TcpListener::bind(addr);
         let taken = |e: &std::io::Error| e.kind() == std::io::ErrorKind::AddrInUse;
         if !port.as_ref().is_err_and(taken)
-            || std::time::Instant::now() > until
+            || std::time::Instant::now() >= until
             || client.healthy_within(std::time::Duration::from_millis(500))
         {
             return port;
@@ -490,10 +491,9 @@ async fn check_host(
 }
 
 async fn health() -> Json<serde_json::Value> {
-    let tied = crate::os::ends_with_agent()
-        && std::env::var_os(crate::api_client::REPLACES_TIED).is_none();
     Json(serde_json::json!({
-        "ok": true, "version": env!("CARGO_PKG_VERSION"), "ends_with_agent": tied,
+        "ok": true, "version": env!("CARGO_PKG_VERSION"),
+        "ends_with_agent": crate::api_client::is_tied(),
     }))
 }
 
@@ -2581,7 +2581,7 @@ mod tests {
     use std::time::Duration;
 
     /// The port of a daemon that has ended may be taken, and connections too,
-    /// by nobody who answers.
+    /// by nobody who answers. Elsewhere a port that is taken is refused at once.
     #[test]
     fn a_port_that_is_about_to_be_free_is_waited_for() {
         use std::io::{Read, Write};
@@ -2609,8 +2609,12 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(700));
                 drop(left);
             });
-            let port = super::listen(addr, &client).unwrap();
+            let begun = std::time::Instant::now();
+            let port = super::listen(addr, &client);
+            assert_eq!(port.is_ok(), cfg!(windows));
+            assert!(cfg!(windows) || begun.elapsed() < Duration::from_millis(500));
             gone.join().unwrap();
+            let port = port.or_else(|_| super::listen(addr, &client)).unwrap();
             // One that answers is another daemon, and not waited for.
             std::thread::spawn(move || {
                 let (mut peer, _) = port.accept().unwrap();

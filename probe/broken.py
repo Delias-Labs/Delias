@@ -12,13 +12,16 @@ CASES = [
     ("a project saved to", "src/project.rs", "let project = crate::os::spelled(project);", "let project = project.to_string();", DAEMON, "a_folder_is_one_project_however_it_is_spelled"),
     ("a project asked for", "src/daemon.rs", "crate::os::spelled(&project?)", "project?", DAEMON, "a_folder_is_one_project_however_it_is_spelled"),
     ("where words were said", "src/project.rs", "        let dir = crate::os::spelled(dir);\n        self.project_at(", "        let dir = dir.to_string();\n        self.project_at(", DAEMON, "a_folder_is_one_project_however_it_is_spelled"),
-    ("the mark of the one before", "src/api_client.rs", "false => replaces.env_remove(REPLACES_TIED),", "false => replaces,", DAEMON, "a_daemon_that_would_end_with_its_agent_is_replaced"),
-    ("whoever takes over, does", "src/api_client.rs", "|| std::env::var_os(REPLACES_TIED).is_some()", "", DAEMON, "a_daemon_that_would_end_with_whoever_holds_the_agent_is_replaced_once"),
-    ("the hook says why", "src/hook.rs", "client.say_why(&mut start);", "", DAEMON, "a_daemon_that_would_end_with_whoever_holds_the_agent_is_replaced_once"),
+    ("the mark of the one before", "src/api_client.rs", "false => starts.env_remove(STARTED_APART),", "false => starts,", UNIT, "nobody_replaces_the_daemon_they_started"),
+    ("a daemon knows how it was started", "src/api_client.rs", "crate::os::ends_with_agent() && std::env::var_os(STARTED_APART).is_none()", "crate::os::ends_with_agent()", DAEMON, "a_daemon_that_would_end_with_whoever_holds_the_agent_is_taken_as_it_is"),
+    ("whoever takes over, does", "src/api_client.rs", "|| std::env::var_os(STARTED_APART).is_some()", "", DAEMON, "a_daemon_that_would_end_with_whoever_holds_the_agent_is_taken_as_it_is"),
+    ("one that is not apart gives way", "src/hook.rs", "if client.outdated().is_some() {", "if false {", DAEMON, "a_daemon_that_would_end_with_its_agent_is_replaced"),
+    ("the drive in a folder's name", "src/os/windows.rs", "a.eq_ignore_ascii_case(b)", "a == b", DAEMON, "the_mode_is_chosen_from_inside_the_session"),
     ("npm's script", "src/claude_code.rs", "[Some(set.with_extension(\"exe\")), npm]", "[Some(set.with_extension(\"exe\")), npm.filter(|_| false)]", UNIT, "npm_s_script_stands_for_the_program_beside_it"),
 ]
 wrong = 0
-for name, file, there, instead, what, test in CASES:
+part, of = map(int, sys.argv[1:])
+for name, file, there, instead, what, test in CASES[part - 1 :: of]:
     path = pathlib.Path(file)
     whole = path.read_text(encoding="utf-8")
     assert whole.count(there) == 1, (name, whole.count(there))

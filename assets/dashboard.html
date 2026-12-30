@@ -843,7 +843,7 @@ async function loadActivity() {
         // Paths are long and repetitive; the project and a short session id
         // are what a person actually recognises.
         const m = c.path.match(/([^/\\]+)[/\\]([^/\\]+)\.jsonl$/);
-        const project = m ? m[1].replace(/^-/, "").replace(/-/g, "/") : c.path;
+        const project = m ? m[1].replace(/^([A-Za-z])--/, "$1:/").replace(/^-/, "").replace(/-/g, "/") : c.path;
         row.append(el("div", "path", project));
 
         const mb = (b) => (b / 1048576).toFixed(1);

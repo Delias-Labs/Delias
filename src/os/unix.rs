@@ -153,6 +153,11 @@ pub fn spelled(path: &str) -> String {
     path.to_string()
 }
 
+/// Do these name one folder, each made from a spelling of its path?
+pub fn same_name(a: &str, b: &str) -> bool {
+    a == b
+}
+
 /// `canonicalize`, as Windows needs more than that.
 pub fn real(path: &Path) -> io::Result<PathBuf> {
     std::fs::canonicalize(path)

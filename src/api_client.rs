@@ -263,16 +263,7 @@ impl ApiClient {
     /// as it is.
     pub fn outdated(&self) -> Option<&'static str> {
         self.running()?;
-        gives_way(&self.get("/api/health").ok()?)
-    }
-
-    /// Tell a process that will replace the daemon whether it is for being tied
-    /// to its agent. Never what the last such process was told.
-    pub fn say_why(&self, replaces: &mut std::process::Command) {
-        match self.outdated() == Some(TIED) {
-            true => replaces.env(REPLACES_TIED, "1"),
-            false => replaces.env_remove(REPLACES_TIED),
-        };
+        gives_way(&self.get("/api/health").ok()?, starts_apart())
     }
 
     /// `ensure_daemon`, and no older one than this binary: this is how an
@@ -290,7 +281,7 @@ impl ApiClient {
     pub fn current(&self) -> bool {
         let own = self.running().is_some();
         self.get("/api/health")
-            .is_ok_and(|health| !own || gives_way(&health).is_none())
+            .is_ok_and(|health| !own || gives_way(&health, starts_apart()).is_none())
     }
 
     /// What a new daemon does first: an older one is told to stop, and one
@@ -378,7 +369,7 @@ impl ApiClient {
         if let Some(last) = self.running() {
             daemon.env_clear().envs(last.env);
         }
-        self.say_why(&mut daemon);
+        mark(&mut daemon, starts_apart());
         // A terminal that closes, or a Ctrl-C at the command that started it,
         // ends that command, and the daemon has to outlive both.
         let mut daemon = crate::os::start_apart(&mut daemon).context("spawning daemon")?;
@@ -414,22 +405,37 @@ impl ApiClient {
 /// save, the slowest thing an agent asks for, is waited for.
 pub const LEAVES_WITHIN: std::time::Duration = std::time::Duration::from_secs(40);
 
-/// Set for a daemon that takes over from one that would have ended with its
-/// agent. If this one would too, nobody can do better, and it is left alone.
-pub const REPLACES_TIED: &str = "DELIAS_REPLACES_TIED";
+/// Set for a daemon by whoever may start one that the agent does not end with
+/// itself. Where this one ends with it all the same, something around them all
+/// ends it, which nobody can change.
+const STARTED_APART: &str = "DELIAS_STARTED_APART";
 
-const TIED: &str = "about to end with the agent that started it";
+/// May this process start such a daemon, or did one that may start this?
+pub fn starts_apart() -> bool {
+    crate::os::may_start_apart() || std::env::var_os(STARTED_APART).is_some()
+}
 
-/// Why a daemon that says this of itself should give way to one that this
-/// process starts, if it should.
-fn gives_way(health: &serde_json::Value) -> Option<&'static str> {
+/// Tell what is started here, whatever the environment it is given says.
+pub fn mark(starts: &mut std::process::Command, apart: bool) {
+    match apart {
+        true => starts.env(STARTED_APART, "1"),
+        false => starts.env_remove(STARTED_APART),
+    };
+}
+
+/// Will this daemon end with its agent, where another would not?
+pub fn is_tied() -> bool {
+    crate::os::ends_with_agent() && std::env::var_os(STARTED_APART).is_none()
+}
+
+/// Why a daemon that says this of itself should give way to one that is
+/// started `apart` or not, if it should.
+fn gives_way(health: &serde_json::Value, apart: bool) -> Option<&'static str> {
     if crate::update::older(health["version"].as_str().unwrap_or_default()) {
         return Some("of an older version");
     }
-    // Whoever started this one to take over could not see every job around it:
-    // it does so all the same, once, or each command would start another.
-    let better = || crate::os::may_start_apart() || std::env::var_os(REPLACES_TIED).is_some();
-    (health["ends_with_agent"] == true && better()).then_some(TIED)
+    (health["ends_with_agent"] == true && apart)
+        .then_some("about to end with the agent that started it")
 }
 
 /// A daemon that runs, and the environment it was started with.
@@ -441,6 +447,32 @@ pub struct Running {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whoever starts a daemon takes what it started, or it would wait for a
+    /// better one that nobody starts. Only one that an agent ends gives way,
+    /// and only to who may start one apart.
+    #[test]
+    fn nobody_replaces_the_daemon_they_started() {
+        for (by, its_agent_ends_it) in [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let mut daemon = std::process::Command::new("delias");
+            // Taken over from the one before, with its environment.
+            daemon.env(STARTED_APART, "1");
+            mark(&mut daemon, by);
+            let marked = daemon
+                .get_envs()
+                .any(|(name, value)| name == STARTED_APART && value.is_some());
+            assert_eq!(marked, by);
+            let health = serde_json::json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "ends_with_agent": its_agent_ends_it && !marked,
+            });
+            assert_eq!(gives_way(&health, by), None, "{by} {its_agent_ends_it}");
+            assert_eq!(gives_way(&health, false), None);
+            let replaced = gives_way(&health, true).is_some();
+            assert_eq!(replaced, its_agent_ends_it && !by);
+        }
+    }
 
     /// A hook names its process always, and its session as the process's
     /// only from a thread the user is in.

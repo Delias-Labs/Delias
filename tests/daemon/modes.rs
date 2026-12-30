@@ -890,6 +890,8 @@ fn the_mode_is_chosen_from_inside_the_session() {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
+    // An editor on Windows names the drive `c:`.
+    let slug = slug.replacen("C--", "c--", 1);
     let transcripts = d.home.join(".claude/projects").join(slug);
     std::fs::create_dir_all(&transcripts).unwrap();
     std::fs::write(transcripts.join(format!("{folder}.jsonl")), "{}\n").unwrap();

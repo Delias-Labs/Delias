@@ -301,7 +301,7 @@ mod tests {
     #[test]
     fn of_two_folders_at_a_path_the_later_has_its_name() {
         let base = tmp();
-        let at = |p: &str| base.join(p).to_string_lossy().into_owned();
+        let at = |p: &str| crate::os::under(&base, p);
         let after = |steps: &str| {
             let mut moves = Moves::default();
             for step in steps.split("; ") {
@@ -420,7 +420,7 @@ mod tests {
     #[test]
     fn a_moved_folder_is_followed_to_where_it_is() {
         let base = tmp();
-        let at = |p: &str| base.join(p).to_string_lossy().into_owned();
+        let at = |p: &str| crate::os::under(&base, p);
         std::fs::create_dir_all(base.join("new/.git/worktrees/w")).unwrap();
         std::fs::create_dir_all(base.join("new/trees/w")).unwrap();
         std::fs::create_dir_all(base.join("docs")).unwrap();

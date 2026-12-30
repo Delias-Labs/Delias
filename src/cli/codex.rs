@@ -55,11 +55,7 @@ pub(super) fn register_codex_mcp(
     exe: &str,
     agent_writes: Option<bool>,
 ) -> Result<bool> {
-    let mut text = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
-    };
+    let mut text = read_or_empty(path)?;
     // A JSON string is a valid TOML basic string. `writes`: recall and list
     // are marked read-only and run without a prompt — reading your own local
     // memory is the point — while remember and forget ask. `env_vars`:

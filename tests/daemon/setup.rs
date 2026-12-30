@@ -1254,8 +1254,6 @@ fn a_daemon_that_would_end_with_its_agent_is_replaced() {
     let hold = std::process::Stdio::piped;
     let mut mcp = delias(&home, port);
     mcp.arg("mcp").stdin(hold()).stdout(hold()).stderr(hold());
-    // As from a daemon that took over from another one before.
-    mcp.env("DELIAS_REPLACES_TIED", "1");
     let (_mcp, agent) = delias::os::start_group(&mut mcp).unwrap();
     let pid = || std::fs::read_to_string(home.join("deliasd.pid")).unwrap_or_default();
     let status = || {
@@ -1294,22 +1292,24 @@ fn a_daemon_that_would_end_with_its_agent_is_replaced() {
 }
 
 /// Where the agent itself is held by what ends all it started, nobody does
-/// better than the first daemon. One takes its place all the same, and stays.
+/// better than whoever could start a daemon that leaves the agent alone. No
+/// command waits for another one, and one that takes over does so once.
 #[cfg(windows)]
 #[test]
 #[ignore = "cargo ends all that its tests start: ci.yml runs this one without it"]
-fn a_daemon_that_would_end_with_whoever_holds_the_agent_is_replaced_once() {
+fn a_daemon_that_would_end_with_whoever_holds_the_agent_is_taken_as_it_is() {
     use std::io::{BufRead, Write};
     let home = scratch("delias-nested");
     let port = free_port();
     // Node lets what its children start leave it, and has no say further out.
     let agent = r#"
         const { spawn, spawnSync } = require('child_process');
-        spawn(process.env.EXE, ['mcp'], { stdio: ['pipe', 'ignore', 'ignore'] });
-        process.stdin.on('data', () => {
+        require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+            const args = line.split(' ');
             const input = '{"transcript_path": "/none", "session_id": "s"}';
-            spawnSync(process.env.EXE, ['hook', 'stop'], { input });
-            console.log('answered');
+            if (args[1] === 'run') spawn(process.env.EXE, args, { stdio: 'ignore' });
+            else spawnSync(process.env.EXE, args, { input });
+            console.log('done');
         });"#;
     let like = delias(&home, port);
     let mut node = Command::new("node");
@@ -1322,9 +1322,9 @@ fn a_daemon_that_would_end_with_whoever_holds_the_agent_is_replaced_once() {
         .stdout(std::process::Stdio::piped());
     let (mut node, holder) = delias::os::start_group(&mut node).unwrap();
     let mut said = std::io::BufReader::new(node.stdout.take().unwrap()).lines();
-    let mut answer = || {
-        writeln!(node.stdin.as_mut().unwrap(), "go on").unwrap();
-        said.next().unwrap().unwrap()
+    let mut run = |args: &str| {
+        writeln!(node.stdin.as_mut().unwrap(), "{args}").unwrap();
+        said.next().unwrap().unwrap();
     };
     let pid = || std::fs::read_to_string(home.join("deliasd.pid")).unwrap_or_default();
     let tied = || {
@@ -1336,21 +1336,31 @@ fn a_daemon_that_would_end_with_whoever_holds_the_agent_is_replaced_once() {
             .read_json::<serde_json::Value>();
         health.ok()?["ends_with_agent"].as_bool()
     };
-    let wait = |what: Option<bool>| {
+    let wait = |what: bool| {
         let until = Instant::now() + Duration::from_secs(30);
-        while tied() != what {
-            assert!(Instant::now() < until, "not {what:?}: {:?}", tied());
+        while tied() != Some(what) {
+            assert!(Instant::now() < until, "not {what}: {:?}", tied());
             std::thread::sleep(Duration::from_millis(100));
         }
         pid()
     };
-    let first = wait(Some(true));
-    answer();
-    let next = wait(Some(false));
-    assert_ne!(first, next);
-    answer();
+    let begun = Instant::now();
+    run("daemon start");
+    assert!(begun.elapsed() < Duration::from_secs(30), "it waited on");
+    let first = wait(false);
+    run("hook stop");
     std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(wait(Some(false)), next, "it was replaced again");
+    assert_eq!(wait(false), first, "it was replaced");
+    // One that says it is tied, as an agent's server starts it.
+    run("daemon stop");
+    run("daemon run");
+    let tied = wait(true);
+    run("hook stop");
+    let next = wait(false);
+    assert_ne!(next, tied);
+    run("hook stop");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(wait(false), next, "it was replaced again");
     holder.kill();
 }
 

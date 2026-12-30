@@ -240,6 +240,8 @@ pub fn edit(
 }
 
 fn via_editor(initial: &str) -> Result<String> {
+    // The Notepad of Windows 11 ends when the text is closed there, also where
+    // it was open before (tried, 2026-12).
     let editor = std::env::var("EDITOR")
         .or_else(|_| std::env::var("VISUAL"))
         .unwrap_or_else(|_| if cfg!(windows) { "notepad" } else { "vi" }.into());

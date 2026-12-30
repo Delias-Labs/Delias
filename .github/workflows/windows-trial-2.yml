@@ -31,7 +31,16 @@ jobs:
           - name: daemon2
             tests: '--test daemon -- mcp:: modes:: places:: scopes:: setup:: store_file::'
           - name: e2e
-          - name: broken
+          - name: broken1
+            shard: 1
+          - name: broken2
+            shard: 2
+          - name: broken3
+            shard: 3
+          - name: broken4
+            shard: 4
+          - name: broken5
+            shard: 5
     name: ${{ matrix.name }}
     runs-on: windows-latest
     timeout-minutes: 45
@@ -71,5 +80,5 @@ jobs:
           mkdir -p "$RUNNER_TEMP/e2e"
           python -I -u -X utf8 probe/e2e.py target/debug/delias.exe "$RUNNER_TEMP/e2e"
       - name: Without each fix its test fails
-        if: matrix.name == 'broken'
-        run: python -I -u -X utf8 probe/broken.py
+        if: matrix.shard
+        run: python -I -u -X utf8 probe/broken.py ${{ matrix.shard }} 5

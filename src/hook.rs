@@ -772,7 +772,7 @@ fn tell_the_user(config: &Config) -> anyhow::Result<()> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        client.say_why(&mut start);
+        crate::api_client::mark(&mut start, crate::api_client::starts_apart());
         crate::os::start_apart(&mut start).ok();
     }
     let body = body?;

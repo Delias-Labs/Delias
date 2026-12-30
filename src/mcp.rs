@@ -833,7 +833,9 @@ fn footer(state: &serde_json::Value, delias: &str) -> String {
                 match crate::os::home().and_then(|h| std::path::Path::new(&d).strip_prefix(h).ok())
                 {
                     Some(rest) if rest.as_os_str().is_empty() => "~".into(),
-                    Some(rest) => format!("~/{}", rest.display()),
+                    Some(rest) => {
+                        format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display())
+                    }
                     None => d,
                 }
             }),

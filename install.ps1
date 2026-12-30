@@ -20,8 +20,10 @@
   $base = if ($env:DELIAS_BASE_URL) { $env:DELIAS_BASE_URL }
     elseif ($env:DELIAS_VERSION -and $env:DELIAS_VERSION -ne 'latest') { "https://github.com/$repo/releases/download/$env:DELIAS_VERSION" }
     else { "https://github.com/$repo/releases/latest/download" }
-  $bin = if ($env:DELIAS_BIN_DIR) { $env:DELIAS_BIN_DIR } else { Join-Path $env:USERPROFILE '.local\bin' }
+  $own = Join-Path $env:USERPROFILE '.local\bin'
+  $bin = if ($env:DELIAS_BIN_DIR) { $env:DELIAS_BIN_DIR } else { $own }
   $exe = Join-Path $bin 'delias.exe'
+  $first = -not (Test-Path $exe)
 
   $tmp = Join-Path ([IO.Path]::GetTempPath()) "delias-$([Guid]::NewGuid())"
   New-Item -ItemType Directory $tmp | Out-Null
@@ -68,7 +70,12 @@
   # What a new terminal gets. The one that runs this may have added more itself.
   $all = "$path;" + [Environment]::GetEnvironmentVariable('Path', 'Machine')
   $there = [Environment]::ExpandEnvironmentVariables($all) -split ';' | ForEach-Object { $_.TrimEnd('\') }
-  if ($there -notcontains $bin.TrimEnd('\')) {
+  if ($there -contains $bin.TrimEnd('\')) {
+    # Nothing to do.
+  } elseif (-not $first -or $bin -ne $own) {
+    # A folder the user chose, or has taken out of PATH since, is theirs to add.
+    Write-Host "- $bin is not on your PATH"
+  } else {
     $key.SetValue('Path', (@($bin) + @($path -split ';' | Where-Object { $_ }) -join ';'), 'ExpandString')
     # Only this call tells the programs that run, so that a new terminal knows.
     [Environment]::SetEnvironmentVariable('DELIAS_PATH_SET', $null, 'User')

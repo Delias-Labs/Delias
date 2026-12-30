@@ -37,8 +37,9 @@ irm https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.ps1 | iex
 ```
 
 It does the same and reads the same two variables, except that it stops if it cannot compare the
-sha256, and it puts `%USERPROFILE%\.local\bin` on your `PATH` itself. A terminal that was open before
-does not know the new `PATH`. The first command works in Git Bash too, and ends up in the same place.
+sha256, and the first time it puts `%USERPROFILE%\.local\bin` on your `PATH` itself. A terminal that was
+open before does not know the new `PATH`. The first command works in Git Bash too, and ends up in the
+same place, but asks you nothing: run `delias install` in PowerShell afterwards for its questions.
 Three things to know:
 
 - Delias needs Claude Code 2.1.139 or later there, because it is started without a shell.
@@ -245,7 +246,8 @@ again. If you installed the plugin, uninstall it too, or it downloads Delias aga
    - On Linux and Windows, delete the store's file in `~/.config/delias/keys/`. The folder has one file for
      each store, so delete all of it only if you have no other Delias store.
    - If you set `DELIAS_KEY_FILE`, delete that file.
-8. Delete `~/.delias` and the binary. If a package manager placed it, run
+8. Delete `~/.delias` and the binary. On Windows delete every `delias.exe*` in `~/.local/bin`, and take
+   that folder out of your `PATH` if nothing else uses it. If a package manager placed it, run
    `brew uninstall delias` or `npm uninstall -g @delias-labs/delias` too.
 
 Step 2 leaves the `tui_extensions_statusline` flag in Codex's configuration. Without a provider

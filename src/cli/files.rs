@@ -44,10 +44,11 @@ pub(super) fn read_object(path: &std::path::Path) -> Result<serde_json::Value> {
     Ok(root)
 }
 
-/// A file's text, or nothing when it does not exist yet.
+/// A file's text, or nothing when it does not exist yet. Without the mark that
+/// some programs on Windows begin it with, which is no part of the text.
 pub(super) fn read_or_empty(path: &std::path::Path) -> Result<String> {
     match std::fs::read_to_string(path) {
-        Ok(s) => Ok(s),
+        Ok(s) => Ok(s.trim_start_matches('\u{feff}').into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(e) => Err(e.into()),
     }
