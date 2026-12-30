@@ -13,6 +13,7 @@
 
 use crate::config::Config;
 use crate::llm::{self, Extracted, Extractor};
+use crate::os::Group;
 use crate::store::now;
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -203,7 +204,7 @@ pub fn binary() -> Result<PathBuf, Why> {
         return Err(Why::Missing);
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    dirs::home_dir()
+    crate::os::home()
         .map(|h| h.join(".local/bin"))
         .into_iter()
         .chain(std::env::split_paths(&path))
@@ -348,10 +349,10 @@ fn incoming(answer: &Value) -> Result<Value> {
 }
 
 /// The process groups running now; `None` once the daemon is stopping.
-static RUNNING: Mutex<Option<Vec<u32>>> = Mutex::new(Some(Vec::new()));
+static RUNNING: Mutex<Option<Vec<Group>>> = Mutex::new(Some(Vec::new()));
 
 /// One group in `RUNNING`, for as long as it runs.
-struct Running(u32);
+struct Running(Group);
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -368,7 +369,7 @@ impl Drop for Running {
 /// Known limit: a daemon that is killed ends none; each runs out its one call.
 pub fn stop_all() {
     for group in RUNNING.lock().unwrap().take().unwrap_or_default() {
-        kill_group(group);
+        group.kill();
     }
 }
 
@@ -392,7 +393,6 @@ fn run(
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let (mut child, running) = {
         // Held across the start, so that `stop_all` misses no one.
         let mut groups = RUNNING.lock().unwrap();
@@ -400,20 +400,20 @@ fn run(
             drop(groups);
             stopping()
         };
-        let child = cmd.spawn()?;
-        groups.push(child.id());
-        let running = Running(child.id());
-        (child, running)
+        let (child, group) = crate::os::start_group(&mut cmd)?;
+        groups.push(group.clone());
+        (child, Running(group))
     };
-    let group = running.0;
+    let group = running.0.clone();
     // Each pipe on a thread of its own: a child that fills one while we are
     // busy with another would wait for us for ever.
     let mut stdin = child.stdin.take().expect("piped");
     let input = input.as_bytes().to_vec();
     std::thread::spawn(move || stdin.write_all(&input));
+    let its = group.clone();
     let out = drain(child.stdout.take().expect("piped"), move |line| {
         if unwanted(line) {
-            kill_group(group);
+            its.kill();
         }
     });
     let err = drain(child.stderr.take().expect("piped"), |_| ());
@@ -424,7 +424,7 @@ fn run(
             break true;
         }
         if started.elapsed() >= timeout {
-            kill_group(group);
+            group.kill();
             child.wait()?;
             break false;
         }
@@ -434,7 +434,7 @@ fn run(
     let read = |pipe: std::sync::mpsc::Receiver<Vec<u8>>| {
         let grace = Duration::from_secs(1);
         let bytes = pipe.recv_timeout(grace).or_else(|_| {
-            kill_group(group);
+            group.kill();
             pipe.recv_timeout(grace)
         });
         String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
@@ -462,14 +462,6 @@ fn drain(
         tx.send(bytes).ok();
     });
     rx
-}
-
-/// Kill a group `run` started.
-fn kill_group(group: u32) {
-    // SAFETY: a plain system call; a group already gone is an error ignored.
-    unsafe {
-        libc::killpg(group as libc::pid_t, libc::SIGKILL);
-    }
 }
 
 /// Seconds until it may be asked again, if this reply's account of the plan

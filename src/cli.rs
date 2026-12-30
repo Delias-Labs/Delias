@@ -11,8 +11,9 @@ use crate::store::{Memory, iso};
 use anyhow::{Context, Result};
 pub use claude::claude_indicator;
 use claude::{
-    COMMANDS, command_names, desktop_config_path, has_mcp_entry, install_commands, install_hooks,
-    install_indicator, register_desktop, register_via_cli, register_via_json, registered_with,
+    COMMANDS, Start, command_names, desktop_config_path, has_mcp_entry, install_commands,
+    install_hooks, install_indicator, register_desktop, register_via_cli, register_via_json,
+    registered_with,
 };
 pub use codex::{codex_statusline, codex_statusline_named};
 use codex::{install_codex, register_codex_mcp};
@@ -241,12 +242,14 @@ pub fn edit(
 fn via_editor(initial: &str) -> Result<String> {
     let editor = std::env::var("EDITOR")
         .or_else(|_| std::env::var("VISUAL"))
-        .unwrap_or_else(|_| "vi".into());
+        .unwrap_or_else(|_| if cfg!(windows) { "notepad" } else { "vi" }.into());
     // The store is encrypted and the shared temp folder is not: a folder only
     // the owner can open, removed with whatever the editor left in it.
     // Known limit: a signal that ends `delias` meanwhile leaves the folder.
     let dir = std::env::temp_dir().join(format!("delias-edit-{}", uuid::Uuid::now_v7()));
     let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(false);
+    #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder
         .create(&dir)
@@ -420,7 +423,7 @@ pub fn rules_report(
         let project = m
             .project
             .as_deref()
-            .and_then(|p| p.rsplit('/').next())
+            .and_then(|p| p.rsplit(std::path::is_separator).next())
             .unwrap_or("—");
         format!("  {}  {age:>4}  {project}  {}\n", m.id, m.content)
     };
@@ -528,7 +531,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     }
 
     let hooks = Config::claude_settings_path();
-    match install_hooks(&hooks, &exe)? {
+    match install_hooks(&hooks, &exe, Start::CLAUDE_CODE)? {
         0 => println!("· hooks already registered"),
         n => println!("· registered {n} hooks in {}", hooks.display()),
     }

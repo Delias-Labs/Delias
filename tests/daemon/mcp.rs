@@ -441,7 +441,7 @@ fn a_memory_saved_through_a_link_lands_in_the_repository() {
     let d = Daemon::start();
     let base = std::fs::canonicalize(&d.home).unwrap();
     std::fs::create_dir_all(base.join("repo/.git")).unwrap();
-    std::os::unix::fs::symlink(base.join("repo"), base.join("old-name")).unwrap();
+    link(base.join("repo"), base.join("old-name")).unwrap();
     let saved = d.post(
         "/api/memories",
         serde_json::json!({"content": "the cache is warmed at boot", "source": "manual",

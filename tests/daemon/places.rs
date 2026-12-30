@@ -180,7 +180,7 @@ fn a_move_made_unseen_is_told_with_a_command() {
     assert_eq!((held(&at("ws/app")), held(&at("new"))), (1, 0));
 
     // By way of a link, as /tmp is one on macOS.
-    std::os::unix::fs::symlink(at("ws"), at("link")).unwrap();
+    link(at("ws"), at("link")).unwrap();
     let (said, ok) = d.cli(&["relocate", &at("link/app/"), &at("new")]);
     assert!(ok, "{said}");
     assert_eq!(
@@ -207,7 +207,7 @@ fn a_project_named_through_a_link_is_read_where_it_is_saved() {
     let at = |p: &str| base.join(p).to_string_lossy().into_owned();
     std::fs::create_dir_all(at("app/src")).unwrap();
     std::fs::create_dir_all(at("outer/notes")).unwrap();
-    std::os::unix::fs::symlink(at("app"), at("link")).unwrap();
+    link(at("app"), at("link")).unwrap();
     // Before `app` and `outer` are repositories.
     let old = d.save("the walrus eats at noon", "claude-code", &at("outer/notes"));
     std::fs::create_dir(at("app/.git")).unwrap();
@@ -254,7 +254,7 @@ fn a_project_named_through_a_link_is_read_where_it_is_saved() {
     let (all, _) = d.cli(&["list", "--all", "-p", &at("outer/notes")]);
     assert!(all.contains("walrus") && !all.contains("otter"), "{all}");
     // And hides nothing from a link to the folder, saved to the repository.
-    std::os::unix::fs::symlink(at("outer/notes"), at("to-notes")).unwrap();
+    link(at("outer/notes"), at("to-notes")).unwrap();
     d.save("the heron waits", "claude-code", &at("to-notes"));
     assert!(listed("to-notes").to_string().contains("heron"));
 
@@ -265,7 +265,7 @@ fn a_project_named_through_a_link_is_read_where_it_is_saved() {
     }
     d.save("the badger digs", "claude-code", &at("left"));
     std::fs::remove_dir(at("left")).unwrap();
-    std::os::unix::fs::symlink(at("copy"), at("left")).unwrap();
+    link(at("copy"), at("left")).unwrap();
     d.save("the lynx hides", "claude-code", &at("copy"));
     assert!(listed("left").to_string().contains("badger"));
 
@@ -275,7 +275,7 @@ fn a_project_named_through_a_link_is_read_where_it_is_saved() {
     std::fs::create_dir(at("wt")).unwrap();
     let gitdir = format!("gitdir: {}", at("app/.git/worktrees/wt"));
     std::fs::write(at("wt/.git"), gitdir).unwrap();
-    std::os::unix::fs::symlink(at("wt"), at("to-wt")).unwrap();
+    link(at("wt"), at("to-wt")).unwrap();
     d.hook("session-start", serde_json::json!({"cwd": at("app")}));
     std::fs::remove_file(at("link")).unwrap();
     std::fs::rename(at("app"), at("app2")).unwrap();

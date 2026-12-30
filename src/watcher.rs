@@ -389,72 +389,32 @@ fn has_exited(claude_dir: &Path, key: &str) -> bool {
 /// ancestor that is not a shell or a wrapper. Codex starts its hooks
 /// (through a shell or not) and its MCP servers from its own process, so a
 /// hook and the shim beside it name the same one (checked live, Codex 0.172).
-/// `None` where `ps` cannot say.
+/// `None` where the system cannot say.
 pub fn agent_process() -> Option<String> {
     // The npm package's command, which runs this one, is a `node` like any
     // other: it says which.
     let npm = std::env::var("DELIAS_NPM_PID").ok();
-    let mut pid = std::os::unix::process::parent_id();
+    let mut pid = crate::os::parent_id();
     for _ in 0..8 {
-        let (ppid, started, shell) = ps_line(&ps(pid, &[])?)?;
-        if !shell && npm.as_deref() != Some(&pid.to_string()) {
-            return Some(format!("{pid}:{started}"));
+        let seen = crate::os::seen(pid)??;
+        if !seen.shell && npm.as_deref() != Some(&pid.to_string()) {
+            return Some(format!("{pid}:{}", seen.started));
         }
-        pid = ppid;
+        pid = seen.parent;
     }
     None
 }
 
 /// Is the process behind an `agent_process` key still running, and still
-/// the same process rather than a later one given its pid? A `ps` that could
-/// not be run at all (out of processes or descriptors) says nothing, and is
-/// read as running: dropping a live process's row would cost its shim the
+/// the same process rather than a later one given its pid? Where the system
+/// cannot say (on Unix, out of processes or descriptors), it is read as
+/// running: dropping a live process's row would cost its shim the
 /// session it acts for.
 pub fn is_running(key: &str) -> bool {
-    running_by(key, &[])
-}
-
-fn running_by(key: &str, env: &[(&str, &str)]) -> bool {
     let Some((Ok(pid), started)) = key.split_once(':').map(|(p, s)| (p.parse(), s)) else {
         return false;
     };
-    ps(pid, env).is_none_or(|out| ps_line(&out).is_some_and(|(_, now, _)| now == started))
-}
-
-/// `ps -o ppid=,lstart=,comm=` for one pid, its locale and time zone fixed:
-/// `lstart` is written in LC_TIME and TZ, and a hook inherits the agent's
-/// whole environment where an MCP server is given little of it, so left to
-/// them the two would write one start time differently. `env` is the
-/// environment it is run from, for the test.
-fn ps(pid: u32, env: &[(&str, &str)]) -> Option<String> {
-    let out = std::process::Command::new("ps")
-        .envs(env.iter().copied())
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC0")
-        .args(["-o", "ppid=,lstart=,comm=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-/// One `ps -o ppid=,lstart=,comm=` line: the parent, the start time (five
-/// words in the C locale), and whether the command is a shell or a wrapper
-/// that runs another program, which an agent never is.
-fn ps_line(line: &str) -> Option<(u32, String, bool)> {
-    const STEPPED_OVER: [&str; 16] = [
-        "sh", "bash", "zsh", "dash", "fish", "ksh", "mksh", "tcsh", "csh", "nu", "pwsh", "env",
-        "nice", "nohup", "timeout", "xargs",
-    ];
-    let mut words = line.split_whitespace();
-    let ppid = words.next()?.parse().ok()?;
-    let started: Vec<&str> = words.by_ref().take(5).collect();
-    let command = words.collect::<Vec<_>>().join(" ");
-    let name = command.rsplit('/').next()?.trim_start_matches('-');
-    (started.len() == 5 && !name.is_empty()).then(|| {
-        // What npx calls itself: "npm exec delias".
-        let shell = STEPPED_OVER.contains(&name) || command.starts_with("npm exec");
-        (ppid, started.join(" "), shell)
-    })
+    crate::os::seen(pid).is_none_or(|seen| seen.is_some_and(|now| now.started == started))
 }
 
 fn process_key(v: &serde_json::Value) -> Option<String> {
@@ -964,7 +924,11 @@ pub const CLAUDE_DIRS_KEY: &str = "claude_dirs";
 /// Every Claude Code directory followed: the default, the daemon's own
 /// `CLAUDE_CONFIG_DIR`, and every one a hook has reported.
 fn claude_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![dirs::home_dir().expect("no home directory").join(".claude")];
+    let mut dirs = vec![
+        crate::os::home()
+            .expect("no home directory")
+            .join(".claude"),
+    ];
     dirs.push(crate::config::Config::claude_dir());
     dirs.extend(
         CLAUDE_DIRS
@@ -1039,11 +1003,10 @@ pub fn sources() -> Vec<(PathBuf, usize)> {
 /// /var is a symlink to /private/var, and comparing a resolved path with a raw
 /// root rejects perfectly legitimate transcripts.
 pub fn is_followed(path: &Path) -> bool {
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    sources().iter().any(|(root, _)| {
-        let root = root.canonicalize().unwrap_or_else(|_| root.clone());
-        path.starts_with(root)
-    })
+    let path = canonical(path);
+    sources()
+        .iter()
+        .any(|(root, _)| path.starts_with(canonical(root)))
 }
 
 /// What a Codex rollout says about itself in its first line.
@@ -1126,7 +1089,7 @@ fn copied_from(path: &Path, meta: &std::fs::Metadata) -> (u64, Option<PathBuf>) 
     // is no copy makes each look read the whole directory.
     type Seen = (PathBuf, Option<i64>, u64, Option<PathBuf>);
     static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
-    let id = file_id(meta);
+    let id = file_id(path, meta);
     if let Some(found) = SEEN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1349,7 +1312,7 @@ static INGEST: Mutex<()> = Mutex::new(());
 
 /// The path a cursor is kept under.
 pub fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    crate::os::real(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Read everything new in one transcript and queue it for extraction.
@@ -1388,7 +1351,7 @@ fn ingest_window(
         Ok(m) => m,
         Err(_) => return Ok((0, false)), // vanished between event and read
     };
-    let inode = file_id(&meta);
+    let inode = file_id(path, &meta);
     let size = meta.len();
     let at = |offset, session_id| Cursor {
         inode,
@@ -1882,9 +1845,8 @@ fn job_payload(
     })
 }
 
-fn file_id(meta: &std::fs::Metadata) -> Option<i64> {
-    use std::os::unix::fs::MetadataExt;
-    Some(meta.ino() as i64)
+fn file_id(path: &Path, meta: &std::fs::Metadata) -> Option<i64> {
+    crate::os::number(path, meta).map(|n| n as i64)
 }
 
 /// Read every transcript that grew while the daemon was not running.
@@ -1951,7 +1913,7 @@ fn distil_parked(
         // Gone, replaced or cut short since it was parked: the bytes below
         // the mark are no longer that history, whatever they are now.
         let same_file = meta.as_ref().is_some_and(|m| {
-            m.len() >= history_end && cursor.as_ref().is_some_and(|c| c.inode == file_id(m))
+            m.len() >= history_end && cursor.as_ref().is_some_and(|c| c.inode == file_id(path, m))
         });
         let (Some(file), true) = (file, same_file) else {
             store.lock().unwrap().clear_history_end(&path_str)?;
@@ -2210,51 +2172,13 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn a_shell_is_stepped_over_to_the_agent_above_it() {
-        let codex = "81136 Tue Dec  1 15:58:26 2026     /usr/local/bin/codex";
-        assert_eq!(
-            ps_line(codex),
-            Some((81136, "Tue Dec 1 15:58:26 2026".into(), false))
-        );
-        for shell in [
-            "/bin/sh",
-            "-zsh",
-            "bash",
-            "-tcsh",
-            "/usr/bin/env",
-            "nice",
-            "pwsh",
-            "npm exec @scope/delias install",
-        ] {
-            let line = format!("81138 Tue Dec  1 15:58:27 2026 {shell}");
-            assert_eq!(ps_line(&line).map(|l| l.2), Some(true), "{shell}");
-        }
-        assert_eq!(ps_line(""), None);
-        assert_eq!(ps_line("81136 Tue Dec  1"), None);
-        assert!(agent_process().is_some_and(|p| p.contains(':')));
-    }
-
-    /// A hook inherits the agent's whole environment and an MCP server little
-    /// of it, so the start time they read must not depend on locale or zone.
-    #[test]
-    fn a_process_s_start_reads_the_same_in_any_locale_and_time_zone() {
+    fn a_process_runs_until_another_has_its_number() {
+        assert!(agent_process().is_some_and(|key| is_running(&key)));
         let me = std::process::id();
-        let read = |env: &[(&str, &str)]| ps(me, env).and_then(|l| ps_line(&l)).map(|l| l.1);
-        let plain = read(&[]).unwrap();
-        for env in [
-            &[("LC_TIME", "ru_RU.UTF-8"), ("TZ", "Asia/Tokyo")][..],
-            &[("LC_ALL", "ru_RU.UTF-8"), ("TZ", "America/New_York")],
-            &[("LANG", "de_DE.UTF-8"), ("TZ", "UTC")],
-        ] {
-            assert_eq!(read(env).as_deref(), Some(plain.as_str()), "{env:?}");
-        }
-        assert!(is_running(&format!("{me}:{plain}")));
+        let started = crate::os::seen(me).flatten().unwrap().started;
+        assert!(is_running(&format!("{me}:{started}")));
         assert!(!is_running(&format!("{me}:Thu Jan 1 00:00:00 1970")));
         assert!(!is_running("not a key"));
-        assert!(
-            running_by("1:Thu Jan 1 00:00:00 1970", &[("PATH", "/nonexistent")]),
-            "a ps that cannot run says nothing"
-        );
     }
 
     #[test]
@@ -3470,7 +3394,7 @@ mod tests {
         let f = Fixture::new();
         f.append("we deploy through GitHub Actions");
         let link = f.path.with_file_name("linked.jsonl");
-        std::os::unix::fs::symlink(&f.path, &link).unwrap();
+        crate::os::link(&f.path, &link).unwrap();
         assert_eq!(ingest_file(&f.store, &f.path, true).unwrap(), 1);
         assert_eq!(ingest_file(&f.store, &link, true).unwrap(), 0);
         assert_eq!(f.queued().len(), 1);

@@ -1,0 +1,211 @@
+use super::{Env, Seen, runs_others};
+use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::Arc;
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, TerminateJobObject,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+};
+
+fn look<T>(pid: u32, what: ProcessRefreshKind, take: impl Fn(&sysinfo::Process) -> T) -> Option<T> {
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, what);
+    system.process(pid).map(take)
+}
+
+/// The process with this number; the outer `None` where the system cannot say.
+pub fn seen(pid: u32) -> Option<Option<Seen>> {
+    let what = ProcessRefreshKind::nothing;
+    let found = look(pid, what(), |p| {
+        let name = p.name().to_string_lossy().to_lowercase();
+        let shell = runs_others(name.trim_end_matches(".exe"));
+        (p.parent().map(Pid::as_u32), p.start_time(), shell)
+    });
+    Some(found.map(|(parent, started, shell)| {
+        Seen {
+            // Windows keeps the number of a parent that is gone, and may have
+            // given it to a later process since.
+            parent: parent
+                .filter(|p| look(*p, what(), |p| p.start_time()).is_some_and(|s| s <= started))
+                .unwrap_or(0),
+            started: started.to_string(),
+            shell,
+        }
+    }))
+}
+
+pub fn parent_id() -> u32 {
+    seen(std::process::id()).flatten().map_or(0, |me| me.parent)
+}
+
+/// The command line and the environment of a process of this user's; `None`
+/// where the system does not show both.
+pub fn process(pid: u32) -> Option<(String, Env)> {
+    let what = ProcessRefreshKind::nothing()
+        .with_cmd(UpdateKind::Always)
+        .with_environ(UpdateKind::Always);
+    let (args, env) = look(pid, what, |p| {
+        let mut args = p.cmd().iter().map(|a| a.to_string_lossy().into_owned());
+        let program = args.next().unwrap_or_default();
+        let args: Vec<_> = std::iter::once(program.trim_end_matches(".exe").to_string())
+            .chain(args)
+            .collect();
+        let env: Env = p
+            .environ()
+            .iter()
+            .filter_map(|entry| {
+                let (name, value) = entry.to_str()?.split_once('=')?;
+                // `=C:=C:\...`, the shell's own note of a folder per drive.
+                (!name.is_empty()).then(|| (name.into(), value.into()))
+            })
+            .collect();
+        (args.join(" "), env)
+    })?;
+    (!env.is_empty()).then_some((args, env))
+}
+
+/// End a process that did not leave when asked.
+pub fn end(pid: u32) {
+    look(pid, ProcessRefreshKind::nothing(), |p| p.kill());
+}
+
+/// No Ctrl-C of the terminal's, and no window of its own.
+const APART: u32 = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+
+/// Start a program that a signal to this one's group does not reach, with all
+/// that it starts in a group of its own.
+pub fn start_group(cmd: &mut Command) -> io::Result<(Child, Group)> {
+    let child = cmd.creation_flags(APART).spawn()?;
+    let group = Group::of(&child)?;
+    Ok((child, group))
+}
+
+/// Start a program that outlives this one, whoever ends this one and how.
+///
+/// Windows hands a child every handle that may be inherited, whatever its own
+/// input and output are: the pipes of an agent's hook would stay open, and the
+/// agent would wait for them. And an agent ends what its hook or its server
+/// started with it, unless that may leave (Codex lets no server's child).
+pub fn start_apart(cmd: &mut Command) -> io::Result<Child> {
+    let (stdin, stdout, stderr) = (io::stdin(), io::stdout(), io::stderr());
+    for own in [
+        stdin.as_raw_handle(),
+        stdout.as_raw_handle(),
+        stderr.as_raw_handle(),
+    ] {
+        // SAFETY: a plain system call; it refuses a handle that is none.
+        unsafe { SetHandleInformation(own as HANDLE, HANDLE_FLAG_INHERIT, 0) };
+    }
+    cmd.creation_flags(APART | CREATE_BREAKAWAY_FROM_JOB)
+        .spawn()
+        .or_else(|_| cmd.creation_flags(APART).spawn())
+}
+
+/// A program and everything it started. They end with the last of its clones,
+/// so also where this process is killed.
+#[derive(Clone)]
+pub struct Group(Arc<OwnedHandle>);
+
+impl Group {
+    fn of(child: &Child) -> io::Result<Self> {
+        // SAFETY: the job is made here and owned at once; the limits are a
+        // plain structure of the size given with it.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let job = OwnedHandle::from_raw_handle(job);
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let handle = job.as_raw_handle() as HANDLE;
+            SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            );
+            // One that has already ended is in no job, and needs none.
+            AssignProcessToJobObject(handle, child.as_raw_handle() as HANDLE);
+            Ok(Self(Arc::new(job)))
+        }
+    }
+
+    pub fn kill(&self) {
+        // SAFETY: the job is open for as long as this value lives.
+        unsafe { TerminateJobObject(self.0.as_raw_handle() as HANDLE, 1) };
+    }
+}
+
+impl PartialEq for Group {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The number a file or a folder keeps when it is renamed.
+pub fn number(path: &Path, _meta: &std::fs::Metadata) -> Option<u64> {
+    let file = winapi_util::Handle::from_path_any(path).ok()?;
+    Some(winapi_util::file::information(&file).ok()?.file_index())
+}
+
+/// `canonicalize`, spelled as programs and people spell it: it answers
+/// `\\?\C:\app`, and an agent says `C:\app` of the same folder.
+pub fn real(path: &Path) -> io::Result<PathBuf> {
+    let real = std::fs::canonicalize(path)?;
+    let Some(plain) = real.to_str().and_then(|p| p.strip_prefix(r"\\?\")) else {
+        return Ok(real);
+    };
+    Ok(match plain.strip_prefix(r"UNC\") {
+        Some(share) => format!(r"\\{share}").into(),
+        None => plain.into(),
+    })
+}
+
+/// Where agents keep their files too. Not what the system says of the user
+/// signed in: a second profile has a home of its own.
+pub fn home() -> Option<PathBuf> {
+    std::env::home_dir()
+}
+
+/// Not AppData: what an app from the Store starts sees a private copy of it,
+/// and a store's key put there would be missing for everyone else.
+pub fn config_dir() -> Option<PathBuf> {
+    Some(home()?.join(".config"))
+}
+
+/// A symbolic link, which here is of one kind for folders and another for files.
+#[cfg(test)]
+pub fn link(to: impl AsRef<Path>, at: impl AsRef<Path>) -> io::Result<()> {
+    match to.as_ref().is_dir() {
+        true => std::os::windows::fs::symlink_dir(to, at),
+        false => std::os::windows::fs::symlink_file(to, at),
+    }
+}
+
+/// Held for as long as the file returned is open. A folder cannot be opened
+/// here, so a file in it stands for it.
+pub fn lock_dir(dir: &Path) -> io::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("delias.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Nothing to do: NTFS writes its own journal of names.
+pub fn flush_dir(_dir: &Path) -> io::Result<()> {
+    Ok(())
+}

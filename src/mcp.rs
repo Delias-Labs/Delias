@@ -830,7 +830,8 @@ fn footer(state: &serde_json::Value, delias: &str) -> String {
             }
             "reasoning" => s(&t["model"]["reasoning_level"]),
             "current-dir" => cwd.clone().map(|d| {
-                match dirs::home_dir().and_then(|h| std::path::Path::new(&d).strip_prefix(h).ok()) {
+                match crate::os::home().and_then(|h| std::path::Path::new(&d).strip_prefix(h).ok())
+                {
                     Some(rest) if rest.as_os_str().is_empty() => "~".into(),
                     Some(rest) => format!("~/{}", rest.display()),
                     None => d,
@@ -838,7 +839,7 @@ fn footer(state: &serde_json::Value, delias: &str) -> String {
             }),
             "project-name" => cwd
                 .as_deref()
-                .and_then(|d| d.rsplit('/').find(|p| !p.is_empty()))
+                .and_then(|d| d.rsplit(std::path::is_separator).find(|p| !p.is_empty()))
                 .map(str::to_string),
             "thread-name" | "thread-title" => s(&t["name"]),
             "thread-id" => s(&t["id"]),
@@ -977,7 +978,7 @@ fn claude_parent() -> Option<&'static str> {
     static PARENT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     PARENT
         .get_or_init(|| {
-            let parent = std::os::unix::process::parent_id();
+            let parent = crate::os::parent_id();
             (0..15).find_map(|attempt| {
                 if attempt > 0 {
                     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -995,7 +996,7 @@ fn claude_parent() -> Option<&'static str> {
 /// names the new one (checked live, Claude Code 2.1.283). Not documented;
 /// where it is missing, the environment is used.
 fn current_session() -> Option<String> {
-    crate::watcher::claude_session_by_pid(std::os::unix::process::parent_id())
+    crate::watcher::claude_session_by_pid(crate::os::parent_id())
 }
 
 /// stdio transport, spawned per agent by Claude Code, Codex and Claude Desktop
@@ -1342,7 +1343,7 @@ mod tests {
         let repo = base.join("repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let link = base.join("old-name");
-        std::os::unix::fs::symlink(&repo, &link).unwrap();
+        crate::os::link(&repo, &link).unwrap();
         let (repo, link) = (repo.display().to_string(), link.display().to_string());
 
         let mcp = DeliasMcp::new(Backend::Direct(store(), Arc::new(None)), Some(link.clone()));

@@ -82,7 +82,7 @@ pub fn lasting_exe() -> std::io::Result<PathBuf> {
         return Ok(exe.clone());
     }
     let exe = std::env::current_exe()?;
-    let exe = exe.canonicalize().unwrap_or(exe);
+    let exe = crate::os::real(&exe).unwrap_or(exe);
     let link = homebrew(&exe).map(|prefix| prefix.join(HOMEBREW_LINK));
     let exe = link.filter(|link| link.exists()).unwrap_or(exe);
     Ok(EXE.get_or_init(|| exe).clone())
@@ -213,7 +213,7 @@ pub fn tick(store: &Arc<Mutex<Store>>, log: &std::path::Path) {
     if !newer(&tag) || !auto_on(&s) {
         return;
     }
-    let exe = lasting_exe().and_then(|exe| exe.canonicalize());
+    let exe = lasting_exe().and_then(|exe| crate::os::real(&exe));
     if !worth_trying(&s, &tag, &exe.unwrap_or_default()) {
         return;
     }
@@ -240,14 +240,36 @@ pub fn tick(store: &Arc<Mutex<Store>>, log: &std::path::Path) {
     }
 }
 
+/// The installer's file, and what runs it from its input.
+#[cfg(unix)]
+const INSTALLER: (&str, &[&str]) = ("install.sh", &["sh", "-s"]);
+#[cfg(windows)]
+const INSTALLER: (&str, &[&str]) = (
+    "install.ps1",
+    &[
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        // Whole: read line by line (`-Command -`), a block that spans several
+        // lines is not run.
+        "iex ([Console]::In.ReadToEnd())",
+    ],
+);
+
 /// Have the published installer of `tag` replace the binary at `exe`.
 fn run_installer(tag: &str, exe: &Path) -> Result<()> {
     let dir = exe
         .parent()
         .context("the running binary has no directory")?
         .to_path_buf();
-    let url = std::env::var("DELIAS_INSTALLER_URL")
-        .unwrap_or_else(|_| format!("https://raw.githubusercontent.com/{REPO}/{tag}/install.sh"));
+    let url = std::env::var("DELIAS_INSTALLER_URL").unwrap_or_else(|_| {
+        format!(
+            "https://raw.githubusercontent.com/{REPO}/{tag}/{}",
+            INSTALLER.0
+        )
+    });
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(60)))
         .build()
@@ -261,8 +283,8 @@ fn run_installer(tag: &str, exe: &Path) -> Result<()> {
     // Over stdin rather than through a file: a predictable name in a shared
     // /tmp is one another user can put a file at first and edit before it
     // runs. The installer reads nothing from stdin itself.
-    let mut child = std::process::Command::new("sh")
-        .arg("-s")
+    let mut child = std::process::Command::new(INSTALLER.1[0])
+        .args(&INSTALLER.1[1..])
         .env("DELIAS_VERSION", tag)
         .env("DELIAS_BIN_DIR", &dir)
         .env("DELIAS_SKIP_INSTALL", "1")
@@ -371,7 +393,7 @@ pub fn run(check: bool, yes: bool) -> Result<()> {
 
     // Replaced where it is: hooks and MCP entries name this path.
     let exe = std::env::current_exe()?;
-    let exe = exe.canonicalize().unwrap_or(exe);
+    let exe = crate::os::real(&exe).unwrap_or(exe);
     let exe = match homebrew(&exe) {
         Some(prefix) => run_homebrew(&prefix)?,
         None => {

@@ -205,7 +205,7 @@ fn a_session_in_a_moved_folder_brings_its_memory() {
 
     // A link left where it was is the same folder, not one that stayed.
     go("b", "d");
-    std::os::unix::fs::symlink(at("d"), at("b")).unwrap();
+    crate::os::link(at("d"), at("b")).unwrap();
     s.arrived(&at("d")).unwrap();
     assert_eq!(held(&s, "d"), ["a note", "said in b"]);
 
@@ -386,7 +386,7 @@ fn an_old_name_that_still_leads_there_is_the_new_one() {
         }
         f.go("app", to);
         if link {
-            std::os::unix::fs::symlink(f.at(to), f.at("app")).unwrap();
+            crate::os::link(f.at(to), f.at("app")).unwrap();
         }
         f.start(to);
         f.say("late", "app");
@@ -422,7 +422,7 @@ fn what_was_saved_under_any_name_of_a_folder_comes_along() {
 fn a_link_at_the_old_path_to_another_project_keeps_nothing() {
     let mut f = Folders::new(&["app", "other"]);
     f.go("app", "moved");
-    std::os::unix::fs::symlink(f.at("other"), f.at("app")).unwrap();
+    crate::os::link(f.at("other"), f.at("app")).unwrap();
     f.start("moved");
     assert_eq!(f.held("moved"), ["of app"]);
     f.start("app");
@@ -479,7 +479,7 @@ fn only_a_project_that_is_there_is_seen() {
 fn a_project_moved_out_with_a_link_left_is_found_later() {
     let f = Folders::new(&["ws", "ws/app"]);
     f.go("ws/app", "app");
-    std::os::unix::fs::symlink(f.at("app"), f.at("ws/app")).unwrap();
+    crate::os::link(f.at("app"), f.at("ws/app")).unwrap();
     f.go("ws", "ws2");
     f.start("ws2");
     f.go("app", "app2");

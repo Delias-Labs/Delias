@@ -463,7 +463,7 @@ fn a_job_that_names_a_link_to_its_folder_is_filed_under_the_folder() {
         s.lock().unwrap().conn.execute(named, [&old]).unwrap();
         std::fs::rename(&old, &new).unwrap();
         if link {
-            std::os::unix::fs::symlink(&new, &old).unwrap();
+            crate::os::link(&new, &old).unwrap();
         }
         s.lock().unwrap().arrived(&new).unwrap();
         let llm = Vouching::new("Deploys go out on Tuesdays.", Some(true));

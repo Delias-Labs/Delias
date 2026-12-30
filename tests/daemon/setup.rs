@@ -216,10 +216,11 @@ fn update_installs_a_newer_version_only_when_asked() {
     ));
     let empty = serve("exit 0");
     let broken = serve("exit 3");
-    // Places a stand-in for the new version where it was told to.
+    // Places a stand-in for the new version where it was told to, beside the
+    // one there and renamed over, as the real installer does: the file in
+    // place is the binary running this update.
+    #[cfg(unix)]
     let fine = serve(concat!(
-        // Beside it and renamed over, as the real installer does: the file
-        // in place is the binary running this update.
         "cat > \"$DELIAS_BIN_DIR/delias.new\" <<'X'\n",
         "#!/bin/sh\n",
         "case \"$1\" in --version) echo 'delias 999.0.0';; install) echo 'updated to 999.0.0';; esac\n",
@@ -227,6 +228,23 @@ fn update_installs_a_newer_version_only_when_asked() {
         "chmod +x \"$DELIAS_BIN_DIR/delias.new\"\n",
         "mv \"$DELIAS_BIN_DIR/delias.new\" \"$DELIAS_BIN_DIR/delias\"\n",
     ));
+    #[cfg(windows)]
+    let fine = {
+        let new = d.home.join("new");
+        write_script(
+            &new,
+            "case \"$1\" in --version) echo 'delias 999.0.0';; install) echo 'updated to 999.0.0';; esac\n",
+        );
+        let new = new.display();
+        serve(Box::leak(
+            format!(
+                "$to = \"$env:DELIAS_BIN_DIR\\delias\"\n\
+                 if (Test-Path \"$to.exe\") {{\n  Move-Item \"$to.exe\" \"$to.exe.old\"\n}}\n\
+                 Copy-Item '{new}' $to\nCopy-Item '{new}.exe' \"$to.exe\"\n"
+            )
+            .into_boxed_str(),
+        ))
+    };
 
     let (out, ok) = update(&d, &same, &fine, &[]);
     assert!(ok && out.contains("is the latest"), "{out}");
@@ -434,6 +452,7 @@ fn a_daemon_that_loses_the_port_starts_no_download() {
 /// A daemon started by a command in a terminal outlives that terminal: closing
 /// the window, or Ctrl-C at the prompt that started it, signals the command's
 /// process group, and the daemon must not be in it.
+#[cfg(unix)]
 #[test]
 fn the_daemon_outlives_the_terminal_that_started_it() {
     use std::os::unix::process::CommandExt;
@@ -689,6 +708,7 @@ fn install_writes_the_mode_commands_and_doctor_repairs_them() {
 /// that serves this repository's install.sh and a release with one program in
 /// it, a script standing for `delias` that writes down what it was asked. No
 /// network, and nothing that could reach an install of the developer's own.
+#[cfg(unix)]
 fn offline_release(home: &std::path::Path) -> std::path::PathBuf {
     let (stubs, pack) = (home.join("stubs"), home.join("pack"));
     let program = |path: &std::path::Path, text: String| {
@@ -736,6 +756,7 @@ fn offline_release(home: &std::path::Path) -> std::path::PathBuf {
     stubs
 }
 
+#[cfg(unix)]
 fn shell(script: &str, home: &std::path::Path, stubs: &std::path::Path) -> Command {
     let mut c = Command::new("/bin/sh");
     c.arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(script))
@@ -755,6 +776,7 @@ fn shell(script: &str, home: &std::path::Path, stubs: &std::path::Path) -> Comma
 /// the binary where it is asked to and runs nothing. Neither leaves the
 /// download behind. A folder that is not on `PATH` comes with the line that puts
 /// it there, for the shell the user has.
+#[cfg(unix)]
 #[test]
 fn the_installer_places_the_binary_and_runs_its_install() {
     let home = scratch("delias-installer");
@@ -816,6 +838,7 @@ fn the_installer_places_the_binary_and_runs_its_install() {
 
 /// Wherever the plugin can put the binary, the first session installs it and
 /// the second fetches nothing; with no place at all the session still starts.
+#[cfg(unix)]
 #[test]
 fn the_plugin_installs_where_the_users_folder_cannot_take_the_binary() {
     use std::os::unix::fs::PermissionsExt;
@@ -865,6 +888,7 @@ fn the_plugin_installs_where_the_users_folder_cannot_take_the_binary() {
 /// The plugin's first session fetches the binary into `~/.local/bin`, where a
 /// terminal finds it and uninstalling the plugin leaves it, and registers it;
 /// the next session runs nothing.
+#[cfg(unix)]
 #[test]
 fn the_plugins_first_session_installs_and_the_next_does_nothing() {
     let home = scratch("delias-bootstrap");
@@ -926,6 +950,7 @@ fn the_plugins_first_session_installs_and_the_next_does_nothing() {
 }
 
 /// A copy of the binary where Homebrew keeps it, behind the link it keeps.
+#[cfg(unix)]
 pub(super) fn in_homebrew(d: &Daemon) -> std::path::PathBuf {
     let cellar = d.home.join("brew/Cellar/delias/0.0.1/bin");
     std::fs::create_dir_all(&cellar).unwrap();
@@ -936,11 +961,12 @@ pub(super) fn in_homebrew(d: &Daemon) -> std::path::PathBuf {
     run_once(&cellar.join("delias"));
     let opt = d.home.join("brew/opt");
     std::fs::create_dir_all(&opt).unwrap();
-    std::os::unix::fs::symlink("../Cellar/delias/0.0.1", opt.join("delias")).unwrap();
+    link("../Cellar/delias/0.0.1", opt.join("delias")).unwrap();
     d.home.canonicalize().unwrap().join("brew")
 }
 
 /// Homebrew deletes the folder of a version it replaced, so nothing may name it.
+#[cfg(unix)]
 #[test]
 fn a_homebrew_install_is_named_by_the_link_that_stays() {
     let d = Daemon::start();
@@ -964,6 +990,7 @@ fn a_homebrew_install_is_named_by_the_link_that_stays() {
 /// The Cellar need not be beside the link: an older Homebrew has it in its own
 /// folder, and a user may have moved it. Where no link is found the file is
 /// named as it is.
+#[cfg(unix)]
 #[test]
 fn a_homebrew_with_its_cellar_elsewhere_is_named_by_a_path_that_exists() {
     for (cellar, prefix) in [
@@ -983,7 +1010,7 @@ fn a_homebrew_with_its_cellar_elsewhere_is_named_by_a_path_that_exists() {
         run_once(&keg.join("bin/delias"));
         if let Some(prefix) = prefix {
             std::fs::create_dir_all(home.join(prefix).join("opt")).unwrap();
-            std::os::unix::fs::symlink(&keg, home.join(prefix).join("opt/delias")).unwrap();
+            link(&keg, home.join(prefix).join("opt/delias")).unwrap();
         }
         let out = delias_at(&keg.join("bin/delias"), &d.home, d.port)
             .arg("install")
@@ -1003,6 +1030,7 @@ fn a_homebrew_with_its_cellar_elsewhere_is_named_by_a_path_that_exists() {
 }
 
 /// Homebrew's file is replaced by Homebrew, never by the installer.
+#[cfg(unix)]
 #[test]
 fn update_asks_homebrew_for_what_homebrew_placed() {
     let d = Daemon::start();
@@ -1052,10 +1080,13 @@ fn stand_in_process(
     key: &std::path::Path,
     version: &str,
 ) -> Child {
-    use std::os::unix::process::CommandExt;
     delias_at(&std::env::current_exe().unwrap(), home, port)
-        .arg0("delias daemon run")
-        .args(["--exact", "setup::a_stand_in"])
+        .args([
+            "--exact",
+            "setup::a_stand_in",
+            "--skip",
+            "delias daemon run",
+        ])
         .env("DELIAS_STAND_IN", version)
         .env("DELIAS_KEY_FILE", key)
         .env("DELIAS_EXTRACT_BASE_URL", "http://127.0.0.1:9/v1")
@@ -1379,6 +1410,7 @@ fn a_daemon_that_hangs_is_ended_before_the_next_starts() {
 
 /// The npm package places the binary once, replaces an older one and keeps a
 /// newer one, and what it says about that is not the command's answer.
+#[cfg(unix)]
 #[test]
 fn the_npm_package_places_the_binary_and_runs_it() {
     use std::os::unix::fs::PermissionsExt;
@@ -1406,7 +1438,7 @@ fn the_npm_package_places_the_binary_and_runs_it() {
     // real Delias may be in it.
     let also = home.join("also");
     std::fs::create_dir(&also).unwrap();
-    std::os::unix::fs::symlink(node.trim(), also.join("node")).unwrap();
+    link(node.trim(), also.join("node")).unwrap();
     let path = format!("{}:/usr/bin:/bin:{}", stubs.display(), also.display());
     let run = || {
         std::fs::remove_file(home.join("asked")).ok();
@@ -1449,7 +1481,7 @@ fn the_npm_package_places_the_binary_and_runs_it() {
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let elsewhere = home.join(".delias/bin");
     std::fs::remove_file(&bin).unwrap();
-    std::os::unix::fs::symlink(&script, &bin).unwrap();
+    link(&script, &bin).unwrap();
     assert_eq!(run(), placed);
     assert!(elsewhere.join("delias").is_file());
     std::fs::remove_dir_all(&elsewhere).unwrap();

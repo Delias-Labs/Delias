@@ -149,7 +149,7 @@ fn installing_hooks_never_removes_someone_elses() {
         r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"my-logger"},{"type":"command","command":"/old/delias hook prompt"}]}]}}"#,
     )
     .unwrap();
-    install_hooks(&path, "/new/delias").unwrap();
+    install_hooks(&path, "/new/delias", Start::Line).unwrap();
     let root = read_json(&path).unwrap();
     let groups = root["hooks"]["UserPromptSubmit"].as_array().unwrap();
     let commands: Vec<&str> = groups
@@ -161,7 +161,7 @@ fn installing_hooks_never_removes_someone_elses() {
     assert!(commands.contains(&"/new/delias hook prompt"));
     assert!(!commands.contains(&"/old/delias hook prompt"));
     assert_eq!(
-        install_hooks(&path, "/new/delias").unwrap(),
+        install_hooks(&path, "/new/delias", Start::Line).unwrap(),
         0,
         "second run changes nothing"
     );
@@ -179,7 +179,7 @@ fn hooks_in_a_shape_not_known_are_left_alone() {
     ] {
         let path = tmp_config("").with_file_name("settings.json");
         std::fs::write(&path, raw).unwrap();
-        assert!(install_hooks(&path, "/n").is_err(), "{case}");
+        assert!(install_hooks(&path, "/n", Start::Line).is_err(), "{case}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), raw, "{case}");
     }
 }
@@ -328,7 +328,7 @@ fn toml_headers_are_read_with_their_quotes() {
 fn a_hook_group_of_any_shape_is_kept_as_it_was() {
     let path = tmp_config("").with_file_name("settings.json");
     std::fs::write(&path, r#"{"hooks":{"SessionEnd":["echo done",null,3]}}"#).unwrap();
-    install_hooks(&path, "/n").unwrap();
+    install_hooks(&path, "/n", Start::Line).unwrap();
     let root = read_json(&path).unwrap();
     let groups = root["hooks"]["SessionEnd"].as_array().unwrap();
     assert_eq!(&groups[..3], &[json!("echo done"), json!(null), json!(3)]);
@@ -404,7 +404,7 @@ fn register_leaves_no_temp_file_behind() {
 fn a_config_that_is_a_link_is_written_where_it_lives() {
     let real = tmp_config("{}");
     let link = real.with_extension("link");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
+    crate::os::link(&real, &link).unwrap();
     register_via_json(&link, "/bin/delias").unwrap();
     assert!(link.is_symlink());
     assert!(registered_with(&real, "/bin/delias").unwrap());
@@ -460,7 +460,7 @@ fn hooks_install_without_disturbing_foreign_ones() {
                 "PreCompact":[{"hooks":[{"type":"command","command":"someone-elses-tool"}]}]}}"#,
     );
     assert_eq!(
-        install_hooks(&path, "/bin/delias").unwrap(),
+        install_hooks(&path, "/bin/delias", Start::Line).unwrap(),
         crate::hook::EVENTS.len()
     );
 
@@ -500,10 +500,10 @@ fn hooks_install_without_disturbing_foreign_ones() {
 fn installing_hooks_twice_changes_nothing() {
     let path = tmp_config("{}");
     assert_eq!(
-        install_hooks(&path, "/bin/delias").unwrap(),
+        install_hooks(&path, "/bin/delias", Start::Line).unwrap(),
         crate::hook::EVENTS.len()
     );
-    assert_eq!(install_hooks(&path, "/bin/delias").unwrap(), 0);
+    assert_eq!(install_hooks(&path, "/bin/delias", Start::Line).unwrap(), 0);
     assert_eq!(
         read_json(&path).unwrap()["hooks"]["PreCompact"]
             .as_array()
@@ -516,9 +516,9 @@ fn installing_hooks_twice_changes_nothing() {
 #[test]
 fn a_moved_binary_is_repointed_not_duplicated() {
     let path = tmp_config("{}");
-    install_hooks(&path, "/old/delias").unwrap();
+    install_hooks(&path, "/old/delias", Start::Line).unwrap();
     assert_eq!(
-        install_hooks(&path, "/new/delias").unwrap(),
+        install_hooks(&path, "/new/delias", Start::Line).unwrap(),
         crate::hook::EVENTS.len()
     );
 
@@ -558,14 +558,14 @@ fn a_hook_prefix_survives_install_and_a_moved_binary() {
             .to_string()
     };
     assert_eq!(
-        install_hooks(&path, "/old/delias").unwrap(),
+        install_hooks(&path, "/old/delias", Start::Line).unwrap(),
         crate::hook::EVENTS.len() - 1,
         "only the missing events are added"
     );
     assert_eq!(stop(&path), format!("{prefix}/old/delias hook stop"));
-    install_hooks(&path, "/new/delias").unwrap();
+    install_hooks(&path, "/new/delias", Start::Line).unwrap();
     assert_eq!(stop(&path), format!("{prefix}/new/delias hook stop"));
-    assert_eq!(install_hooks(&path, "/new/delias").unwrap(), 0);
+    assert_eq!(install_hooks(&path, "/new/delias", Start::Line).unwrap(), 0);
 }
 
 #[test]
@@ -692,7 +692,7 @@ fn a_duplicate_hook_of_ours_is_dropped_and_no_one_elses() {
         .to_string(),
     )
     .unwrap();
-    install_hooks(&path, "/new/delias").unwrap();
+    install_hooks(&path, "/new/delias", Start::Line).unwrap();
     assert_eq!(
         read_json(&path).unwrap()["hooks"]["Stop"],
         json!([
@@ -705,7 +705,7 @@ fn a_duplicate_hook_of_ours_is_dropped_and_no_one_elses() {
             {"hooks": []}
         ])
     );
-    assert_eq!(install_hooks(&path, "/new/delias").unwrap(), 0);
+    assert_eq!(install_hooks(&path, "/new/delias", Start::Line).unwrap(), 0);
 }
 
 /// Hooks that only look like a duplicate all stay: a second profile's
@@ -745,7 +745,7 @@ fn hooks_that_only_look_alike_all_stay() {
     for (event, before, after) in cases {
         let path = tmp_config("").with_file_name("settings.json");
         std::fs::write(&path, json!({"hooks": {event: before}}).to_string()).unwrap();
-        install_hooks(&path, "/new/delias").unwrap();
+        install_hooks(&path, "/new/delias", Start::Line).unwrap();
         assert_eq!(read_json(&path).unwrap()["hooks"][event], after, "{before}");
     }
 }
@@ -761,7 +761,7 @@ fn a_first_install_writes_exactly_this() {
          \"command\": \"/bin/delias\",\n      \"args\": [\n        \"mcp\"\n      ]\n    }\n  }\n}"
     );
     let settings = path.with_file_name("settings.json");
-    install_hooks(&settings, "/bin/delias").unwrap();
+    install_hooks(&settings, "/bin/delias", Start::Line).unwrap();
     let mut want = serde_json::Map::new();
     for (event, sub) in crate::hook::EVENTS {
         want.insert(

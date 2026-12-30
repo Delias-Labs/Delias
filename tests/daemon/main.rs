@@ -258,6 +258,7 @@ fn delias_at(exe: &std::path::Path, home: &std::path::Path, port: u16) -> Comman
         // Point capture at an empty tree so the test never reads the
         // developer's own transcripts.
         .env("HOME", home)
+        .env("USERPROFILE", home)
         // Probe no local runtimes: otherwise the suite passes or fails
         // depending on whether the developer happens to have Ollama up.
         .env("DELIAS_LOCAL_URL", "")
@@ -308,6 +309,7 @@ fn free_port() -> u16 {
 /// Writes a script that is then run. Another process writes it, and copies a
 /// program below: a program that another test starts at that moment gets a copy
 /// of every file open here, and Linux runs no file that is open for writing.
+#[cfg(unix)]
 fn write_script(path: &std::path::Path, text: &str) {
     use std::io::Write;
     let mut child = Command::new("sh")
@@ -322,9 +324,58 @@ fn write_script(path: &std::path::Path, text: &str) {
     assert!(child.wait().unwrap().success(), "{}", path.display());
 }
 
+/// Windows runs no script by its name: a program beside it, of the same name
+/// with `.exe`, has the shell of Git run it.
+#[cfg(windows)]
+fn write_script(path: &std::path::Path, text: &str) {
+    static RUNNER: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let (code, exe) = (dir.join("run-script.rs"), dir.join("run-script.exe"));
+        let runner = r#"fn main() {
+            let script = std::env::current_exe().unwrap().with_extension("");
+            let ran = std::process::Command::new(r"C:\Program Files\Git\bin\sh.exe")
+                .env("MSYS", "noglob").env("MSYS_NO_PATHCONV", "1")
+                .arg(script).args(std::env::args_os().skip(1)).status().unwrap();
+            std::process::exit(ran.code().unwrap_or(1));
+        }"#;
+        std::fs::write(&code, runner).unwrap();
+        let built = Command::new("rustc")
+            .arg(&code)
+            .arg("-o")
+            .arg(&exe)
+            .status();
+        assert!(built.unwrap().success());
+        exe
+    });
+    std::fs::write(path, text).unwrap();
+    let exe = format!("{}.exe", path.display());
+    // The last of several with one name may still be ending.
+    std::fs::rename(&exe, format!("{exe}.{}", uuid::Uuid::now_v7())).ok();
+    std::fs::copy(&*RUNNER, exe).unwrap();
+}
+
+#[cfg(windows)]
+fn copy_program(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::copy(from, to).unwrap();
+}
+
+#[cfg(unix)]
 fn copy_program(from: &std::path::Path, to: &std::path::Path) {
     let copied = Command::new("cp").args([from, to]).status().unwrap();
     assert!(copied.success(), "{}", to.display());
+}
+
+#[cfg(unix)]
+use std::os::unix::fs::symlink as link;
+
+/// A symbolic link, which on Windows is of one kind for folders and another
+/// for files.
+#[cfg(windows)]
+fn link(to: impl AsRef<std::path::Path>, at: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+    match to.as_ref().is_dir() {
+        true => std::os::windows::fs::symlink_dir(to, at),
+        false => std::os::windows::fs::symlink_file(to, at),
+    }
 }
 
 /// macOS checks a program when it first runs, which takes seconds and on a

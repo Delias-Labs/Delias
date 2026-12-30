@@ -742,6 +742,7 @@ fn an_edited_memory_is_not_left_in_the_temp_folder() {
 
 /// The text of a memory that could not be removed is in the open: `edit` says
 /// where.
+#[cfg(unix)]
 #[test]
 fn an_edit_that_leaves_its_folder_behind_says_so() {
     use std::os::unix::fs::PermissionsExt;

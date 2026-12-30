@@ -1,7 +1,7 @@
 //! What Delias writes into Codex's own files: the MCP entry, the hooks and the
 //! footer. `config.toml` is edited as text, so the rest of it stays as written.
 
-use super::claude::install_hooks;
+use super::claude::{Start, install_hooks};
 use super::files::{read_or_empty, write_text_atomic};
 use crate::config::Config;
 use anyhow::Result;
@@ -24,7 +24,7 @@ pub(super) fn install_codex(
         false => println!("· Codex MCP server already registered"),
     }
     let hooks = home.join("hooks.json");
-    match install_hooks(&hooks, exe)? {
+    match install_hooks(&hooks, exe, Start::CODEX)? {
         0 => println!("· Codex hooks already registered"),
         n => println!("· registered {n} hooks in {}", hooks.display()),
     }

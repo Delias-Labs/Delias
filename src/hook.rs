@@ -771,8 +771,7 @@ fn tell_the_user(config: &Config) -> anyhow::Result<()> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        std::os::unix::process::CommandExt::process_group(&mut start, 0);
-        start.spawn().ok();
+        crate::os::start_apart(&mut start).ok();
     }
     let body = body?;
     // A hook is the only thing that reaches a session already open, so it is

@@ -243,7 +243,7 @@ impl ApiClient {
             .trim()
             .parse()
             .ok()?;
-        let (args, env) = process(pid).filter(|_| pid != std::process::id())?;
+        let (args, env) = crate::os::process(pid).filter(|_| pid != std::process::id())?;
         let port = env.iter().find(|(name, _)| name == "DELIAS_PORT");
         let port: Option<u16> = port.and_then(|(_, p)| p.to_str()?.parse().ok());
         let port = port.unwrap_or(crate::config::DEFAULT_PORT);
@@ -329,10 +329,7 @@ impl ApiClient {
                 let Some(pid) = now.filter(|_| !ended) else {
                     return;
                 };
-                std::process::Command::new("kill")
-                    .arg(pid.to_string())
-                    .status()
-                    .ok();
+                crate::os::end(pid);
                 ended = true;
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
@@ -367,12 +364,9 @@ impl ApiClient {
         if let Some(last) = self.running() {
             daemon.env_clear().envs(last.env);
         }
-        // Its own process group: a terminal that closes, or a Ctrl-C at the
-        // command that started it, signals that command's group, and the
-        // daemon has to outlive both.
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut daemon, 0);
-        let mut daemon = daemon.spawn().context("spawning daemon")?;
+        // A terminal that closes, or a Ctrl-C at the command that started it,
+        // ends that command, and the daemon has to outlive both.
+        let mut daemon = crate::os::start_apart(&mut daemon).context("spawning daemon")?;
         let until = std::time::Instant::now() + patience;
         while std::time::Instant::now() < until {
             // It ends at once where another has the port, or it cannot start.
@@ -405,83 +399,15 @@ impl ApiClient {
 /// save, the slowest thing an agent asks for, is waited for.
 pub const LEAVES_WITHIN: std::time::Duration = std::time::Duration::from_secs(40);
 
-/// Names and values, byte for byte: a path need not be UTF-8.
-type Env = Vec<(std::ffi::OsString, std::ffi::OsString)>;
-
 /// A daemon that runs, and the environment it was started with.
 pub struct Running {
     pub pid: u32,
-    env: Env,
-}
-
-fn variable(entry: &[u8]) -> Option<(std::ffi::OsString, std::ffi::OsString)> {
-    use std::os::unix::ffi::OsStringExt;
-    let at = entry.iter().position(|b| *b == b'=')?;
-    let of = |bytes: &[u8]| std::ffi::OsString::from_vec(bytes.to_vec());
-    Some((of(&entry[..at]), of(&entry[at + 1..])))
-}
-
-/// The command line and the environment of a process of this user's; `None`
-/// where the system does not show both.
-#[cfg(target_os = "linux")]
-fn process(pid: u32) -> Option<(String, Env)> {
-    let read = |what| std::fs::read(format!("/proc/{pid}/{what}")).ok();
-    let args = String::from_utf8_lossy(&read("cmdline")?).replace('\0', " ");
-    let env = read("environ")?;
-    let env: Env = env.split(|b| *b == 0).filter_map(variable).collect();
-    Some((args, env)).filter(|(_, env)| !env.is_empty())
-}
-
-#[cfg(target_os = "macos")]
-fn process(pid: u32) -> Option<(String, Env)> {
-    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as i32];
-    // As long as a command line and an environment may be together.
-    let mut buf = vec![0u8; 1 << 20];
-    let mut len = buf.len();
-    // SAFETY: `name` and `buf` are valid for the lengths given with them.
-    let failed = unsafe {
-        libc::sysctl(
-            name.as_mut_ptr(),
-            name.len() as libc::c_uint,
-            buf.as_mut_ptr().cast(),
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if failed != 0 {
-        return None;
-    }
-    // How many arguments, the program's path, zeros, the arguments, and the
-    // environment up to an empty string.
-    let (count, rest) = buf[..len].split_first_chunk::<4>()?;
-    let path = rest.iter().position(|b| *b == 0)?;
-    let zeros = rest[path..].iter().take_while(|b| **b == 0).count();
-    let mut parts = rest[path + zeros..].split(|b| *b == 0);
-    let args: Vec<_> = parts
-        .by_ref()
-        .take(i32::from_ne_bytes(*count) as usize)
-        .map(String::from_utf8_lossy)
-        .collect();
-    let env: Env = parts
-        .take_while(|v| !v.is_empty())
-        .filter_map(variable)
-        .collect();
-    Some((args.join(" "), env)).filter(|(_, env)| !env.is_empty())
+    env: crate::os::Env,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A home such as `/home/jos\xe9` reaches the next daemon as it is.
-    #[test]
-    fn a_variable_that_is_not_utf_8_is_kept() {
-        use std::os::unix::ffi::OsStrExt;
-        let (name, value) = variable(b"HOME=/home/jos\xe9=1").unwrap();
-        assert_eq!(name, "HOME");
-        assert_eq!(value.as_bytes(), b"/home/jos\xe9=1");
-    }
 
     /// A hook names its process always, and its session as the process's
     /// only from a thread the user is in.

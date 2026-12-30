@@ -176,10 +176,65 @@ pub fn claude_indicator(config: &Config, on: bool) -> Result<()> {
     Ok(())
 }
 
+/// How an agent is told to start our program.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Start {
+    /// A line for the shell, which takes leading `NAME=value` words.
+    Line,
+    /// The same for PowerShell, which only prints a quoted path it is not told
+    /// to call.
+    PowerShell,
+    /// The program and its arguments, with no shell between. Claude Code on
+    /// Windows takes Git Bash or PowerShell, whichever is there, and no line
+    /// with a quoted path runs in both.
+    Directly,
+}
+
+impl Start {
+    pub(super) const CLAUDE_CODE: Self = match cfg!(windows) {
+        true => Self::Directly,
+        false => Self::Line,
+    };
+    pub(super) const CODEX: Self = match cfg!(windows) {
+        true => Self::PowerShell,
+        false => Self::Line,
+    };
+
+    fn hook(self, exe: &str, subcommand: &str) -> serde_json::Value {
+        match self {
+            Self::Line => {
+                json!({ "type": "command", "command": format!("{exe} hook {subcommand}") })
+            }
+            Self::PowerShell => {
+                let exe = called(exe);
+                json!({ "type": "command", "command": format!("{exe} hook {subcommand}") })
+            }
+            Self::Directly => {
+                json!({ "type": "command", "command": exe, "args": ["hook", subcommand] })
+            }
+        }
+    }
+}
+
+/// `exe` as PowerShell calls it, whatever the path holds.
+fn called(exe: &str) -> String {
+    format!("& '{}'", exe.replace('\'', "''"))
+}
+
+/// A hook as one line, whichever way it is written.
+fn line(hook: &serde_json::Value) -> Option<String> {
+    let mut line = hook["command"].as_str()?.to_string();
+    for arg in hook["args"].as_array().into_iter().flatten() {
+        line += " ";
+        line += arg.as_str().unwrap_or_default();
+    }
+    Some(line)
+}
+
 /// Add our hook commands to Claude Code's `settings.json` or Codex's
 /// `hooks.json`, whichever `path` is, leaving every other hook exactly as it
 /// was. Returns how many events were added, repointed or rid of a duplicate.
-pub(super) fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> {
+pub(super) fn install_hooks(path: &std::path::Path, exe: &str, start: Start) -> Result<usize> {
     let mut root = read_object(path)?;
     if !root["hooks"].is_null() && !root["hooks"].is_object() {
         anyhow::bail!(
@@ -218,23 +273,25 @@ pub(super) fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> 
                 };
                 let before = hooks.len();
                 hooks.retain_mut(|h| {
-                    let Some(command) = h["command"]
-                        .as_str()
-                        .filter(|_| is_ours(h, subcommand, exe))
-                    else {
+                    if !is_ours(h, subcommand, exe) {
                         return true;
-                    };
-                    let new = repoint(command, exe, subcommand);
-                    let command = new.clone().unwrap_or_else(|| command.to_string());
-                    if kept.iter().any(|(m, c)| *m == matcher && *c == command) {
-                        changed = true;
-                        return false;
                     }
-                    if let Some(new) = new {
+                    let new = match h["args"].get(0) {
+                        Some(first) => (first == "hook").then(|| exe.to_string()),
+                        None => h["command"]
+                            .as_str()
+                            .and_then(|command| repoint(command, exe, subcommand)),
+                    };
+                    if let Some(new) = new.filter(|new| h["command"] != *new) {
                         h["command"] = json!(new);
                         changed = true;
                     }
-                    kept.push((matcher.clone(), command));
+                    let line = line(h).unwrap_or_default();
+                    if kept.iter().any(|(m, l)| *m == matcher && *l == line) {
+                        changed = true;
+                        return false;
+                    }
+                    kept.push((matcher.clone(), line));
                     true
                 });
                 before == 0 || !hooks.is_empty()
@@ -242,8 +299,7 @@ pub(super) fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> 
         }
         if kept.is_empty() {
             let mut groups = root["hooks"][event].as_array().cloned().unwrap_or_default();
-            let command = format!("{exe} hook {subcommand}");
-            groups.push(json!({ "hooks": [{ "type": "command", "command": command }] }));
+            groups.push(json!({ "hooks": [start.hook(exe, subcommand)] }));
             root["hooks"][event] = json!(groups);
         }
         if kept.is_empty() || changed {
@@ -263,7 +319,7 @@ pub(super) fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> 
 /// it as ours would repoint it at us. A wrapper (`bash -lc 'delias hook
 /// stop'`) still counts, so it is not run twice by a hook added beside it.
 fn is_ours(hook: &serde_json::Value, subcommand: &str, exe: &str) -> bool {
-    let Some(command) = hook["command"].as_str() else {
+    let Some(command) = line(hook) else {
         return false;
     };
     let Some(at) = command.find(&format!(" hook {subcommand}")) else {
@@ -289,9 +345,15 @@ pub(super) fn repoint(command: &str, exe: &str, subcommand: &str) -> Option<Stri
     let prefix = &command[..command.len() - rest.len()];
     let at = rest.find(&format!(" hook {subcommand}"))?;
     let binary = &rest[..at];
-    if binary.is_empty() || binary.contains(char::is_whitespace) {
-        return None;
-    }
+    let plain = !binary.is_empty() && !binary.contains(char::is_whitespace);
+    let exe = match binary
+        .strip_prefix("& '")
+        .and_then(|b| b.strip_suffix('\''))
+    {
+        Some(path) if !path.replace("''", "").contains('\'') => called(exe),
+        _ if plain => exe.to_string(),
+        _ => return None,
+    };
     let new = format!("{prefix}{exe}{}", &rest[at..]);
     (new != command).then_some(new)
 }
@@ -336,7 +398,7 @@ pub(super) fn desktop_config_path() -> Option<std::path::PathBuf> {
     if !cfg!(target_os = "macos") {
         return None;
     }
-    let dir = dirs::home_dir()?.join("Library/Application Support/Claude");
+    let dir = crate::os::home()?.join("Library/Application Support/Claude");
     dir.is_dir().then(|| dir.join("claude_desktop_config.json"))
 }
 

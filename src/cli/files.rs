@@ -12,7 +12,7 @@ pub(super) fn write_atomic(path: &std::path::Path, value: &serde_json::Value) ->
 pub(super) fn write_text_atomic(path: &std::path::Path, text: &str) -> Result<()> {
     // A settings file linked from a dotfiles repo is written where it lives:
     // renaming over the link would leave the repo's copy behind.
-    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = &crate::os::real(path).unwrap_or_else(|_| path.to_path_buf());
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

@@ -11,7 +11,11 @@ pub struct Config {
 impl Config {
     pub fn load() -> Self {
         let home = std::env::var_os("DELIAS_HOME").map_or_else(
-            || dirs::home_dir().expect("no home directory").join(".delias"),
+            || {
+                crate::os::home()
+                    .expect("no home directory")
+                    .join(".delias")
+            },
             PathBuf::from,
         );
         let port = std::env::var("DELIAS_PORT")
@@ -224,7 +228,11 @@ impl Config {
         std::env::var_os("CLAUDE_CONFIG_DIR")
             .filter(|d| !d.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| dirs::home_dir().expect("no home directory").join(".claude"))
+            .unwrap_or_else(|| {
+                crate::os::home()
+                    .expect("no home directory")
+                    .join(".claude")
+            })
     }
 
     /// Claude Code's settings, where hooks are registered.
@@ -237,7 +245,7 @@ impl Config {
     pub fn claude_json_path() -> PathBuf {
         match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
             Some(dir) => PathBuf::from(dir).join(".claude.json"),
-            None => dirs::home_dir()
+            None => crate::os::home()
                 .expect("no home directory")
                 .join(".claude.json"),
         }
@@ -249,7 +257,7 @@ impl Config {
         std::env::var_os("CODEX_HOME")
             .filter(|h| !h.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| dirs::home_dir().expect("no home directory").join(".codex"))
+            .unwrap_or_else(|| crate::os::home().expect("no home directory").join(".codex"))
     }
 
     /// Ensure ~/.delias exists with owner-only permissions.

@@ -25,7 +25,7 @@ pub fn resolve(dir: &Path) -> PathBuf {
 /// produces something that names the right directory but does not compare
 /// equal to it.
 fn canonical(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    crate::os::real(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 fn walk_up(dir: &Path) -> PathBuf {
@@ -241,7 +241,7 @@ pub fn stands(path: &str) -> bool {
 /// whole names, so `/a/bc` is not inside `/a/b`.
 pub fn below<'a>(folder: &str, dir: &'a str) -> Option<&'a str> {
     dir.strip_prefix(folder)
-        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+        .filter(|rest| rest.is_empty() || rest.starts_with(std::path::is_separator))
 }
 
 /// A folder that is gone, spelled as `resolve` stored it: the way to it
@@ -249,7 +249,7 @@ pub fn below<'a>(folder: &str, dir: &'a str) -> Option<&'a str> {
 /// where the folder was is not followed.
 pub fn once_at(dir: &Path) -> String {
     let there = dir.ancestors().skip(1).find_map(|above| {
-        let real = std::fs::canonicalize(above).ok()?;
+        let real = crate::os::real(above).ok()?;
         Some(real.join(dir.strip_prefix(above).ok()?))
     });
     let there = there.unwrap_or_else(|| dir.to_path_buf());
@@ -259,18 +259,12 @@ pub fn once_at(dir: &Path) -> String {
 /// What stays the same about a folder that is renamed or moved on its disk:
 /// its inode and when it was made, to the nanosecond. Not the device number,
 /// which changes between mounts. `None` where either is not known.
-#[cfg(unix)]
 pub fn identity(dir: &str) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(dir).ok().filter(|m| m.is_dir())?;
     let born = meta.created().ok()?;
     let born = born.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    (born > 0).then(|| format!("{}:{born}", meta.ino()))
-}
-
-#[cfg(not(unix))]
-pub fn identity(_dir: &str) -> Option<String> {
-    None
+    let number = crate::os::number(Path::new(dir), &meta)?;
+    (born > 0).then(|| format!("{number}:{born}"))
 }
 
 #[cfg(test)]
@@ -380,7 +374,7 @@ mod tests {
         let repo = base.join("repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(repo.join("src")).unwrap();
-        std::os::unix::fs::symlink(&repo, base.join("old-name")).unwrap();
+        crate::os::link(&repo, base.join("old-name")).unwrap();
         let s = |p: &Path| p.to_string_lossy().into_owned();
 
         assert_eq!(named(&s(&base.join("old-name"))), s(&repo));

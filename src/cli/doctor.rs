@@ -1,8 +1,9 @@
 //! `delias doctor`: every check, and the repair of what can be repaired.
 
 use super::claude::{
-    COMMANDS, command_names, desktop_config_path, has_mcp_entry, install_commands, install_hooks,
-    install_indicator, register_desktop, register_via_cli, register_via_json, registered_with,
+    COMMANDS, Start, command_names, desktop_config_path, has_mcp_entry, install_commands,
+    install_hooks, install_indicator, register_desktop, register_via_cli, register_via_json,
+    registered_with,
 };
 use super::codex::{Footer, codex_footer_default, register_codex_mcp};
 use super::{own_exe, print_steering};
@@ -198,7 +199,7 @@ fn desktop_chat(exe: &str, tally: &mut Tally) {
 
 fn hooks(exe: &str, tally: &mut Tally) -> Result<()> {
     let hooks_path = Config::claude_settings_path();
-    match install_hooks(&hooks_path, exe)? {
+    match install_hooks(&hooks_path, exe, Start::CLAUDE_CODE)? {
         0 => println!("· hooks          registered"),
         n => {
             tally.problems += 1;
@@ -281,7 +282,7 @@ fn codex(
     tally: &mut Tally,
 ) -> Result<()> {
     let server = register_codex_mcp(&codex.join("config.toml"), exe, writes)?;
-    let hooks = install_hooks(&codex.join("hooks.json"), exe)? > 0;
+    let hooks = install_hooks(&codex.join("hooks.json"), exe, Start::CODEX)? > 0;
     if server || hooks {
         tally.problems += 1;
         tally.fixed += 1;

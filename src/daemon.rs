@@ -788,7 +788,7 @@ async fn save_or_restart(
     who: &Who,
 ) -> ApiResult<Json<serde_json::Value>> {
     let path = std::path::PathBuf::from(&body.path);
-    let resolved = path.canonicalize().unwrap_or(path);
+    let resolved = crate::os::real(&path).unwrap_or(path);
     if !crate::watcher::is_followed(&resolved) {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -1087,13 +1087,12 @@ async fn claude_dir(
 ) -> ApiResult<Json<serde_json::Value>> {
     // Resolved first: `/Users/x/../x`, or a symlink to home, must not slip
     // past the checks below, and what is kept is the real path.
-    let dir = std::path::PathBuf::from(&body.dir)
-        .canonicalize()
+    let dir = crate::os::real(std::path::Path::new(&body.dir))
         .map_err(|_| err(StatusCode::BAD_REQUEST, "not a directory"))?;
     // A path handed in decides which files are read and sent to a model, so
     // only what looks like a Claude Code directory is taken — never the root
     // or a home directory, under which every `projects/` would qualify.
-    let home = dirs::home_dir().map(|h| h.canonicalize().unwrap_or(h));
+    let home = crate::os::home().map(|h| crate::os::real(&h).unwrap_or(h));
     let looks_like_claude = dir.join("projects").is_dir() || dir.join("settings.json").is_file();
     if !dir.is_absolute()
         || !dir.is_dir()
@@ -1178,7 +1177,7 @@ async fn ingest(
     // Both sides are resolved before comparing: on macOS /var is a symlink to
     // /private/var, so comparing a canonicalised path against a raw root
     // rejects perfectly legitimate transcripts.
-    let resolved = path.canonicalize().unwrap_or(path);
+    let resolved = crate::os::real(&path).unwrap_or(path);
     if !crate::watcher::is_followed(&resolved) {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -1826,7 +1825,7 @@ async fn relocate(
     if !from.is_absolute() || !to.is_absolute() {
         return Err(err(StatusCode::BAD_REQUEST, "give both folders in full"));
     }
-    let to = match to.canonicalize() {
+    let to = match crate::os::real(&to) {
         Ok(to) if to.is_dir() => to.to_string_lossy().into_owned(),
         _ => return refused(format!("{} is not a folder", body.to)),
     };

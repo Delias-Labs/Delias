@@ -2,6 +2,7 @@
 //! when its test ends, with every daemon that was started in it.
 
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -44,7 +45,13 @@ fn stop_daemons_in(dir: &Path) {
             return;
         }
         for pid in &found {
+            #[cfg(unix)]
             Command::new("kill").args([signal, pid]).status().ok();
+            #[cfg(windows)]
+            {
+                let _ = signal;
+                delias::os::end(pid.parse().unwrap());
+            }
         }
         let deadline = Instant::now() + Duration::from_secs(5);
         while !daemons_naming(&dir).is_empty() && Instant::now() < deadline {
@@ -73,7 +80,7 @@ fn daemons_naming(dir: &str) -> Vec<String> {
         .collect()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn daemons_naming(dir: &str) -> Vec<String> {
     let Ok(procs) = std::fs::read_dir("/proc") else {
         return Vec::new();
@@ -89,5 +96,21 @@ fn daemons_naming(dir: &str) -> Vec<String> {
                 && String::from_utf8_lossy(&read("environ")).contains(dir)
         })
         .map(|p| p.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[cfg(windows)]
+fn daemons_naming(dir: &str) -> Vec<String> {
+    sysinfo::System::new_all()
+        .processes()
+        .keys()
+        .map(|pid| pid.as_u32())
+        .filter(|pid| {
+            delias::os::process(*pid).is_some_and(|(args, env)| {
+                args.ends_with("delias daemon run")
+                    && env.iter().any(|(_, v)| v.to_string_lossy().contains(dir))
+            })
+        })
+        .map(|pid| pid.to_string())
         .collect()
 }

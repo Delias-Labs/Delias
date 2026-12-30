@@ -93,7 +93,7 @@ impl Place {
         }
         // Never a relative path: the key would land in whatever directory
         // the process happened to start in, and be lost from the next one.
-        let base = dirs::config_dir().context(
+        let base = crate::os::config_dir().context(
             "there is no home or config directory to keep the store's key in: \
              set HOME, XDG_CONFIG_HOME or DELIAS_KEY_FILE",
         )?;
@@ -186,7 +186,7 @@ impl std::fmt::Display for Place {
 /// key there until `delias key restore` puts it back.
 fn store_dir(db: &Path) -> PathBuf {
     let dir = dir_of(db);
-    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
+    crate::os::real(dir).unwrap_or_else(|_| dir.to_path_buf())
 }
 
 /// The directory `path` is in, `.` for a bare name.
@@ -200,7 +200,7 @@ fn dir_of(path: &Path) -> &Path {
 /// Make a name just put into `dir` survive a power cut. Some file systems
 /// refuse this for a directory; what was written is there all the same.
 fn flush_dir(dir: &Path) {
-    if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+    if let Err(e) = crate::os::flush_dir(dir) {
         tracing::warn!("could not flush {}: {e}", dir.display());
     }
 }
@@ -301,14 +301,13 @@ pub fn connect(path: &Path, place: &Place) -> Result<Connection> {
 /// own key, and only one of them can be kept.
 /// The directory is the real file's, so every link to a store takes one lock.
 fn locked_key(path: &Path, place: &Place) -> Result<(std::fs::File, Key)> {
-    let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let dir = std::fs::File::open(store_dir(&real))?;
-    dir.lock()?;
+    let real = crate::os::real(path).unwrap_or_else(|_| path.to_path_buf());
+    let lock = crate::os::lock_dir(&store_dir(&real))?;
     let key = match place.load()? {
         Some(key) => key,
         None => place.create(Key::random()?)?,
     };
-    Ok((dir, key))
+    Ok((lock, key))
 }
 
 /// What every message about a key that does not open the store ends with.
@@ -589,7 +588,7 @@ mod tests {
         assert!(!opens(&a, &kb));
         // A path through a link to the directory finds the same key.
         let link = dir("two-link").join("to-a");
-        std::os::unix::fs::symlink(a.parent().unwrap(), &link).unwrap();
+        crate::os::link(a.parent().unwrap(), &link).unwrap();
         let through = Place::for_store(&link.join("t.db"))
             .unwrap()
             .load()
@@ -639,7 +638,7 @@ mod tests {
         let place = Place::File(shared.join("key"));
         let [a, b] = ["two-links-a", "two-links-b"].map(|name| {
             let link = dir(name).join("delias.db");
-            std::os::unix::fs::symlink(&real, &link).unwrap();
+            crate::os::link(&real, &link).unwrap();
             link
         });
         let open = |link: &Path| crate::store::Store::open_keyed(link, &place).unwrap();
