@@ -1,0 +1,41 @@
+name: Repeat the tests
+
+# CI runs each test once, so one that fails now and then gets through and turns a
+# later run red. Started by hand, this runs them all again and again for half an
+# hour on every system, and shows what failed.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  repeat:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.92.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --no-run
+      - name: Repeat for half an hour
+        run: |
+          rounds=0 failed=0
+          while [ $SECONDS -lt 1800 ]; do
+            rounds=$((rounds + 1))
+            cargo test --no-fail-fast > round.txt 2>&1 || {
+              failed=$((failed + 1))
+              echo "--- round $rounds"
+              grep -A 4 -E '^test .* FAILED$|panicked at|^error' round.txt || tail -50 round.txt
+            }
+          done
+          echo "$rounds rounds, $failed with a failure"
+          test "$failed" -eq 0

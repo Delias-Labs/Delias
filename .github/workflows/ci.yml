@@ -22,8 +22,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       # Pinned to match rust-toolchain.toml. The action cannot read that file,
-      # so the version also appears in the perf job below and in release.yml,
-      # and all of them have to move together —
+      # so the version also appears in the perf job below, in repeat.yml and in
+      # release.yml, and all of them have to move together —
       # which is still better than a floating stable, where CI and a laptop
       # disagree about which lints exist and the difference surfaces as a red
       # build on a push that was checked clean.
