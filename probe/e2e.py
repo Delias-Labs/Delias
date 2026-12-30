@@ -324,17 +324,17 @@ if WINDOWS:
         check(f"the skill's status in {name}", code == 0 and "running on" in out.splitlines()[0] and '"history"' in out, (code, out))
         code, out, _ = run(*shell, "~/.local/bin/delias doctor")
         check(f"the skill's doctor in {name}", "hooks" in out and "cannot run them" not in out, (code, out))
-    # A copy made with `>` and read back on another machine.
-    for shell in ("powershell", "pwsh"):
-        file, there = work / f"{shell}.json", work / f"from-{shell}"
-        code, out, _ = run(shell, "-NoProfile", "-Command", f"& '{exe}' export > '{file}'")
-        print(f"      {shell} begins its file with {file.read_bytes()[:4]}")
-        more = {"DELIAS_HOME": str(there), "DELIAS_KEY_FILE": str(work / f"key-{shell}")}
-        code, out, _ = run(exe, "import", file, more=more)
-        back = run(exe, "export", "-o", there / "all.json", more=more)
-        same = lambda f: {m["content"] for m in json.loads(f.read_text(encoding="utf-8"))["memories"]}
-        run(exe, "export", "-o", work / "all.json")
-        check(f"a copy made with > in {shell} holds every letter", code == 0 and same(there / "all.json") == same(work / "all.json") and "größe" in str(same(work / "all.json")), (code, out, back))
+# A copy made with `>` and read back on another machine.
+for shell in ("powershell", "pwsh") if WINDOWS else ("sh",):
+    file, there = work / f"{shell}.json", work / f"from-{shell}"
+    there.mkdir()
+    begin = ("-NoProfile", "-Command", "& ") if WINDOWS else ("-c", "")
+    made = run(shell, *begin[:-1], f"{begin[-1]}'{exe}' export > '{file}'")
+    print(f"      {shell} begins its file with {file.read_bytes()[:4]}")
+    more = {"DELIAS_HOME": str(there), "DELIAS_KEY_FILE": str(work / f"key-{shell}")}
+    said = [made, run(exe, "import", file, more=more), run(exe, "export", "-o", there / "all.json", more=more), run(exe, "export", "-o", work / "all.json")]
+    here, back = ({m["content"] for m in json.loads(f.read_text(encoding="utf-8"))["memories"]} for f in (work / "all.json", there / "all.json"))
+    check(f"a copy made with > in {shell} holds every letter", here == back and "größe" in str(here), (said, here, back))
 code, out, _ = run(exe, "list", "--all")
 print(out)
 check("the project is the folder as people write it", str(app) in run(exe, "export")[1].replace("\\\\", "\\"), out)

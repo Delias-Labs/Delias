@@ -43,6 +43,7 @@ same place, but asks you nothing: run `delias install` in PowerShell afterwards 
 Three things to know:
 
 - Delias needs Claude Code 2.1.139 or later there, because it is started without a shell.
+  `delias doctor` tells you if yours is older.
 - The program is not signed yet. Smart App Control, where it is turned on, blocks an unsigned program
   that Microsoft does not know, and Windows has no way to allow a single one.
 - There is one build, for 64-bit x86. Windows on ARM runs it through its own emulation.
