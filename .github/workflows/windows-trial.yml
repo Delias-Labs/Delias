@@ -1,0 +1,37 @@
+name: Windows trial
+
+# Only on this branch, which never goes to main.
+on:
+  push:
+    branches: [windows-trial]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-trial
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  # The one of Git Bash makes paths that OpenSSL's build cannot use.
+  OPENSSL_SRC_PERL: C:/Strawberry/perl/bin/perl
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.92.0
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - name: Libraries
+        run: cargo build -p rusqlite -p candle-transformers -p rmcp -p ureq
+      - name: Build
+        run: cargo build --all-targets
+      - name: Test
+        run: cargo test --no-fail-fast
