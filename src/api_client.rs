@@ -57,7 +57,7 @@ pub const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long the daemon may take to be connected to, which a listening port on
 /// this machine does at once. A closed one is refused at once too, except on
 /// Windows, which goes on trying it for two seconds.
-const CONNECT: std::time::Duration = std::time::Duration::from_millis(300);
+pub const CONNECT: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Percent-encode a query-string value (avoids a urlencoding dependency).
 pub fn encode(s: &str) -> String {

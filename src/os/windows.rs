@@ -27,8 +27,10 @@ fn look<T>(
     take: impl Fn(&sysinfo::Process) -> T,
 ) -> Option<Option<T>> {
     let (pid, own) = (Pid::from_u32(pid), Pid::from_u32(std::process::id()));
+    // One that is asked for twice is dropped.
+    let asked = &[pid, own][usize::from(pid == own)..];
     let mut system = System::new();
-    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid, own]), true, what);
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(asked), true, what);
     system.process(own)?;
     Some(system.process(pid).map(take))
 }

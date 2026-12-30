@@ -197,7 +197,7 @@ pub fn run(config: Config) -> anyhow::Result<()> {
     // leaving that job stranded. (Jobs a stopped daemon left running are put
     // back by the extraction loop, once they are older than any job runs.)
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.port));
-    let listener = std::net::TcpListener::bind(addr)?;
+    let listener = listen(addr)?;
     listener.set_nonblocking(true)?;
     config.ensure_home()?;
     // Before the store, whose upgrade may take a while: others see who is coming.
@@ -215,6 +215,23 @@ pub fn run(config: Config) -> anyhow::Result<()> {
     // been answered by now; what is cut off is a call nobody waits for.
     rt.shutdown_timeout(std::time::Duration::from_secs(1));
     result
+}
+
+/// Take the port. Windows may keep that of a daemon that has just ended for a
+/// moment, when nobody answers there any more: that is waited for.
+fn listen(addr: std::net::SocketAddr) -> std::io::Result<std::net::TcpListener> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let port = std::net::TcpListener::bind(addr);
+        let taken = |e: &std::io::Error| e.kind() == std::io::ErrorKind::AddrInUse;
+        if !port.as_ref().is_err_and(taken)
+            || std::time::Instant::now() > until
+            || std::net::TcpStream::connect_timeout(&addr, crate::api_client::CONNECT).is_ok()
+        {
+            return port;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 async fn serve(
@@ -2557,6 +2574,26 @@ async fn search(
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    /// The port of a daemon that has ended may be taken by nobody who answers.
+    #[test]
+    fn a_port_that_is_about_to_be_free_is_waited_for() {
+        let left = tokio::net::TcpSocket::new_v4().unwrap();
+        left.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = left.local_addr().unwrap();
+        assert!(std::net::TcpListener::bind(addr).is_err());
+        let gone = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(left);
+        });
+        let port = super::listen(addr).unwrap();
+        gone.join().unwrap();
+        // One that answers is another daemon, and not waited for.
+        let begun = std::time::Instant::now();
+        assert!(super::listen(addr).is_err());
+        assert!(begun.elapsed() < Duration::from_secs(1));
+        drop(port);
+    }
 
     /// An answer that took half of what the hook's client waits, or more,
     /// may have been printed by nobody, and is not recorded as shown.
