@@ -3038,12 +3038,14 @@ mod tests {
         read(&f, &locked);
         assert_eq!(f.queued().len(), 1);
 
-        // History with a yes, where one of two files has lost its reader.
+        // History with a yes, where one of two files has lost its reader. It is
+        // another project's: a held neighbour may be this one's parent.
         let f = Fixture::with_prior_history();
         f.meta("history_at", &(crate::store::now() + 2).to_string());
         let locked = late(&f);
         read(&f, &locked);
-        let first = f.path.with_file_name("a.jsonl");
+        let first = f.path.with_file_name("other").join("a.jsonl");
+        std::fs::create_dir(first.parent().unwrap()).unwrap();
         std::fs::write(&first, said("a1", "a", old, "we settled on postgres")).unwrap();
         ingest_file(&f.store, &first, true).unwrap();
         let allowed = || f.allow_history();
