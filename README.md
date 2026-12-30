@@ -35,25 +35,31 @@ Code, Codex, and any other MCP client share the same memory.
 
 ## Quick start
 
-You need macOS or Linux. Let your agent do it, by sending it this:
+You need macOS or Linux. The easiest way is to send your agent this:
 
 ```
 Set up Delias for me. Follow what this prints: curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/plugins/delias/skills/setup/SKILL.md
 ```
 
-Or run it yourself:
+Or run one of these yourself.
+
+**YOLO curl**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.sh | sh
 ```
 
-Or `npx @delias-labs/delias install`.
+**npx**
 
-The script downloads one binary to `~/.local/bin` and runs `delias install`, which
-registers Delias with Claude Code, Codex, and the Claude desktop app, starts the daemon,
-and connects a model to write notes with: an API key it finds in your environment, a local
-model, or your Claude Code plan. Your conversations are sent to that model. [Models and
-cost](docs/models.md) says how to choose another. Restart your agent, then try it:
+```sh
+npx @delias-labs/delias install
+```
+
+Each puts one binary on your machine and runs `delias install`, which registers Delias with
+Claude Code, Codex, and the Claude desktop app, starts the daemon, and connects a model to
+write notes with: an API key it finds in your environment, a local model, or your Claude Code
+plan. Your conversations are sent to that model. [Models and cost](docs/models.md) says how to
+choose another. Restart your agent, then try it:
 
 1. Tell your agent: "Remember that our weekly report goes out on Thursday."
 2. Start a new session in the same project.
