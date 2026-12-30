@@ -171,6 +171,14 @@ if WINDOWS:
         check(f"a folder the user chose is not put on PATH: {theirs}", code == 0 and "is not on your PATH" in out and lasting() == without, (code, out, lasting()))
     aside = exe.with_name("aside.exe")
     exe.rename(aside)
+    # A first install that is cut short before the program is in place: a folder stands where it goes.
+    blocked = pathlib.Path(f"{exe}.new")
+    blocked.mkdir()
+    (blocked / "delias.exe").mkdir()
+    code, out, took = run(*again, timeout=300)
+    check("a first install that is cut short has PATH done before the program", code != 0 and not exe.exists() and folder in lasting().split(";"), (code, out, os.listdir(exe.parent), lasting()))
+    blocked.rename(work / "blocked")
+    lasting(without)
     code, out, took = run(*again, timeout=300, more={"PATH": folder + ";" + env.get("PATH", env.get("Path", ""))})
     check("a first install adds it where only the shell has it", code == 0 and folder in lasting().split(";"), (code, out, lasting()))
     # curl in Git Bash, and npx: both end in the same installer.
@@ -282,7 +290,7 @@ for agent in agents:
     question = "On which day do releases of the größe app go out?"
     code, out, took = run(*tell, question, timeout=180)
     sent = json.dumps([b for _, b in asked[before:]], ensure_ascii=False)
-    check(f"the next {agent} session is given the note, {took:.0f} s", code == 0 and "go out on Fridays" in sent, (code, out, sent[-900:]))
+    check(f"the next {agent} session is given the note, letter for letter, {took:.0f} s", code == 0 and "Releases of the größe app go out on Fridays" in sent, (code, out, sent[-900:]))
     # Without a daemon the agent starts it, and must neither wait for its end nor take it along.
     run(exe, "daemon", "stop")
     check("the daemon stops", not health())
@@ -307,6 +315,26 @@ if WINDOWS:
     del env["DELIAS_LOCAL_URL"]
     code, out, _ = run(exe, "setup")
     check("a local model is found", "ollama (qwen)" in run(exe, "status")[1], out[-900:] + run(exe, "status")[1])
+if WINDOWS:
+    # What the setup skill has an agent run, in each shell it may have.
+    bash = r"C:\Program Files\Git\bin\bash.exe"
+    for shell in (["powershell", "-NoProfile", "-Command"], ["pwsh", "-NoProfile", "-Command"], [bash, "-c"]):
+        name = pathlib.Path(shell[0]).stem
+        code, out, _ = run(*shell, "~/.local/bin/delias status")
+        check(f"the skill's status in {name}", code == 0 and "running on" in out.splitlines()[0] and '"history"' in out, (code, out))
+        code, out, _ = run(*shell, "~/.local/bin/delias doctor")
+        check(f"the skill's doctor in {name}", "hooks" in out and "cannot run them" not in out, (code, out))
+    # A copy made with `>` and read back on another machine.
+    for shell in ("powershell", "pwsh"):
+        file, there = work / f"{shell}.json", work / f"from-{shell}"
+        code, out, _ = run(shell, "-NoProfile", "-Command", f"& '{exe}' export > '{file}'")
+        print(f"      {shell} begins its file with {file.read_bytes()[:4]}")
+        more = {"DELIAS_HOME": str(there), "DELIAS_KEY_FILE": str(work / f"key-{shell}")}
+        code, out, _ = run(exe, "import", file, more=more)
+        back = run(exe, "export", "-o", there / "all.json", more=more)
+        same = lambda f: {m["content"] for m in json.loads(f.read_text(encoding="utf-8"))["memories"]}
+        run(exe, "export", "-o", work / "all.json")
+        check(f"a copy made with > in {shell} holds every letter", code == 0 and same(there / "all.json") == same(work / "all.json") and "größe" in str(same(work / "all.json")), (code, out, back))
 code, out, _ = run(exe, "list", "--all")
 print(out)
 check("the project is the folder as people write it", str(app) in run(exe, "export")[1].replace("\\\\", "\\"), out)

@@ -297,8 +297,8 @@ fn login_in(said: &Value, gateway: bool) -> Result<Login, Why> {
 /// Known limit: one set by an administrator (managed settings) is not seen.
 fn behind_a_gateway() -> bool {
     let set = std::env::var("ANTHROPIC_BASE_URL").ok().or_else(|| {
-        let text = std::fs::read_to_string(Config::claude_settings_path()).ok()?;
-        let settings: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+        let text = crate::os::read_text(&Config::claude_settings_path()).ok()?;
+        let settings: Value = serde_json::from_str(&text).ok()?;
         Some(settings["env"]["ANTHROPIC_BASE_URL"].as_str()?.to_string())
     });
     set.is_some_and(|url| !url.is_empty() && !url.starts_with("https://api.anthropic.com"))

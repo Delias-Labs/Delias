@@ -11,9 +11,9 @@ use crate::store::{Memory, iso};
 use anyhow::{Context, Result};
 pub use claude::claude_indicator;
 use claude::{
-    COMMANDS, Start, command_names, desktop_configs, has_mcp_entry, install_commands,
-    install_hooks, install_indicator, register_desktop, register_via_cli, register_via_json,
-    registered_with,
+    COMMANDS, Start, command_names, desktop_configs, has_mcp_entry, hooks_do_not_run,
+    install_commands, install_hooks, install_indicator, register_desktop, register_via_cli,
+    register_via_json, registered_with,
 };
 pub use codex::{codex_statusline, codex_statusline_named};
 use codex::{install_codex, register_codex_mcp};
@@ -263,7 +263,8 @@ fn via_editor(initial: &str) -> Result<String> {
         if !status.success() {
             anyhow::bail!("{editor} exited with {status}");
         }
-        Ok(std::fs::read_to_string(&path)?)
+        // The Notepad of Windows ends a line in two characters.
+        Ok(crate::os::read_text(&path)?.replace("\r\n", "\n"))
     })();
     if let Err(e) = std::fs::remove_dir_all(&dir) {
         eprintln!(
@@ -536,6 +537,9 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     match install_hooks(&hooks, &exe, Start::CLAUDE_CODE)? {
         0 => println!("· hooks already registered"),
         n => println!("· registered {n} hooks in {}", hooks.display()),
+    }
+    if let Some(why) = hooks_do_not_run() {
+        println!("  but {why}");
     }
     match install_commands(&Config::claude_dir())?.as_slice() {
         [] => println!(
@@ -1736,10 +1740,27 @@ pub fn export(config: &Config, out: Option<std::path::PathBuf>) -> Result<()> {
             // Not before the store is open: opening can hand a new key to a
             // child process, where a failed write has to stay an error.
             end_quietly_on_a_closed_pipe();
-            println!("{text}");
+            // PowerShell reads what a program prints in its console's own code
+            // page, and `>` saves what it read.
+            println!("{}", if cfg!(windows) { ascii(&text) } else { text });
         }
     }
     Ok(())
+}
+
+/// The same JSON in ASCII alone, which every code page reads alike.
+fn ascii(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c.is_ascii() {
+            out.push(c);
+            continue;
+        }
+        for unit in c.encode_utf16(&mut [0; 2]) {
+            out += &format!("\\u{unit:04x}");
+        }
+    }
+    out
 }
 
 /// From here on `delias search x | head -1` ends as `grep` would, instead of
@@ -1756,7 +1777,9 @@ pub fn end_quietly_on_a_closed_pipe() {
         let others = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |panic| {
             let said = panic.payload_as_str().unwrap_or_default();
-            if said.starts_with("failed printing to stdout") {
+            // Its two words for a pipe that nobody reads.
+            let closed = ["(os error 109)", "(os error 232)"];
+            if closed.iter().any(|e| said.ends_with(e)) {
                 std::process::exit(1);
             }
             others(panic)
@@ -1822,7 +1845,7 @@ pub fn key_restore(config: &Config) -> Result<()> {
 /// to run twice, and safe to run over a store that has since moved on.
 pub fn import(config: &Config, file: std::path::PathBuf) -> Result<()> {
     let text =
-        std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+        crate::os::read_text(&file).with_context(|| format!("reading {}", file.display()))?;
     let doc: serde_json::Value = serde_json::from_str(&text)?;
     let rows: Vec<crate::store::Memory> =
         serde_json::from_value(doc.get("memories").cloned().unwrap_or_default())

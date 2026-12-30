@@ -168,6 +168,7 @@ fn export_and_import_keep_the_scope() {
     assert!(rows[1].get("scope").is_none(), "{}", rows[1]);
 
     let other = Daemon::start();
+    std::fs::write(&file, as_powershell_saves(&doc.to_string())).unwrap();
     let (out, ok) = other.cli(&["import", file.to_str().unwrap()]);
     assert!(ok, "{out}");
     let back = other.get("/api/memories?view=team%3Acore");

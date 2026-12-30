@@ -754,7 +754,7 @@ const STATUSLINE_URI: &str = "ui://delias/statusline";
 
 /// Whether Codex's footer is Delias's in this user's Codex config.
 fn statusline_chosen() -> bool {
-    std::fs::read_to_string(Config::codex_home().join("config.toml"))
+    crate::os::read_text(&Config::codex_home().join("config.toml"))
         .is_ok_and(|t| crate::cli::codex_statusline_named(&t))
 }
 

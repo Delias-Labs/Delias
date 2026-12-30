@@ -1,9 +1,9 @@
 //! `delias doctor`: every check, and the repair of what can be repaired.
 
 use super::claude::{
-    COMMANDS, Start, command_names, desktop_configs, has_mcp_entry, install_commands,
-    install_hooks, install_indicator, register_desktop, register_via_cli, register_via_json,
-    registered_with,
+    COMMANDS, Start, command_names, desktop_configs, has_mcp_entry, hooks_do_not_run,
+    install_commands, install_hooks, install_indicator, register_desktop, register_via_cli,
+    register_via_json, registered_with,
 };
 use super::codex::{Footer, codex_footer_default, register_codex_mcp};
 use super::{own_exe, print_steering};
@@ -203,6 +203,10 @@ fn hooks(exe: &str, tally: &mut Tally) -> Result<()> {
             tally.fixed += 1;
             println!("· hooks          {n} needed repair — fixed");
         }
+    }
+    if let Some(why) = hooks_do_not_run() {
+        tally.problems += 1;
+        println!("                 but {why}");
     }
     Ok(())
 }

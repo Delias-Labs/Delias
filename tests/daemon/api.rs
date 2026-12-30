@@ -713,13 +713,15 @@ fn an_edited_memory_is_not_left_in_the_temp_folder() {
     std::fs::create_dir(&temp).unwrap();
     for (exit, content) in [
         (1, "deploys go out on Tuesdays"),
-        (0, "deploys go out on Fridays"),
+        // As Notepad may save it: a mark before it, and two characters an end
+        // of line.
+        (0, "deploys go out on Fridays\nafter noon"),
     ] {
         let editor = d.home.join("editor");
         write_script(
             &editor,
             &format!(
-                "#!/bin/sh\nls -ld \"$(dirname \"$1\")\" > '{}'\ncp \"$1\" \"$1~\"\necho 'deploys go out on Fridays' > \"$1\"\nexit {exit}\n",
+                "#!/bin/sh\nls -ld \"$(dirname \"$1\")\" > '{}'\ncp \"$1\" \"$1~\"\nprintf '\\357\\273\\277deploys go out on Fridays\\r\\nafter noon\\r\\n' > \"$1\"\nexit {exit}\n",
                 d.home.join("seen").display()
             ),
         );
@@ -793,6 +795,18 @@ fn a_printing_command_whose_reader_has_gone_ends_quietly() {
             !said.contains("panicked") && !said.contains("Broken pipe"),
             "{args:?}: {said}"
         );
+    }
+    // A disk with no room left is no reader that has gone. On Windows a file
+    // that is only read stands for it.
+    #[cfg(not(target_os = "macos"))]
+    {
+        let full = match cfg!(windows) {
+            true => std::fs::File::open(d.home.join("delias.db")),
+            false => std::fs::File::create("/dev/full"),
+        };
+        let mut export = delias(&d.home, d.port);
+        let out = export.arg("export").stdout(full.unwrap()).output().unwrap();
+        assert!(!out.status.success() && !out.stderr.is_empty(), "{out:?}");
     }
     // One that repairs is not ended without a word halfway through.
     let (reader, writer) = std::io::pipe().unwrap();

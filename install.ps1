@@ -48,6 +48,27 @@
     $version = & "$tmp\delias.exe" --version
     if ($LASTEXITCODE) { throw 'the new delias.exe does not run here' }
     New-Item -ItemType Directory -Force $bin | Out-Null
+
+    # As it is written there: a part such as %JAVA_HOME% has to stay one.
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    $path = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+    # What a new terminal gets. The one that runs this may have added more itself.
+    $all = "$path;" + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $there = [Environment]::ExpandEnvironmentVariables($all) -split ';' | ForEach-Object { $_.TrimEnd('\') }
+    if ($there -contains $bin.TrimEnd('\')) {
+      # Nothing to do.
+    } elseif (-not $first -or $bin -ne $own) {
+      # A folder the user chose, or has taken out of PATH since, is theirs to add.
+      Write-Host "- $bin is not on your PATH"
+    } else {
+      $key.SetValue('Path', (@($bin) + @($path -split ';' | Where-Object { $_ }) -join ';'), 'ExpandString')
+      # Only this call tells the programs that run, so that a new terminal knows.
+      [Environment]::SetEnvironmentVariable('DELIAS_PATH_SET', $null, 'User')
+      Write-Host "- added $bin to your PATH; terminals open now do not know it yet"
+    }
+    $key.Close()
+
+    # The program comes last: where it is, an install has done all the rest.
     # Into its folder first: from another disk it is copied, which can fail.
     Move-Item -Force "$tmp\delias.exe" "$exe.new"
     # A program that runs can be renamed and not replaced. What the last
@@ -63,25 +84,6 @@
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
   }
   Write-Host "- installed $version to $bin"
-
-  # As it is written there: a part such as %JAVA_HOME% has to stay one.
-  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
-  $path = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-  # What a new terminal gets. The one that runs this may have added more itself.
-  $all = "$path;" + [Environment]::GetEnvironmentVariable('Path', 'Machine')
-  $there = [Environment]::ExpandEnvironmentVariables($all) -split ';' | ForEach-Object { $_.TrimEnd('\') }
-  if ($there -contains $bin.TrimEnd('\')) {
-    # Nothing to do.
-  } elseif (-not $first -or $bin -ne $own) {
-    # A folder the user chose, or has taken out of PATH since, is theirs to add.
-    Write-Host "- $bin is not on your PATH"
-  } else {
-    $key.SetValue('Path', (@($bin) + @($path -split ';' | Where-Object { $_ }) -join ';'), 'ExpandString')
-    # Only this call tells the programs that run, so that a new terminal knows.
-    [Environment]::SetEnvironmentVariable('DELIAS_PATH_SET', $null, 'User')
-    Write-Host "- added $bin to your PATH; terminals open now do not know it yet"
-  }
-  $key.Close()
 
   # Skipped when something else is going to do it.
   if (-not $env:DELIAS_SKIP_INSTALL) {

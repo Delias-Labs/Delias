@@ -24,6 +24,24 @@ pub struct Seen {
     pub shell: bool,
 }
 
+/// A text that a person may have written or saved, whatever they did it with:
+/// on Windows some programs begin one with a mark, which is no part of it, and
+/// its own PowerShell writes UTF-16.
+pub fn read_text(path: &std::path::Path) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    let text = match bytes.strip_prefix(&[0xff, 0xfe]) {
+        Some(wide) => {
+            let wide = wide
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]));
+            String::from_utf16(&wide.collect::<Vec<_>>()).ok()
+        }
+        None => String::from_utf8(bytes).ok(),
+    }
+    .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "not UTF-8 text"))?;
+    Ok(text.trim_start_matches('\u{feff}').into())
+}
+
 /// Is a program of this name one that only runs others?
 fn runs_others(name: &str) -> bool {
     const STEPPED_OVER: [&str; 18] = [

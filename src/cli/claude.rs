@@ -216,6 +216,29 @@ impl Start {
     }
 }
 
+/// The first Claude Code that gives a hook its arguments (`Start::Directly`).
+const TAKES_ARGUMENTS: [u64; 3] = [2, 1, 139];
+
+/// Why the hooks registered with the user's Claude Code do nothing, where it is
+/// older than how they are started.
+pub(super) fn hooks_do_not_run() -> Option<String> {
+    let direct = Start::CLAUDE_CODE == Start::Directly;
+    let exe = direct.then(crate::claude_code::binary)?.ok()?;
+    let version = crate::update::version_at(&exe);
+    takes_no_arguments(&version).then(|| {
+        format!(
+            "{version} cannot run them: Delias needs 2.1.139 or later. Run `claude update`, \
+             then restart Claude Code"
+        )
+    })
+}
+
+/// `version`: `2.1.100 (Claude Code)`.
+pub(super) fn takes_no_arguments(version: &str) -> bool {
+    let number = version.split_whitespace().next().unwrap_or_default();
+    crate::update::version(number).is_some_and(|version| version < TAKES_ARGUMENTS)
+}
+
 /// `exe` as PowerShell calls it, whatever the path holds.
 fn called(exe: &str) -> String {
     format!("& '{}'", exe.replace('\'', "''"))

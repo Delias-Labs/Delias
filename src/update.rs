@@ -89,7 +89,7 @@ pub fn lasting_exe() -> std::io::Result<PathBuf> {
 }
 
 /// What the binary at `exe` says its version is.
-fn version_at(exe: &Path) -> String {
+pub fn version_at(exe: &Path) -> String {
     std::process::Command::new(exe)
         .arg("--version")
         .output()
@@ -106,7 +106,7 @@ fn is_newer(tag: &str, current: &str) -> bool {
 
 /// `v1.2.3`, `1.2.3` or `1.2.3-rc1` as three numbers; anything else is no
 /// version, and never newer.
-fn version(s: &str) -> Option<[u64; 3]> {
+pub fn version(s: &str) -> Option<[u64; 3]> {
     let core = s.trim().trim_start_matches('v').split(['-', '+']).next()?;
     let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
     let v = [parts.next()??, parts.next()??, parts.next()??];

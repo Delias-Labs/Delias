@@ -37,6 +37,10 @@ fn look<T>(
 
 /// The process with this number; the outer `None` where the system cannot say.
 pub fn seen(pid: u32) -> Option<Option<Seen>> {
+    // The number of no process: Windows counts its idle time under it.
+    if pid == 0 {
+        return Some(None);
+    }
     let what = ProcessRefreshKind::nothing;
     let found = look(pid, what().with_cmd(UpdateKind::Always), |p| {
         let name = p.name().to_string_lossy().to_lowercase();
@@ -45,6 +49,10 @@ pub fn seen(pid: u32) -> Option<Option<Seen>> {
         let shell = runs_others(name.trim_end_matches(".exe")) || p.cmd().iter().any(npx);
         (p.parent().map(Pid::as_u32), p.start_time(), shell)
     })?;
+    // The system tells no start time of a process that may not be opened.
+    if matches!(found, Some((_, 0, _))) {
+        return None;
+    }
     Some(found.map(|(parent, started, shell)| {
         Seen {
             // Windows keeps the number of a parent that is gone, and may have
@@ -103,8 +111,8 @@ const APART: u32 = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
 /// Start a program that a signal to this one's group does not reach, with all
 /// that it starts in a group of its own.
 pub fn start_group(cmd: &mut Command) -> io::Result<(Child, Group)> {
-    let child = cmd.creation_flags(APART).spawn()?;
-    let group = Group::of(&child)?;
+    let mut child = cmd.creation_flags(APART).spawn()?;
+    let group = Group::of(&child).inspect_err(|_| drop(child.kill()))?;
     Ok((child, group))
 }
 
@@ -164,6 +172,8 @@ pub fn may_start_apart() -> bool {
 pub struct Group(Arc<(OwnedHandle, OwnedHandle)>);
 
 impl Group {
+    /// Known limit: what the program starts before it is in the job, in its
+    /// first instant, does not end with the group.
     fn of(child: &Child) -> io::Result<Self> {
         let group = Self::around(child)?;
         // SAFETY: both are open for as long as the group lives. A program that
@@ -324,6 +334,56 @@ mod tests {
             p.wait().unwrap();
             assert_eq!(seen(p.id()), Some(None));
         }
+    }
+
+    /// Such as one of another user's, or one started as administrator.
+    #[test]
+    fn a_process_that_may_not_be_opened_is_not_taken_for_gone() {
+        use windows_sys::Win32::Security::*;
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        let mut child = Command::new("findstr")
+            .arg("x")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _open = child.stdin.take();
+        let id = child.id();
+        let key = |started: &str| format!("{id}:{started}");
+        let known = seen(id).flatten().unwrap().started;
+        assert!(crate::watcher::is_running(&key(&known)));
+        assert!(!crate::watcher::is_running(&key("1")));
+        // SAFETY: plain structures of the sizes given with them.
+        unsafe {
+            // PowerShell has whoever it starts open any process.
+            let mut token = std::ptr::null_mut();
+            let mut any: TOKEN_PRIVILEGES = std::mem::zeroed();
+            any.PrivilegeCount = 1;
+            OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token);
+            LookupPrivilegeValueW(std::ptr::null(), SE_DEBUG_NAME, &mut any.Privileges[0].Luid);
+            let none = std::ptr::null_mut();
+            AdjustTokenPrivileges(token, 0, &any, 0, none, std::ptr::null_mut());
+            let mut nobody: ACL = std::mem::zeroed();
+            let mut rights: SECURITY_DESCRIPTOR = std::mem::zeroed();
+            let at = (&raw mut rights).cast();
+            assert_ne!(
+                InitializeAcl(&mut nobody, size_of::<ACL>() as u32, ACL_REVISION),
+                0
+            );
+            assert_ne!(InitializeSecurityDescriptor(at, 1), 0);
+            assert_ne!(SetSecurityDescriptorDacl(at, 1, &nobody, 0), 0);
+            let process = child.as_raw_handle() as HANDLE;
+            assert_ne!(
+                SetKernelObjectSecurity(process, DACL_SECURITY_INFORMATION, at),
+                0
+            );
+        }
+        assert_eq!(seen(id), None);
+        assert!(crate::watcher::is_running(&key(&known)));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!crate::watcher::is_running(&key(&known)));
+        // The parent of a process whose own is gone.
+        assert_eq!(seen(0), Some(None));
     }
 
     #[test]

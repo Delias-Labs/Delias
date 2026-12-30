@@ -93,15 +93,15 @@ impl Place {
         // Never a relative path: the key would land in whatever directory
         // the process happened to start in, and be lost from the next one.
         let base = crate::os::config_dir().context(
-            "there is no home or config directory to keep the store's key in: \
-             set HOME, XDG_CONFIG_HOME or DELIAS_KEY_FILE",
+            "there is no home directory to keep the store's key in: name a file for it, \
+             by its full path, in DELIAS_KEY_FILE",
         )?;
         Ok(Self::File(keys_in(&base.join("delias"), &dir)))
     }
 
     pub fn load(&self) -> Result<Option<Key>> {
         let text = match self {
-            Self::File(path) => match std::fs::read_to_string(path) {
+            Self::File(path) => match crate::os::read_text(path) {
                 Ok(text) => text,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
                 Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),

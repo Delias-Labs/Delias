@@ -9,8 +9,8 @@ The user asks you so that they do not have to do it themselves. Take every step 
 your messages short and plain. Run these commands outside your sandbox, if you have one. Write
 `~/.local/bin/delias` in full, also to the user, unless `delias` is somewhere else on this machine.
 
-1. **Install,** unless `~/.local/bin/delias status | head -1` says that the daemon is running. Leave
-   out the first command if the program is there:
+1. **Install,** unless the first line of `~/.local/bin/delias status` says that the daemon is running.
+   Leave out the first command if the program is there:
 
    ```sh
    curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.sh | DELIAS_SKIP_INSTALL=1 sh
@@ -26,8 +26,8 @@ your messages short and plain. Run these commands outside your sandbox, if you h
 
    If the user named a model, connect it between the two commands, as
    [Models and cost](https://github.com/Delias-Labs/Delias/blob/main/docs/models.md) says. For a
-   local one, do all that "Fully local" there says, and put its variables in front of every `delias`
-   command you run, from the first on. Tell the user about its limit: whenever Delias starts without
+   local one, do all that "Fully local" there says, and set its variables for every `delias` command
+   you run, from the first on. Tell the user about its limit: whenever Delias starts without
    those variables, it takes an API key that is exported or was saved before. Wait if a model takes
    something from the user. If they named none, Delias looks for one itself.
 
@@ -50,10 +50,10 @@ your messages short and plain. Run these commands outside your sandbox, if you h
      and continue**, or **Review hooks** to look first.
    - If `doctor` advises a copy of the store's key, they get it with `~/.local/bin/delias key show`
      in their own terminal.
-   - If `~/.local/bin/delias status | grep '"history"'` says `false`, ask whether that model should
-     also read the sessions from before the install. Say how many there are and how large, if the
-     install said so, and what one stretch costs by Models and cost: a session takes one or more.
-     After a yes, run `~/.local/bin/delias history >/dev/null`.
+   - If `"history"` is `false` in what `~/.local/bin/delias status` prints, ask whether that model
+     should also read the sessions from before the install. Say how many there are and how large, if
+     the install said so, and what one stretch costs by Models and cost: a session takes one or more.
+     After a yes, run `~/.local/bin/delias history` and discard its output, which holds memories.
 
 Ask before you change a model that is connected, and before `delias setup --claude-code`,
 `delias resume`, or `delias relocate`: they change who reads the conversations, may cost money, or

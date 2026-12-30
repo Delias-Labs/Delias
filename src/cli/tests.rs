@@ -420,15 +420,69 @@ fn written_config_is_owner_only() {
     assert_eq!(mode & 0o777, 0o600, "config holds credentials");
 }
 
-/// Some programs on Windows begin a text file with a mark of its encoding.
+/// On Windows some programs begin a text with a mark, and its own PowerShell
+/// saves UTF-16.
 #[test]
-fn a_mark_before_the_text_is_not_part_of_it() {
-    let path = tmp_config("\u{feff}{\"model\": \"opus\"}");
-    assert_eq!(read_json(&path).unwrap()["model"], "opus");
-    let path = tmp_config("\u{feff}[mcp_servers.delias]\r\ncommand = \"old\"\r\n");
-    super::codex::register_codex_mcp(&path, "/bin/delias", None).unwrap();
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(text.matches("[mcp_servers.delias]").count(), 1, "{text}");
+fn a_text_is_read_whatever_program_saved_it() {
+    let config = Config {
+        home: crate::store::scratch("delias-saved"),
+        port: 0,
+    };
+    let path = config.home.join("text");
+    for wide in [false, true] {
+        let save = |path: &std::path::Path, text: &str| {
+            let text = format!("\u{feff}{text}");
+            let units = text.encode_utf16().flat_map(u16::to_le_bytes);
+            let bytes = if wide { units.collect() } else { text.into() };
+            std::fs::write::<_, Vec<u8>>(path, bytes).unwrap();
+        };
+        save(&path, r#"{"model": "größe"}"#);
+        assert_eq!(read_json(&path).unwrap()["model"], "größe");
+
+        save(&path, "[mcp_servers.delias]\r\ncommand = \"old\"\r\n");
+        super::codex::register_codex_mcp(&path, "/bin/delias", None).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches("[mcp_servers.delias]").count(), 1, "{text}");
+
+        save(&path, &"5e".repeat(32));
+        let key = crate::encrypt::Place::File(path.clone()).load();
+        assert_eq!(key.unwrap().unwrap().hex(), "5e".repeat(32));
+
+        let settings = r#"{"extraction": {"provider": "anthropic", "key": "k", "model": "größe"}}"#;
+        save(&config.config_path(), settings);
+        let chosen = || config.saved_compute().unwrap().label();
+        assert_eq!(chosen(), "anthropic (größe)");
+        config.save_flag("codex_statusline", false).unwrap();
+        assert_eq!(chosen(), "anthropic (größe)");
+    }
+    std::fs::write(&path, b"gr\xf6\xdfe").unwrap();
+    assert!(read_json(&path).is_err(), "letters of an unknown kind");
+}
+
+/// PowerShell reads what a program prints in its console's own code page.
+#[test]
+fn json_in_ascii_says_the_same() {
+    let doc = json!({ "größe": ["\"日本\"\n", "🦔", "a\\u00f6"] });
+    let text = ascii(&doc.to_string());
+    assert!(text.is_ascii(), "{text}");
+    let back: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, doc);
+}
+
+#[test]
+fn a_claude_code_that_gives_a_hook_no_arguments_is_told_by_its_version() {
+    for (version, old) in [
+        ("2.1.138 (Claude Code)", true),
+        ("1.0.128 (Claude Code)", true),
+        ("2.1.139 (Claude Code)", false),
+        ("2.2.0", false),
+        ("3.0.0 (Claude Code)", false),
+        // One that did not say.
+        ("", false),
+        ("error: unknown option", false),
+    ] {
+        assert_eq!(super::claude::takes_no_arguments(version), old, "{version}");
+    }
 }
 
 #[test]

@@ -457,6 +457,12 @@ impl Daemon {
     }
 }
 
+/// `text` as the PowerShell of Windows writes it to a file with `>`.
+fn as_powershell_saves(text: &str) -> Vec<u8> {
+    let units = format!("\u{feff}{text}");
+    units.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
 /// A stand-in server on a port of its own, for as long as the test runs:
 /// each request, read whole, is answered with the status and body `reply`
 /// gives for its text. One thread per connection, so a slow answer holds up

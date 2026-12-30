@@ -33,6 +33,7 @@ if [ "$1 $2" = "auth status" ]; then
   cat login
   exit 0
 fi
+[ "$1" = --version ] && cat version && exit 0
 echo call >> calls
 echo "$cd_to" > cwd
 env > env
@@ -53,6 +54,7 @@ cat $answer
         write_script(&path, &script);
         let fake = Self { dir };
         fake.write("stderr", "");
+        fake.write("version", "2.1.139 (Claude Code)");
         fake.write("opening", &format!("{}\n", opening("none")));
         fake.write(
             "signed-out",
@@ -741,9 +743,29 @@ fn a_claude_code_behind_a_gateway_is_not_taken_unasked() {
     )
     .unwrap();
     settings["env"] = serde_json::json!({ "ANTHROPIC_BASE_URL": GATEWAY });
-    std::fs::write(d.home.join(".claude/settings.json"), settings.to_string()).unwrap();
-    let out = d.install(&[(name, &path)]);
-    assert!(out.contains("One thing left"), "from its settings: {out}");
+    let settings = settings.to_string();
+    for saved in [settings.clone().into(), as_powershell_saves(&settings)] {
+        std::fs::write(d.home.join(".claude/settings.json"), saved).unwrap();
+        let out = d.install(&[(name, &path)]);
+        assert!(out.contains("One thing left"), "from its settings: {out}");
+    }
+}
+
+/// Hooks are started on Windows in a way that an older Claude Code does not
+/// know, and nothing works until it is updated.
+#[cfg(windows)]
+#[test]
+fn a_claude_code_too_old_for_the_hooks_is_named() {
+    let claude = FakeClaude::new();
+    let (name, path) = claude.env();
+    let d = claude.unchosen(0);
+    for (version, told) in [("2.1.138", true), ("2.1.139", false)] {
+        claude.write("version", &format!("{version} (Claude Code)"));
+        for command in ["install", "doctor"] {
+            let (out, _) = d.cli_with(&[(name, &path)], &[command]);
+            assert_eq!(out.contains("claude update"), told, "{command}: {out}");
+        }
+    }
 }
 
 /// A plan that was chosen and has since been swapped for a key is not spent in

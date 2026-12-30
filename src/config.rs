@@ -113,7 +113,7 @@ impl Config {
 
     /// The whole file; `Null` when it is not there or is no JSON.
     fn read(&self) -> serde_json::Value {
-        std::fs::read_to_string(self.config_path())
+        crate::os::read_text(&self.config_path())
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default()
@@ -179,7 +179,7 @@ impl Config {
     fn write_config(&self, change: impl FnOnce(&mut serde_json::Value)) -> std::io::Result<()> {
         self.ensure_home()?;
         let path = self.config_path();
-        let text = match std::fs::read_to_string(&path) {
+        let text = match crate::os::read_text(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
             Ok(text) if text.trim().is_empty() => "{}".to_string(),
             text => text?,

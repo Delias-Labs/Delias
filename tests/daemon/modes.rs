@@ -1426,6 +1426,11 @@ fn codex_s_footer_shows_delias_unless_declined() {
     );
     let (tool, resources, _) = listed("claude-code");
     assert!(tool.is_none() && !resources, "offered to another client");
+    let as_it_was = read();
+    std::fs::write(&toml, format!("\u{feff}[tui]\n{ours}\n")).unwrap();
+    let (tool, ..) = listed("codex-mcp-client");
+    assert!(tool.is_some(), "not seen after a mark");
+    std::fs::write(&toml, as_it_was).unwrap();
     let (tool, resources, mut shim) = listed("codex-mcp-client");
     let tool = tool.expect("offered to Codex");
     assert!(resources);
