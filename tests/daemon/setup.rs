@@ -1254,6 +1254,8 @@ fn a_daemon_that_would_end_with_its_agent_is_replaced() {
     let hold = std::process::Stdio::piped;
     let mut mcp = delias(&home, port);
     mcp.arg("mcp").stdin(hold()).stdout(hold()).stderr(hold());
+    // As from a daemon that took over from another one before.
+    mcp.env("DELIAS_REPLACES_TIED", "1");
     let (_mcp, agent) = delias::os::start_group(&mut mcp).unwrap();
     let pid = || std::fs::read_to_string(home.join("deliasd.pid")).unwrap_or_default();
     let status = || {
@@ -1289,6 +1291,67 @@ fn a_daemon_that_would_end_with_its_agent_is_replaced() {
         .args(["daemon", "stop"])
         .output()
         .unwrap();
+}
+
+/// Where the agent itself is held by what ends all it started, nobody does
+/// better than the first daemon. One takes its place all the same, and stays.
+#[cfg(windows)]
+#[test]
+#[ignore = "cargo ends all that its tests start: ci.yml runs this one without it"]
+fn a_daemon_that_would_end_with_whoever_holds_the_agent_is_replaced_once() {
+    use std::io::{BufRead, Write};
+    let home = scratch("delias-nested");
+    let port = free_port();
+    // Node lets what its children start leave it, and has no say further out.
+    let agent = r#"
+        const { spawn, spawnSync } = require('child_process');
+        spawn(process.env.EXE, ['mcp'], { stdio: ['pipe', 'ignore', 'ignore'] });
+        process.stdin.on('data', () => {
+            const input = '{"transcript_path": "/none", "session_id": "s"}';
+            spawnSync(process.env.EXE, ['hook', 'stop'], { input });
+            console.log('answered');
+        });"#;
+    let like = delias(&home, port);
+    let mut node = Command::new("node");
+    node.args(["-e", agent]).env("EXE", like.get_program());
+    node.envs(
+        like.get_envs()
+            .filter_map(|(name, value)| Some((name, value?))),
+    );
+    node.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    let (mut node, holder) = delias::os::start_group(&mut node).unwrap();
+    let mut said = std::io::BufReader::new(node.stdout.take().unwrap()).lines();
+    let mut answer = || {
+        writeln!(node.stdin.as_mut().unwrap(), "go on").unwrap();
+        said.next().unwrap().unwrap()
+    };
+    let pid = || std::fs::read_to_string(home.join("deliasd.pid")).unwrap_or_default();
+    let tied = || {
+        let url = format!("http://127.0.0.1:{port}/api/health");
+        let health = ureq::get(url)
+            .call()
+            .ok()?
+            .body_mut()
+            .read_json::<serde_json::Value>();
+        health.ok()?["ends_with_agent"].as_bool()
+    };
+    let wait = |what: Option<bool>| {
+        let until = Instant::now() + Duration::from_secs(30);
+        while tied() != what {
+            assert!(Instant::now() < until, "not {what:?}: {:?}", tied());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        pid()
+    };
+    let first = wait(Some(true));
+    answer();
+    let next = wait(Some(false));
+    assert_ne!(first, next);
+    answer();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(wait(Some(false)), next, "it was replaced again");
+    holder.kill();
 }
 
 /// Where the store cannot be opened, the daemon that has it open goes on, and

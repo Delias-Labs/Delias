@@ -160,6 +160,39 @@ if WINDOWS:
     script.write_text(script.read_text(encoding="utf-8").replace("DELIAS_BASE_URL: undefined,", ""), encoding="utf-8")
     code, out, took = run(shutil.which("node"), script, "--version", timeout=300, more={"DELIAS_BIN_DIR": str(home / "from npm")})
     check(f"installed through npm's launcher in {took:.0f} s", code == 0 and "checksum ok" in out and (home / "from npm" / "delias.exe").is_file(), (code, out))
+    code, out, took = run("pwsh", "-NoProfile", "-Command", f"& '{shutil.which('node')}' '{script}' --version", timeout=300, more={"DELIAS_BIN_DIR": str(home / "from pwsh")})
+    check(f"installed through npm's launcher in PowerShell 7 in {took:.0f} s", code == 0 and "checksum ok" in out, (code, out))
+    old, good = exe.read_bytes(), {n: (served / n).read_bytes() for n in (asset, f"{asset}.sha256")}
+    install = ("powershell", "-NoProfile", "-Command", f"irm {site}/install.ps1 | iex")
+    # Someone opens the new program the moment it appears, and so it cannot be renamed.
+    new, held, stop = pathlib.Path(f"{exe}.new"), [], threading.Event()
+
+    def hold():
+        while not held and not stop.is_set():
+            try:
+                held.append(open(new, "rb"))
+            except OSError:
+                pass
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    code, out, _ = run(*install)
+    stop.set()
+    holder.join()
+    check("a new program that cannot be put in place leaves the old one", held and code != 0 and exe.is_file() and exe.read_bytes() == old, (held, code, out, os.listdir(exe.parent)))
+    [h.close() for h in held]
+    # As one that Windows refuses to run.
+    (work / "bad.exe").write_bytes(b"MZ not a program")
+    with tarfile.open(served / asset, "w:gz") as t:
+        t.add(work / "bad.exe", "delias.exe")
+    (served / f"{asset}.sha256").write_text(hashlib.sha256((served / asset).read_bytes()).hexdigest())
+    code, out, _ = run(*install)
+    check("a new program that does not run leaves the old one", code != 0 and exe.read_bytes() == old and "installed delias" not in out, (code, out))
+    print(out)
+    for n, body in good.items():
+        (served / n).write_bytes(body)
+    code, out, _ = run(*install)
+    check("and the next install is a whole one", code == 0 and not new.exists(), (code, out, os.listdir(exe.parent)))
     (served / f"{asset}.sha256").write_text("0" * 64)
     code, out, _ = run("powershell", "-NoProfile", "-Command", f"irm {site}/install.ps1 | iex")
     check("a wrong checksum installs nothing", code != 0 and "checksum mismatch" in out and exe.is_file(), out)

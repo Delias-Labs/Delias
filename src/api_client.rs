@@ -266,6 +266,15 @@ impl ApiClient {
         gives_way(&self.get("/api/health").ok()?)
     }
 
+    /// Tell a process that will replace the daemon whether it is for being tied
+    /// to its agent. Never what the last such process was told.
+    pub fn say_why(&self, replaces: &mut std::process::Command) {
+        match self.outdated() == Some(TIED) {
+            true => replaces.env(REPLACES_TIED, "1"),
+            false => replaces.env_remove(REPLACES_TIED),
+        };
+    }
+
     /// `ensure_daemon`, and no older one than this binary: this is how an
     /// upgrade takes effect, whoever replaced the file. An older one is used
     /// only where the new cannot open the store.
@@ -368,10 +377,8 @@ impl ApiClient {
         // happens to run this.
         if let Some(last) = self.running() {
             daemon.env_clear().envs(last.env);
-            if self.outdated() == Some(TIED) {
-                daemon.env(REPLACES_TIED, "1");
-            }
         }
+        self.say_why(&mut daemon);
         // A terminal that closes, or a Ctrl-C at the command that started it,
         // ends that command, and the daemon has to outlive both.
         let mut daemon = crate::os::start_apart(&mut daemon).context("spawning daemon")?;
@@ -419,7 +426,10 @@ fn gives_way(health: &serde_json::Value) -> Option<&'static str> {
     if crate::update::older(health["version"].as_str().unwrap_or_default()) {
         return Some("of an older version");
     }
-    (health["ends_with_agent"] == true && crate::os::may_start_apart()).then_some(TIED)
+    // Whoever started this one to take over could not see every job around it:
+    // it does so all the same, once, or each command would start another.
+    let better = || crate::os::may_start_apart() || std::env::var_os(REPLACES_TIED).is_some();
+    (health["ends_with_agent"] == true && better()).then_some(TIED)
 }
 
 /// A daemon that runs, and the environment it was started with.

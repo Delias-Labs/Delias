@@ -204,6 +204,9 @@ pub fn binary() -> Result<PathBuf, Why> {
     if let Some(set) = std::env::var_os("DELIAS_CLAUDE") {
         let set = PathBuf::from(set);
         return match set.is_absolute() {
+            #[cfg(windows)]
+            true => program(set).ok_or(Why::Missing),
+            #[cfg(unix)]
             true => Ok(set),
             false if set.as_os_str().is_empty() => Err(Why::Missing),
             false => Err(Why::NotAFullPath),
@@ -221,6 +224,22 @@ pub fn binary() -> Result<PathBuf, Why> {
         .flat_map(|dir| NAMES.map(|name| dir.join(name)))
         .find(|p| p.is_absolute() && p.is_file())
         .ok_or(Why::Missing)
+}
+
+/// What to run for a path the user gave: npm's `claude` and `claude.cmd` are
+/// scripts, and stand for the program beside them.
+#[cfg(windows)]
+fn program(set: PathBuf) -> Option<PathBuf> {
+    let is =
+        |part: Option<&std::ffi::OsStr>, what| part.is_some_and(|p| p.eq_ignore_ascii_case(what));
+    if is(set.extension(), "exe") {
+        return Some(set);
+    }
+    let npm = is(set.file_stem(), "claude").then(|| set.with_file_name(NAMES[1]));
+    [Some(set.with_extension("exe")), npm]
+        .into_iter()
+        .flatten()
+        .find(|p| p.is_file())
 }
 
 /// How Claude Code is signed in, as far as it matters here.
@@ -749,6 +768,27 @@ impl Extractor for ClaudeCode {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(windows)]
+    #[test]
+    fn npm_s_script_stands_for_the_program_beside_it() {
+        let dir = crate::store::scratch("delias-npm");
+        let real = dir.join(NAMES[1]);
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        for file in [&real, &dir.join("claude.cmd"), &dir.join("own.exe")] {
+            std::fs::write(file, "").unwrap();
+        }
+        for (set, runs) in [
+            ("claude.cmd", Some(real.clone())),
+            ("claude", Some(real)),
+            ("own.exe", Some(dir.join("own.exe"))),
+            ("own", Some(dir.join("own.exe"))),
+            // Whatever it sets for `claude` would be lost.
+            ("another.cmd", None),
+        ] {
+            assert_eq!(program(dir.join(set)), runs, "{set}");
+        }
+    }
 
     /// The shapes Claude Code 2.1.350 gave for each login.
     #[test]

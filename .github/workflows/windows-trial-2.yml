@@ -1,0 +1,71 @@
+name: Windows trial 2
+
+# Only on this branch, which never goes to main.
+on:
+  push:
+    branches: [windows-trial]
+    paths: ['src/**', 'tests/**', 'Cargo.*', '.cargo/**', 'probe/e2e.py', 'install.ps1', '.github/workflows/windows-trial-2.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-trial-2
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  # The one of Git Bash makes paths that OpenSSL's build cannot use.
+  OPENSSL_SRC_PERL: C:/Strawberry/perl/bin/perl
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: unit
+            tests: --lib --bins
+          - name: daemon
+            tests: '--test daemon -- api:: archive:: brief:: claude_code:: hooks::'
+          - name: daemon2
+            tests: '--test daemon -- mcp:: modes:: places:: scopes:: setup:: store_file::'
+          - name: e2e
+    name: ${{ matrix.name }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.92.0
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-trial
+          save-if: ${{ matrix.name == 'daemon' }}
+          cache-on-failure: true
+      - name: Tests
+        if: matrix.tests
+        run: cargo test --no-fail-fast ${{ matrix.tests }}
+      - name: Test without cargo (windows)
+        if: matrix.name == 'daemon2' && !cancelled()
+        shell: bash
+        run: |
+          tests=$(cargo test --no-run --test daemon 2>&1 | sed -n 's/.*(\(.*\.exe\))$/\1/p')
+          "${tests//\\//}" --ignored setup::a_daemon_that_would_end | tee ran
+          grep -q '2 passed' ran
+      - name: Lints
+        if: matrix.name == 'unit' && !cancelled()
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Build
+        if: matrix.name == 'e2e'
+        run: cargo build
+      - name: The real agents
+        timeout-minutes: 12
+        if: matrix.name == 'e2e'
+        shell: bash
+        run: |
+          npm install -g @anthropic-ai/claude-code @openai/codex
+          mkdir -p "$RUNNER_TEMP/e2e"
+          python -I -u -X utf8 probe/e2e.py target/debug/delias.exe "$RUNNER_TEMP/e2e"

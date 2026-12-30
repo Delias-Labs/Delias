@@ -1,12 +1,14 @@
 use super::{Env, Seen, runs_others};
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
@@ -14,14 +16,21 @@ use windows_sys::Win32::System::JobObjects::{
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, TerminateProcess,
 };
 
-fn look<T>(pid: u32, what: ProcessRefreshKind, take: impl Fn(&sysinfo::Process) -> T) -> Option<T> {
-    let pid = Pid::from_u32(pid);
+/// The outer `None` where the system cannot say: it does not show this very
+/// process either.
+fn look<T>(
+    pid: u32,
+    what: ProcessRefreshKind,
+    take: impl Fn(&sysinfo::Process) -> T,
+) -> Option<Option<T>> {
+    let (pid, own) = (Pid::from_u32(pid), Pid::from_u32(std::process::id()));
     let mut system = System::new();
-    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, what);
-    system.process(pid).map(take)
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid, own]), true, what);
+    system.process(own)?;
+    Some(system.process(pid).map(take))
 }
 
 /// The process with this number; the outer `None` where the system cannot say.
@@ -33,13 +42,16 @@ pub fn seen(pid: u32) -> Option<Option<Seen>> {
         let npx = |a: &std::ffi::OsString| Path::new(a).ends_with("npm/bin/npx-cli.js");
         let shell = runs_others(name.trim_end_matches(".exe")) || p.cmd().iter().any(npx);
         (p.parent().map(Pid::as_u32), p.start_time(), shell)
-    });
+    })?;
     Some(found.map(|(parent, started, shell)| {
         Seen {
             // Windows keeps the number of a parent that is gone, and may have
             // given it to a later process since.
             parent: parent
-                .filter(|p| look(*p, what(), |p| p.start_time()).is_some_and(|s| s <= started))
+                .filter(|p| {
+                    let parent = look(*p, what(), |p| p.start_time()).flatten();
+                    parent.is_some_and(|s| s <= started)
+                })
                 .unwrap_or(0),
             started: started.to_string(),
             shell,
@@ -73,7 +85,8 @@ pub fn process(pid: u32) -> Option<(String, Env)> {
             })
             .collect();
         (args.join(" "), env)
-    })?;
+    })
+    .flatten()?;
     (!env.is_empty()).then_some((args, env))
 }
 
@@ -141,13 +154,24 @@ pub fn may_start_apart() -> bool {
     !ends_with_agent() || held().is_some_and(|limits| limits & leaves != 0)
 }
 
-/// A program and everything it started. They end with the last of its clones,
-/// so also where this process is killed.
+/// A job with a program and everything it started, and that program: Windows
+/// may refuse to put it into the job, where a job that holds this process is of
+/// a kind that takes none within it. They end with the last of its clones, so
+/// also where this process is killed.
 #[derive(Clone)]
-pub struct Group(Arc<OwnedHandle>);
+pub struct Group(Arc<(OwnedHandle, OwnedHandle)>);
 
 impl Group {
     fn of(child: &Child) -> io::Result<Self> {
+        let group = Self::around(child)?;
+        // SAFETY: both are open for as long as the group lives. A program that
+        // has already ended is in no job, and needs none.
+        unsafe { AssignProcessToJobObject(group.job(), child.as_raw_handle() as HANDLE) };
+        Ok(group)
+    }
+
+    fn around(child: &Child) -> io::Result<Self> {
+        let program = child.as_handle().try_clone_to_owned()?;
         // SAFETY: the job is made here and owned at once; the limits are a
         // plain structure of the size given with it.
         unsafe {
@@ -158,22 +182,26 @@ impl Group {
             let job = OwnedHandle::from_raw_handle(job);
             let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let handle = job.as_raw_handle() as HANDLE;
             SetInformationJobObject(
-                handle,
+                job.as_raw_handle() as HANDLE,
                 JobObjectExtendedLimitInformation,
                 (&raw const limits).cast(),
                 size_of_val(&limits) as u32,
             );
-            // One that has already ended is in no job, and needs none.
-            AssignProcessToJobObject(handle, child.as_raw_handle() as HANDLE);
-            Ok(Self(Arc::new(job)))
+            Ok(Self(Arc::new((job, program))))
         }
     }
 
+    fn job(&self) -> HANDLE {
+        self.0.0.as_raw_handle() as HANDLE
+    }
+
     pub fn kill(&self) {
-        // SAFETY: the job is open for as long as this value lives.
-        unsafe { TerminateJobObject(self.0.as_raw_handle() as HANDLE, 1) };
+        // SAFETY: both are open for as long as this value lives.
+        unsafe {
+            TerminateJobObject(self.job(), 1);
+            TerminateProcess(self.0.1.as_raw_handle() as HANDLE, 1);
+        }
     }
 }
 
@@ -185,7 +213,14 @@ impl PartialEq for Group {
 
 /// The number a file or a folder keeps when it is renamed.
 pub fn number(path: &Path, _meta: &std::fs::Metadata) -> Option<u64> {
-    let file = winapi_util::Handle::from_path_any(path).ok()?;
+    // Asking for no access, as the metadata was read: whoever holds the file
+    // for itself does not hide the number, which would look like another file.
+    let file = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .ok()?;
+    let file = winapi_util::Handle::from_file(file);
     Some(winapi_util::file::information(&file).ok()?.file_index())
 }
 
@@ -293,5 +328,33 @@ mod tests {
         child.wait().unwrap();
         // The pipe is closed by the last process that holds it.
         io::Read::read_to_end(&mut out, &mut Vec::new()).unwrap();
+    }
+
+    #[test]
+    fn a_program_that_no_job_takes_is_ended_all_the_same() {
+        let mut child = Command::new("findstr")
+            .arg("x")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Group::around(&child).unwrap().kill();
+        child.wait().unwrap();
+    }
+
+    /// A scanner or a backup may hold a transcript for itself for a moment.
+    #[test]
+    fn a_file_that_another_program_holds_keeps_its_number() {
+        let path = crate::store::scratch("delias-held").join("a.jsonl");
+        std::fs::write(&path, "x").unwrap();
+        let of = || number(&path, &std::fs::metadata(&path).unwrap());
+        let free = of();
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert!(std::fs::File::open(&path).is_err());
+        assert!(free.is_some());
+        assert_eq!(of(), free);
     }
 }

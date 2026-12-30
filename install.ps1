@@ -32,23 +32,35 @@
     # does this script, so neither guards against someone who can replace both.
     Invoke-WebRequest -UseBasicParsing "$base/$asset.sha256" -OutFile "$tmp\sha256"
     $want = ((Get-Content "$tmp\sha256" -Raw) -split '\s')[0]
-    $got = (Get-FileHash "$tmp\$asset" -Algorithm SHA256).Hash
+    # Not Get-FileHash: an older PowerShell started from a newer one, as npx and
+    # `delias update` start it there, does not find that command.
+    $file = [IO.File]::OpenRead("$tmp\$asset")
+    try { $got = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($file)) -replace '-' } finally { $file.Close() }
     if ($want -ne $got) { throw "checksum mismatch: expected $want, got $got" }
     Write-Host '- checksum ok'
 
     # The one of Windows: Git's takes C: for the name of another machine.
     & "$env:SystemRoot\System32\tar.exe" -xzf "$tmp\$asset" -C $tmp
     if (-not (Test-Path "$tmp\delias.exe")) { throw "could not unpack $asset" }
+    # Windows may refuse to run it, and then the one that works has to stay.
+    $version = & "$tmp\delias.exe" --version
+    if ($LASTEXITCODE) { throw 'the new delias.exe does not run here' }
     New-Item -ItemType Directory -Force $bin | Out-Null
+    # Into its folder first: from another disk it is copied, which can fail.
+    Move-Item -Force "$tmp\delias.exe" "$exe.new"
     # A program that runs can be renamed and not replaced. What the last
     # install put aside goes now, unless something still runs it.
     Remove-Item "$exe.*.old" -ErrorAction SilentlyContinue
-    if (Test-Path $exe) { Move-Item $exe "$exe.$([Guid]::NewGuid()).old" }
-    Move-Item "$tmp\delias.exe" $exe
+    $old = "$exe.$([Guid]::NewGuid()).old"
+    if (Test-Path $exe) { Move-Item $exe $old }
+    try { Move-Item "$exe.new" $exe } catch {
+      if (Test-Path $old) { Move-Item $old $exe }
+      throw
+    }
   } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
   }
-  Write-Host "- installed $(& $exe --version) to $bin"
+  Write-Host "- installed $version to $bin"
 
   # As it is written there: a part such as %JAVA_HOME% has to stay one.
   $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
