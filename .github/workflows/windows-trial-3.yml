@@ -1,0 +1,54 @@
+name: Windows trial 3
+
+# Only on this branch, which never goes to main: who keeps silent for 3 seconds.
+on:
+  push:
+    branches: [windows-trial]
+    paths: ['probe/late.patch', '.github/workflows/windows-trial-3.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-trial-3
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  OPENSSL_SRC_PERL: C:/Strawberry/perl/bin/perl
+
+jobs:
+  late:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: alone
+            tests: a_cloud_model_is_not_taken_for_a_local_one
+            times: 8
+          - name: together
+            tests: 'api:: archive:: brief:: claude_code:: hooks::'
+            times: 3
+    name: ${{ matrix.name }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.92.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-trial
+          save-if: false
+      - run: git apply probe/late.patch
+      - run: cargo test --no-run --test daemon
+      - name: Rounds
+        shell: bash
+        run: |
+          for i in $(seq ${{ matrix.times }}); do
+            echo "--- round $i"
+            cargo test --test daemon -- ${{ matrix.tests }} > round.txt 2>&1 || true
+            grep -aE '^test result' round.txt
+            grep -aE 'MARK|TRIAL|FAILED$|panicked at' round.txt || true
+          done
