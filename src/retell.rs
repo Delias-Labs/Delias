@@ -1425,7 +1425,7 @@ mod tests {
             ("answer in Spanish, always", at(deg(0.95))),
         ]);
         b.say("always answer in Spanish", "s1", 1000, None);
-        let to = std::fs::canonicalize(crate::store::scratch("delias-retold")).unwrap();
+        let to = crate::os::real(&crate::store::scratch("delias-retold")).unwrap();
         let to = to.to_string_lossy();
         b.store.lock().unwrap().relocate("/w", &to).unwrap();
         assert_eq!(

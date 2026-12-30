@@ -184,6 +184,16 @@ fn forget_expired() {
     state.held = state.held.take().filter(|h| now() < h.until);
 }
 
+#[cfg(unix)]
+const NAMES: [&str; 1] = ["claude"];
+/// The second is what npm's `claude.cmd` starts. The `.cmd` itself would not
+/// do: a line break in an argument, which every prompt has, ends its command.
+#[cfg(windows)]
+const NAMES: [&str; 2] = [
+    "claude.exe",
+    "node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+];
+
 /// The Claude Code to run: `DELIAS_CLAUDE` (a full path, or empty for none),
 /// else where its installer puts it, else the first on PATH.
 ///
@@ -208,7 +218,7 @@ pub fn binary() -> Result<PathBuf, Why> {
         .map(|h| h.join(".local/bin"))
         .into_iter()
         .chain(std::env::split_paths(&path))
-        .map(|dir| dir.join("claude"))
+        .flat_map(|dir| NAMES.map(|name| dir.join(name)))
         .find(|p| p.is_absolute() && p.is_file())
         .ok_or(Why::Missing)
 }

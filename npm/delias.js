@@ -24,7 +24,10 @@ if (has === 'delias.js') {
   has = probe(dir);
 }
 if (!has || older(has, version)) {
-  const installer = spawnSync('sh', [path.join(__dirname, 'install.sh')], {
+  const [runner, ...script] = process.platform === 'win32'
+    ? ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'install.ps1')]
+    : ['sh', path.join(__dirname, 'install.sh')];
+  const installer = spawnSync(runner, script, {
     // Its words go to stderr: whoever runs a command reads the answer on stdout.
     stdio: ['ignore', 2, 2],
     env: {

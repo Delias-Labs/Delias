@@ -21,8 +21,7 @@ pub struct Key([u8; 32]);
 impl Key {
     pub fn random() -> Result<Self> {
         let mut bytes = [0u8; 32];
-        std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)
-            .context("reading random bytes for the store's key")?;
+        getrandom::fill(&mut bytes).context("reading random bytes for the store's key")?;
         Ok(Self(bytes))
     }
 

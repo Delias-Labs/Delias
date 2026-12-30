@@ -533,6 +533,54 @@ fn a_moved_binary_is_repointed_not_duplicated() {
     );
 }
 
+/// The two ways to start a program on Windows, with a path that a shell would
+/// take apart: written once, found again, repointed where they stand, and
+/// folded when two are the same.
+#[test]
+fn hooks_on_windows_name_a_path_with_spaces() {
+    let (old, new) = (r"C:\Old\delias.exe", r"C:\Users\Jane O'Neil\bin\delias.exe");
+    for start in [Start::Directly, Start::PowerShell] {
+        let path = tmp_config(
+            r#"{"hooks":{"Stop":[{"hooks":[
+                {"type":"command","command":"C:\\tools\\notify.exe","args":["hook","stop"]},
+                {"type":"command","command":"C:\\tools\\wrap.exe","args":["delias","hook","stop"]}]}]}}"#,
+        );
+        let stop = || {
+            let root = read_json(&path).unwrap();
+            let groups = root["hooks"]["Stop"].as_array().unwrap().clone();
+            groups
+                .iter()
+                .flat_map(|g| g["hooks"].as_array().unwrap().clone())
+                .collect::<Vec<_>>()
+        };
+        let theirs = stop();
+        // A wrapper counts as ours and is left as it is, so nothing is added.
+        install_hooks(&path, old, start).unwrap();
+        assert_eq!(stop(), theirs);
+
+        std::fs::write(&path, "{}").unwrap();
+        install_hooks(&path, old, start).unwrap();
+        assert_eq!(
+            install_hooks(&path, new, start).unwrap(),
+            crate::hook::EVENTS.len()
+        );
+        assert_eq!(install_hooks(&path, new, start).unwrap(), 0);
+        let ours = match start {
+            Start::Directly => json!({"type": "command", "command": new, "args": ["hook", "stop"]}),
+            _ => {
+                json!({"type": "command", "command": r"& 'C:\Users\Jane O''Neil\bin\delias.exe' hook stop"})
+            }
+        };
+        assert_eq!(stop(), std::slice::from_ref(&ours));
+
+        let mut root = read_json(&path).unwrap();
+        root["hooks"]["Stop"] = json!([{ "hooks": [ours.clone()] }, { "hooks": [ours.clone()] }]);
+        std::fs::write(&path, root.to_string()).unwrap();
+        install_hooks(&path, new, start).unwrap();
+        assert_eq!(stop(), [ours], "the same command twice runs twice");
+    }
+}
+
 /// A second profile's hooks carry `HOME=... DELIAS_PORT=...` in front
 /// of the binary; that prefix is what sends them to its own daemon.
 /// Install and doctor leave it alone when nothing moved, and when the

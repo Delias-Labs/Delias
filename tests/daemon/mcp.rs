@@ -439,7 +439,7 @@ fn a_save_through_mcp_is_labelled_by_the_client_that_made_it() {
 #[test]
 fn a_memory_saved_through_a_link_lands_in_the_repository() {
     let d = Daemon::start();
-    let base = std::fs::canonicalize(&d.home).unwrap();
+    let base = delias::os::real(&d.home).unwrap();
     std::fs::create_dir_all(base.join("repo/.git")).unwrap();
     link(base.join("repo"), base.join("old-name")).unwrap();
     let saved = d.post(

@@ -17,6 +17,13 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 # --- what are we running on -------------------------------------------------
 
+# Git Bash and its like, where the installer for Windows does the work.
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    exec powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \
+      "irm https://raw.githubusercontent.com/$REPO/main/install.ps1 | iex" ;;
+esac
+
 target() {
   os=$(uname -s)
   arch=$(uname -m)

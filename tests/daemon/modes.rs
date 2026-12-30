@@ -761,7 +761,7 @@ fn a_failed_save_question_does_not_spend_the_news_of_a_switch() {
         .into();
     let dir = d.home.join(".claude/projects/-test-project");
     std::fs::create_dir_all(&dir).unwrap();
-    let missing = dir.canonicalize().unwrap().join("not-yet.jsonl");
+    let missing = delias::os::real(&dir).unwrap().join("not-yet.jsonl");
     let resp = agent
         .post(d.url("/api/stop"))
         .send_json(serde_json::json!({"path": missing, "cwd": "/work/a", "session_id": session}))
@@ -851,7 +851,7 @@ fn the_mode_is_chosen_from_inside_the_session() {
     drop(shim);
 
     // The terminal, in a folder where Codex worked.
-    let here = std::fs::canonicalize(&d.home).unwrap();
+    let here = delias::os::real(&d.home).unwrap();
     let rollouts = d.home.join(".codex/sessions/2026/12/01");
     std::fs::create_dir_all(&rollouts).unwrap();
     std::fs::write(

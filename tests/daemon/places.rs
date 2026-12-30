@@ -8,7 +8,7 @@ use super::*;
 #[test]
 fn a_renamed_project_keeps_its_memory() {
     let d = Daemon::start();
-    let base = std::fs::canonicalize(&d.home).unwrap();
+    let base = delias::os::real(&d.home).unwrap();
     let at = |p: &str| base.join(p).to_string_lossy().into_owned();
     let (old, new) = (at("app"), at("renamed app"));
     std::fs::create_dir_all(at("app/.git")).unwrap();
@@ -89,7 +89,7 @@ fn a_renamed_project_keeps_its_memory() {
 /// What lies inside a repository is not a project, and is still given to it.
 #[test]
 fn a_project_no_session_showed_yet_keeps_its_memory_when_it_moves() {
-    let base = std::fs::canonicalize(scratch("delias-unseen")).unwrap();
+    let base = delias::os::real(&scratch("delias-unseen")).unwrap();
     let at = |p: &str| base.join(p).to_string_lossy().into_owned();
     for dir in ["ws/.git", "ws/app/.git", "ws/docs"] {
         std::fs::create_dir_all(at(dir)).unwrap();
@@ -131,7 +131,7 @@ fn a_project_no_session_showed_yet_keeps_its_memory_when_it_moves() {
 #[test]
 fn a_move_made_unseen_is_told_with_a_command() {
     let d = Daemon::start();
-    let base = std::fs::canonicalize(&d.home).unwrap();
+    let base = delias::os::real(&d.home).unwrap();
     let at = |p: &str| base.join(p).to_string_lossy().into_owned();
     std::fs::create_dir_all(at("ws/app/.git")).unwrap();
     std::fs::create_dir_all(at("stayed")).unwrap();
@@ -203,7 +203,7 @@ fn a_move_made_unseen_is_told_with_a_command() {
 #[test]
 fn a_project_named_through_a_link_is_read_where_it_is_saved() {
     let d = Daemon::start();
-    let base = std::fs::canonicalize(&d.home).unwrap();
+    let base = delias::os::real(&d.home).unwrap();
     let at = |p: &str| base.join(p).to_string_lossy().into_owned();
     std::fs::create_dir_all(at("app/src")).unwrap();
     std::fs::create_dir_all(at("outer/notes")).unwrap();

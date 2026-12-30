@@ -1302,7 +1302,7 @@ mod tests {
     #[test]
     fn a_project_named_by_its_old_path_is_read_and_saved_where_it_is() {
         let store = store();
-        let dir = std::fs::canonicalize(crate::store::scratch("delias-mcp-moved")).unwrap();
+        let dir = crate::os::real(&crate::store::scratch("delias-mcp-moved")).unwrap();
         let new = dir.display().to_string();
         let backend = Backend::Direct(store.clone(), Arc::new(None));
         let in_old = |content: &str| {
@@ -1339,7 +1339,7 @@ mod tests {
     /// repository, not to a project nothing else will ever read.
     #[test]
     fn a_project_named_through_a_link_is_the_repository() {
-        let base = std::fs::canonicalize(crate::store::scratch("delias-mcp-link")).unwrap();
+        let base = crate::os::real(&crate::store::scratch("delias-mcp-link")).unwrap();
         let repo = base.join("repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let link = base.join("old-name");

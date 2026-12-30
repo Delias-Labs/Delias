@@ -1,0 +1,200 @@
+"""A user's machine from end to end: the installer, then the real Claude Code and
+the real Codex with a made-up model server, in a home folder with a space.
+
+    python e2e.py <program> <empty folder> [agent ...]
+
+Every check prints one line; the exit code is the number of failures.
+"""
+import hashlib, http.server, json, os, pathlib, re, shutil, subprocess, sys, tarfile, threading, time, urllib.request
+
+WINDOWS = os.name == "nt"
+program, work = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve()
+agents = sys.argv[3:] or ["claude", "codex"]
+repo = pathlib.Path(__file__).resolve().parent.parent
+home = work / ("Jane Doe" if WINDOWS else "jane")
+app, served = home / "app", work / "served"
+for d in (home / ".claude", home / ".codex", app, served):
+    d.mkdir(parents=True, exist_ok=True)
+PORT, failed, asked = 5793, [], []
+
+
+def check(name, ok, more=""):
+    print(("ok    " if ok else "FAIL  ") + name + ("" if ok else f"\n      {str(more)[-1500:]}"), flush=True)
+    if not ok:
+        failed.append(name)
+
+
+class Server(http.server.BaseHTTPRequestHandler):
+    """The release, and a model that calls `remember` when told to and else says ok."""
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def reply(self, body, kind="application/json", code=200):
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_HEAD(self):
+        self.reply(b"")
+
+    def do_GET(self):
+        file = served / self.path.split("?")[0].lstrip("/")
+        if file.is_file():
+            return self.reply(file.read_bytes(), "text/plain; charset=utf-8" if file.suffix == ".ps1" else "application/octet-stream")
+        self.reply(b'{"data": [], "models": []}')
+
+    def do_POST(self):
+        text = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8", "replace")
+        try:
+            body = json.loads(text)
+        except ValueError:
+            return self.reply(b"{}")
+        asked.append((self.path, body))
+        note = {"content": "Releases of the größe app go out on Fridays", "subject": "releases", "type": "semantic"}
+        if self.path.startswith("/v1/messages") and "count_tokens" not in self.path:
+            last = json.dumps(body["messages"])
+            tools = [t.get("name") for t in body.get("tools", [])]
+            tool = next((t for t in tools if t and "delias" in t and "remember" in t), None)
+            use = tool and "REMEMBER" in last and "tool_result" not in last
+            block = {"type": "tool_use", "id": f"toolu_{len(asked)}", "name": tool, "input": {}} if use else {"type": "text", "text": ""}
+            delta = {"type": "input_json_delta", "partial_json": json.dumps(note)} if use else {"type": "text_delta", "text": "ok"}
+            stop = "tool_use" if use else "end_turn"
+            message = {"id": f"msg_{len(asked)}", "type": "message", "role": "assistant", "model": body.get("model"), "content": [], "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}
+            if not body.get("stream"):
+                return self.reply(json.dumps({**message, "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}).encode())
+            events = [
+                {"type": "message_start", "message": message}, {"type": "content_block_start", "index": 0, "content_block": block},
+                {"type": "content_block_delta", "index": 0, "delta": delta}, {"type": "content_block_stop", "index": 0},
+                {"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": {"output_tokens": 1}}, {"type": "message_stop"},
+            ]
+        elif "/responses" in self.path:
+            flat = [(t.get("name"), None) for t in body.get("tools", [])] + [(u.get("name"), t.get("name")) for t in body.get("tools", []) for u in t.get("tools", [])]
+            tool = next((t for t in flat if t[0] and "remember" in t[0]), None)
+            last = json.dumps(body.get("input", []))
+            done = any(i.get("type") == "function_call_output" for i in body.get("input", []))
+            if tool and "REMEMBER" in last and not done:
+                item = {"type": "function_call", "id": f"fc_{len(asked)}", "call_id": f"call_{len(asked)}", "name": tool[0], "arguments": json.dumps(note)}
+                if tool[1]:
+                    item["namespace"] = tool[1]
+            else:
+                item = {"type": "message", "role": "assistant", "id": f"m_{len(asked)}", "content": [{"type": "output_text", "text": "ok"}]}
+            events = [
+                {"type": "response.created", "response": {"id": f"r_{len(asked)}"}}, {"type": "response.output_item.done", "output_index": 0, "item": item},
+                {"type": "response.completed", "response": {"id": f"r_{len(asked)}", "usage": {"input_tokens": 1, "input_tokens_details": None, "output_tokens": 1, "output_tokens_details": None, "total_tokens": 2}}},
+            ]
+        else:
+            return self.reply(b'{"input_tokens": 1}')
+        self.reply("".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode(), "text/event-stream")
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+site = f"http://127.0.0.1:{server.server_port}"
+
+env = {k: v for k, v in os.environ.items() if not re.match(r"DELIAS_|CLAUDE|ANTHROPIC_|OPENAI_|CODEX_|GEMINI|GOOGLE_API", k)}
+env |= {
+    "HOME": str(home), "USERPROFILE": str(home), "DELIAS_PORT": str(PORT), "DELIAS_BASE_URL": site,
+    "DELIAS_MODEL_URL": "", "DELIAS_UPDATE_URL": "", "DELIAS_LOCAL_URL": "", "DELIAS_CLAUDE": "",
+    "ANTHROPIC_BASE_URL": site, "ANTHROPIC_AUTH_TOKEN": "made-up", "ENABLE_TOOL_SEARCH": "false", "FAKE_KEY": "made-up",
+    "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+}
+if WINDOWS:
+    env |= {"HOMEDRIVE": home.drive, "HOMEPATH": str(home)[2:]}
+else:
+    env["DELIAS_KEY_FILE"] = str(work / "key")
+exe = home / ".local" / "bin" / ("delias.exe" if WINDOWS else "delias")
+
+
+def run(*args, cwd=app, timeout=120, more={}):
+    begun = time.time()
+    try:
+        ran = subprocess.run([str(a) for a in args], cwd=cwd, env=env | more, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+        out = (ran.stdout + b"\n" + ran.stderr).decode("utf-8", "replace")
+        return ran.returncode, out, time.time() - begun
+    except subprocess.TimeoutExpired as e:
+        return "timeout", ((e.stdout or b"") + (e.stderr or b"")).decode("utf-8", "replace"), timeout
+
+
+def health():
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/health", timeout=3) as r:
+            return json.load(r)
+    except OSError:
+        return None
+
+
+# --- the installer, on a machine without Delias and then over one that runs
+asset = "delias-x86_64-pc-windows-msvc.tar.gz"
+with tarfile.open(served / asset, "w:gz") as t:
+    t.add(program, "delias.exe")
+(served / f"{asset}.sha256").write_text(hashlib.sha256((served / asset).read_bytes()).hexdigest() + f"  {asset}\n")
+shutil.copy(repo / "install.ps1", served)
+if WINDOWS:
+    for shell in ("powershell", "pwsh"):
+        code, out, took = run(shell, "-NoProfile", "-Command", f"irm {site}/install.ps1 | iex", timeout=300)
+        print(out)
+        check(f"installed through {shell} in {took:.0f} s", code == 0 and exe.is_file() and "checksum ok" in out, (code, out))
+        check("the daemon runs after the install", health(), run(exe, "status")[1])
+    (served / f"{asset}.sha256").write_text("0" * 64)
+    code, out, _ = run("powershell", "-NoProfile", "-Command", f"irm {site}/install.ps1 | iex")
+    check("a wrong checksum installs nothing", code != 0 and "checksum mismatch" in out and exe.is_file(), out)
+else:
+    exe.parent.mkdir(parents=True)
+    shutil.copy(program, exe)
+    check("installed", run(exe, "install")[0] == 0)
+code, out, _ = run(exe, "doctor")
+print(out)
+key = list((home / ".config" / "delias" / "keys").glob("*")) if WINDOWS else [work / "key"]
+check("the store's key is in the home folder", len(key) == 1 and key[0].is_file(), key)
+
+# --- the agents
+(home / ".claude.json").write_text(json.dumps(json.loads((home / ".claude.json").read_text()) | {"hasCompletedOnboarding": True}))
+config = home / ".codex" / "config.toml"
+config.write_text(f'''model = "made-up"
+model_provider = "made-up"
+[model_providers.made-up]
+name = "made-up"
+base_url = "{site}/v1"
+env_key = "FAKE_KEY"
+wire_api = "responses"
+''' + (config.read_text() if config.exists() else ""))
+TELL = {
+    "claude": ["claude", "-p", "--model", "claude-sonnet-5-6", "--allowedTools", "mcp__delias", "--"],
+    "codex": ["codex", "exec", "--dangerously-bypass-hook-trust", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"],
+}
+for agent in agents:
+    name = shutil.which(agent) or agent
+    if WINDOWS and name.lower().endswith(".cmd"):
+        script = pathlib.Path(name).parent / "node_modules"
+        found = [*script.glob("@anthropic-ai/claude-code/bin/claude.exe")] if agent == "claude" else []
+        name = str(found[0]) if found else name
+    tell = [name, *TELL[agent][1:]]
+    print(f"--- {agent}: {run(name, '--version')[1].strip()}", flush=True)
+    code, out, took = run(*tell, f"REMEMBER for {agent} when the größe app is released", timeout=180)
+    check(f"{agent} answers with Delias's hooks and tools in place, {took:.0f} s", code == 0, (code, out))
+    code, out, _ = run(exe, "search", "größe")
+    check(f"{agent} saved a note through the MCP server", "Fridays" in out, out)
+    before = len(asked)
+    question = "On which day do releases of the größe app go out?"
+    code, out, took = run(*tell, question, timeout=180)
+    sent = json.dumps([b for _, b in asked[before:]], ensure_ascii=False)
+    check(f"the next {agent} session is given the note, {took:.0f} s", code == 0 and "go out on Fridays" in sent, (code, out, sent[-900:]))
+    # Without a daemon the agent starts it, and must neither wait for its end nor take it along.
+    run(exe, "daemon", "stop")
+    check("the daemon stops", not health())
+    code, out, took = run(*tell, question, timeout=180)
+    check(f"{agent} goes on without a daemon, {took:.0f} s", code == 0 and took < 60, (code, out))
+    time.sleep(3)
+    check(f"the daemon that {agent} started outlives it", health(), (home / ".delias" / "deliasd.log").read_text(encoding="utf-8", errors="replace")[-900:])
+    status = json.loads(re.search(r"\{.*\}", run(exe, "status")[1], re.S)[0])
+    print("      " + json.dumps(status)[:600])
+code, out, _ = run(exe, "list", "--all")
+print(out)
+check("the project is the folder as people write it", str(app) in run(exe, "export")[1].replace("\\\\", "\\"), out)
+run(exe, "daemon", "stop")
+print(f"\n{len(failed)} failed: {failed}")
+sys.exit(len(failed))

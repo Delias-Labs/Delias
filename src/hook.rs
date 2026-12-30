@@ -861,8 +861,8 @@ mod tests {
     #[test]
     fn a_codex_subagent_s_thread_names_no_session() {
         let dir = crate::store::scratch("delias-own-session");
-        let payload = |source: serde_json::Value| {
-            let path = dir.join(format!("{source}.jsonl"));
+        let payload = |name: &str, source: serde_json::Value| {
+            let path = dir.join(name);
             std::fs::write(
                 &path,
                 serde_json::json!({"type": "session_meta",
@@ -872,9 +872,12 @@ mod tests {
             .unwrap();
             serde_json::json!({"session_id": "s", "transcript_path": path})
         };
-        assert_eq!(own_session(&payload(serde_json::json!("cli"))), Some("s"));
         assert_eq!(
-            own_session(&payload(serde_json::json!({"subagent": {}}))),
+            own_session(&payload("typed", serde_json::json!("cli"))),
+            Some("s")
+        );
+        assert_eq!(
+            own_session(&payload("sub", serde_json::json!({"subagent": {}}))),
             None
         );
     }

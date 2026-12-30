@@ -13,10 +13,10 @@
     "access": "public"
   },
   "bin": { "delias": "delias.js" },
-  "files": ["delias.js", "install.sh"],
-  "os": ["darwin", "linux"],
+  "files": ["delias.js", "install.sh", "install.ps1"],
+  "os": ["darwin", "linux", "win32"],
   "scripts": {
-    "prepack": "cp ../install.sh ../LICENSE .",
-    "postpack": "rm install.sh LICENSE"
+    "prepack": "cp ../install.sh ../install.ps1 ../LICENSE .",
+    "postpack": "rm install.sh install.ps1 LICENSE"
   }
 }

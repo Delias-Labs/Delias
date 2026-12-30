@@ -501,7 +501,7 @@ fn the_daemon_outlives_the_terminal_that_started_it() {
 #[test]
 fn install_and_doctor_keep_a_second_profile_as_it_was() {
     let d = Daemon::start();
-    let exe = std::fs::canonicalize(env!("CARGO_BIN_EXE_delias")).unwrap();
+    let exe = delias::os::real(env!("CARGO_BIN_EXE_delias").as_ref()).unwrap();
     let exe = exe.to_string_lossy();
     let config_dir = d.home.join("work-claude");
     let bin = d.home.join("bin");

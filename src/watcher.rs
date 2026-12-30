@@ -3635,7 +3635,13 @@ mod tests {
         let mut found: Vec<String> =
             transcripts(&[(root.join("claude"), 2), (root.join("codex"), 4)])
                 .iter()
-                .map(|p| p.strip_prefix(&root).unwrap().display().to_string())
+                .map(|p| {
+                    p.strip_prefix(&root)
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .replace('\\', "/")
+                })
                 .collect();
         found.sort();
         assert_eq!(

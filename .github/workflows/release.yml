@@ -31,6 +31,12 @@ jobs:
 
   build:
     needs: green
+    defaults:
+      run:
+        shell: bash
+    env:
+      # On Windows OpenSSL's build cannot use the perl that bash finds.
+      OPENSSL_SRC_PERL: ${{ startsWith(matrix.os, 'windows') && 'C:/Strawberry/perl/bin/perl' || 'perl' }}
     strategy:
       fail-fast: false
       matrix:
@@ -45,6 +51,9 @@ jobs:
             os: ubuntu-latest
           - target: aarch64-unknown-linux-musl
             os: ubuntu-latest
+          # Windows on ARM runs this one too.
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -65,15 +74,16 @@ jobs:
           cargo install cross --version 0.2.5 --locked
           cross build --release --target ${{ matrix.target }}
 
-      - name: Build (macos)
-        if: runner.os == 'macOS'
+      - name: Build (macos, windows)
+        if: runner.os != 'Linux'
         run: cargo build --release --target ${{ matrix.target }}
 
       - name: Package
         run: |
-          cp target/${{ matrix.target }}/release/delias .
+          program=delias${{ startsWith(matrix.os, 'windows') && '.exe' || '' }}
+          cp target/${{ matrix.target }}/release/$program .
           python3 .github/third-party-licenses.py ${{ matrix.target }} > THIRD-PARTY-LICENSES.txt
-          tar -czf delias-${{ matrix.target }}.tar.gz delias LICENSE THIRD-PARTY-LICENSES.txt
+          tar -czf delias-${{ matrix.target }}.tar.gz $program LICENSE THIRD-PARTY-LICENSES.txt
           if command -v sha256sum >/dev/null; then
             sha256sum delias-${{ matrix.target }}.tar.gz > delias-${{ matrix.target }}.tar.gz.sha256
           else
@@ -84,7 +94,7 @@ jobs:
       # the binary is the moment to notice, not the next time someone measures.
       - name: Check the size budget
         run: |
-          bytes=$(wc -c < target/${{ matrix.target }}/release/delias)
+          bytes=$(cat target/${{ matrix.target }}/release/delias{,.exe} 2>/dev/null | wc -c)
           echo "binary is $((bytes / 1048576)) MB ($bytes bytes)"
           test "$bytes" -lt 20971520 || {
             echo "over the 20 MB budget"; exit 1;
@@ -125,12 +135,13 @@ jobs:
       attestations: write
     strategy:
       matrix:
-        # The same four as the build.
+        # The same five as the build.
         target:
           - aarch64-apple-darwin
           - x86_64-apple-darwin
           - x86_64-unknown-linux-musl
           - aarch64-unknown-linux-musl
+          - x86_64-pc-windows-msvc
     steps:
       - uses: actions/download-artifact@v4
         with:

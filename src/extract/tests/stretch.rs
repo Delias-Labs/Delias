@@ -369,7 +369,7 @@ fn what_was_said_before_a_move_is_filed_where_the_folder_is_now() {
     let t = crate::store::now() - 100_000;
     for when in ["it waits", "what is worth keeping", "what it replaces"] {
         let s = Arc::new(Mutex::new(store()));
-        let dir = std::fs::canonicalize(crate::store::scratch("delias-read")).unwrap();
+        let dir = crate::os::real(&crate::store::scratch("delias-read")).unwrap();
         let to = dir.to_string_lossy().into_owned();
         // Shown to the model as a rule of the project it reads.
         let mut pin = NewMemory::new("always deploy by hand");
@@ -406,7 +406,7 @@ fn what_was_said_before_a_move_is_filed_where_the_folder_is_now() {
 /// project is made at its old path, is of the one that moved.
 #[test]
 fn what_waits_to_be_read_is_not_given_to_a_project_that_took_the_path() {
-    let base = std::fs::canonicalize(crate::store::scratch("delias-took")).unwrap();
+    let base = crate::os::real(&crate::store::scratch("delias-took")).unwrap();
     let at = |p: &str| base.join(p).to_string_lossy().into_owned();
     let repo = |p: &str| std::fs::create_dir_all(at(p) + "/.git").unwrap();
     let s = Arc::new(Mutex::new(store()));
@@ -448,7 +448,7 @@ fn what_waits_to_be_read_is_not_given_to_a_project_that_took_the_path() {
 #[test]
 fn a_job_that_names_a_link_to_its_folder_is_filed_under_the_folder() {
     for link in [true, false] {
-        let base = std::fs::canonicalize(crate::store::scratch("delias-link")).unwrap();
+        let base = crate::os::real(&crate::store::scratch("delias-link")).unwrap();
         let at = |p: &str| base.join(p).to_string_lossy().into_owned();
         let (old, new) = (at("app"), at(if link { "moved" } else { "App" }));
         std::fs::create_dir_all(at("app/.git")).unwrap();

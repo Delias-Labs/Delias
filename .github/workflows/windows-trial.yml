@@ -4,7 +4,7 @@ name: Windows trial
 on:
   push:
     branches: [windows-trial]
-    paths: ['src/**', 'tests/**', 'Cargo.*', '.cargo/**']
+    paths: ['src/**', 'tests/**', 'Cargo.*', '.cargo/**', 'probe/e2e.py', 'install.ps1', '.github/workflows/windows-trial.yml']
 
 permissions:
   contents: read
@@ -20,7 +20,18 @@ env:
 
 jobs:
   test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: unit
+            tests: --lib --bins
+          - name: daemon
+            tests: --test daemon
+          - name: e2e
+    name: ${{ matrix.name }}
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -29,11 +40,24 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: windows-trial
+          save-if: ${{ matrix.name == 'daemon' }}
           cache-on-failure: true
+      - name: Tests
+        if: matrix.tests
+        run: cargo test ${{ matrix.tests }} --no-fail-fast
+      - name: Lints
+        if: matrix.name == 'unit' && !cancelled()
+        run: cargo clippy --all-targets -- -D warnings
       - name: Build
-        run: cargo test --no-run
-      - name: Unit tests
-        run: cargo test --lib --bins --no-fail-fast
-      - name: Tests against the binary
-        if: "!cancelled()"
-        run: cargo test --test daemon --no-fail-fast
+        if: matrix.name == 'e2e'
+        run: cargo build
+      - name: The real agents
+        if: matrix.name == 'e2e'
+        shell: bash
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          npm install -g @anthropic-ai/claude-code @openai/codex
+          mkdir -p "$RUNNER_TEMP/e2e"
+          python -I probe/e2e.py target/debug/delias.exe "$RUNNER_TEMP/e2e"

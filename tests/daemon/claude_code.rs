@@ -580,7 +580,7 @@ fn with_no_key_sessions_are_read_through_the_users_claude_code() {
     assert!(claude.read("stdin").contains("resets every night"));
     assert_eq!(
         PathBuf::from(claude.read("cwd").trim()),
-        d.home.canonicalize().unwrap()
+        delias::os::real(&d.home).unwrap()
     );
     let argv = claude.read("argv");
     for flag in ["-p", "--safe-mode", "--no-session-persistence", "haiku"] {

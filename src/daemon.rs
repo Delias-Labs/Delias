@@ -1825,7 +1825,7 @@ async fn relocate(
     if !from.is_absolute() || !to.is_absolute() {
         return Err(err(StatusCode::BAD_REQUEST, "give both folders in full"));
     }
-    let to = match crate::os::real(&to) {
+    let to = match crate::os::real(to) {
         Ok(to) if to.is_dir() => to.to_string_lossy().into_owned(),
         _ => return refused(format!("{} is not a folder", body.to)),
     };

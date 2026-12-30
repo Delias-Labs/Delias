@@ -9,7 +9,7 @@ use crate::store::places::PROJECT_AT;
 /// its own, read as a pattern or as a prefix, is left alone.
 #[test]
 fn what_is_stored_under_a_moved_folder_comes_along() {
-    let base = std::fs::canonicalize(scratch("delias-moved")).unwrap();
+    let base = crate::os::real(&scratch("delias-moved")).unwrap();
     let at = |p: &str| base.join(p).to_string_lossy().into_owned();
     let (old, new) = (at("my_app%"), at("new"));
     for dir in ["new/.git", "new/vendor/lib/.git", "my_app%2", "myXapp%"] {
@@ -144,7 +144,7 @@ fn what_is_stored_under_a_moved_folder_comes_along() {
 /// after the move.
 #[test]
 fn a_session_in_a_moved_folder_brings_its_memory() {
-    let base = std::fs::canonicalize(scratch("delias-arrived")).unwrap();
+    let base = crate::os::real(&scratch("delias-arrived")).unwrap();
     let at = |p: &str| base.join(p).to_string_lossy().into_owned();
     let go = |from: &str, to: &str| std::fs::rename(at(from), at(to)).unwrap();
     let mut s = store();
@@ -225,7 +225,7 @@ struct Folders {
 
 impl Folders {
     fn new(repos: &[&str]) -> Self {
-        let base = std::fs::canonicalize(scratch("delias-folders")).unwrap();
+        let base = crate::os::real(&scratch("delias-folders")).unwrap();
         let store = store();
         let mut f = Folders { base, store };
         for repo in repos {

@@ -275,7 +275,7 @@ mod tests {
     /// `/private/var`, so a raw temp path would never equal what comes back.
     fn tmp() -> PathBuf {
         let d = crate::store::scratch("delias-proj");
-        std::fs::canonicalize(&d).unwrap()
+        crate::os::real(&d).unwrap()
     }
 
     #[test]

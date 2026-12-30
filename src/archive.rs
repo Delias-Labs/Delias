@@ -1436,7 +1436,7 @@ mod tests {
     fn what_was_said_before_a_move_is_kept_where_the_folder_is_now() {
         let s = Said::new("s-moved");
         s.line("2026-11-01T10:00:00Z", "user", "the walrus eats at noon");
-        let to = std::fs::canonicalize(s.path.parent().unwrap()).unwrap();
+        let to = crate::os::real(s.path.parent().unwrap()).unwrap();
         let to = to.to_string_lossy();
         s.store.lock().unwrap().relocate("/tmp/p", &to).unwrap();
         s.read();
