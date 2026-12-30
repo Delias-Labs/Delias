@@ -355,9 +355,9 @@ fn extraction(config: &Config, status: &serde_json::Value, tally: &mut Tally) ->
             match crate::extract::key_refused(error) {
                 true => println!(
                     "· extraction     {provider} — its key was not accepted ({error}). Give Delias \
-                     a new one the way you gave this one: `delias setup --key <KEY>`, or the \
-                     variable in your shell, then `delias daemon stop` and `delias daemon start` \
-                     in a new terminal"
+                     a new one the way you gave this one: `delias setup --key <KEY>`, with \
+                     `--model` if you chose one, or the variable in your shell, then `delias \
+                     daemon stop` and `delias daemon start` in a new terminal"
                 ),
                 false => println!("· extraction     {provider} — the last call failed: {error}"),
             }

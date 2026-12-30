@@ -1770,12 +1770,18 @@ fn error_code(body: &serde_json::Value) -> &str {
     let Some(error) = body.get("error").or_else(|| body.pointer("/0/error")) else {
         return "";
     };
-    // Anthropic's, which it names no better than a malformed request.
+    // Anthropic's and Gemini's, named no better than a malformed request.
     let said = error["message"].as_str().unwrap_or_default();
-    if said.starts_with("Your credit balance is too low") {
-        return "credit_balance_too_low";
+    for (sentence, code) in [
+        ("Your credit balance is too low", "credit_balance_too_low"),
+        ("Please pass a valid API key", "API_KEY_INVALID"),
+        ("Invalid Auth key", "API_KEY_INVALID"),
+    ] {
+        if said.starts_with(sentence) {
+            return code;
+        }
     }
-    // Gemini calls a wrong key INVALID_ARGUMENT, and says which in a detail.
+    // Elsewhere Gemini names a wrong key in a detail.
     let details = error["details"].as_array().into_iter().flatten();
     let reasons = details.map(|d| &d["reason"]);
     reasons
@@ -2431,6 +2437,14 @@ mod tests {
                     "reason": "API_KEY_INVALID", "domain": "googleapis.com"}]}}])),
             "API_KEY_INVALID"
         );
+        // Its answers to a wrong key of either shape, at the address used here.
+        for said in ["Please pass a valid API key", "Invalid Auth key."] {
+            assert_eq!(
+                code(serde_json::json!([{"error": {"code": 400, "message": said,
+                    "status": "INVALID_ARGUMENT"}}])),
+                "API_KEY_INVALID"
+            );
+        }
         assert_eq!(
             code(error(serde_json::json!({"type": "invalid_request_error",
                 "message": "Your credit balance is too low to access the Anthropic API."}))),
