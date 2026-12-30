@@ -518,7 +518,8 @@ fn install_and_doctor_keep_a_second_profile_as_it_was() {
         ("Stop", "stop"),
         ("SessionEnd", "session-end"),
     ] {
-        let command = format!("{prefix}{exe} hook {sub}");
+        // Git Bash is who reads such a line on Windows.
+        let command = format!("{prefix}{} hook {sub}", exe.replace('\\', "/"));
         hooks.insert(
             event.into(),
             serde_json::json!([{"hooks": [{"type": "command", "command": command}]}]),

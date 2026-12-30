@@ -591,9 +591,10 @@ mod tests {
 
         // A name from before a folder moved to a root and from it.
         let mut twice = Moves::default();
-        twice.went("/a", r"Q:\");
-        twice.went(r"Q:\b", "/c");
-        assert_eq!(twice.moved.get("/a/b").map(String::as_str), Some("/c"));
+        twice.went(r"C:\a", r"Q:\");
+        twice.went(r"Q:\b", r"D:\c");
+        let now = twice.moved.get(r"C:\a\b");
+        assert_eq!(now.map(String::as_str), Some(r"D:\c"));
 
         // Also where nothing tells which folder it is.
         let mut later = moves.clone();
