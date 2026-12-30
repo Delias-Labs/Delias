@@ -61,8 +61,9 @@ for p in sorted((packages[i] for i in seen - {root}), key=lambda p: (p["name"], 
     if not files:
         missing.append(p["name"])
     for f in files:
-        printed.add((p["name"], os.path.relpath(f, crate)))
-        show(os.path.relpath(f, crate), f)
+        name = os.path.relpath(f, crate).replace(os.sep, "/")
+        printed.add((p["name"], name))
+        show(name, f)
 
 sysroot = subprocess.run(["rustc", "--print", "sysroot"], stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
 print(f"\n{'=' * 78}\nThe Rust standard library\n")
