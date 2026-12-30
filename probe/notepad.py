@@ -24,7 +24,16 @@ print("RESULT manifest:", ps(f"(Select-String -Path '{at}\\AppxManifest.xml' -Pa
 ps(f"Add-AppxPackage -Register -DisableDevelopmentMode -ForceApplicationShutdown '{at}\\AppxManifest.xml'")
 alias = os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\WindowsApps\notepad.exe")
 print("RESULT its command is there:", os.path.lexists(alias))
-for what, command in [("the program", [at + r"\Notepad\Notepad.exe"]), ("its command", [alias]), ("plain notepad", ["notepad"])]:
-    for n in "one", "two":
-        print(f"RESULT {what}, {n}:", left(command, f"{what.split()[-1]}-{n}.txt"))
-print("RESULT running:", ps("Get-Process *notepad* | ForEach-Object { \"$($_.Id) $($_.Path) [$($_.MainWindowTitle)]\" }"))
+begun, runs = time.time(), []
+for n in range(3):
+    path = os.path.join(tempfile.mkdtemp(), f"text-{n}.txt")
+    open(path, "w").write("text")
+    runs.append([n, time.time(), subprocess.Popen([alias, path]), None])
+    until = time.time() + 40
+    while time.time() < until:
+        for r in runs:
+            if r[3] is None and r[2].poll() is not None:
+                r[3] = time.time() - r[1]
+                print(f"RESULT text {r[0]} (pid {r[2].pid}) left {r[3]:.1f} s after its start with {r[2].returncode}", flush=True)
+        time.sleep(0.1)
+    print(f"RESULT after start {n}:", ps("Get-Process *notepad* | ForEach-Object { \"$($_.Id) [$($_.MainWindowTitle)] $($_.StartTime.ToString('HH:mm:ss'))\" }"), "| started pid", runs[-1][2].pid, flush=True)
