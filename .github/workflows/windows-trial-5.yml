@@ -1,0 +1,23 @@
+name: Windows trial 5
+
+# Only on this branch, which never goes to main: does Notepad wait.
+on:
+  push:
+    branches: [windows-trial]
+    paths: ['probe/notepad.py', '.github/workflows/windows-trial-5.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  notepad:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - run: python -I -u probe/notepad.py
+        shell: bash
