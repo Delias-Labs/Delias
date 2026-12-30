@@ -15,6 +15,10 @@ NAMES = re.compile(r"(un)?licen[sc]e|copying|copyright|notice", re.I)
 # is in the sibling crate of the same repository.
 SAME_AS = {"candle-nn": "candle-core", "candle-transformers": "candle-core", "pulp-wasm-simd-flag": "pulp"}
 
+# Build dependencies whose C code is linked in, each with the license that must be found.
+# A crate that moves it must not drop it unseen.
+C_CODE = {"openssl-src": "openssl/LICENSE.txt", "sqlcipher-src": "sqlcipher/LICENSE-sqlcipher"}
+
 meta = json.loads(subprocess.run(
     ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", sys.argv[1]],
     stdout=subprocess.PIPE, check=True).stdout)
@@ -29,8 +33,7 @@ while queue:
         continue
     seen.add(here)
     for dep in nodes[here]["deps"]:
-        # openssl-src is a build dependency, and the OpenSSL it carries is linked in.
-        if any(k["kind"] is None for k in dep["dep_kinds"]) or packages[dep["pkg"]]["name"] == "openssl-src":
+        if any(k["kind"] is None for k in dep["dep_kinds"]) or packages[dep["pkg"]]["name"] in C_CODE:
             queue.append(dep["pkg"])
 
 def texts(crate):
@@ -65,6 +68,5 @@ if sys.argv[1].endswith("-musl"):
     print(f"\n{'=' * 78}\nmusl, the C library\n")
     show("COPYRIGHT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "musl-COPYRIGHT.txt"))
 
-# SQLCipher and OpenSSL are C code inside crates; a crate that moves them must not drop them unseen.
-missing += sorted({("libsqlite3-sys", "sqlcipher/LICENSE"), ("openssl-src", "openssl/LICENSE.txt")} - printed)
+missing += sorted(set(C_CODE.items()) - printed)
 sys.exit(f"license texts not found: {missing}" if missing else 0)

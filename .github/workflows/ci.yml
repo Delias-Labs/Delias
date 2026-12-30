@@ -61,6 +61,11 @@ jobs:
       - name: Performance gates
         run: cargo test --release --test perf -- --nocapture
 
+      # A release writes these texts into every archive. Without this step, a
+      # library that moved its license would stop the release, not this check.
+      - name: License texts
+        run: python3 .github/third-party-licenses.py x86_64-unknown-linux-gnu > /dev/null
+
       # The number in docs/performance.md is a promise, and a build that quietly doubles
       # the binary is worth hearing about on the pull request rather than at
       # release time.

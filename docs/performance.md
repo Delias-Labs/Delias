@@ -4,14 +4,15 @@ Delias runs beside your editor all day, so size and speed are requirements.
 
 | | Budget | Measured |
 |---|---|---|
-| Binary size | < 20 MB | 13.6 MiB |
+| Binary size | < 20 MB | 13.7 MiB |
 | Idle memory | < 30 MB | 17.5 MB |
 | Cold start | < 100 ms | 14 ms |
 | Local recall, p95 | < 50 ms | 40 ms |
 | MCP tool call, p95 | < 50 ms | 38 ms |
 
-The measurements date from 2026-12-29. They come from `bench/budgets.py` on an M-series laptop
-with an encrypted store of 50,000 memories, all with vectors.
+The measurements date from 2026-12-29, the binary size from 2026-12-30. They come from
+`bench/budgets.py` on an M-series laptop with an encrypted store of 50,000 memories, all with
+vectors.
 
 ## What the numbers mean
 

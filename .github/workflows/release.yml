@@ -91,8 +91,8 @@ jobs:
           }
 
       # One bill of materials per target, because the crates compiled in
-      # differ by platform. Build dependencies are in it because one of them,
-      # openssl-src, carries the OpenSSL that is linked in.
+      # differ by platform. Build dependencies are in it because two of them,
+      # openssl-src and sqlcipher-src, carry C code that is linked in.
       # Known limit: the generator also lists the other build dependencies,
       # and optional ones whose feature is off, so the list errs on the side
       # of naming too much, never too little.
