@@ -703,6 +703,7 @@ fn an_edit_with_empty_or_overlong_content_is_refused() {
 /// open, and nothing of it is left whether the editor saved or gave up.
 #[test]
 fn an_edited_memory_is_not_left_in_the_temp_folder() {
+    const TEMP: &str = if cfg!(windows) { "TMP" } else { "TMPDIR" };
     let d = Daemon::start();
     let id = d.save("deploys go out on Tuesdays", "", "")["id"]
         .as_str()
@@ -725,13 +726,14 @@ fn an_edited_memory_is_not_left_in_the_temp_folder() {
         let (_, ok) = d.cli_with(
             &[
                 ("EDITOR", editor.to_str().unwrap()),
-                ("TMPDIR", temp.to_str().unwrap()),
+                (TEMP, temp.to_str().unwrap()),
             ],
             &["edit", &id],
         );
         assert_eq!(ok, exit == 0);
         let seen = std::fs::read_to_string(d.home.join("seen")).unwrap();
-        assert!(seen.starts_with("drwx------"), "{seen}");
+        let private = if cfg!(windows) { "d" } else { "drwx------" };
+        assert!(seen.starts_with(private), "{seen}");
         assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 0);
         assert_eq!(
             d.get(&format!("/api/memories/{id}"))["memory"]["content"],

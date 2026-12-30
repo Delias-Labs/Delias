@@ -48,3 +48,10 @@ fn runs_others(name: &str) -> bool {
     ];
     STEPPED_OVER.contains(&name)
 }
+
+/// `path` in `base`, written with `/` and spelled as this system spells it.
+#[cfg(test)]
+pub fn under(base: &std::path::Path, path: &str) -> String {
+    let whole: std::path::PathBuf = base.join(path).components().collect();
+    whole.to_string_lossy().into_owned()
+}

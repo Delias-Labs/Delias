@@ -1748,6 +1748,18 @@ pub fn end_quietly_on_a_closed_pipe() {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL)
     };
+    // Windows has no signal for it: `println!` panics.
+    #[cfg(windows)]
+    {
+        let others = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| {
+            let said = panic.payload_as_str().unwrap_or_default();
+            if said.starts_with("failed printing to stdout") {
+                std::process::exit(1);
+            }
+            others(panic)
+        }));
+    }
 }
 
 /// Print the store's key, for a password manager: with it, a copy of the

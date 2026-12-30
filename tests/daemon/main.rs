@@ -324,6 +324,12 @@ fn write_script(path: &std::path::Path, text: &str) {
     assert!(child.wait().unwrap().success(), "{}", path.display());
 }
 
+/// `path` in `base`, written with `/` and spelled as this system spells it.
+fn under(base: &std::path::Path, path: &str) -> String {
+    let whole: PathBuf = base.join(path).components().collect();
+    whole.to_string_lossy().into_owned()
+}
+
 /// Windows runs no script by its name: a program beside it, of the same name
 /// with `.exe`, has the shell of Git run it.
 #[cfg(windows)]

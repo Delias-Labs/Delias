@@ -110,13 +110,20 @@ exe = home / ".local" / "bin" / ("delias.exe" if WINDOWS else "delias")
 
 
 def run(*args, cwd=app, timeout=120, more={}):
-    begun = time.time()
-    try:
-        ran = subprocess.run([str(a) for a in args], cwd=cwd, env=env | more, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
-        out = (ran.stdout + b"\n" + ran.stderr).decode("utf-8", "replace")
-        return ran.returncode, out, time.time() - begun
-    except subprocess.TimeoutExpired as e:
-        return "timeout", ((e.stdout or b"") + (e.stderr or b"")).decode("utf-8", "replace"), timeout
+    """Into a file: a pipe would wait for whoever else holds it, and hide a start that hangs."""
+    begun, log = time.time(), work / f"out-{time.time_ns()}.txt"
+    with open(log, "wb") as out:
+        ran = subprocess.Popen([str(a) for a in args], cwd=cwd, env=env | more, stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+        try:
+            code = ran.wait(timeout)
+        except subprocess.TimeoutExpired:
+            code = "timeout"
+            if WINDOWS:
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(ran.pid)], capture_output=True)
+            else:
+                ran.kill()
+            ran.wait()
+    return code, log.read_bytes().decode("utf-8", "replace"), time.time() - begun
 
 
 def health():
@@ -161,6 +168,28 @@ code, out, _ = run(exe, "doctor")
 print(out)
 key = list((home / ".config" / "delias" / "keys").glob("*")) if WINDOWS else [work / "key"]
 check("the store's key is in the home folder", len(key) == 1 and key[0].is_file(), key)
+
+# The agent's MCP server starts the daemon, and must leave the agent's pipes to end with itself.
+run(exe, "daemon", "stop")
+hello = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "check", "version": "1"}}}
+server = subprocess.Popen([str(exe), "mcp"], cwd=app, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+begun, said = time.time(), []
+server.stdin.write(json.dumps(hello).encode() + b"\n")
+server.stdin.flush()
+first = server.stdout.readline()
+check(f"the MCP server answers with no daemon there, {time.time() - begun:.1f} s", b'"id":1' in first, first)
+for _ in range(100):
+    if health():
+        break
+    time.sleep(0.1)
+check(f"and the daemon is up, {time.time() - begun:.1f} s", health())
+begun = time.time()
+reader = threading.Thread(target=lambda: said.append(server.communicate()), daemon=True)
+reader.start()
+reader.join(20)
+check(f"its pipes end with it, {time.time() - begun:.1f} s", said, server.poll())
+time.sleep(1)
+check("the daemon goes on", health())
 
 # --- the agents
 (home / ".claude.json").write_text(json.dumps(json.loads((home / ".claude.json").read_text()) | {"hasCompletedOnboarding": True}))

@@ -10,7 +10,7 @@ use crate::store::places::PROJECT_AT;
 #[test]
 fn what_is_stored_under_a_moved_folder_comes_along() {
     let base = crate::os::real(&scratch("delias-moved")).unwrap();
-    let at = |p: &str| base.join(p).to_string_lossy().into_owned();
+    let at = |p: &str| crate::os::under(&base, p);
     let (old, new) = (at("my_app%"), at("new"));
     for dir in ["new/.git", "new/vendor/lib/.git", "my_app%2", "myXapp%"] {
         std::fs::create_dir_all(base.join(dir)).unwrap();
@@ -24,8 +24,8 @@ fn what_is_stored_under_a_moved_folder_comes_along() {
         n.subject = Some(content.into());
         s.insert(n).unwrap().id
     };
-    let deep = format!("{old}/trees/gone");
-    let lib = format!("{old}/vendor/lib");
+    let deep = at("my_app%/trees/gone");
+    let lib = at("my_app%/vendor/lib");
     let work = save("a work note", &old, Some("work:me"), "claude-code");
     save("a personal note", &old, None, "claude-code");
     save("a pinned rule", &old, None, RETOLD);
@@ -96,7 +96,7 @@ fn what_is_stored_under_a_moved_folder_comes_along() {
     let moved = |p: &Option<String>| {
         let p = p.clone()?;
         Some(match &p {
-            p if *p == lib => format!("{new}/vendor/lib"),
+            p if *p == lib => at("new/vendor/lib"),
             p if *p == old || *p == deep => new.clone(),
             _ => p,
         })
@@ -145,7 +145,7 @@ fn what_is_stored_under_a_moved_folder_comes_along() {
 #[test]
 fn a_session_in_a_moved_folder_brings_its_memory() {
     let base = crate::os::real(&scratch("delias-arrived")).unwrap();
-    let at = |p: &str| base.join(p).to_string_lossy().into_owned();
+    let at = |p: &str| crate::os::under(&base, p);
     let go = |from: &str, to: &str| std::fs::rename(at(from), at(to)).unwrap();
     let mut s = store();
     std::fs::create_dir_all(at("a/.git")).unwrap();
@@ -236,7 +236,7 @@ impl Folders {
         f
     }
     fn at(&self, p: &str) -> String {
-        self.base.join(p).to_string_lossy().into_owned()
+        crate::os::under(&self.base, p)
     }
     fn repo(&self, p: &str) {
         std::fs::create_dir_all(self.base.join(p).join(".git")).unwrap();
@@ -255,7 +255,8 @@ impl Folders {
     /// The project a transcript's line said in `p` is filed under.
     fn line(&self, p: &str) -> String {
         let at = self.store.moves().unwrap().resolve(&self.at(p));
-        at.replace(&self.at(""), "")
+        let at = Path::new(&at).strip_prefix(&self.base).unwrap();
+        at.to_str().unwrap().replace('\\', "/")
     }
     fn held(&self, p: &str) -> Vec<String> {
         listed(&self.store, View::in_project(&self.at(p)))
@@ -392,7 +393,10 @@ fn an_old_name_that_still_leads_there_is_the_new_one() {
         f.say("late", "app");
         assert_eq!(f.held(to), ["late", "of app"], "link: {link}");
         if link {
-            std::fs::remove_file(f.at("app")).unwrap();
+            let link = f.at("app");
+            std::fs::remove_file(&link)
+                .or_else(|_| std::fs::remove_dir(&link))
+                .unwrap();
         }
         f.go(to, "app");
         f.start("app");

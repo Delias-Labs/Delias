@@ -337,7 +337,9 @@ fn cipher_ready() {
 
 fn keyed(path: &Path, key: &Key) -> Result<Connection> {
     cipher_ready();
-    let conn = Connection::open(path)?;
+    // On Windows SQLite names its log after the link it is given: through two
+    // links a store would have two, and neither would show what is in the other.
+    let conn = Connection::open(crate::os::real(path).unwrap_or_else(|_| path.into()))?;
     conn.execute_batch(&format!("PRAGMA key = \"{}\"; {CIPHER}", key.sql()))?;
     Ok(conn)
 }

@@ -9,7 +9,7 @@ use super::*;
 fn a_renamed_project_keeps_its_memory() {
     let d = Daemon::start();
     let base = delias::os::real(&d.home).unwrap();
-    let at = |p: &str| base.join(p).to_string_lossy().into_owned();
+    let at = |p: &str| under(&base, p);
     let (old, new) = (at("app"), at("renamed app"));
     std::fs::create_dir_all(at("app/.git")).unwrap();
     let start = |cwd: &str| d.hook("session-start", serde_json::json!({"cwd": cwd})).0;
@@ -90,7 +90,7 @@ fn a_renamed_project_keeps_its_memory() {
 #[test]
 fn a_project_no_session_showed_yet_keeps_its_memory_when_it_moves() {
     let base = delias::os::real(&scratch("delias-unseen")).unwrap();
-    let at = |p: &str| base.join(p).to_string_lossy().into_owned();
+    let at = |p: &str| under(&base, p);
     for dir in ["ws/.git", "ws/app/.git", "ws/docs"] {
         std::fs::create_dir_all(at(dir)).unwrap();
     }
@@ -132,7 +132,7 @@ fn a_project_no_session_showed_yet_keeps_its_memory_when_it_moves() {
 fn a_move_made_unseen_is_told_with_a_command() {
     let d = Daemon::start();
     let base = delias::os::real(&d.home).unwrap();
-    let at = |p: &str| base.join(p).to_string_lossy().into_owned();
+    let at = |p: &str| under(&base, p);
     std::fs::create_dir_all(at("ws/app/.git")).unwrap();
     std::fs::create_dir_all(at("stayed")).unwrap();
     d.save(
@@ -204,7 +204,7 @@ fn a_move_made_unseen_is_told_with_a_command() {
 fn a_project_named_through_a_link_is_read_where_it_is_saved() {
     let d = Daemon::start();
     let base = delias::os::real(&d.home).unwrap();
-    let at = |p: &str| base.join(p).to_string_lossy().into_owned();
+    let at = |p: &str| under(&base, p);
     std::fs::create_dir_all(at("app/src")).unwrap();
     std::fs::create_dir_all(at("outer/notes")).unwrap();
     link(at("app"), at("link")).unwrap();

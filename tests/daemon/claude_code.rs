@@ -25,7 +25,7 @@ impl FakeClaude {
         let dir = scratch("delias-claude");
         let script = format!(
             r#"#!/bin/sh
-cd_to=$(pwd -P)
+cd_to=$(pwd -W 2>/dev/null || pwd -P)
 cd '{}' || exit 1
 hang() {{ sleep 600 >/dev/null 2>&1 & echo "$! $$" > pids; }}
 if [ "$1 $2" = "auth status" ]; then

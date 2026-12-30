@@ -3484,8 +3484,8 @@ mod tests {
         let around = crate::store::scratch("delias-around");
         std::fs::create_dir_all(around.join(".git")).unwrap();
         std::fs::create_dir_all(around.join("new/.git")).unwrap();
-        let around = canonical(&around).to_string_lossy().into_owned();
-        let (old, new) = (format!("{around}/old"), format!("{around}/new"));
+        let at = |p: &str| crate::os::under(&canonical(&around), p);
+        let (old, new) = (at("old"), at("new"));
         f.store.lock().unwrap().relocate(&old, &new).unwrap();
         let line = serde_json::json!({
             "type": "user", "uuid": "m1", "sessionId": "s1", "cwd": format!("{old}/src"),

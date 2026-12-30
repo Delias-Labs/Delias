@@ -27,11 +27,13 @@ jobs:
           - name: unit
             tests: --lib --bins
           - name: daemon
-            tests: --test daemon
+            tests: --test daemon -- api:: archive:: brief:: claude_code:: hooks::
+          - name: daemon2
+            tests: --test daemon -- mcp:: modes:: places:: scopes:: setup:: store_file::
           - name: e2e
     name: ${{ matrix.name }}
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -45,7 +47,7 @@ jobs:
           cache-on-failure: true
       - name: Tests
         if: matrix.tests
-        run: cargo test ${{ matrix.tests }} --no-fail-fast
+        run: cargo test --no-fail-fast ${{ matrix.tests }}
       - name: Lints
         if: matrix.name == 'unit' && !cancelled()
         run: cargo clippy --all-targets -- -D warnings
@@ -53,11 +55,10 @@ jobs:
         if: matrix.name == 'e2e'
         run: cargo build
       - name: The real agents
+        timeout-minutes: 12
         if: matrix.name == 'e2e'
         shell: bash
-        env:
-          PYTHONUTF8: '1'
         run: |
           npm install -g @anthropic-ai/claude-code @openai/codex
           mkdir -p "$RUNNER_TEMP/e2e"
-          python -I probe/e2e.py target/debug/delias.exe "$RUNNER_TEMP/e2e"
+          python -I -u -X utf8 probe/e2e.py target/debug/delias.exe "$RUNNER_TEMP/e2e"

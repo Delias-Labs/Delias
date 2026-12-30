@@ -945,7 +945,9 @@ fn the_mode_is_chosen_from_inside_the_session() {
         "{printed}"
     );
     // The npm package's command stands between the two, and is no agent.
-    let node = Command::new("sh").args(["-c", "command -v node"]).output();
+    // Git's shell on Windows names it its own way, and `cygpath` the system's.
+    let find = "cygpath -w \"$(command -v node)\" 2>/dev/null || command -v node";
+    let node = Command::new("sh").args(["-c", find]).output();
     let node = String::from_utf8(node.unwrap().stdout).unwrap();
     if !node.is_empty() {
         let bin = std::path::Path::new(env!("CARGO_BIN_EXE_delias"));
