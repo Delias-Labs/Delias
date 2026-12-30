@@ -1247,6 +1247,7 @@ fn an_older_daemon_is_replaced_by_whoever_finds_it() {
 /// too. The hook at the end of its answer puts one there that goes on.
 #[cfg(windows)]
 #[test]
+#[ignore = "cargo ends all that its tests start: ci.yml runs this one without it"]
 fn a_daemon_that_would_end_with_its_agent_is_replaced() {
     let home = scratch("delias-tied");
     let port = free_port();

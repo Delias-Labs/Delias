@@ -80,7 +80,7 @@ servers. It never reads the login. No session is kept.
 
 **One login reads everything.** Every session that Delias follows goes through the login its
 daemon runs with, including Codex sessions. To keep sessions under a separate account, make a
-separate install with its own `HOME` and `DELIAS_PORT`.
+separate install with its own `HOME` (`USERPROFILE` on Windows) and `DELIAS_PORT`.
 
 Delias looks for `claude` in `~/.local/bin` and then on your `PATH`. `DELIAS_CLAUDE=<full path>`
 names another. On macOS, Claude Code finds its login only under your real home directory. A
