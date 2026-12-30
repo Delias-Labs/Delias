@@ -43,7 +43,7 @@ Set up Delias for me. Follow what this prints: curl -fsSL https://raw.githubuser
 
 Or run one of these yourself.
 
-**YOLO curl**
+**curl**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/install.sh | sh
