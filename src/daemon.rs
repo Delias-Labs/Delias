@@ -157,7 +157,7 @@ const LINK_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 /// `project::asked`, off the executor and not waited for past `LINK_WAIT`: a
 /// mount that does not answer costs the link, not the answer from the store.
 async fn asked(project: Option<String>) -> Option<Asked> {
-    let given = crate::os::spelled(&project?);
+    let given = project?;
     let name = given.clone();
     let look = tokio::task::spawn_blocking(|| crate::project::asked(name));
     match tokio::time::timeout(LINK_WAIT, look).await {
@@ -2611,8 +2611,8 @@ mod tests {
             });
             let begun = std::time::Instant::now();
             let port = super::listen(addr, &client);
-            assert_eq!(port.is_ok(), cfg!(windows));
-            assert!(cfg!(windows) || begun.elapsed() < Duration::from_millis(500));
+            let waited = begun.elapsed() > Duration::from_millis(500);
+            assert_eq!((port.is_ok(), waited), (cfg!(windows), cfg!(windows)));
             gone.join().unwrap();
             let port = port.or_else(|_| super::listen(addr, &client)).unwrap();
             // One that answers is another daemon, and not waited for.

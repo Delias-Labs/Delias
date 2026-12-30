@@ -288,12 +288,27 @@ mod tests {
         format!("gitdir: {}\n", to.display()).replace('\\', "/")
     }
 
+    /// The ways a full path is written: on Windows git says `C:/app`, its
+    /// shell `/c/app`, and some editors `c:\app`.
+    fn spellings(own: String) -> Vec<String> {
+        let Some((drive, rest)) = own.split_once(r":\") else {
+            return vec![own];
+        };
+        let (drive, slashed) = (drive.to_lowercase(), own.replace('\\', "/"));
+        let shell = format!("/{drive}/{}", rest.replace('\\', "/"));
+        vec![format!(r"{drive}:\{rest}"), slashed, shell, own]
+    }
+
     #[test]
     fn a_plain_checkout_is_its_own_project() {
         let root = tmp();
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::create_dir_all(root.join("src/deep")).unwrap();
         assert_eq!(resolve(&root.join("src/deep")), root);
+        let root = root.to_str().unwrap();
+        for deep in spellings(crate::os::under(Path::new(root), "src/deep")) {
+            assert_eq!(resolve_str(&deep), root, "{deep}");
+        }
     }
 
     /// Names two folders had in turn, none of them on the disk any more: each
@@ -390,8 +405,13 @@ mod tests {
             s(&repo),
             "or below it"
         );
+        for inside in spellings(crate::os::under(&repo, "src")) {
+            assert_eq!(named(&inside), s(&repo), "{inside}");
+        }
         let gone = s(&repo.join("deleted"));
-        assert_eq!(named(&gone), gone, "not the repository around it");
+        for named_so in spellings(gone.clone()) {
+            assert_eq!(named(&named_so), gone, "not the repository around it");
+        }
         assert_eq!(named("src"), "src", "a relative path is not this process's");
         assert_eq!(named(""), "");
     }
@@ -440,16 +460,18 @@ mod tests {
             ("old/docs", "docs"),
             ("older", "older"),
             ("lost/x", "new/lost"),
+            ("new/lost", "new/lost"),
         ] {
-            assert_eq!(moves.resolve(&at(dir)), at(now), "{dir}");
+            for dir in spellings(at(dir)) {
+                assert_eq!(moves.resolve(&dir), at(now), "{dir}");
+            }
         }
-        assert_eq!(moves.follow(&at("old/src")), at("new"));
-        let inside = at("new/src");
-        assert_eq!(
-            moves.follow(&inside),
-            inside,
-            "as given where nothing moved"
-        );
+        for dir in spellings(at("old/src")) {
+            assert_eq!(moves.follow(&dir), at("new"), "{dir}");
+        }
+        for inside in spellings(at("new/src")) {
+            assert_eq!(moves.follow(&inside), at("new/src"), "nothing moved");
+        }
 
         // Also where nothing tells which folder it is.
         let mut later = moves.clone();

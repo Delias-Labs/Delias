@@ -224,9 +224,11 @@ fn a_folder_is_one_project_however_it_is_spelled() {
     let read = |project: &str| {
         let kept = d.get(&format!("/api/memories?project={project}"));
         let found = d.get(&format!("/api/search?q=heron&project={project}"));
+        let shown = d.get(&format!("/api/context?project={project}"));
         (
             kept.as_array().unwrap().len(),
             found["passages"][0].is_object(),
+            shown.to_string().contains("walrus"),
         )
     };
 
@@ -236,13 +238,13 @@ fn a_folder_is_one_project_however_it_is_spelled() {
     d.said_in("s", &spelled[3], "a heron waits by the river");
     d.status_when("kept", |s| s["archive"]["passages"] == 1);
     for folder in &spelled {
-        assert_eq!(read(folder), (4, true), "{folder}");
-        start(folder);
+        assert_eq!(read(folder), (4, true, true), "{folder}");
+        assert!(start(folder).0.contains("walrus"), "{folder}");
     }
     std::fs::rename(&app, &moved).unwrap();
     start(&moved);
     for folder in &spelled {
-        assert_eq!(read(folder), (4, true), "{folder}");
+        assert_eq!(read(folder), (4, true, true), "{folder}");
     }
     for folder in &spelled {
         let later = d.save("the last invoice was paid", "claude-code", folder);
