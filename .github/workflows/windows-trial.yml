@@ -27,9 +27,9 @@ jobs:
           - name: unit
             tests: --lib --bins
           - name: daemon
-            tests: --test daemon -- api:: archive:: brief:: claude_code:: hooks::
+            tests: '--test daemon -- api:: archive:: brief:: claude_code:: hooks::'
           - name: daemon2
-            tests: --test daemon -- mcp:: modes:: places:: scopes:: setup:: store_file::
+            tests: '--test daemon -- mcp:: modes:: places:: scopes:: setup:: store_file::'
           - name: e2e
     name: ${{ matrix.name }}
     runs-on: windows-latest
