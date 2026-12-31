@@ -223,6 +223,8 @@ fn a_folder_is_one_project_however_it_is_spelled() {
         assert_eq!(saved["project"], app);
         let (shown, _) = d.hook("session-start", serde_json::json!({ "cwd": folder }));
         assert!(shown.contains("walrus"), "{folder}");
+        let (listed, _) = d.cli(&["list", "-p", &folder]);
+        assert!(listed.contains("walrus"), "{folder}: {listed}");
     }
 }
 
@@ -247,6 +249,7 @@ fn a_project_named_through_a_link_is_read_where_it_is_saved() {
 
     for (named, says) in [
         ("app", "parser"),
+        ("app/", "parser"),
         ("link", "parser"),
         ("link/src", "parser"),
         ("outer/notes", "walrus"),

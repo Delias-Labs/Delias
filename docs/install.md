@@ -48,7 +48,7 @@ Three things to know:
   runs none of its hooks.
 - The program is not signed yet. Smart App Control, where it is turned on, blocks an unsigned program
   that Microsoft does not know, and Windows has no way to allow a single one.
-- There is one build, for 64-bit x86. Windows on ARM runs it through its own emulation.
+- There is one build, for 64-bit x86. Windows 11 on ARM runs it through its own emulation.
 
 On a Mac, install with one of the commands on this page rather than by downloading the archive in a
 browser. macOS blocks a program that a browser downloaded unless Apple has checked it, and Apple has

@@ -23,7 +23,7 @@
   if (-not [Environment]::Is64BitOperatingSystem) {
     throw "no prebuilt binary for 32-bit Windows; build from source: cargo install --git https://github.com/$repo"
   }
-  # Windows on ARM runs it too.
+  # Windows 11 on ARM runs it too.
   $asset = 'delias-x86_64-pc-windows-msvc.tar.gz'
   $base = if ($env:DELIAS_BASE_URL) { $env:DELIAS_BASE_URL }
     elseif ($env:DELIAS_VERSION -and $env:DELIAS_VERSION -ne 'latest') { "https://github.com/$repo/releases/download/$env:DELIAS_VERSION" }

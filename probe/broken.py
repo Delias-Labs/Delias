@@ -18,6 +18,7 @@ CASES = [
     ("what is asked of a session", "src/store/places.rs", ".filter(|p| Path::new(p).is_absolute())", "", UNIT, "places::"),
     ("a system that cannot say", "src/watcher.rs", "seen(pid).is_none_or(", "seen(pid).is_some_and(", UNIT, "a_process_runs_until_another_has_its_number"),
     ("its mark on the next one", "src/api_client.rs", "false => daemon.env_remove(ENDS_WITH_AGENT),", "false => &mut daemon,", DAEMON, "a_daemon_that_may_end_with_its_agent_is_replaced"),
+    ("a folder's name in another spelling", "src/project.rs", "canonical(Path::new(path)).as_os_str() == path", "canonical(Path::new(path)) == Path::new(path)", DAEMON, "a_project_named_through_a_link_is_read_where_it_is_saved" if sys.platform != "win32" else "a_folder_is_one_project_however_it_is_spelled"),
     ("a newer daemon", "src/api_client.rs", "older(health) || tied && health[\"version\"] == env!(\"CARGO_PKG_VERSION\")", "older(health) || tied", UNIT, "only_a_worse_daemon_gives_way"),
     ("an answer with no line break at its end", "src/claude_code.rs", "for _ in 0..2 {", "for _ in 0..1 {", UNIT, "what_an_answer_leaves_running_is_not_waited_for"),
     ("a mark in an edited memory", "src/cli.rs", "Ok(crate::os::read_text(&path)?)", "Ok(std::fs::read_to_string(&path)?)", DAEMON, "an_edited_memory_is_not_left_in_the_temp_folder"),

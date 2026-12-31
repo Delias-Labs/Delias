@@ -233,9 +233,10 @@ impl Moves {
 }
 
 /// Is a folder there, by that very name? Not where a link to one is, nor where
-/// a disk that ignores the case of names has it in another.
+/// a disk that ignores the case of names has it in another, nor for another
+/// spelling of it, such as `C:/app`: the store compares letter by letter.
 pub fn stands(path: &str) -> bool {
-    is_dir(path) && canonical(Path::new(path)) == Path::new(path)
+    is_dir(path) && canonical(Path::new(path)).as_os_str() == path
 }
 
 /// What of `dir` comes after `folder`, when it is that folder or inside it:

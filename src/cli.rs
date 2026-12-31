@@ -1633,9 +1633,12 @@ fn print_steering(config: &Config, has_model: bool) {
         println!("                 with your earlier wording of it and the last 400 characters");
         println!("                 of the agent's message before it, and for one that reads as");
         println!("                 a rule the message you typed it in, would go to it.");
-        // As the shell there names it.
-        let shell = if cfg!(windows) { "$env:" } else { "$" };
-        println!("                   delias setup --steering-key \"{shell}{var}\"");
+        // Each shell of Windows names a variable in its own way.
+        let key = match cfg!(windows) {
+            true => "<KEY>".into(),
+            false => format!("\"${var}\""),
+        };
+        println!("                   delias setup --steering-key {key}");
     }
 }
 
@@ -1745,7 +1748,7 @@ pub fn export(config: &Config, out: Option<std::path::PathBuf>) -> Result<()> {
 /// JSON for a program or a file to take from our output. PowerShell reads what
 /// a program prints in its console's own code page, and passes on what it read.
 fn for_saving(json: String) -> String {
-    match cfg!(windows) {
+    match cfg!(windows) && !std::io::stdout().is_terminal() {
         true => ascii(&json),
         false => json,
     }
