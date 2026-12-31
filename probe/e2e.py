@@ -138,6 +138,15 @@ def health():
         return None
 
 
+def stays():
+    """A daemon that the end of an agent does not take along, within ten seconds."""
+    for _ in range(100):
+        said = health()
+        if said and said["ends_with_agent"] is False:
+            return True
+        time.sleep(0.1)
+
+
 # --- the installer, on a machine without Delias and then over one that runs
 asset = "delias-x86_64-pc-windows-msvc.tar.gz"
 with tarfile.open(served / asset, "w:gz") as t:
@@ -314,13 +323,15 @@ for agent in agents:
     code, out, took = run(*tell, question, timeout=180)
     sent = json.dumps([b for _, b in asked[before:]], ensure_ascii=False)
     check(f"the next {agent} session is given the note, letter for letter, {took:.0f} s", code == 0 and "Releases of the größe app go out on Fridays" in sent, (code, out, sent[-900:]))
+    # One that its MCP server started gives way once the agent has answered.
+    check(f"{agent} leaves a daemon that does not end with it", stays(), health())
     # Without a daemon the agent starts it, and must neither wait for its end nor take it along.
     run(exe, "daemon", "stop")
     check("the daemon stops", not health())
     code, out, took = run(*tell, question, timeout=180)
     check(f"{agent} goes on without a daemon, {took:.0f} s", code == 0 and took < 60, (code, out))
     time.sleep(3)
-    check(f"the daemon that {agent} started outlives it", health(), (home / ".delias" / "deliasd.log").read_text(encoding="utf-8", errors="replace")[-900:])
+    check(f"the daemon that {agent} started outlives it", stays(), (home / ".delias" / "deliasd.log").read_text(encoding="utf-8", errors="replace")[-900:])
     status = json.loads(re.search(r"\{.*\}", run(exe, "status")[1], re.S)[0])
     print("      " + json.dumps(status)[:600])
 # A model on this machine is found by itself, where Ollama listens by default.

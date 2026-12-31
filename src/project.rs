@@ -25,9 +25,7 @@ pub fn resolve(dir: &Path) -> PathBuf {
 /// produces something that names the right directory but does not compare
 /// equal to it.
 fn canonical(p: &Path) -> PathBuf {
-    // One that is gone is at least spelled as the system does: on Windows git
-    // writes `C:/repo`.
-    crate::os::real(p).unwrap_or_else(|_| p.components().collect())
+    crate::os::real(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 fn walk_up(dir: &Path) -> PathBuf {
@@ -74,10 +72,11 @@ fn main_worktree(here: &Path, gitdir_line: &str) -> Option<PathBuf> {
     // .../.git/worktrees/<name> — drop the last two components and check that
     // what remains really is a `.git` directory before trusting it.
     let common = path.parent()?.parent()?;
+    // On Windows git writes `C:/repo`, and everyone else `C:\repo`.
     (path.parent()?.file_name()? == "worktrees" && common.file_name()? == ".git")
         .then(|| common.parent())
         .flatten()
-        .map(Path::to_path_buf)
+        .map(|root| root.components().collect())
 }
 
 /// `resolve`, for the string form the rest of the system passes around.

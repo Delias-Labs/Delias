@@ -31,7 +31,7 @@ if sys.platform == "win32":
         ("a quote in a path", "src/cli/claude.rs", "exe.replace('\\'', \"''\")", "exe", UNIT, "hooks_on_windows_take_any_path"),
         ("a wrapper of the user's", "src/cli/claude.rs", " && !binary.contains(\"' '\")", "", UNIT, "hooks_on_windows_take_any_path"),
         ("the drive in a folder's name", "src/watcher.rs", " || cfg!(windows) && s.eq_ignore_ascii_case(dir)", "", DAEMON, "the_mode_is_chosen_from_inside_the_session"),
-        ("a folder that is gone", "src/project.rs", "p.components().collect()", "p.to_path_buf()", UNIT, "a_moved_folder_is_followed_to_where_it_is"),
+        ("a folder that is gone", "src/project.rs", "root.components().collect()", "root.to_path_buf()", UNIT, "a_moved_folder_is_followed_to_where_it_is"),
         ("the store's log", "src/encrypt.rs", "Connection::open(crate::os::real(path).unwrap_or_else(|_| path.into()))?", "Connection::open(path)?", UNIT, "encrypt::"),
         ("a path as people spell it", "src/os/windows.rs", "let real = std::fs::canonicalize(path)?;", "return std::fs::canonicalize(path);\n    #[allow(unreachable_code)]\n    let real = path.to_path_buf();", UNIT, "a_path_is_spelled_as_people_spell_it"),
         ("all that it started", "src/os/windows.rs", "[\"/T\", \"/F\", \"/PID\"", "[\"/F\", \"/PID\"", UNIT, "a_program_is_killed_with_all_it_started"),

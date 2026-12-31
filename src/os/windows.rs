@@ -185,6 +185,7 @@ mod tests {
         let mut cmd = Command::new("cmd");
         cmd.args(["/c", "ping -n 60 127.0.0.1"])
             .stdout(Stdio::piped());
+        let begun = std::time::Instant::now();
         let mut child = start_apart(&mut cmd).unwrap();
         let mut out = child.stdout.take().unwrap();
         // The first words of `ping`: it runs.
@@ -193,5 +194,6 @@ mod tests {
         child.wait().unwrap();
         // The pipe is closed by the last process that holds it.
         io::Read::read_to_end(&mut out, &mut Vec::new()).unwrap();
+        assert!(begun.elapsed().as_secs() < 30, "`ping` went on to its end");
     }
 }

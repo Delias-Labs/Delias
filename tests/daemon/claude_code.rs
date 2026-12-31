@@ -18,6 +18,13 @@ fn opening(key_source: &str) -> serde_json::Value {
     serde_json::json!({ "type": "system", "subtype": "init", "apiKeySource": key_source })
 }
 
+/// Of Windows itself there: a program of Git's is not the child of the shell
+/// that starts it, and real ones are.
+const HANGS: &str = match cfg!(windows) {
+    true => "/c/Windows/System32/ping -n 600 127.0.0.1",
+    false => "sleep 600",
+};
+
 impl FakeClaude {
     /// Signed in to a plan with nothing used, answering every portion with
     /// one memory.
@@ -27,7 +34,7 @@ impl FakeClaude {
             r#"#!/bin/sh
 cd_to=$(pwd -W 2>/dev/null || pwd -P)
 cd '{}' || exit 1
-hang() {{ sleep 600 >/dev/null 2>&1 & echo "$! $$" > pids; }}
+hang() {{ {HANGS} >/dev/null 2>&1 & echo "$! $$" > pids; }}
 if [ "$1 $2" = "auth status" ]; then
   [ -e login-hangs ] && hang && wait
   cat login
