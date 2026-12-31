@@ -217,19 +217,14 @@ fn read_on(
 
     // The same confinement as the ingest endpoint: a stored path is data, and
     // data decides which file gets read.
-    let unread = |e: std::io::Error| {
-        let why = match e.kind() {
-            std::io::ErrorKind::NotFound => "the transcript is gone",
-            _ => "the transcript cannot be read now",
-        };
-        anyhow::Error::new(e).context(format!("{why}: {path}"))
-    };
-    let resolved = crate::os::real(std::path::Path::new(path)).map_err(unread)?;
+    let resolved = std::path::Path::new(path);
+    let resolved = crate::os::real(resolved).unwrap_or_else(|_| resolved.to_path_buf());
     if !crate::watcher::is_followed(&resolved) {
         anyhow::bail!("that transcript is outside the transcript directory");
     }
 
-    let mut file = crate::os::open(&resolved).map_err(unread)?;
+    let mut file = std::fs::File::open(&resolved)
+        .with_context(|| format!("the transcript is gone: {}", resolved.display()))?;
 
     // Read on until there is enough to show, rather than once and hope: the
     // turns a memory came from can sit a long way past the byte it names,
@@ -504,7 +499,7 @@ fn job_entries(payload: &serde_json::Value) -> Result<Vec<(u64, Entry)>> {
         .and_then(|e| e.as_u64())
         .context("job has no end offset")?;
 
-    let mut file = crate::os::open(path.as_ref()).with_context(|| format!("opening {path}"))?;
+    let mut file = std::fs::File::open(path).with_context(|| format!("opening {path}"))?;
     file.seek(SeekFrom::Start(start))?;
     // A job names at most one read window; an older or damaged one that
     // names more is read as far as that, never allocated whole.

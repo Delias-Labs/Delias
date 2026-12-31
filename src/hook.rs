@@ -160,8 +160,8 @@ fn inject(config: &Config) -> anyhow::Result<()> {
     // Naming the agent process tells the daemon which session a shim that
     // cannot name one (Codex's) is in; see `mode::Who::from_headers`.
     let client = ApiClient::new(config).as_hook(in_subagent(&payload));
-    if let Some(why) = client.down() {
-        anyhow::bail!("daemon: {why}");
+    if !client.healthy() {
+        anyhow::bail!("daemon not running");
     }
     // The session and why it started: after a compaction its brief is due
     // again (see `recall`).
@@ -337,8 +337,8 @@ pub fn brought<'a>(
 fn on_prompt(config: &Config) -> anyhow::Result<()> {
     let payload = payload()?;
     let client = ApiClient::new(config).as_hook(in_subagent(&payload));
-    if let Some(why) = client.down() {
-        anyhow::bail!("daemon: {why}");
+    if !client.healthy() {
+        anyhow::bail!("daemon not running");
     }
     // A message that is only a Delias command is settled here and goes no
     // further: no model reads it, and it spends neither the brief nor a
@@ -542,7 +542,8 @@ fn on_tool_done(config: &Config) -> anyhow::Result<()> {
     if payload.get("agent_id").is_some_and(|a| !a.is_null()) {
         return Ok(());
     }
-    // Nothing is said of a daemon that is down: this runs after every tool call.
+    // No separate health check: this runs after every tool call, and the post
+    // fails the same way a check would.
     let Saving { due, late, news } = save_due(&ApiClient::new(config), &payload, false)?;
     let said: Vec<&str> = [
         news.as_str(),
@@ -746,8 +747,8 @@ fn tell_the_user(config: &Config) -> anyhow::Result<()> {
         .and_then(|p| p.as_str())
         .ok_or_else(|| anyhow::anyhow!("no transcript_path in hook input"))?;
     let client = ApiClient::new(config);
-    if let Some(why) = client.down() {
-        anyhow::bail!("daemon: {why}");
+    if !client.healthy() {
+        anyhow::bail!("daemon not running");
     }
     let body = client.post(
         "/api/stop",
@@ -771,7 +772,6 @@ fn tell_the_user(config: &Config) -> anyhow::Result<()> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        crate::api_client::mark(&mut start, crate::api_client::starts_apart());
         crate::os::start_apart(&mut start).ok();
     }
     let body = body?;
@@ -827,8 +827,8 @@ fn nudge(event: &str, config: &Config) -> anyhow::Result<()> {
     let client = ApiClient::new(config);
     // Do not start a daemon from a hook: that would put daemon startup on the
     // agent's critical path. If it is down, the watcher catches up later.
-    if let Some(why) = client.down() {
-        anyhow::bail!("daemon: {why}; the watcher will catch up");
+    if !client.healthy() {
+        anyhow::bail!("daemon not running, watcher will catch up");
     }
     client.post(
         "/api/ingest",

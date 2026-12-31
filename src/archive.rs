@@ -16,6 +16,7 @@ use anyhow::{Context, Result};
 use rusqlite::types::Value;
 use rusqlite::{Connection, ToSql, params, params_from_iter};
 use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -390,8 +391,8 @@ fn run_job(store: &Arc<Mutex<Store>>, job: &crate::store::Job) -> Result<()> {
     let path = text("path").context("job has no path")?;
     let end = offset("end").context("job has no end offset")?;
     let mut pos = offset("start").unwrap_or(0);
-    let mut file = crate::os::open(path.as_ref()).with_context(|| format!("opening {path}"))?;
-    let codex = crate::watcher::header(&file)?;
+    let mut file = std::fs::File::open(path).with_context(|| format!("opening {path}"))?;
+    let codex = crate::watcher::codex_session(Path::new(path));
     let agent = match codex {
         Some(_) => "codex",
         None => text("agent").unwrap_or("claude-code"),

@@ -94,10 +94,12 @@ The key is kept apart from the data:
   store's directory.
 - On Linux it is in a file only you can read, under `~/.config/delias/keys/` or
   `$XDG_CONFIG_HOME`.
-- On Windows it is in a file under `.config\delias\keys` in your user folder, which Windows keeps
-  other users without administrator rights out of.
-- `DELIAS_KEY_FILE` puts it in a file of your choice. Give an absolute path, on a disk of this
-  computer: a network drive or a FAT disk may not keep other users out of it.
+- On Windows it is in a file under `.config\delias\keys` in your user folder.
+- `DELIAS_KEY_FILE` puts it in a file of your choice. Give an absolute path.
+
+On Windows Delias sets no file rights of its own. Your user folder is closed to other users without
+administrator rights already, and what you put elsewhere, with `DELIAS_HOME`, `DELIAS_KEY_FILE`, or
+`delias export -o`, has the rights of that place.
 
 **It protects** the memories and conversations in a copy of `~/.delias` alone, such as a backup, a
 synced folder, or a disk image. It does not protect `config.json` in that copy, which holds your
@@ -127,6 +129,5 @@ Claude Code session the command refuses unless you add `--here`.
 
 `delias export -o memory.jsonld` writes every memory and every version as plain JSON-LD. That
 includes hidden memories. It does not include stored conversations. It works
-with the daemon stopped and needs only the store's key. The file is not encrypted. Only your
-user can read it, except on a disk that keeps no rights, such as a USB stick. `delias import` reads
-it back.
+with the daemon stopped and needs only the store's key. The file is not encrypted, and only your
+user can read it, on Windows as far as its folder is closed to others. `delias import` reads it back.

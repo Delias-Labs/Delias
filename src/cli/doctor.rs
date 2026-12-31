@@ -1,9 +1,8 @@
 //! `delias doctor`: every check, and the repair of what can be repaired.
 
 use super::claude::{
-    COMMANDS, Start, command_names, desktop_configs, has_mcp_entry, hooks_do_not_run,
-    install_commands, install_hooks, install_indicator, register_desktop, register_via_cli,
-    register_via_json, registered_with,
+    COMMANDS, command_names, desktop_configs, has_mcp_entry, install_commands, install_hooks,
+    install_indicator, register_desktop, register_via_cli, register_via_json, registered_with,
 };
 use super::codex::{Footer, codex_footer_default, register_codex_mcp};
 use super::{own_exe, print_steering};
@@ -136,13 +135,15 @@ pub fn doctor(config: &Config, check_only: bool) -> Result<()> {
 }
 
 fn daemon(config: &Config, client: &ApiClient, check_only: bool, tally: &mut Tally) {
-    match client.amiss() {
-        None => println!("· daemon         running on {}", config.base_url()),
-        Some(was) if check_only => {
+    let (up, outdated) = (client.healthy(), client.outdated());
+    let was = outdated.unwrap_or("not running");
+    match up && outdated.is_none() {
+        true => println!("· daemon         running on {}", config.base_url()),
+        false if check_only => {
             tally.problems += 1;
             println!("· daemon         {was}");
         }
-        Some(was) => {
+        false => {
             tally.problems += 1;
             match client.ensure_current() {
                 Ok(()) if client.outdated().is_some() => println!("· daemon         still {was}"),
@@ -177,7 +178,7 @@ fn mcp_server(exe: &str, tally: &mut Tally) {
 
 fn desktop_chat(exe: &str, tally: &mut Tally) {
     for desktop in desktop_configs() {
-        match register_desktop(&desktop, exe, super::codex::set_here(), false) {
+        match register_desktop(&desktop, exe) {
             Ok(false) => println!("· desktop chat   registered"),
             Ok(true) => {
                 tally.problems += 1;
@@ -194,17 +195,13 @@ fn desktop_chat(exe: &str, tally: &mut Tally) {
 
 fn hooks(exe: &str, tally: &mut Tally) -> Result<()> {
     let hooks_path = Config::claude_settings_path();
-    match install_hooks(&hooks_path, exe, Start::CLAUDE_CODE)? {
+    match install_hooks(&hooks_path, exe)? {
         0 => println!("· hooks          registered"),
         n => {
             tally.problems += 1;
             tally.fixed += 1;
             println!("· hooks          {n} needed repair — fixed");
         }
-    }
-    if let Some(why) = hooks_do_not_run() {
-        tally.problems += 1;
-        println!("                 but {why}");
     }
     Ok(())
 }
@@ -229,7 +226,7 @@ fn commands(tally: &mut Tally) -> Result<()> {
 
 fn indicator(config: &Config, tally: &mut Tally) -> Result<()> {
     let indicator = (!config.claude_indicator_off())
-        .then(|| install_indicator(&Config::claude_dir(), config))
+        .then(|| install_indicator(&Config::claude_dir(), &config.base_url()))
         .transpose()?;
     match indicator {
         None => println!(
@@ -281,7 +278,7 @@ fn codex(
     tally: &mut Tally,
 ) -> Result<()> {
     let server = register_codex_mcp(&codex.join("config.toml"), exe, writes)?;
-    let hooks = install_hooks(&codex.join("hooks.json"), exe, Start::CODEX)? > 0;
+    let hooks = install_hooks(&codex.join("hooks.json"), exe)? > 0;
     if server || hooks {
         tally.problems += 1;
         tally.fixed += 1;
@@ -316,20 +313,14 @@ fn codex(
 
 /// Returns whether the running daemon has a model.
 fn extraction(config: &Config, status: &serde_json::Value, tally: &mut Tally) -> bool {
+    // Bound rather than detected twice: with no key in the environment this
+    // probes every local runtime's port, and doctor would pay for it once per
+    // line that wanted the answer.
+    let compute = crate::llm::Compute::detect(config);
     // What the running daemon extracts with, which is what matters, and what
-    // its calls ran into. Detecting finds only what it would start with now,
-    // and once: with no key here it probes every local runtime's port.
+    // its calls ran into. Detecting finds only what it would start with now.
     let running = &status["extraction"];
     let has_model = running["provider"].is_string();
-    let compute = match crate::llm::Compute::detect(config) {
-        Ok(compute) => compute,
-        // Until its next start the daemon goes on with what it has.
-        Err(why) => {
-            tally.problems += 1;
-            println!("· extraction     {why}");
-            return has_model;
-        }
-    };
     match (&compute, running["provider"].as_str()) {
         (_, Some(provider)) if running["ready"] == false => {
             let until = running["paused_until"].as_i64();
@@ -611,8 +602,7 @@ fn capture(status: &serde_json::Value) {
 /// where its stderr goes; the last warnings are the part worth a glance.
 fn log(config: &Config) {
     let log = config.log_path();
-    // Whatever the programs it ran wrote there, too.
-    if let Ok(text) = std::fs::read(&log).map(|b| String::from_utf8_lossy(&b).into_owned()) {
+    if let Ok(text) = std::fs::read_to_string(&log) {
         let complaints: Vec<&str> = text
             .lines()
             .filter(|l| l.contains("WARN") || l.contains("ERROR"))

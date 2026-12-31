@@ -69,11 +69,9 @@ candle-transformers = { version = "=0.9.2", features = ["accelerate"] }
 libc = "0.2.189"
 
 # What Windows keeps elsewhere (src/os/windows.rs): a process's parent and
-# environment, the number of a file, and a job that ends with all in it. The
-# last two are in the tree through other crates.
+# environment, and the number of a file. The last two are in the tree through
+# other crates.
 [target.'cfg(windows)'.dependencies]
 sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
 winapi-util = "0.1.11"
-# The certificates that a company sets for Windows.
-ureq = { version = "3.4.0", features = ["platform-verifier"] }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }

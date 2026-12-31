@@ -129,18 +129,13 @@ const INDICATOR: [(&str, &str); 3] = [
 /// Where the indicator lives under Claude Code's directory.
 pub const INDICATOR_DIR: &str = "skills/delias-indicator";
 
-/// Write the indicator under `claude_dir`, pointed at this home's daemon, each
-/// file only where it is missing or differs. Returns how many were written.
-pub(super) fn install_indicator(claude_dir: &std::path::Path, config: &Config) -> Result<usize> {
+/// Write the indicator under `claude_dir`, pointed at `base_url`, each file
+/// only where it is missing or differs. Returns how many were written.
+pub(super) fn install_indicator(claude_dir: &std::path::Path, base_url: &str) -> Result<usize> {
     let dir = claude_dir.join(INDICATOR_DIR);
     let mut written = 0;
     for (name, body) in INDICATOR {
-        let body = body
-            .replace("http://127.0.0.1:5757", &config.base_url())
-            .replace(
-                "HOME = ''",
-                &format!("HOME = '{}'", crate::api_client::whose()),
-            );
+        let body = body.replace("http://127.0.0.1:5757", base_url);
         let path = dir.join(name);
         if std::fs::read_to_string(&path).is_ok_and(|b| b == body) {
             continue;
@@ -160,7 +155,7 @@ pub fn claude_indicator(config: &Config, on: bool) -> Result<()> {
     let dir = Config::claude_dir();
     match on {
         true => {
-            install_indicator(&dir, config)?;
+            install_indicator(&dir, &config.base_url())?;
         }
         false => match std::fs::remove_dir_all(dir.join(INDICATOR_DIR)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -181,125 +176,28 @@ pub fn claude_indicator(config: &Config, on: bool) -> Result<()> {
     Ok(())
 }
 
-/// How an agent is told to start our program.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Start {
-    /// A line for the shell, which takes leading `NAME=value` words.
-    Line,
-    /// The same for PowerShell, which only prints a quoted path it is not told
-    /// to call.
-    PowerShell,
-    /// The program and its arguments, with no shell between. Claude Code on
-    /// Windows takes Git Bash or PowerShell, whichever is there, and no line
-    /// with a quoted path runs in both.
-    Directly,
-}
-
-impl Start {
-    pub(super) const CLAUDE_CODE: Self = match cfg!(windows) {
-        true => Self::Directly,
-        false => Self::Line,
-    };
-    pub(super) const CODEX: Self = match cfg!(windows) {
-        true => Self::PowerShell,
-        false => Self::Line,
-    };
-
-    fn hook(self, exe: &str, subcommand: &str) -> serde_json::Value {
-        match self {
-            Self::Line => {
-                let exe = quoted(exe);
-                json!({ "type": "command", "command": format!("{exe} hook {subcommand}") })
-            }
-            Self::PowerShell => {
-                let exe = called(exe);
-                json!({ "type": "command", "command": format!("{exe} hook {subcommand}") })
-            }
-            Self::Directly => {
-                json!({ "type": "command", "command": exe, "args": ["hook", subcommand] })
-            }
+/// A hook of ours as it is written anew. Windows has no one shell: Claude Code
+/// starts a program with its arguments there, with no shell at all, and Codex
+/// has PowerShell run a line, where a quoted path is started by `&`.
+fn hook(path: &std::path::Path, exe: &str, subcommand: &str) -> serde_json::Value {
+    let codex = path.ends_with("hooks.json");
+    match (cfg!(windows), codex) {
+        (true, false) => {
+            json!({ "type": "command", "command": exe, "args": ["hook", subcommand] })
         }
+        (true, true) => json!({ "type": "command", "command": in_powershell(exe, subcommand) }),
+        _ => json!({ "type": "command", "command": format!("{exe} hook {subcommand}") }),
     }
 }
 
-/// The first Claude Code that gives a hook its arguments (`Start::Directly`).
-const TAKES_ARGUMENTS: [u64; 3] = [2, 1, 139];
-
-/// Why the hooks registered with the user's Claude Code do nothing, where it is
-/// older than how they are started.
-pub(super) fn hooks_do_not_run() -> Option<String> {
-    let direct = Start::CLAUDE_CODE == Start::Directly;
-    let exe = direct.then(crate::claude_code::binary)?.ok()?;
-    let version = crate::update::version_at(&exe, crate::claude_code::LOGIN_DEADLINE);
-    takes_no_arguments(&version).then(|| {
-        format!(
-            "{version} cannot run them: Delias needs 2.1.139 or later. Run `claude update`, \
-             then restart Claude Code"
-        )
-    })
-}
-
-/// `version`: `2.1.100 (Claude Code)`.
-pub(super) fn takes_no_arguments(version: &str) -> bool {
-    let number = version.split_whitespace().next().unwrap_or_default();
-    crate::update::version(number).is_some_and(|version| version < TAKES_ARGUMENTS)
-}
-
-/// What PowerShell takes for a single quote: the typographic ones too.
-const QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
-
-/// `exe` as PowerShell calls it, whatever the path holds.
-fn called(exe: &str) -> String {
-    let mut path = String::new();
-    for c in exe.chars() {
-        path.extend(std::iter::repeat_n(c, 1 + usize::from(QUOTES.contains(&c))));
-    }
-    format!("& '{path}'")
-}
-
-/// `exe` as a Unix shell reads it, whatever the path holds.
-fn quoted(exe: &str) -> String {
-    let plain = |c: char| c.is_alphanumeric() || "/._-:".contains(c);
-    match exe.chars().all(plain) {
-        true => exe.into(),
-        false => format!("'{}'", exe.replace('\'', r"'\''")),
-    }
-}
-
-/// Is this one program as a shell is told of it: `called`, or a single word,
-/// `quoted` or not?
-fn is_program(text: &str) -> bool {
-    is_called(text) || !text.is_empty() && word(text) == Some(text.len())
-}
-
-/// Is this what `called` writes: with each quote in it doubled?
-fn is_called(text: &str) -> bool {
-    let Some(path) = (text.strip_prefix("& '")).and_then(|path| path.strip_suffix('\'')) else {
-        return false;
-    };
-    let mut rest = path.chars();
-    while let Some(c) = rest.next() {
-        if QUOTES.contains(&c) && !rest.next().is_some_and(|c| QUOTES.contains(&c)) {
-            return false;
-        }
-    }
-    true
-}
-
-/// A hook as one line, whichever way it is written.
-fn line(hook: &serde_json::Value) -> Option<String> {
-    let mut line = hook["command"].as_str()?.to_string();
-    for arg in hook["args"].as_array().into_iter().flatten() {
-        line += " ";
-        line += arg.as_str().unwrap_or_default();
-    }
-    Some(line)
+fn in_powershell(exe: &str, subcommand: &str) -> String {
+    format!("& '{}' hook {subcommand}", exe.replace('\'', "''"))
 }
 
 /// Add our hook commands to Claude Code's `settings.json` or Codex's
 /// `hooks.json`, whichever `path` is, leaving every other hook exactly as it
 /// was. Returns how many events were added, repointed or rid of a duplicate.
-pub(super) fn install_hooks(path: &std::path::Path, exe: &str, start: Start) -> Result<usize> {
+pub(super) fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> {
     let mut root = read_object(path)?;
     if !root["hooks"].is_null() && !root["hooks"].is_object() {
         anyhow::bail!(
@@ -338,36 +236,21 @@ pub(super) fn install_hooks(path: &std::path::Path, exe: &str, start: Start) -> 
                 };
                 let before = hooks.len();
                 hooks.retain_mut(|h| {
-                    if !is_ours(h, subcommand, exe) {
+                    if !is_ours(&line(h), subcommand, exe) {
                         return true;
                     }
-                    // Such as one brought from a Mac. No line with this path
-                    // runs in both of the shells Claude Code takes here.
-                    let bare = h["args"].is_null()
-                        && h["command"].as_str().is_some_and(|command| {
-                            (command.strip_suffix(&format!(" hook {subcommand}")))
-                                .is_some_and(is_program)
-                        });
-                    if start == Start::Directly && bare {
-                        h["args"] = json!(["hook", subcommand]);
-                        h["command"] = json!("");
-                    }
-                    let new = match h["args"].get(0) {
-                        Some(first) => (first == "hook").then(|| exe.to_string()),
-                        None => h["command"]
-                            .as_str()
-                            .and_then(|command| repoint(command, exe, subcommand, start)),
-                    };
-                    if let Some(new) = new.filter(|new| h["command"] != *new) {
-                        h["command"] = json!(new);
-                        changed = true;
-                    }
-                    let line = line(h).unwrap_or_default();
-                    if kept.iter().any(|(m, l)| *m == matcher && *l == line) {
+                    let command = h["command"].as_str().unwrap_or_default();
+                    let new = repoint(command, exe, subcommand);
+                    let command = new.clone().unwrap_or_else(|| command.to_string());
+                    if kept.iter().any(|(m, c)| *m == matcher && *c == command) {
                         changed = true;
                         return false;
                     }
-                    kept.push((matcher.clone(), line));
+                    if let Some(new) = new {
+                        h["command"] = json!(new);
+                        changed = true;
+                    }
+                    kept.push((matcher.clone(), command));
                     true
                 });
                 before == 0 || !hooks.is_empty()
@@ -375,7 +258,7 @@ pub(super) fn install_hooks(path: &std::path::Path, exe: &str, start: Start) -> 
         }
         if kept.is_empty() {
             let mut groups = root["hooks"][event].as_array().cloned().unwrap_or_default();
-            groups.push(json!({ "hooks": [start.hook(exe, subcommand)] }));
+            groups.push(json!({ "hooks": [hook(path, exe, subcommand)] }));
             root["hooks"][event] = json!(groups);
         }
         if kept.is_empty() || changed {
@@ -389,15 +272,20 @@ pub(super) fn install_hooks(path: &std::path::Path, exe: &str, start: Start) -> 
     Ok(added)
 }
 
-/// Whether a hook runs our `hook <subcommand>`: the word before it, quotes
+/// What a hook runs, with the arguments that Claude Code also takes apart.
+fn line(hook: &serde_json::Value) -> String {
+    let args = hook["args"].as_array().into_iter().flatten();
+    let words = std::iter::once(&hook["command"]).chain(args);
+    let words: Vec<&str> = words.filter_map(|w| w.as_str()).collect();
+    words.join(" ")
+}
+
+/// Whether a hook's line runs our `hook <subcommand>`: the word before it, quotes
 /// aside, is `exe` or a program named `delias`. Only the name, not "delias"
 /// anywhere: a user's `delias-notify.sh hook stop` is theirs, and treating
 /// it as ours would repoint it at us. A wrapper (`bash -lc 'delias hook
 /// stop'`) still counts, so it is not run twice by a hook added beside it.
-fn is_ours(hook: &serde_json::Value, subcommand: &str, exe: &str) -> bool {
-    let Some(command) = line(hook) else {
-        return false;
-    };
+fn is_ours(command: &str, subcommand: &str, exe: &str) -> bool {
     let Some(at) = command.find(&format!(" hook {subcommand}")) else {
         return false;
     };
@@ -406,64 +294,67 @@ fn is_ours(hook: &serde_json::Value, subcommand: &str, exe: &str) -> bool {
         .next()
         .unwrap_or("")
         .trim_matches(['"', '\'']);
+    program == exe || is_named_delias(program)
+}
+
+fn is_named_delias(program: &str) -> bool {
     let name = program.rsplit(['/', '\\']).next().unwrap_or("");
-    program == exe || name == "delias" || name == "delias.exe"
+    name == "delias" || name == "delias.exe"
 }
 
 /// A hook command of ours, `[NAME=value ...] <binary> hook <subcommand>[...]`,
-/// with only the binary pointed at `exe`, written as the shell that `start`
-/// means reads it: the line may come from another system. The leading
-/// assignments are the user's — a second profile's `HOME=... DELIAS_PORT=...` is what sends the
+/// with only the binary pointed at `exe`. The leading assignments are the
+/// user's — a second profile's `HOME=... DELIAS_PORT=...` is what sends the
 /// hook to that profile's daemon — and so is anything after the subcommand.
-/// `None` when it already points there, or when the binary is not one word: a
-/// wrapper the user wrote around us is theirs to keep.
-///
-/// Known limit: assignments brought to Codex on Windows stay as they are, and
-/// PowerShell does not read them.
-pub(super) fn repoint(command: &str, exe: &str, subcommand: &str, start: Start) -> Option<String> {
+/// `None` when it already points there, or when the binary is not one plain
+/// word: a wrapper the user wrote around us is theirs to keep. On Windows
+/// anything but what `hook` writes is one.
+pub(super) fn repoint(command: &str, exe: &str, subcommand: &str) -> Option<String> {
+    if cfg!(windows) {
+        let (binary, new) = match command.strip_prefix("& '") {
+            Some(quoted) => (
+                quoted.strip_suffix(&format!("' hook {subcommand}"))?,
+                in_powershell(exe, subcommand),
+            ),
+            None => (command, exe.to_string()),
+        };
+        let one = is_named_delias(binary) && !binary.contains("' '");
+        return (one && new != command).then_some(new);
+    }
     let rest = after_assignments(command);
     let prefix = &command[..command.len() - rest.len()];
     let at = rest.find(&format!(" hook {subcommand}"))?;
     let binary = &rest[..at];
-    if !is_program(binary) {
+    if binary.is_empty() || binary.contains(char::is_whitespace) {
         return None;
     }
-    let exe = match start {
-        Start::Line => quoted(exe),
-        Start::PowerShell => called(exe),
-        // A line that Claude Code on Windows gives to one of two shells: the
-        // assignments in front are Git Bash's, and `&` is PowerShell's.
-        Start::Directly if is_called(binary) => called(exe),
-        Start::Directly => quoted(&exe.replace('\\', "/")),
-    };
     let new = format!("{prefix}{exe}{}", &rest[at..]);
     (new != command).then_some(new)
 }
 
-/// Where the first word of `text` ends, as a shell reads it: a quoted part may
-/// hold spaces. `None` where a quote is left open.
-fn word(text: &str) -> Option<usize> {
-    let mut quote = None;
-    let mut rest = text.char_indices();
-    while let Some((at, c)) = rest.next() {
-        match quote {
-            Some(open) if c == open => quote = None,
-            Some(_) => {}
-            None if c == '\'' || c == '"' => quote = Some(c),
-            None if c == '\\' => _ = rest.next(),
-            None if c.is_whitespace() => return Some(at),
-            None => {}
-        }
-    }
-    quote.is_none().then_some(text.len())
-}
-
-/// `command` past its leading `NAME=value` words. The last word is the program,
-/// never an assignment.
+/// `command` past its leading `NAME=value` words, as a shell reads them: a
+/// quoted value may hold spaces. The last word is the program, never an
+/// assignment.
 fn after_assignments(command: &str) -> &str {
     let mut rest = command.trim_start();
     loop {
-        let end = word(rest).unwrap_or(rest.len());
+        let mut quote = None;
+        let end = rest
+            .char_indices()
+            .find(|&(_, c)| match quote {
+                Some(q) => {
+                    if c == q {
+                        quote = None;
+                    }
+                    false
+                }
+                None if c == '\'' || c == '"' => {
+                    quote = Some(c);
+                    false
+                }
+                None => c.is_whitespace(),
+            })
+            .map_or(rest.len(), |(i, _)| i);
         let assigns = rest[..end].split_once('=').is_some_and(|(name, _)| {
             name.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
                 && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
@@ -478,63 +369,46 @@ fn after_assignments(command: &str) -> &str {
 /// Claude Desktop's own settings, which its chat reads (its Code tab reads
 /// Claude Code's). Only where the app is installed; there is none for Linux.
 pub(super) fn desktop_configs() -> Vec<std::path::PathBuf> {
-    let folders: &[&str] = if cfg!(target_os = "macos") {
-        &["Library/Application Support/Claude"]
-    } else if cfg!(windows) {
+    let folders: &[&str] = match std::env::consts::OS {
+        "macos" => &["Library/Application Support/Claude"],
         // The app from the Store reads a copy of its own, once it has made one.
-        &[
-            "AppData/Roaming/Claude",
-            "AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude",
-        ]
-    } else {
-        &[]
+        "windows" => &[
+            r"AppData\Roaming\Claude",
+            r"AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude",
+        ],
+        _ => &[],
     };
-    let home = crate::os::home().unwrap_or_default();
-    let folders = folders.iter().map(|folder| home.join(folder));
-    folders
-        .filter(|folder| folder.is_dir())
-        .map(|folder| folder.join("claude_desktop_config.json"))
+    let home = crate::os::home_dir().unwrap_or_default();
+    let found = folders.iter().map(|dir| home.join(dir));
+    found
+        .filter(|dir| dir.is_dir())
+        .map(|dir| dir.join("claude_desktop_config.json"))
         .collect()
 }
 
 /// Point the chat's `delias` server at this binary, serving no single
 /// project. Everything else in the file is left as it was. Returns whether
 /// anything changed.
-///
-/// The app does not see what a terminal sets, so the entry says where this
-/// Delias is: `here` has each of our variables, or null for one not set. Of an
-/// entry that is there it is changed only for whoever typed `install`: another
-/// Delias on this computer, updating itself, does not take the chat over.
-pub(super) fn register_desktop(
-    path: &std::path::Path,
-    exe: &str,
-    here: serde_json::Value,
-    typed: bool,
-) -> Result<bool> {
+pub(super) fn register_desktop(path: &std::path::Path, exe: &str) -> Result<bool> {
     let mut root = read_object(path)?;
+    let args = json!(["mcp", "--no-project"]);
     match root.get("mcpServers") {
         None | Some(serde_json::Value::Null) => root["mcpServers"] = json!({}),
         Some(v) if v.is_object() => {}
         Some(_) => anyhow::bail!("mcpServers in {} is not an object", path.display()),
     }
-    let old = root["mcpServers"]["delias"].take();
-    let mut entry = old.as_object().cloned().unwrap_or_default();
-    entry.insert("command".into(), json!(exe));
-    entry.insert("args".into(), json!(["mcp", "--no-project"]));
-    if typed || !old.is_object() {
-        let mut env = old["env"].as_object().cloned().unwrap_or_default();
-        env.extend(here.as_object().cloned().unwrap_or_default());
-        env.retain(|_, value| !value.is_null());
-        match env.is_empty() {
-            true => entry.remove("env"),
-            false => entry.insert("env".into(), json!(env)),
-        };
+    match root["mcpServers"].get_mut("delias") {
+        // Only the command and its arguments are ours: an `env` the user
+        // added, or any other key, stays.
+        Some(entry) if entry.is_object() => {
+            if entry["command"] == exe && entry["args"] == args {
+                return Ok(false);
+            }
+            entry["command"] = json!(exe);
+            entry["args"] = args;
+        }
+        _ => root["mcpServers"]["delias"] = json!({ "command": exe, "args": args }),
     }
-    let entry = json!(entry);
-    if entry == old {
-        return Ok(false);
-    }
-    root["mcpServers"]["delias"] = entry;
     write_atomic(path, &root)?;
     Ok(true)
 }

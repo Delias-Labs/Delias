@@ -1,11 +1,11 @@
-use super::{Env, Seen, runs_others};
+use super::{Env, STEPPED_OVER, Seen};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
-pub use dirs::{config_dir, home_dir as home};
+pub use dirs::{config_dir, home_dir};
 #[cfg(test)]
 pub use std::os::unix::fs::symlink as link;
 pub use std::os::unix::process::parent_id;
@@ -39,11 +39,10 @@ fn ps_line(line: &str) -> Option<Seen> {
     let started: Vec<&str> = words.by_ref().take(5).collect();
     let command = words.collect::<Vec<_>>().join(" ");
     let name = command.rsplit('/').next()?.trim_start_matches('-');
-    (started.len() == 5 && !name.is_empty()).then(|| Seen {
-        parent: ppid,
-        started: started.join(" "),
+    (started.len() == 5 && !name.is_empty()).then(|| {
         // What npx calls itself: "npm exec delias".
-        shell: runs_others(name) || command.starts_with("npm exec"),
+        let shell = STEPPED_OVER.contains(&name) || command.starts_with("npm exec");
+        (ppid, started.join(" "), shell)
     })
 }
 
@@ -108,93 +107,23 @@ pub fn end(pid: u32) {
     Command::new("kill").arg(pid.to_string()).status().ok();
 }
 
-/// Start a program that a signal to this one's group does not reach, with all
-/// that it starts in a group of its own.
-pub fn start_group(cmd: &mut Command) -> io::Result<(Child, Group)> {
-    let child = cmd.process_group(0).spawn()?;
-    let group = Group(child.id());
-    Ok((child, group))
+/// Kill a program that `start_apart` started, with all it has started.
+pub fn kill_tree(pid: u32) {
+    // SAFETY: a plain system call; a group already gone is an error ignored.
+    unsafe {
+        libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+    }
 }
 
-/// Start a program that outlives this one, whoever ends this one and how.
+/// Start a program in a group of its own: a terminal that closes, or a Ctrl-C
+/// at the command that started it, signals that command's group.
 pub fn start_apart(cmd: &mut Command) -> io::Result<Child> {
     cmd.process_group(0).spawn()
 }
 
-/// Nothing a process started is ended with it here, once it is `apart`.
-pub fn ends_with_agent() -> bool {
-    false
-}
-
-pub fn may_start_apart() -> bool {
-    true
-}
-
-/// A program and everything it started.
-#[derive(Clone, PartialEq)]
-pub struct Group(u32);
-
-impl Group {
-    pub fn kill(&self) {
-        // SAFETY: a plain system call; a group already gone is an error ignored.
-        unsafe {
-            libc::killpg(self.0 as libc::pid_t, libc::SIGKILL);
-        }
-    }
-}
-
-/// Keep a file or a folder to its owner.
-pub fn owner_only(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = if path.is_dir() { 0o700 } else { 0o600 };
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-}
-
-/// A new folder that only its owner can open.
-pub fn private_dir(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new().mode(0o700).create(dir)
-}
-
-/// An empty file that only its owner can read, in place of what was there.
-pub fn private_file(path: &Path) -> io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut it = std::fs::OpenOptions::new();
-    it.write(true).truncate(true).mode(0o600);
-    // `mode` is only of a new file, which needs no more: some disks refuse to
-    // change it. An older one keeps its own.
-    if let Ok(new) = it.create_new(true).open(path) {
-        return Ok(new);
-    }
-    let file = it.create_new(false).create(true).open(path)?;
-    owner_only(path)?;
-    Ok(file)
-}
-
 /// The number a file or a folder keeps when it is renamed.
-pub fn number(path: &Path) -> io::Result<u64> {
-    Ok(std::fs::metadata(path)?.ino())
-}
-
-/// `number`, of an open file.
-pub fn number_of(file: &std::fs::File) -> io::Result<u64> {
-    Ok(file.metadata()?.ino())
-}
-
-/// A full path has one spelling here.
-pub fn spelled(path: &str) -> String {
-    path.to_string()
-}
-
-/// Do these name one folder, each made from a spelling of its path, or one
-/// variable?
-pub fn same_name(a: &str, b: &str) -> bool {
-    a == b
-}
-
-/// Does another program hold this file for the moment? Nobody can here.
-pub fn is_held(_: &io::Error) -> bool {
-    false
+pub fn number(path: &Path) -> Option<u64> {
+    Some(std::fs::metadata(path).ok()?.ino())
 }
 
 /// `canonicalize`, as Windows needs more than that.
@@ -207,11 +136,6 @@ pub fn lock_dir(dir: &Path) -> io::Result<std::fs::File> {
     let dir = std::fs::File::open(dir)?;
     dir.lock()?;
     Ok(dir)
-}
-
-/// Make a name just put into `dir` survive a power cut.
-pub fn flush_dir(dir: &Path) -> io::Result<()> {
-    std::fs::File::open(dir)?.sync_all()
 }
 
 #[cfg(test)]
@@ -232,11 +156,7 @@ mod tests {
         let codex = "81136 Tue Dec  1 15:58:26 2026     /usr/local/bin/codex";
         assert_eq!(
             ps_line(codex),
-            Some(Seen {
-                parent: 81136,
-                started: "Tue Dec 1 15:58:26 2026".into(),
-                shell: false,
-            })
+            Some((81136, "Tue Dec 1 15:58:26 2026".into(), false))
         );
         for shell in [
             "/bin/sh",
@@ -249,7 +169,7 @@ mod tests {
             "npm exec @scope/delias install",
         ] {
             let line = format!("81138 Tue Dec  1 15:58:27 2026 {shell}");
-            assert_eq!(ps_line(&line).map(|l| l.shell), Some(true), "{shell}");
+            assert_eq!(ps_line(&line).map(|l| l.2), Some(true), "{shell}");
         }
         assert_eq!(ps_line(""), None);
         assert_eq!(ps_line("81136 Tue Dec  1"), None);
@@ -260,7 +180,7 @@ mod tests {
     #[test]
     fn a_process_s_start_reads_the_same_in_any_locale_and_time_zone() {
         let me = std::process::id();
-        let read = |env: &[(&str, &str)]| ps(me, env).and_then(|l| ps_line(&l)).map(|l| l.started);
+        let read = |env: &[(&str, &str)]| ps(me, env).and_then(|l| ps_line(&l)).map(|l| l.1);
         let plain = read(&[]).unwrap();
         for env in [
             &[("LC_TIME", "ja_JP.UTF-8"), ("TZ", "Asia/Tokyo")][..],

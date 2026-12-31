@@ -33,7 +33,6 @@ if [ "$1 $2" = "auth status" ]; then
   cat login
   exit 0
 fi
-[ "$1" = --version ] && cat version && exit 0
 echo call >> calls
 echo "$cd_to" > cwd
 env > env
@@ -54,7 +53,6 @@ cat $answer
         write_script(&path, &script);
         let fake = Self { dir };
         fake.write("stderr", "");
-        fake.write("version", "2.1.139 (Claude Code)");
         fake.write("opening", &format!("{}\n", opening("none")));
         fake.write(
             "signed-out",
@@ -751,23 +749,6 @@ fn a_claude_code_behind_a_gateway_is_not_taken_unasked() {
     }
 }
 
-/// Hooks are started on Windows in a way that an older Claude Code does not
-/// know, and nothing works until it is updated.
-#[cfg(windows)]
-#[test]
-fn a_claude_code_too_old_for_the_hooks_is_named() {
-    let claude = FakeClaude::new();
-    let (name, path) = claude.env();
-    let d = claude.unchosen(0);
-    for (version, told) in [("2.1.138", true), ("2.1.139", false)] {
-        claude.write("version", &format!("{version} (Claude Code)"));
-        for command in ["install", "doctor"] {
-            let (out, _) = d.cli_with(&[(name, &path)], &[command]);
-            assert_eq!(out.contains("claude update"), told, "{command}: {out}");
-        }
-    }
-}
-
 /// A plan that was chosen and has since been swapped for a key is not spent in
 /// its place: nobody said yes to that. Known before anything is asked, and a
 /// session's first message is not the one to find out.
@@ -839,6 +820,32 @@ fn setup_after_signing_in_connects_claude_code() {
         "{out}"
     );
     d.status_when("extracted", |s| s["memories"]["total"] == 1);
+}
+
+/// With nothing set it is the first on PATH. What npm puts there on Windows is
+/// a script, and the program it starts is in a folder beside it.
+#[test]
+fn a_claude_code_on_the_path_is_found() {
+    let claude = FakeClaude::new();
+    let d = claude.unchosen(0);
+    if cfg!(windows) {
+        let npm = claude
+            .dir
+            .join("node_modules/@anthropic-ai/claude-code/bin");
+        std::fs::create_dir_all(&npm).unwrap();
+        for file in ["claude", "claude.exe"] {
+            std::fs::rename(claude.dir.join(file), npm.join(file)).unwrap();
+        }
+    }
+    let path = [claude.dir.clone()].into_iter();
+    let path = path.chain(std::env::split_paths(SYSTEM_PATH));
+    let out = delias(&d.home, d.port)
+        .args(["setup", "--claude-code"])
+        .env_remove("DELIAS_CLAUDE")
+        .env("PATH", std::env::join_paths(path).unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
 }
 
 /// Someone whose model on this machine was down when an update ran is told,
@@ -1034,40 +1041,10 @@ fn a_choice_that_cannot_be_saved_is_an_error() {
             &["setup"][..],
             &["install"][..],
         ] {
-            let mut command = delias(&d.home, d.port);
-            let out = command.args(choice).env(name, &path).output().unwrap();
-            assert!(!out.status.success(), "{choice:?} passed over {broken}");
-            let said = String::from_utf8_lossy(&out.stderr);
-            assert!(said.contains("config.json"), "{choice:?}: {said}");
+            let (_, ok) = d.cli_with(&[(name, &path)], choice);
+            assert!(!ok, "{choice:?} passed over {broken}");
             assert_eq!(d.config_file(), broken, "{choice:?}");
         }
-        // A model named in the environment does not need the file.
-        let (base, url) = ("DELIAS_EXTRACT_BASE_URL", "http://127.0.0.1:9/v1");
-        let (said, ok) = d.cli_with(&[(name, &path), (base, url)], &["setup"]);
-        assert!(ok && said.contains("custom"), "{broken}: {said}");
-    }
-}
-
-/// Nor does a daemon take the key in its environment for what the user chose in
-/// a file it cannot read: the conversations would go to another service.
-#[test]
-fn a_config_that_cannot_be_read_sends_nothing_to_another_model() {
-    for broken in [
-        "{\"extraction\": {\"key\": \"sk-kept\"},}",
-        "{\"extraction\": {\"key\": \"sk-kept\"}}",
-    ] {
-        let env = [("ANTHROPIC_API_KEY", "sk-ant-api03-testonly")];
-        let d = Daemon::start_in(&env, |home| {
-            std::fs::write(home.join("config.json"), broken).unwrap();
-        });
-        let chosen = &d.get("/api/status")["extraction"];
-        assert!(chosen["provider"].is_null(), "{broken}: {chosen}");
-        d.log_with("no model is used");
-        // And whoever looks for why is told.
-        let why = chosen["reason"].as_str().unwrap();
-        assert!(why.contains("config.json"), "{why}");
-        let (said, _) = d.cli(&["doctor"]);
-        assert!(said.contains("config.json"), "{said}");
     }
 }
 

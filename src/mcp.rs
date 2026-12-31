@@ -830,7 +830,8 @@ fn footer(state: &serde_json::Value, delias: &str) -> String {
             }
             "reasoning" => s(&t["model"]["reasoning_level"]),
             "current-dir" => cwd.clone().map(|d| {
-                match crate::os::home().and_then(|h| std::path::Path::new(&d).strip_prefix(h).ok())
+                match crate::os::home_dir()
+                    .and_then(|h| std::path::Path::new(&d).strip_prefix(h).ok())
                 {
                     Some(rest) if rest.as_os_str().is_empty() => "~".into(),
                     Some(rest) => {

@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use super::claude::repoint;
 use super::codex::{footer_off, footer_on};
 use super::files::read_json;
@@ -141,6 +142,7 @@ fn register_preserves_everything_else() {
 
 /// Only our entry changes: a user's own hook in the same group, and
 /// every other event, stay exactly as they were.
+#[cfg(unix)]
 #[test]
 fn installing_hooks_never_removes_someone_elses() {
     let path = tmp_config("").with_file_name("settings.json");
@@ -149,7 +151,7 @@ fn installing_hooks_never_removes_someone_elses() {
         r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"my-logger"},{"type":"command","command":"/old/delias hook prompt"}]}]}}"#,
     )
     .unwrap();
-    install_hooks(&path, "/new/delias", Start::Line).unwrap();
+    install_hooks(&path, "/new/delias").unwrap();
     let root = read_json(&path).unwrap();
     let groups = root["hooks"]["UserPromptSubmit"].as_array().unwrap();
     let commands: Vec<&str> = groups
@@ -161,7 +163,7 @@ fn installing_hooks_never_removes_someone_elses() {
     assert!(commands.contains(&"/new/delias hook prompt"));
     assert!(!commands.contains(&"/old/delias hook prompt"));
     assert_eq!(
-        install_hooks(&path, "/new/delias", Start::Line).unwrap(),
+        install_hooks(&path, "/new/delias").unwrap(),
         0,
         "second run changes nothing"
     );
@@ -179,7 +181,7 @@ fn hooks_in_a_shape_not_known_are_left_alone() {
     ] {
         let path = tmp_config("").with_file_name("settings.json");
         std::fs::write(&path, raw).unwrap();
-        assert!(install_hooks(&path, "/n", Start::Line).is_err(), "{case}");
+        assert!(install_hooks(&path, "/n").is_err(), "{case}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), raw, "{case}");
     }
 }
@@ -328,7 +330,7 @@ fn toml_headers_are_read_with_their_quotes() {
 fn a_hook_group_of_any_shape_is_kept_as_it_was() {
     let path = tmp_config("").with_file_name("settings.json");
     std::fs::write(&path, r#"{"hooks":{"SessionEnd":["echo done",null,3]}}"#).unwrap();
-    install_hooks(&path, "/n", Start::Line).unwrap();
+    install_hooks(&path, "/n").unwrap();
     let root = read_json(&path).unwrap();
     let groups = root["hooks"]["SessionEnd"].as_array().unwrap();
     assert_eq!(&groups[..3], &[json!("echo done"), json!(null), json!(3)]);
@@ -399,7 +401,6 @@ fn register_leaves_no_temp_file_behind() {
 
 /// A settings file kept in a dotfiles repository is written there, and the
 /// link to it stays a link.
-#[cfg(unix)]
 #[test]
 fn a_config_that_is_a_link_is_written_where_it_lives() {
     let real = tmp_config("{}");
@@ -450,7 +451,7 @@ fn a_text_is_read_whatever_program_saved_it() {
 
         let settings = r#"{"extraction": {"provider": "anthropic", "key": "k", "model": "größe"}}"#;
         save(&config.config_path(), settings);
-        let chosen = || config.saved_compute().unwrap().unwrap().unwrap().label();
+        let chosen = || config.saved_compute().unwrap().label();
         assert_eq!(chosen(), "anthropic (größe)");
         config.save_flag("codex_statusline", false).unwrap();
         assert_eq!(chosen(), "anthropic (größe)");
@@ -470,22 +471,6 @@ fn json_in_ascii_says_the_same() {
 }
 
 #[test]
-fn a_claude_code_that_gives_a_hook_no_arguments_is_told_by_its_version() {
-    for (version, old) in [
-        ("2.1.138 (Claude Code)", true),
-        ("1.0.128 (Claude Code)", true),
-        ("2.1.139 (Claude Code)", false),
-        ("2.2.0", false),
-        ("3.0.0 (Claude Code)", false),
-        // One that did not say.
-        ("", false),
-        ("error: unknown option", false),
-    ] {
-        assert_eq!(super::claude::takes_no_arguments(version), old, "{version}");
-    }
-}
-
-#[test]
 fn read_json_tolerates_empty_and_missing_but_not_garbage() {
     assert_eq!(read_json(&tmp_config("")).unwrap(), json!({}));
     assert_eq!(read_json(&tmp_config("   ")).unwrap(), json!({}));
@@ -495,57 +480,20 @@ fn read_json_tolerates_empty_and_missing_but_not_garbage() {
 #[test]
 fn the_desktop_chat_entry_leaves_the_rest_of_its_file_alone() {
     let path = tmp_config(r#"{"preferences":{"x":1},"mcpServers":{"other":{"command":"o"}}}"#);
-    let none = || json!({ "DELIAS_PORT": null });
-    assert!(register_desktop(&path, "/bin/delias", none(), true).unwrap());
+    assert!(register_desktop(&path, "/bin/delias").unwrap());
     let root = read_json(&path).unwrap();
     assert_eq!(root["preferences"]["x"], 1);
     assert_eq!(root["mcpServers"]["other"]["command"], "o");
     assert_eq!(root["mcpServers"]["delias"]["args"][1], "--no-project");
     assert!(
-        !register_desktop(&path, "/bin/delias", none(), true).unwrap(),
+        !register_desktop(&path, "/bin/delias").unwrap(),
         "rewrote an entry in step"
     );
     assert!(
-        register_desktop(&path, "/elsewhere/delias", none(), false).unwrap(),
+        register_desktop(&path, "/elsewhere/delias").unwrap(),
         "kept a stale path"
     );
-    for broken in [r#"{"mcpServers":[1]}"#, "[]"] {
-        assert!(register_desktop(&tmp_config(broken), "/n", none(), true).is_err());
-    }
-}
-
-/// It is for the Delias of whoever typed `install` last. A doctor, or a Delias
-/// that updates itself, leaves it where it is, and says it only in a new entry.
-#[test]
-fn the_desktop_chat_is_where_the_last_install_was_typed() {
-    let plain = r#"{"mcpServers":{"delias":{"command":"/n","args":["mcp","--no-project"]}}}"#;
-    let there = r#"{"mcpServers":{"delias":{"command":"/n","args":["mcp","--no-project"],
-        "env":{"DELIAS_PORT":"5759","HTTPS_PROXY":"p"}}}}"#;
-    for (before, here, typed, after) in [
-        ("{}", json!("5758"), false, json!({"DELIAS_PORT": "5758"})),
-        (plain, json!("5758"), true, json!({"DELIAS_PORT": "5758"})),
-        (plain, json!(null), true, json!(null)),
-        (
-            there,
-            json!("5758"),
-            true,
-            json!({"DELIAS_PORT": "5758", "HTTPS_PROXY": "p"}),
-        ),
-        (there, json!(null), true, json!({"HTTPS_PROXY": "p"})),
-        (
-            there,
-            json!("5758"),
-            false,
-            json!({"DELIAS_PORT": "5759", "HTTPS_PROXY": "p"}),
-        ),
-    ] {
-        let path = tmp_config(before);
-        let changed = register_desktop(&path, "/n", json!({ "DELIAS_PORT": here }), typed);
-        let entry = &read_json(&path).unwrap()["mcpServers"]["delias"];
-        let was = &serde_json::from_str::<serde_json::Value>(before).unwrap()["mcpServers"];
-        assert_eq!(changed.unwrap(), was["delias"] != *entry, "{here} {typed}");
-        assert_eq!(entry["env"], after, "{here} {typed}");
-    }
+    assert!(register_desktop(&tmp_config(r#"{"mcpServers":[1]}"#), "/n").is_err());
 }
 
 #[test]
@@ -554,6 +502,7 @@ fn refuse_to_write_over_a_non_object_config() {
     assert!(register_via_json(&path, "/bin/delias").is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn hooks_install_without_disturbing_foreign_ones() {
     // A real settings.json is full of other people's hooks.
@@ -562,7 +511,7 @@ fn hooks_install_without_disturbing_foreign_ones() {
                 "PreCompact":[{"hooks":[{"type":"command","command":"someone-elses-tool"}]}]}}"#,
     );
     assert_eq!(
-        install_hooks(&path, "/bin/delias", Start::Line).unwrap(),
+        install_hooks(&path, "/bin/delias").unwrap(),
         crate::hook::EVENTS.len()
     );
 
@@ -602,10 +551,10 @@ fn hooks_install_without_disturbing_foreign_ones() {
 fn installing_hooks_twice_changes_nothing() {
     let path = tmp_config("{}");
     assert_eq!(
-        install_hooks(&path, "/bin/delias", Start::Line).unwrap(),
+        install_hooks(&path, "/bin/delias").unwrap(),
         crate::hook::EVENTS.len()
     );
-    assert_eq!(install_hooks(&path, "/bin/delias", Start::Line).unwrap(), 0);
+    assert_eq!(install_hooks(&path, "/bin/delias").unwrap(), 0);
     assert_eq!(
         read_json(&path).unwrap()["hooks"]["PreCompact"]
             .as_array()
@@ -615,12 +564,13 @@ fn installing_hooks_twice_changes_nothing() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_moved_binary_is_repointed_not_duplicated() {
     let path = tmp_config("{}");
-    install_hooks(&path, "/old/delias", Start::Line).unwrap();
+    install_hooks(&path, "/old/delias").unwrap();
     assert_eq!(
-        install_hooks(&path, "/new/delias", Start::Line).unwrap(),
+        install_hooks(&path, "/new/delias").unwrap(),
         crate::hook::EVENTS.len()
     );
 
@@ -635,78 +585,47 @@ fn a_moved_binary_is_repointed_not_duplicated() {
     );
 }
 
-/// The two ways to start a program on Windows, with a path that a shell would
-/// take apart: written once, found again, repointed where they stand, and
-/// folded when two are the same.
+/// On Windows a hook starts the program itself, or has PowerShell do it: it is
+/// written once, found again, repointed where it stands with what the user set
+/// beside it, and folded when it is there twice. A wrapper is left alone.
+#[cfg(windows)]
 #[test]
-fn hooks_on_windows_name_a_path_with_spaces() {
-    for start in [Start::Directly, Start::PowerShell] {
-        for name in ["O'Neil", "O\u{2019}Neil", "O''\u{2018}Neil"] {
-            a_path_with_spaces(start, &format!(r"C:\Users\Jane {name}\bin\delias.exe"));
-        }
-    }
-}
-
-fn a_path_with_spaces(start: Start, new: &str) {
-    let old = r"C:\Old\delias.exe";
-    {
-        let path = tmp_config(
-            r#"{"hooks":{"Stop":[{"hooks":[
-                {"type":"command","command":"C:\\tools\\notify.exe","args":["hook","stop"]},
-                {"type":"command","command":"C:\\tools\\wrap.exe","args":["delias","hook","stop"]}]}]}}"#,
-        );
-        let stop = || {
-            let root = read_json(&path).unwrap();
-            let groups = root["hooks"]["Stop"].as_array().unwrap().clone();
-            groups
-                .iter()
-                .flat_map(|g| g["hooks"].as_array().unwrap().clone())
-                .collect::<Vec<_>>()
-        };
-        let theirs = stop();
-        // A wrapper counts as ours and is left as it is, so nothing is added.
-        install_hooks(&path, old, start).unwrap();
-        assert_eq!(stop(), theirs);
-
-        std::fs::write(&path, "{}").unwrap();
-        install_hooks(&path, old, start).unwrap();
-        assert_eq!(
-            install_hooks(&path, new, start).unwrap(),
-            crate::hook::EVENTS.len()
-        );
-        assert_eq!(install_hooks(&path, new, start).unwrap(), 0);
-        let ours = match start {
-            Start::Directly => json!({"type": "command", "command": new, "args": ["hook", "stop"]}),
-            _ => {
-                let twice = |path: String, quote: char| {
-                    path.replace(quote, &String::from_iter([quote, quote]))
-                };
-                let path = ['\'', '\u{2018}', '\u{2019}']
-                    .into_iter()
-                    .fold(new.to_string(), twice);
-                json!({"type": "command", "command": format!("& '{path}' hook stop")})
-            }
-        };
-        assert_eq!(stop(), std::slice::from_ref(&ours));
-
-        let mut root = read_json(&path).unwrap();
-        root["hooks"]["Stop"] = json!([{ "hooks": [ours.clone()] }, { "hooks": [ours.clone()] }]);
-        std::fs::write(&path, root.to_string()).unwrap();
-        install_hooks(&path, new, start).unwrap();
-        let twice = "the same command twice runs twice";
-        assert_eq!(stop(), std::slice::from_ref(&ours), "{twice}");
-
-        // From a Mac's settings, with what the user set beside it.
-        if start == Start::Directly {
-            root["hooks"]["Stop"] = json!([{ "hooks": [
-                {"type": "command", "command": "/Users/me/.local/bin/delias hook stop", "timeout": 7}
-            ]}]);
+fn hooks_on_windows_take_any_path() {
+    let new = r"C:\Users\Jane O'Neil\bin\delias.exe";
+    let line = r"& 'C:\Users\Jane O''Neil\bin\delias.exe' hook stop";
+    for (file, ours) in [
+        (
+            "settings.json",
+            json!({"type": "command", "command": new, "args": ["hook", "stop"]}),
+        ),
+        ("hooks.json", json!({"type": "command", "command": line})),
+    ] {
+        let path = tmp_config("{}").with_file_name(file);
+        let install = |exe| install_hooks(&path, exe).unwrap();
+        let stop = || read_json(&path).unwrap()["hooks"]["Stop"].clone();
+        let with = |hooks: serde_json::Value| {
+            let root = json!({"hooks": {"Stop": [{"hooks": hooks}]}});
             std::fs::write(&path, root.to_string()).unwrap();
-            install_hooks(&path, new, start).unwrap();
-            let mut kept = ours;
-            kept["timeout"] = json!(7);
-            assert_eq!(stop(), [kept]);
-        }
+        };
+        install(r"C:\Old\delias.exe");
+        assert_eq!(install(new), crate::hook::EVENTS.len());
+        assert_eq!(install(new), 0);
+        assert_eq!(stop(), json!([{"hooks": [ours]}]));
+
+        let mut timed = ours.clone();
+        timed["timeout"] = json!(7);
+        with(json!([timed, ours]));
+        install(new);
+        assert_eq!(stop(), json!([{"hooks": [timed]}]));
+
+        let theirs = json!([
+            {"type": "command", "command": r"C:\tools\notify.exe", "args": ["hook", "stop"]},
+            {"type": "command", "command": r"C:\tools\wrap.exe", "args": ["delias", "hook", "stop"]},
+            {"type": "command", "command": r"& 'C:\wrap.ps1' 'C:\Old\delias.exe' hook stop"},
+        ]);
+        with(theirs.clone());
+        install(new);
+        assert_eq!(stop(), json!([{"hooks": theirs}]));
     }
 }
 
@@ -714,6 +633,7 @@ fn a_path_with_spaces(start: Start, new: &str) {
 /// of the binary; that prefix is what sends them to its own daemon.
 /// Install and doctor leave it alone when nothing moved, and when the
 /// binary moved they repoint the binary and nothing else.
+#[cfg(unix)]
 #[test]
 fn a_hook_prefix_survives_install_and_a_moved_binary() {
     let path = tmp_config("").with_file_name("settings.json");
@@ -735,19 +655,20 @@ fn a_hook_prefix_survives_install_and_a_moved_binary() {
             .to_string()
     };
     assert_eq!(
-        install_hooks(&path, "/old/delias", Start::Line).unwrap(),
+        install_hooks(&path, "/old/delias").unwrap(),
         crate::hook::EVENTS.len() - 1,
         "only the missing events are added"
     );
     assert_eq!(stop(&path), format!("{prefix}/old/delias hook stop"));
-    install_hooks(&path, "/new/delias", Start::Line).unwrap();
+    install_hooks(&path, "/new/delias").unwrap();
     assert_eq!(stop(&path), format!("{prefix}/new/delias hook stop"));
-    assert_eq!(install_hooks(&path, "/new/delias", Start::Line).unwrap(), 0);
+    assert_eq!(install_hooks(&path, "/new/delias").unwrap(), 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn repointing_a_hook_changes_only_the_binary() {
-    let r = |c: &str| repoint(c, "/new/delias", "stop", Start::Line);
+    let r = |c: &str| repoint(c, "/new/delias", "stop");
     assert_eq!(r("/new/delias hook stop"), None, "already there");
     assert_eq!(
         r("/old/delias hook stop").as_deref(),
@@ -760,54 +681,6 @@ fn repointing_a_hook_changes_only_the_binary() {
     // A wrapper the user wrote around us is theirs.
     assert_eq!(r("bash -lc 'delias hook stop'"), None);
     assert_eq!(r("env DELIAS_PORT=1 delias hook stop"), None);
-}
-
-/// Settings brought from another system name a path that this one's shell has
-/// to be able to read, and a home may have a space in it.
-#[test]
-fn a_hook_line_is_written_for_the_shell_that_reads_it() {
-    let mac = "/Users/me/.local/bin/delias hook stop";
-    let spaced = "'/Users/John O'\\''Neil/bin/delias' hook stop";
-    let windows = r"& 'C:\Users\Jane Doe\bin\delias.exe' hook stop";
-    let to = r"C:\Users\Jane Doe\bin\delias.exe";
-    for (start, exe, line, want) in [
-        (Start::Line, "/new/delias", windows, "/new/delias hook stop"),
-        (Start::Line, "/new/delias", spaced, "/new/delias hook stop"),
-        (Start::Line, "/Users/John O'Neil/bin/delias", mac, spaced),
-        (Start::PowerShell, to, mac, windows),
-        (
-            Start::Directly,
-            to,
-            "DELIAS_PORT=5758 /Users/me/.local/bin/delias hook stop",
-            "DELIAS_PORT=5758 'C:/Users/Jane Doe/bin/delias.exe' hook stop",
-        ),
-    ] {
-        let written = repoint(line, exe, "stop", start);
-        assert_eq!(written.as_deref(), Some(want), "{line}");
-        assert_eq!(repoint(want, exe, "stop", start), None, "{want}: again");
-        let path = tmp_config("{}");
-        let hook = |line: &str| json!({"hooks": {"Stop": [{"hooks": [{"command": line}]}]}});
-        std::fs::write(&path, hook(line).to_string()).unwrap();
-        install_hooks(&path, exe, start).unwrap();
-        assert_eq!(
-            read_json(&path).unwrap()["hooks"]["Stop"],
-            hook(want)["hooks"]["Stop"]
-        );
-        assert_eq!(install_hooks(&path, exe, start).unwrap(), 0, "{want}");
-    }
-    // The same line with nothing around it needs no shell on Windows.
-    for line in [mac, spaced, windows] {
-        let path = tmp_config("{}");
-        let theirs = json!({"hooks": {"Stop": [{"hooks": [{"command": line}]}]}});
-        std::fs::write(&path, theirs.to_string()).unwrap();
-        install_hooks(&path, to, Start::Directly).unwrap();
-        let hook = &read_json(&path).unwrap()["hooks"]["Stop"][0]["hooks"][0];
-        assert_eq!(
-            *hook,
-            json!({"command": to, "args": ["hook", "stop"]}),
-            "{line}"
-        );
-    }
 }
 
 /// The MCP entry's `env` (a second profile's HOME and port) and any key
@@ -830,12 +703,12 @@ fn the_desktop_chat_entry_keeps_its_env() {
     let path = tmp_config(
         r#"{"mcpServers":{"delias":{"command":"/old/delias","args":["mcp"],"env":{"DELIAS_PORT":"5758"}}}}"#,
     );
-    assert!(register_desktop(&path, "/bin/delias", json!({}), true).unwrap());
+    assert!(register_desktop(&path, "/bin/delias").unwrap());
     assert_eq!(
         read_json(&path).unwrap()["mcpServers"]["delias"],
         json!({"command":"/bin/delias","args":["mcp","--no-project"],"env":{"DELIAS_PORT":"5758"}})
     );
-    assert!(!register_desktop(&path, "/bin/delias", json!({}), true).unwrap());
+    assert!(!register_desktop(&path, "/bin/delias").unwrap());
 }
 
 /// Registering over a table of ours written by hand: what is ours is
@@ -897,6 +770,7 @@ fn codex_rewrites_its_own_table_and_keeps_the_users_lines() {
 /// A later hook of ours that, repointed, is the same command under the
 /// same matcher as one already kept would run twice: it goes, and its
 /// group when it held nothing else. The user's hooks beside it stay.
+#[cfg(unix)]
 #[test]
 fn a_duplicate_hook_of_ours_is_dropped_and_no_one_elses() {
     let path = tmp_config("").with_file_name("settings.json");
@@ -917,7 +791,7 @@ fn a_duplicate_hook_of_ours_is_dropped_and_no_one_elses() {
         .to_string(),
     )
     .unwrap();
-    install_hooks(&path, "/new/delias", Start::Line).unwrap();
+    install_hooks(&path, "/new/delias").unwrap();
     assert_eq!(
         read_json(&path).unwrap()["hooks"]["Stop"],
         json!([
@@ -930,12 +804,13 @@ fn a_duplicate_hook_of_ours_is_dropped_and_no_one_elses() {
             {"hooks": []}
         ])
     );
-    assert_eq!(install_hooks(&path, "/new/delias", Start::Line).unwrap(), 0);
+    assert_eq!(install_hooks(&path, "/new/delias").unwrap(), 0);
 }
 
 /// Hooks that only look like a duplicate all stay: a second profile's
 /// prefix, a user's script whose name holds "delias", a matcher group
 /// beside an unconditional one, and a wrapper is not doubled.
+#[cfg(unix)]
 #[test]
 fn hooks_that_only_look_alike_all_stay() {
     let cmd = |c: &str| json!({"type": "command", "command": c});
@@ -970,12 +845,13 @@ fn hooks_that_only_look_alike_all_stay() {
     for (event, before, after) in cases {
         let path = tmp_config("").with_file_name("settings.json");
         std::fs::write(&path, json!({"hooks": {event: before}}).to_string()).unwrap();
-        install_hooks(&path, "/new/delias", Start::Line).unwrap();
+        install_hooks(&path, "/new/delias").unwrap();
         assert_eq!(read_json(&path).unwrap()["hooks"][event], after, "{before}");
     }
 }
 
 /// What a first install writes for a single profile, byte for byte.
+#[cfg(unix)]
 #[test]
 fn a_first_install_writes_exactly_this() {
     let path = tmp_config("");
@@ -986,7 +862,7 @@ fn a_first_install_writes_exactly_this() {
          \"command\": \"/bin/delias\",\n      \"args\": [\n        \"mcp\"\n      ]\n    }\n  }\n}"
     );
     let settings = path.with_file_name("settings.json");
-    install_hooks(&settings, "/bin/delias", Start::Line).unwrap();
+    install_hooks(&settings, "/bin/delias").unwrap();
     let mut want = serde_json::Map::new();
     for (event, sub) in crate::hook::EVENTS {
         want.insert(

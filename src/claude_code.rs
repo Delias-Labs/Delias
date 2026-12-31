@@ -13,7 +13,6 @@
 
 use crate::config::Config;
 use crate::llm::{self, Extracted, Extractor};
-use crate::os::Group;
 use crate::store::now;
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -204,9 +203,6 @@ pub fn binary() -> Result<PathBuf, Why> {
     if let Some(set) = std::env::var_os("DELIAS_CLAUDE") {
         let set = PathBuf::from(set);
         return match set.is_absolute() {
-            #[cfg(windows)]
-            true => program(set).ok_or(Why::Missing),
-            #[cfg(unix)]
             true => Ok(set),
             false if set.as_os_str().is_empty() => Err(Why::Missing),
             false => Err(Why::NotAFullPath),
@@ -217,29 +213,13 @@ pub fn binary() -> Result<PathBuf, Why> {
         return Err(Why::Missing);
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    crate::os::home()
+    crate::os::home_dir()
         .map(|h| h.join(".local/bin"))
         .into_iter()
         .chain(std::env::split_paths(&path))
         .flat_map(|dir| NAMES.map(|name| dir.join(name)))
         .find(|p| p.is_absolute() && p.is_file())
         .ok_or(Why::Missing)
-}
-
-/// What to run for a path the user gave: npm's `claude` and `claude.cmd` are
-/// scripts, and stand for the program beside them.
-#[cfg(windows)]
-fn program(set: PathBuf) -> Option<PathBuf> {
-    let is =
-        |part: Option<&std::ffi::OsStr>, what| part.is_some_and(|p| p.eq_ignore_ascii_case(what));
-    if is(set.extension(), "exe") {
-        return Some(set);
-    }
-    let npm = is(set.file_stem(), "claude").then(|| set.with_file_name(NAMES[1]));
-    [Some(set.with_extension("exe")), npm]
-        .into_iter()
-        .flatten()
-        .find(|p| p.is_file())
 }
 
 /// How Claude Code is signed in, as far as it matters here.
@@ -308,11 +288,6 @@ fn behind_a_gateway() -> bool {
 /// started from, and keys that would be billed. `CLAUDE_CONFIG_DIR` and
 /// `CLAUDE_CODE_OAUTH_TOKEN` stay: they say whose login it is.
 fn not_for_the_child(name: &str) -> bool {
-    // Windows does not tell `path` from `PATH`.
-    let name = &*match cfg!(windows) {
-        true => name.to_ascii_uppercase(),
-        false => name.to_string(),
-    };
     [
         "CLAUDECODE",
         "ANTHROPIC_API_KEY",
@@ -383,10 +358,10 @@ fn incoming(answer: &Value) -> Result<Value> {
 }
 
 /// The process groups running now; `None` once the daemon is stopping.
-static RUNNING: Mutex<Option<Vec<Group>>> = Mutex::new(Some(Vec::new()));
+static RUNNING: Mutex<Option<Vec<u32>>> = Mutex::new(Some(Vec::new()));
 
 /// One group in `RUNNING`, for as long as it runs.
-struct Running(Group);
+struct Running(u32);
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -400,11 +375,10 @@ impl Drop for Running {
 /// Whoever was waiting for an answer waits on until the process is gone
 /// (`stopping`), so the job is the daemon's to put back.
 ///
-/// Known limit: a daemon that is killed ends none, except on Windows; each runs
-/// out its one call.
+/// Known limit: a daemon that is killed ends none; each runs out its one call.
 pub fn stop_all() {
     for group in RUNNING.lock().unwrap().take().unwrap_or_default() {
-        group.kill();
+        crate::os::kill_tree(group);
     }
 }
 
@@ -419,7 +393,7 @@ fn stopping() -> ! {
 /// Run it with `input` on stdin: stdout and stderr, or `None` past the
 /// deadline, when it and everything it started are killed. The same end, at
 /// once, for one that prints a line `unwanted` picks.
-pub fn run(
+fn run(
     mut cmd: Command,
     input: &str,
     timeout: Duration,
@@ -435,20 +409,20 @@ pub fn run(
             drop(groups);
             stopping()
         };
-        let (child, group) = crate::os::start_group(&mut cmd)?;
-        groups.push(group.clone());
-        (child, Running(group))
+        let child = crate::os::start_apart(&mut cmd)?;
+        groups.push(child.id());
+        let running = Running(child.id());
+        (child, running)
     };
-    let group = running.0.clone();
+    let group = running.0;
     // Each pipe on a thread of its own: a child that fills one while we are
     // busy with another would wait for us for ever.
     let mut stdin = child.stdin.take().expect("piped");
     let input = input.as_bytes().to_vec();
     std::thread::spawn(move || stdin.write_all(&input));
-    let its = group.clone();
     let out = drain(child.stdout.take().expect("piped"), move |line| {
         if unwanted(line) {
-            its.kill();
+            crate::os::kill_tree(group);
         }
     });
     let err = drain(child.stderr.take().expect("piped"), |_| ());
@@ -459,7 +433,7 @@ pub fn run(
             break true;
         }
         if started.elapsed() >= timeout {
-            group.kill();
+            crate::os::kill_tree(group);
             child.wait()?;
             break false;
         }
@@ -469,7 +443,7 @@ pub fn run(
     let read = |pipe: std::sync::mpsc::Receiver<Vec<u8>>| {
         let grace = Duration::from_secs(1);
         let bytes = pipe.recv_timeout(grace).or_else(|_| {
-            group.kill();
+            crate::os::kill_tree(group);
             pipe.recv_timeout(grace)
         });
         String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
@@ -774,27 +748,6 @@ impl Extractor for ClaudeCode {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[cfg(windows)]
-    #[test]
-    fn npm_s_script_stands_for_the_program_beside_it() {
-        let dir = crate::store::scratch("delias-npm");
-        let real = dir.join(NAMES[1]);
-        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
-        for file in [&real, &dir.join("claude.cmd"), &dir.join("own.exe")] {
-            std::fs::write(file, "").unwrap();
-        }
-        for (set, runs) in [
-            ("claude.cmd", Some(real.clone())),
-            ("claude", Some(real)),
-            ("own.exe", Some(dir.join("own.exe"))),
-            ("own", Some(dir.join("own.exe"))),
-            // Whatever it sets for `claude` would be lost.
-            ("another.cmd", None),
-        ] {
-            assert_eq!(program(dir.join(set)), runs, "{set}");
-        }
-    }
 
     /// The shapes Claude Code 2.1.350 gave for each login.
     #[test]

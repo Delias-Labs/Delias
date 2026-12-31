@@ -3,7 +3,6 @@ use crate::config::Config;
 use crate::mode::{Choice, Who};
 use crate::project::Asked;
 use crate::store::{ListFilter, Memory, NewMemory, Scopes, Shelf, Store, View};
-use anyhow::Context;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{delete, get, post, put};
@@ -19,8 +18,6 @@ pub struct AppState {
     pub stops: tokio::sync::watch::Receiver<bool>,
     /// Where extraction compute comes from, resolved once at startup.
     pub compute: crate::llm::Compute,
-    /// Why there is none, where the user's choice could not be read.
-    pub no_compute: Option<String>,
     /// The client the extraction thread uses, patient by design.
     pub extractor: Arc<Option<Box<dyn crate::llm::Extractor>>>,
     /// Whoever answers the steering question: the optional decision model
@@ -194,18 +191,20 @@ pub fn run(config: Config) -> anyhow::Result<()> {
     if db.exists() {
         crate::encrypt::connect(&db, &crate::encrypt::Place::for_store(&db)?)?;
     }
-    let client = crate::api_client::ApiClient::new(&config);
-    client.take_over();
+    crate::api_client::ApiClient::new(&config).take_over();
     // The port first. A second daemon started in a race used to spawn its
     // workers, claim a job, and only then find the port taken and exit —
     // leaving that job stranded. (Jobs a stopped daemon left running are put
     // back by the extraction loop, once they are older than any job runs.)
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.port));
-    let listener = listen(addr, &client)
-        .with_context(|| format!("taking port {}; DELIAS_PORT names another", config.port))?;
+    let listener = listen(addr)?;
     listener.set_nonblocking(true)?;
     config.ensure_home()?;
-    leave_the_folder(&config.home);
+    // Windows lets nobody rename, move or delete a folder that a process works
+    // in, such as the project of the agent that started this.
+    if cfg!(windows) {
+        std::env::set_current_dir(&config.home)?;
+    }
     // Before the store, whose upgrade may take a while: others see who is coming.
     std::fs::write(config.pid_path(), std::process::id().to_string())?;
     let store = Store::open(&config.db_path())?;
@@ -223,44 +222,21 @@ pub fn run(config: Config) -> anyhow::Result<()> {
     result
 }
 
-/// Not in the project of the agent that started this: Windows lets nobody
-/// rename, move or delete a folder that a process works in. Agents' folders
-/// that are named from there would no longer be found, nor the home by what
-/// this starts.
-fn leave_the_folder(home: &std::path::Path) {
-    if !names_a_folder_from_here(|name| std::env::var_os(name))
-        && let Err(e) = std::env::set_current_dir(home)
-    {
-        tracing::warn!("could not leave the folder this was started from: {e}");
-    }
-}
-
-fn names_a_folder_from_here(set: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
-    ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "DELIAS_HOME"]
-        .iter()
-        .filter_map(|name| set(name))
-        .any(|dir| !dir.is_empty() && !std::path::Path::new(&dir).is_absolute())
-}
-
-/// Take the port. Windows may keep that of a daemon that has just ended for a
-/// moment, and take connections there too, but nobody answers them any more:
-/// that is waited for.
-fn listen(
-    addr: std::net::SocketAddr,
-    client: &crate::api_client::ApiClient,
-) -> std::io::Result<std::net::TcpListener> {
+/// Take the port. Windows keeps that of a daemon that has just ended for a
+/// moment.
+fn listen(addr: std::net::SocketAddr) -> std::io::Result<std::net::TcpListener> {
     let patience = std::time::Duration::from_secs(if cfg!(windows) { 3 } else { 0 });
     let until = std::time::Instant::now() + patience;
     loop {
-        let port = std::net::TcpListener::bind(addr);
-        let taken = |e: &std::io::Error| e.kind() == std::io::ErrorKind::AddrInUse;
-        if !port.as_ref().is_err_and(taken)
-            || std::time::Instant::now() >= until
-            || client.healthy_within(std::time::Duration::from_millis(500))
-        {
-            return port;
+        match std::net::TcpListener::bind(addr) {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AddrInUse
+                    && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            port => return port,
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
@@ -272,14 +248,8 @@ async fn serve(
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::mpsc::channel::<()>(1);
     // Resolved once at startup: saved settings first, then whatever key or
     // local model the environment already offers.
-    let (compute, no_compute) = match crate::llm::Compute::detect(&config) {
-        Ok(compute) => (compute, None),
-        Err(why) => {
-            tracing::error!("no model is used: {why}");
-            (crate::llm::Compute::None, Some(why))
-        }
-    };
-    if compute != crate::llm::Compute::None && matches!(config.saved_compute(), Ok(None)) {
+    let compute = crate::llm::Compute::detect(&config);
+    if compute != crate::llm::Compute::None && config.saved_compute().is_none() {
         store.meta_set(COMPUTE_FOUND, &compute.label())?;
     }
     crate::extract::note_compute(&store, &compute)?;
@@ -296,7 +266,6 @@ async fn serve(
         store: Arc::new(Mutex::new(store)),
         shutdown: shutdown_tx,
         compute: compute.clone(),
-        no_compute,
         embedder: local.embedder.clone(),
         local,
         extractor: Arc::new(compute.clone().extractor()),
@@ -376,10 +345,6 @@ async fn serve(
         .route("/api/sessions/latest", get(latest_session))
         .route("/api/sessions/own", get(own_session))
         .route("/api/indicator", get(indicator))
-        .layer(axum::middleware::from_fn_with_state(
-            crate::api_client::whose(),
-            check_home,
-        ))
         .layer(axum::middleware::from_fn(check_host))
         .with_state(state.clone());
 
@@ -495,34 +460,6 @@ fn is_local(host: &str) -> bool {
     host == "127.0.0.1" || host == "localhost" || host == "[::1]"
 }
 
-/// Refuse a client of ours that asks for someone else's: a second user of this
-/// machine, or Delias in WSL and on Windows, which share the port. Each would
-/// otherwise read and fill the other's store.
-async fn check_home(
-    State(home): State<String>,
-    headers: HeaderMap,
-    req: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
-    use axum::response::IntoResponse;
-    match headers.get(crate::mode::HOME_HEADER) {
-        Some(theirs) if theirs.as_bytes() != home.as_bytes() => {
-            let status = StatusCode::from_u16(crate::api_client::OF_ANOTHER_HOME);
-            let why = crate::api_client::ANOTHER_HOME;
-            err(status.expect("a status"), why).into_response()
-        }
-        // Which says that this one looks at whose it is.
-        ours => {
-            let ours = ours.cloned();
-            let mut answer = next.run(req).await;
-            if let Some(ours) = ours {
-                answer.headers_mut().insert(crate::mode::HOME_HEADER, ours);
-            }
-            answer
-        }
-    }
-}
-
 /// Reject non-localhost Host headers (DNS-rebinding guard), and writes from
 /// a web page on another site. The Host check alone let any page POST to
 /// `/api/shutdown` with `mode: "no-cors"` and stop the daemon; a browser
@@ -556,7 +493,7 @@ async fn check_host(
 async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "ok": true, "version": env!("CARGO_PKG_VERSION"),
-        "ends_with_agent": crate::api_client::is_tied(),
+        "ends_with_agent": crate::api_client::ends_with_agent(),
     }))
 }
 
@@ -593,10 +530,8 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
     counts["extraction"] = match &state.compute {
         crate::llm::Compute::None => serde_json::json!({
             "ready": false,
-            "reason": state.no_compute.as_deref().unwrap_or(
-                "no compute connected — run `delias setup` to use your Claude Code, \
-                 add a key or point at a local model. Capture keeps running meanwhile.",
-            ),
+            "reason": "no compute connected — run `delias setup` to use your Claude Code, \
+                       add a key or point at a local model. Capture keeps running meanwhile.",
             "last_found": state.store.lock().unwrap().meta_get(COMPUTE_FOUND)?,
         }),
         c => match crate::claude_code::held() {
@@ -1183,7 +1118,7 @@ async fn claude_dir(
     // A path handed in decides which files are read and sent to a model, so
     // only what looks like a Claude Code directory is taken — never the root
     // or a home directory, under which every `projects/` would qualify.
-    let home = crate::os::home().map(|h| crate::os::real(&h).unwrap_or(h));
+    let home = crate::os::home_dir().map(|h| crate::os::real(&h).unwrap_or(h));
     let looks_like_claude = dir.join("projects").is_dir() || dir.join("settings.json").is_file();
     if !dir.is_absolute()
         || !dir.is_dir()
@@ -1222,7 +1157,7 @@ async fn history(
     Json(body): Json<HistoryBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let store = state.store.clone();
-    let (queued, unread) = tokio::task::spawn_blocking(move || {
+    let queued = tokio::task::spawn_blocking(move || -> anyhow::Result<usize> {
         {
             let s = store.lock().unwrap();
             s.meta_set(
@@ -1237,15 +1172,13 @@ async fn history(
         if body.distil {
             crate::watcher::distil_history(&store, &|| *state.stops.borrow())
         } else {
-            Ok((0, 0))
+            Ok(0)
         }
     })
     .await?
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    Ok(Json(
-        serde_json::json!({ "queued": queued, "unread": unread }),
-    ))
+    Ok(Json(serde_json::json!({ "queued": queued })))
 }
 
 /// Read a transcript now rather than waiting for the debounce — this is what
@@ -1900,9 +1833,6 @@ async fn shelf(
 #[derive(Deserialize)]
 struct RelocateBody {
     from: String,
-    /// As it was typed: what is stored may be a path of another system.
-    #[serde(default)]
-    given: Option<String>,
     to: String,
 }
 
@@ -1925,14 +1855,7 @@ async fn relocate(
         Ok(to) if to.is_dir() => to.to_string_lossy().into_owned(),
         _ => return refused(format!("{} is not a folder", body.to)),
     };
-    let mut from = crate::project::once_at(from);
-    if let Some(given) = body.given.as_deref().filter(|g| crate::project::is_full(g)) {
-        let given = crate::project::bare(given);
-        let store = state.store.lock().unwrap();
-        if !store.holds_project(&from)? && store.holds_project(given)? {
-            from = given.to_string();
-        }
-    }
+    let from = crate::project::once_at(from);
     if from == to || crate::project::stands(&from) {
         return refused(format!(
             "{from} is still there, so nothing was moved from it"
@@ -1971,9 +1894,8 @@ fn gone(sizes: Vec<(String, i64, i64)>) -> Vec<String> {
     sizes
         .into_iter()
         .filter(|(project, ..)| {
-            // One of another system says nothing about a folder here.
-            let folder = std::path::Path::new(project);
-            crate::project::is_full(project) && !(folder.is_absolute() && folder.is_dir())
+            let p = std::path::Path::new(project);
+            p.is_absolute() && !p.is_dir()
         })
         .map(|(project, notes, passages)| format!("{project} ({notes} notes, {passages} passages)"))
         .collect()
@@ -2658,66 +2580,19 @@ async fn search(
 mod tests {
     use std::time::Duration;
 
-    #[test]
-    fn a_folder_named_from_here_keeps_the_daemon_here() {
-        let base = std::env::temp_dir();
-        for (dir, here) in [("", false), ("data", true), (base.to_str().unwrap(), false)] {
-            for name in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "DELIAS_HOME"] {
-                let found =
-                    super::names_a_folder_from_here(|asked| (asked == name).then(|| dir.into()));
-                assert_eq!(found, here, "{name}={dir}");
-            }
-        }
-        assert!(!super::names_a_folder_from_here(|_| None));
-    }
-
-    /// The port of a daemon that has ended may be taken, and connections too,
-    /// by nobody who answers. Elsewhere a port that is taken is refused at once.
+    /// The port of a daemon that has just ended may be taken for a moment on
+    /// Windows. Elsewhere one that is taken is refused at once.
     #[test]
     fn a_port_that_is_about_to_be_free_is_waited_for() {
-        use std::io::{Read, Write};
-        for connects in [false, true] {
-            let any = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-            let (left, addr): (Box<dyn Send>, _) = match connects {
-                true => {
-                    let left = std::net::TcpListener::bind(any).unwrap();
-                    let addr = left.local_addr().unwrap();
-                    (Box::new(left), addr)
-                }
-                false => {
-                    let left = tokio::net::TcpSocket::new_v4().unwrap();
-                    left.bind(any).unwrap();
-                    let addr = left.local_addr().unwrap();
-                    (Box::new(left), addr)
-                }
-            };
-            let client = crate::api_client::ApiClient::new(&crate::config::Config {
-                home: crate::store::scratch("delias-port"),
-                port: addr.port(),
-            });
-            assert!(std::net::TcpListener::bind(addr).is_err());
-            let gone = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(700));
-                drop(left);
-            });
-            let begun = std::time::Instant::now();
-            let port = super::listen(addr, &client);
-            let waited = begun.elapsed() > Duration::from_millis(500);
-            assert_eq!((port.is_ok(), waited), (cfg!(windows), cfg!(windows)));
-            gone.join().unwrap();
-            let port = port.or_else(|_| super::listen(addr, &client)).unwrap();
-            // One that answers is another daemon, and not waited for.
-            std::thread::spawn(move || {
-                let (mut peer, _) = port.accept().unwrap();
-                assert!(peer.read(&mut [0; 1024]).unwrap() > 0);
-                peer.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
-                    .unwrap();
-                std::thread::sleep(Duration::from_secs(5));
-            });
-            let begun = std::time::Instant::now();
-            assert!(super::listen(addr, &client).is_err());
-            assert!(begun.elapsed() < Duration::from_secs(1));
-        }
+        let left = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = left.local_addr().unwrap();
+        let gone = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(left);
+        });
+        assert_eq!(super::listen(addr).is_ok(), cfg!(windows));
+        gone.join().unwrap();
+        super::listen(addr).unwrap();
     }
 
     /// An answer that took half of what the hook's client waits, or more,

@@ -36,12 +36,11 @@ jobs:
               "daemon": {"tests": "--test daemon -- api:: archive:: brief:: claude_code:: hooks::"},
               "daemon2": {"tests": "--test daemon -- mcp:: modes:: places:: scopes:: setup:: store_file::"},
               "e2e": {},
-              **{f"broken{n}": {"shard": f"{n} 8"} for n in range(1, 9)},
-              "spelled": {"shard": "1 1 'the port of one that has ended' 6"},
-              "held": {"shard": "1 1 'a git file that is held' 4"},
+              # What a Mac cannot show; it has seen the cases before.
+              **{f"broken{n}": {"shard": f'{n} 6 "the MCP server\'s daemon is marked"'} for n in range(1, 7)},
           }
           only = re.search(r"\[only ([^\]]+)\]", os.environ["MESSAGE"])
-          names = only[1].split() if only else [n for n in parts if n not in ("held", "spelled")]
+          names = only[1].split() if only else list(parts)
           print("parts=" + json.dumps([{"name": n, **parts[n]} for n in names]))
           PY
   test:
@@ -67,13 +66,6 @@ jobs:
       - name: Tests
         if: matrix.tests
         run: cargo test --no-fail-fast ${{ matrix.tests }}
-      - name: Test without cargo (windows)
-        if: matrix.name == 'daemon2' && !cancelled()
-        shell: bash
-        run: |
-          tests=$(cargo test --no-run --test daemon 2>&1 | sed -n 's/.*(\(.*\.exe\))$/\1/p')
-          "${tests//\\//}" --ignored setup::a_daemon_that_would_end | tee ran
-          grep -q '2 passed' ran
       - name: Lints
         if: matrix.name == 'unit' && !cancelled()
         run: cargo clippy --all-targets -- -D warnings

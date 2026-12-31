@@ -342,8 +342,7 @@ fn a_shim_greets_once_whatever_it_is_asked() {
         if request.starts_with("POST /api/mcp-ready ") {
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
-        // As this home's own daemon answers.
-        ("200 OK\r\nx-delias-home: ours", b"{}".to_vec())
+        ("200 OK", b"{}".to_vec())
     });
     let port = url.rsplit(':').next().unwrap().parse().unwrap();
     let home = scratch("delias-it");

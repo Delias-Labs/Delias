@@ -47,14 +47,6 @@ jobs:
       - name: Test
         run: cargo test
 
-      - name: Test without cargo (windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          tests=$(cargo test --no-run --test daemon 2>&1 | sed -n 's/.*(\(.*\.exe\))$/\1/p')
-          "${tests//\\//}" --ignored setup::a_daemon_that_would_end | tee ran
-          grep -q '2 passed' ran
-
   # Separate from the test job because it needs a release build: timings taken
   # in a debug build measure the debug build, and the size budget is about the
   # artifact people actually download.

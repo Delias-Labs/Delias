@@ -84,10 +84,9 @@ daemon runs with, including Codex sessions. To keep sessions under a separate ac
 separate install with its own `HOME` (`USERPROFILE` on Windows) and `DELIAS_PORT`.
 
 Delias looks for `claude` in `~/.local/bin` and then on your `PATH`. `DELIAS_CLAUDE=<full path>`
-names another; on Windows it has to be a program, and npm's `claude.cmd` stands for the one it
-starts. On macOS, Claude Code finds its login only under your real home directory. A
-daemon with its own `HOME` therefore needs a script at `<that HOME>/.local/bin/claude`, made
-executable with `chmod +x`:
+names another; on Windows it has to be a `claude.exe`, not npm's `claude.cmd`. On macOS, Claude Code
+finds its login only under your real home directory. A daemon with its own `HOME` therefore needs a
+script at `<that HOME>/.local/bin/claude`, made executable with `chmod +x`:
 
 ```sh
 #!/bin/sh

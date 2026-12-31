@@ -386,7 +386,7 @@ pub(crate) fn model_dir(home: &Path) -> PathBuf {
 /// the daemon's, for the reason the worker exists at all.
 fn download(dir: &Path, base: &str, stop: &AtomicBool) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    let agent: ureq::Agent = crate::net::asking(base)
+    let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(1800)))
         .build()
         .into();
@@ -412,7 +412,7 @@ fn download(dir: &Path, base: &str, stop: &AtomicBool) -> Result<()> {
         } else {
             dir.join(name)
         };
-        crate::os::replace(&tmp, &target)?;
+        std::fs::rename(&tmp, &target)?;
     }
 
     let exe = worker_exe()?;
@@ -443,7 +443,7 @@ pub fn halve(dir: &Path) -> Result<()> {
     // restart must not share a file with the download that restart begins.
     let tmp = dir.join("model.f16.part");
     candle_core::safetensors::save(&halved, &tmp)?;
-    crate::os::replace(&tmp, &dir.join("model.safetensors"))?;
+    std::fs::rename(&tmp, dir.join("model.safetensors"))?;
     std::fs::remove_file(&f32_path)?;
     // And the tokenizer's compact form, for the same reason as the f16 weights:
     // what is loaded every day should be the small thing.

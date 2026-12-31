@@ -2,8 +2,8 @@
 //! — or, if they turned it on, by themselves.
 //!
 //! The install itself is the published `install.sh` of the new version, on
-//! Windows `install.ps1`, the same script a first install pipes to a shell: one place downloads the
-//! binary and checks its sum, not two that can drift apart.
+//! Windows `install.ps1`, the same script a first install pipes to a shell: one
+//! place downloads the binary and checks its sum, not two that can drift apart.
 
 use crate::store::Store;
 use anyhow::{Context, Result};
@@ -46,7 +46,7 @@ pub fn latest() -> Result<Option<String>> {
     let Some(url) = latest_url() else {
         return Ok(None);
     };
-    let agent: ureq::Agent = crate::net::asking(&url)
+    let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(10)))
         .build()
         .into();
@@ -88,13 +88,13 @@ pub fn lasting_exe() -> std::io::Result<PathBuf> {
     Ok(EXE.get_or_init(|| exe).clone())
 }
 
-/// What the binary at `exe` says its version is, or nothing within `patience`.
-pub fn version_at(exe: &Path, patience: std::time::Duration) -> String {
-    let mut asked = std::process::Command::new(exe);
-    asked.arg("--version");
-    let said = crate::claude_code::run(asked, "", patience, |_| false);
-    let (out, _) = said.ok().flatten().unwrap_or_default();
-    out.trim().to_string()
+/// What the binary at `exe` says its version is.
+fn version_at(exe: &Path) -> String {
+    std::process::Command::new(exe)
+        .arg("--version")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
 }
 
 fn is_newer(tag: &str, current: &str) -> bool {
@@ -106,7 +106,7 @@ fn is_newer(tag: &str, current: &str) -> bool {
 
 /// `v1.2.3`, `1.2.3` or `1.2.3-rc1` as three numbers; anything else is no
 /// version, and never newer.
-pub fn version(s: &str) -> Option<[u64; 3]> {
+fn version(s: &str) -> Option<[u64; 3]> {
     let core = s.trim().trim_start_matches('v').split(['-', '+']).next()?;
     let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
     let v = [parts.next()??, parts.next()??, parts.next()??];
@@ -176,9 +176,7 @@ fn worth_trying(store: &Store, tag: &str, exe: &Path) -> bool {
 pub fn tick(store: &Arc<Mutex<Store>>, log: &std::path::Path) {
     {
         let s = store.lock().unwrap();
-        // One that ends with its agent would take the installer along, half
-        // done: the look is left to the daemon that replaces it.
-        if !check_on(&s) || crate::api_client::is_tied() {
+        if !check_on(&s) {
             return;
         }
         let checked = s
@@ -266,13 +264,10 @@ fn run_installer(tag: &str, exe: &Path) -> Result<()> {
         .parent()
         .context("the running binary has no directory")?
         .to_path_buf();
-    let url = std::env::var("DELIAS_INSTALLER_URL").unwrap_or_else(|_| {
-        format!(
-            "https://raw.githubusercontent.com/{REPO}/{tag}/{}",
-            INSTALLER.0
-        )
-    });
-    let agent: ureq::Agent = crate::net::asking(&url)
+    let (file, run) = INSTALLER;
+    let url = std::env::var("DELIAS_INSTALLER_URL")
+        .unwrap_or_else(|_| format!("https://raw.githubusercontent.com/{REPO}/{tag}/{file}"));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(60)))
         .build()
         .into();
@@ -285,8 +280,8 @@ fn run_installer(tag: &str, exe: &Path) -> Result<()> {
     // Over stdin rather than through a file: a predictable name in a shared
     // /tmp is one another user can put a file at first and edit before it
     // runs. The installer reads nothing from stdin itself.
-    let mut child = std::process::Command::new(INSTALLER.1[0])
-        .args(&INSTALLER.1[1..])
+    let mut child = std::process::Command::new(run[0])
+        .args(&run[1..])
         .env("DELIAS_VERSION", tag)
         .env("DELIAS_BIN_DIR", &dir)
         .env("DELIAS_SKIP_INSTALL", "1")
@@ -406,8 +401,7 @@ pub fn run(check: bool, yes: bool) -> Result<()> {
     // What is at this path now has to be the version asked for: an installer
     // that placed nothing, or placed it under another name, would otherwise
     // be reported as an update.
-    // Its first start may wait for a scanner.
-    let placed = version_at(&exe, std::time::Duration::from_secs(120));
+    let placed = version_at(&exe);
     if version(placed.split_whitespace().last().unwrap_or("")) != version(&tag) {
         anyhow::bail!(
             "{tag} was not placed at {}: it reports {}",

@@ -218,13 +218,12 @@ fn update_installs_a_newer_version_only_when_asked() {
     let broken = serve("exit 3");
     // Places a stand-in for the new version where it was told to, beside the
     // one there and renamed over, as the real installer does: the file in
-    // place is the binary running this update. Its start is slow, as a first
-    // one under a scanner is.
+    // place is the binary running this update.
     #[cfg(unix)]
     let fine = serve(concat!(
         "cat > \"$DELIAS_BIN_DIR/delias.new\" <<'X'\n",
         "#!/bin/sh\n",
-        "case \"$1\" in --version) sleep 6; echo 'delias 999.0.0';; install) echo 'updated to 999.0.0';; esac\n",
+        "case \"$1\" in --version) echo 'delias 999.0.0';; install) echo 'updated to 999.0.0';; esac\n",
         "X\n",
         "chmod +x \"$DELIAS_BIN_DIR/delias.new\"\n",
         "mv \"$DELIAS_BIN_DIR/delias.new\" \"$DELIAS_BIN_DIR/delias\"\n",
@@ -234,7 +233,7 @@ fn update_installs_a_newer_version_only_when_asked() {
         let new = d.home.join("new");
         write_script(
             &new,
-            "case \"$1\" in --version) sleep 6; echo 'delias 999.0.0';; install) echo 'updated to 999.0.0';; esac\n",
+            "case \"$1\" in --version) echo 'delias 999.0.0';; install) echo 'updated to 999.0.0';; esac\n",
         );
         let new = new.display();
         serve(Box::leak(
@@ -673,21 +672,6 @@ fn install_writes_the_mode_commands_and_doctor_repairs_them() {
         source.contains(&format!("const BASE = 'http://127.0.0.1:{}'", d.port)),
         "{source}"
     );
-    let (_, home) = source.split_once("const HOME = '").unwrap();
-    let (home, _) = home.split_once('\'').unwrap();
-    let asked = |home: &str| {
-        let url = d.url("/api/indicator?session=s1");
-        let asked = d.agent.get(url).header("X-Delias-Home", home);
-        asked
-            .config()
-            .http_status_as_error(false)
-            .build()
-            .call()
-            .unwrap()
-            .status()
-            .as_u16()
-    };
-    assert_eq!((asked(home), asked("another")), (200, 421), "{source}");
     assert!(
         d.home
             .join(".claude/skills/delias-indicator/.claude-plugin/plugin.json")
@@ -1243,9 +1227,7 @@ fn an_older_daemon_is_replaced_by_whoever_finds_it() {
                         if !out.contains("not running") {
                             break out;
                         }
-                        let log = || std::fs::read_to_string(home.join("deliasd.log"));
-                        let late = Instant::now() > until;
-                        assert!(!late, "{command}: no next daemon: {out}{:?}", log());
+                        assert!(Instant::now() < until, "{command}: no next daemon: {out}");
                         std::thread::sleep(Duration::from_millis(50));
                     };
                     // One started by hand has the environment it was given.
@@ -1261,124 +1243,52 @@ fn an_older_daemon_is_replaced_by_whoever_finds_it() {
 }
 
 /// An agent on Windows may end all that its MCP server started, the daemon
-/// too. The hook at the end of its answer puts one there that goes on.
-#[cfg(windows)]
+/// too. The hook at the end of its answer puts one there that goes on, once.
 #[test]
-#[ignore = "cargo ends all that its tests start: ci.yml runs this one without it"]
-fn a_daemon_that_would_end_with_its_agent_is_replaced() {
+fn a_daemon_that_may_end_with_its_agent_is_replaced() {
     let home = scratch("delias-tied");
     let port = free_port();
-    let hold = std::process::Stdio::piped;
-    let mut mcp = delias(&home, port);
-    mcp.arg("mcp").stdin(hold()).stdout(hold()).stderr(hold());
-    let (_mcp, agent) = delias::os::start_group(&mut mcp).unwrap();
-    let pid = || std::fs::read_to_string(home.join("deliasd.pid")).unwrap_or_default();
-    let status = || {
-        let out = delias(&home, port).arg("status").output().unwrap();
-        String::from_utf8(out.stdout).unwrap()
+    let mut first = delias(&home, port);
+    match cfg!(windows) {
+        true => first.arg("mcp").stdin(std::process::Stdio::piped()),
+        false => first
+            .args(["daemon", "run"])
+            .env("DELIAS_ENDS_WITH_AGENT", "1"),
     };
-    let wait = |what: &str, done: &dyn Fn() -> bool| {
+    let mut first = first.spawn().unwrap();
+    let wait = |ends_with_agent: bool| {
         let until = Instant::now() + Duration::from_secs(30);
-        while !done() {
-            assert!(Instant::now() < until, "{what}: {}", status());
+        let says = || {
+            let url = format!("http://127.0.0.1:{port}/api/health");
+            let mut health = ureq::get(url).call().ok()?;
+            let health: serde_json::Value = health.body_mut().read_json().ok()?;
+            health["ends_with_agent"].as_bool()
+        };
+        while says() != Some(ends_with_agent) {
+            assert!(Instant::now() < until, "not {ends_with_agent}");
             std::thread::sleep(Duration::from_millis(100));
         }
+        std::fs::read_to_string(home.join("deliasd.pid")).unwrap()
     };
-    wait("the agent's", &|| !status().contains("not running"));
-    let first = pid();
-    let mut stop = delias(&home, port)
-        .args(["hook", "stop"])
-        .stdin(hold())
-        .spawn()
-        .unwrap();
-    let input = serde_json::json!({"transcript_path": "/none", "session_id": "s"});
-    serde_json::to_writer(stop.stdin.take().unwrap(), &input).unwrap();
-    stop.wait().unwrap();
-    wait("the next", &|| {
-        !["", &first].contains(&pid().as_str()) && !status().contains("not running")
-    });
-    let next = pid();
-    agent.kill();
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(!status().contains("not running"), "it ended with the agent");
-    assert_eq!(pid(), next);
-    delias(&home, port)
-        .args(["daemon", "stop"])
-        .output()
-        .unwrap();
-}
-
-/// Where the agent itself is held by what ends all it started, nobody does
-/// better than whoever could start a daemon that leaves the agent alone. No
-/// command waits for another one, and one that takes over does so once.
-#[cfg(windows)]
-#[test]
-#[ignore = "cargo ends all that its tests start: ci.yml runs this one without it"]
-fn a_daemon_that_would_end_with_whoever_holds_the_agent_is_taken_as_it_is() {
-    use std::io::{BufRead, Write};
-    let home = scratch("delias-nested");
-    let port = free_port();
-    // Node lets what its children start leave it, and has no say further out.
-    let agent = r#"
-        const { spawn, spawnSync } = require('child_process');
-        require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
-            const args = line.split(' ');
-            const input = '{"transcript_path": "/none", "session_id": "s"}';
-            if (args[1] === 'run') spawn(process.env.EXE, args, { stdio: 'ignore' });
-            else spawnSync(process.env.EXE, args, { input });
-            console.log('done');
-        });"#;
-    let like = delias(&home, port);
-    let mut node = Command::new("node");
-    node.args(["-e", agent]).env("EXE", like.get_program());
-    node.envs(
-        like.get_envs()
-            .filter_map(|(name, value)| Some((name, value?))),
-    );
-    node.stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped());
-    let (mut node, holder) = delias::os::start_group(&mut node).unwrap();
-    let mut said = std::io::BufReader::new(node.stdout.take().unwrap()).lines();
-    let mut run = |args: &str| {
-        writeln!(node.stdin.as_mut().unwrap(), "{args}").unwrap();
-        said.next().unwrap().unwrap();
+    let hook = || {
+        let mut stop = delias(&home, port)
+            .args(["hook", "stop"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = serde_json::json!({"transcript_path": "/none", "session_id": "s"});
+        serde_json::to_writer(stop.stdin.take().unwrap(), &input).unwrap();
+        stop.wait().unwrap();
     };
-    let pid = || std::fs::read_to_string(home.join("deliasd.pid")).unwrap_or_default();
-    let tied = || {
-        let url = format!("http://127.0.0.1:{port}/api/health");
-        let health = ureq::get(url)
-            .call()
-            .ok()?
-            .body_mut()
-            .read_json::<serde_json::Value>();
-        health.ok()?["ends_with_agent"].as_bool()
-    };
-    let wait = |what: bool| {
-        let until = Instant::now() + Duration::from_secs(30);
-        while tied() != Some(what) {
-            assert!(Instant::now() < until, "not {what}: {:?}", tied());
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        pid()
-    };
-    let begun = Instant::now();
-    run("daemon start");
-    assert!(begun.elapsed() < Duration::from_secs(30), "it waited on");
-    let first = wait(false);
-    run("hook stop");
-    std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(wait(false), first, "it was replaced");
-    // One that says it is tied, as an agent's server starts it.
-    run("daemon stop");
-    run("daemon run");
     let tied = wait(true);
-    run("hook stop");
+    hook();
     let next = wait(false);
     assert_ne!(next, tied);
-    run("hook stop");
-    std::thread::sleep(Duration::from_secs(2));
+    hook();
+    std::thread::sleep(Duration::from_secs(1));
     assert_eq!(wait(false), next, "it was replaced again");
-    holder.kill();
+    first.kill().ok();
+    first.wait().unwrap();
 }
 
 /// Where the store cannot be opened, the daemon that has it open goes on, and
@@ -1653,15 +1563,12 @@ fn install_reaches_the_chat_of_the_desktop_app() {
     });
     let files: Vec<_> = files.collect();
     std::fs::write(&files[0], r#"{"theme": "dark"}"#).unwrap();
-    d.install(&[("XDG_CONFIG_HOME", "settings")]);
+    d.install(&[]);
     for file in &files {
         let said = std::fs::read_to_string(file).unwrap();
         let said: serde_json::Value = serde_json::from_str(&said).unwrap();
         let args = &said["mcpServers"]["delias"]["args"];
         assert_eq!(*args, serde_json::json!(["mcp", "--no-project"]), "{said}");
-        let folder = &said["mcpServers"]["delias"]["env"]["XDG_CONFIG_HOME"];
-        let folder = std::path::Path::new(folder.as_str().unwrap());
-        assert!(folder.is_absolute() && folder.ends_with("settings"));
     }
     let kept = std::fs::read_to_string(&files[0]).unwrap();
     assert!(kept.contains("dark"), "{kept}");

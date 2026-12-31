@@ -440,7 +440,7 @@ fn key_is_usable(value: Option<&str>) -> bool {
 
 impl TypedVoucher {
     pub fn new(key: String, model: String, timeout: std::time::Duration) -> Self {
-        let agent = client(TYPED_URL, timeout);
+        let agent = client(timeout);
         Self { key, model, agent }
     }
 
@@ -958,15 +958,9 @@ pub const PROVIDERS: &[ProviderSpec] = &[
     },
 ];
 
-/// Local runtimes we can find without being told, and the port they listen on.
-/// On Windows by the address: `localhost` is first the one of IPv6, where they
-/// do not listen, and to be refused there takes longer than they are given.
-#[cfg(not(windows))]
-const LOCAL_RUNTIMES: &[(&str, &str)] = &[
-    ("ollama", "http://localhost:11434/v1"),
-    ("lm-studio", "http://localhost:1234/v1"),
-];
-#[cfg(windows)]
+/// Local runtimes we can find without being told, and where they listen. Not
+/// `localhost`, which is first the address of IPv6: on Windows, to be refused
+/// there takes longer than they are given.
 const LOCAL_RUNTIMES: &[(&str, &str)] = &[
     ("ollama", "http://127.0.0.1:11434/v1"),
     ("lm-studio", "http://127.0.0.1:1234/v1"),
@@ -1002,16 +996,9 @@ impl Compute {
     /// the user's Claude Code, which only `install` and `setup` may choose
     /// (`cli::settle_compute`): chosen here, it would take over from a key or
     /// a local model that was merely missing when the daemon started.
-    ///
-    /// An error where the user's choice is there and cannot be read. Never
-    /// another in its place: the conversation would go to a service the user
-    /// has not chosen.
-    pub fn detect(config: &crate::config::Config) -> Result<Self, String> {
-        if let Some(c) = env_override() {
-            return Ok(c);
-        }
-        if let Some(saved) = config.saved_compute().map_err(|e| e.to_string())? {
-            return saved;
+    pub fn detect(config: &crate::config::Config) -> Self {
+        if let Some(c) = env_override().or_else(|| config.saved_compute()) {
+            return c;
         }
         for spec in PROVIDERS {
             let Some(key) = spec.env_keys.iter().find_map(non_empty_env) else {
@@ -1019,7 +1006,7 @@ impl Compute {
             };
             let model = std::env::var("DELIAS_EXTRACT_MODEL")
                 .unwrap_or_else(|_| spec.default_model.to_string());
-            return Ok(if spec.base_url.is_empty() {
+            return if spec.base_url.is_empty() {
                 Self::Anthropic { key, model }
             } else {
                 Self::OpenAiCompatible {
@@ -1028,9 +1015,9 @@ impl Compute {
                     key,
                     model,
                 }
-            });
+            };
         }
-        Ok(detect_local().unwrap_or(Self::None))
+        detect_local().unwrap_or(Self::None)
     }
 
     pub fn label(&self) -> String {
@@ -1295,7 +1282,7 @@ impl Compute {
             // whatever the user pulled — so ask it what it has.
             .or_else(|| local_embed_model(&base_url, key == LOCAL_KEY))?;
         Some(Embedder {
-            agent: client(&base_url, std::time::Duration::from_secs(60)),
+            agent: client(std::time::Duration::from_secs(60)),
             base_url,
             key,
             model,
@@ -1356,7 +1343,7 @@ pub fn unsure_of() -> Option<&'static str> {
 /// name, and only its own API tells which they are. Where it does not tell,
 /// the answer is none if they are to be `local` for certain, and all if not.
 fn listed_models(base_url: &str, timeout: std::time::Duration, local: bool) -> Option<Vec<String>> {
-    let agent: ureq::Agent = crate::net::asking(base_url)
+    let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .build()
         .into();
@@ -1451,8 +1438,8 @@ const LOCAL_KEY: &str = "local";
 
 /// A client for a provider: a hung request that never returns is the thing
 /// to avoid, and every status comes back as a reply for the caller to read.
-fn client(base_url: &str, timeout: std::time::Duration) -> ureq::Agent {
-    crate::net::asking(base_url)
+fn client(timeout: std::time::Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .build()
@@ -1475,7 +1462,7 @@ impl Anthropic {
     /// The client, on the leash its caller picks: extraction is off the hot
     /// path and can wait minutes; a save an agent is waiting on cannot.
     pub fn within(key: String, model: String, timeout: std::time::Duration) -> Self {
-        let agent = client("", timeout);
+        let agent = client(timeout);
         Self { key, model, agent }
     }
 
@@ -1615,7 +1602,7 @@ impl OpenAiCompatible {
         model: String,
         timeout: std::time::Duration,
     ) -> Self {
-        let agent = client(&base_url, timeout);
+        let agent = client(timeout);
         Self {
             label,
             base_url: base_url.trim_end_matches('/').to_string(),
@@ -2724,11 +2711,11 @@ mod tests {
         // but it is never Claude Code.
         assert!(matches!(
             Compute::detect(&config),
-            Ok(Compute::Anthropic { .. } | Compute::OpenAiCompatible { .. } | Compute::None)
+            Compute::Anthropic { .. } | Compute::OpenAiCompatible { .. } | Compute::None
         ));
         // Nothing in the environment: the saved choice is used as-is.
         config.save_compute(&saved).unwrap();
-        assert_eq!(Compute::detect(&config), Ok(saved));
+        assert_eq!(Compute::detect(&config), saved);
     }
 
     #[test]

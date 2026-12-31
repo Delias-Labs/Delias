@@ -1,11 +1,10 @@
 //! What Delias writes into Codex's own files: the MCP entry, the hooks and the
 //! footer. `config.toml` is edited as text, so the rest of it stays as written.
 
-use super::claude::{Start, install_hooks};
+use super::claude::install_hooks;
 use super::files::{read_or_empty, write_text_atomic};
 use crate::config::Config;
 use anyhow::Result;
-use serde_json::json;
 
 /// Register with Codex, when Codex is on this machine: the same MCP server,
 /// and the same hooks — its `hooks.json` takes Claude Code's shape and events.
@@ -25,7 +24,7 @@ pub(super) fn install_codex(
         false => println!("· Codex MCP server already registered"),
     }
     let hooks = home.join("hooks.json");
-    match install_hooks(&hooks, exe, Start::CODEX)? {
+    match install_hooks(&hooks, exe)? {
         0 => println!("· Codex hooks already registered"),
         n => println!("· registered {n} hooks in {}", hooks.display()),
     }
@@ -80,7 +79,7 @@ pub(super) fn register_codex_mcp(
     };
     let want = agent_writes.unwrap_or_else(|| has(&text));
     let mut changed = false;
-    if !text.replace("\r\n", "\n").contains(&block) {
+    if !text.contains(&block) {
         // Missing or stale: our table is written anew where it stands, and
         // only the keys we write are replaced. An `env` the user put in it,
         // or under it as `[mcp_servers.delias.env]`, stays: that is what
@@ -171,24 +170,6 @@ const CODEX_FORWARDS: [&str; 7] = [
     "CLAUDE_CONFIG_DIR",
     "XDG_CONFIG_HOME",
 ];
-
-/// What they are here, for an app that forwards none, and null for one that is
-/// not set: not the mode, which is one session's. A folder in full, because the
-/// app starts the server in another.
-pub(super) fn set_here() -> serde_json::Value {
-    let set = |name: &str| {
-        let value = std::env::var(name).ok().filter(|v| !v.is_empty())?;
-        match name {
-            "DELIAS_PORT" | "DELIAS_KEY_FILE" => Some(value),
-            _ => Some(std::path::absolute(value).ok()?.to_string_lossy().into()),
-        }
-    };
-    CODEX_FORWARDS
-        .iter()
-        .filter(|name| **name != "DELIAS_MODE")
-        .map(|name| (name.to_string(), json!(set(name))))
-        .collect()
-}
 
 /// The names in `env_vars` of Codex's `[mcp_servers.delias]`, as the user
 /// left them, with ours added where they are missing.

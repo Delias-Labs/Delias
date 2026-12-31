@@ -11,9 +11,8 @@ use crate::store::{Memory, iso};
 use anyhow::{Context, Result};
 pub use claude::claude_indicator;
 use claude::{
-    COMMANDS, Start, command_names, desktop_configs, has_mcp_entry, hooks_do_not_run,
-    install_commands, install_hooks, install_indicator, register_desktop, register_via_cli,
-    register_via_json, registered_with,
+    COMMANDS, command_names, desktop_configs, has_mcp_entry, install_commands, install_hooks,
+    install_indicator, register_desktop, register_via_cli, register_via_json, registered_with,
 };
 pub use codex::{codex_statusline, codex_statusline_named};
 use codex::{install_codex, register_codex_mcp};
@@ -223,7 +222,7 @@ pub fn edit(
             let body = client.get(&format!("/api/memories/{id}"))?;
             let current: Memory = serde_json::from_value(body["memory"].clone())?;
             let edited = via_editor(&current.content)?;
-            if edited == lines(&current.content) {
+            if edited == current.content {
                 println!("unchanged");
                 return Ok(());
             }
@@ -239,15 +238,7 @@ pub fn edit(
     Ok(())
 }
 
-/// A text as an editor gives it back: the Notepad of Windows ends a line in two
-/// characters, and most editors end the last one too.
-fn lines(text: &str) -> String {
-    text.replace("\r\n", "\n").trim_end().to_string()
-}
-
 fn via_editor(initial: &str) -> Result<String> {
-    // The Notepad of Windows 11 ends when the text is closed there, also where
-    // it was open before (tried, 2026-12).
     let editor = std::env::var("EDITOR")
         .or_else(|_| std::env::var("VISUAL"))
         .unwrap_or_else(|_| if cfg!(windows) { "notepad" } else { "vi" }.into());
@@ -255,23 +246,21 @@ fn via_editor(initial: &str) -> Result<String> {
     // the owner can open, removed with whatever the editor left in it.
     // Known limit: a signal that ends `delias` meanwhile leaves the folder.
     let dir = std::env::temp_dir().join(format!("delias-edit-{}", uuid::Uuid::now_v7()));
-    crate::os::private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(&dir)
+        .with_context(|| format!("creating {}", dir.display()))?;
     let edited = (|| {
         let path = dir.join("memory.txt");
         std::fs::write(&path, initial)?;
-        let open = |editor: &str| std::process::Command::new(editor).arg(&path).status();
-        let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
-        let status = open(&editor)
-            // Windows itself finds only an `.exe` by its bare name.
-            .or_else(|e| match cfg!(windows) && missing(&e) {
-                true => open(&format!("{editor}.cmd")),
-                false => Err(e),
-            })
-            .with_context(|| format!("starting the editor {editor:?}; EDITOR names another"))?;
+        let status = std::process::Command::new(&editor).arg(&path).status()?;
         if !status.success() {
             anyhow::bail!("{editor} exited with {status}");
         }
-        Ok(lines(&crate::os::read_text(&path)?))
+        Ok(crate::os::read_text(&path)?)
     })();
     if let Err(e) = std::fs::remove_dir_all(&dir) {
         eprintln!(
@@ -279,7 +268,7 @@ fn via_editor(initial: &str) -> Result<String> {
             dir.display()
         );
     }
-    let edited = edited?;
+    let edited = edited?.trim_end().to_string();
     if edited.trim().is_empty() {
         anyhow::bail!("empty content — aborted");
     }
@@ -302,11 +291,10 @@ pub fn move_label(config: &Config, id: &str, mode: &str) -> Result<()> {
 /// A project folder is somewhere else now, and no session start could tell
 /// (`delias relocate`).
 pub fn relocate(config: &Config, from: &std::path::Path, to: &std::path::Path) -> Result<()> {
-    let given = from;
     let (from, to) = (std::path::absolute(from)?, std::path::absolute(to)?);
     let out = client(config)?.post_within(
         "/api/projects/relocate",
-        &json!({ "from": from, "given": given, "to": to }),
+        &json!({ "from": from, "to": to }),
         Duration::from_secs(60),
     )?;
     println!(
@@ -542,12 +530,9 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
     }
 
     let hooks = Config::claude_settings_path();
-    match install_hooks(&hooks, &exe, Start::CLAUDE_CODE)? {
+    match install_hooks(&hooks, &exe)? {
         0 => println!("· hooks already registered"),
         n => println!("· registered {n} hooks in {}", hooks.display()),
-    }
-    if let Some(why) = hooks_do_not_run() {
-        println!("  but {why}");
     }
     match install_commands(&Config::claude_dir())?.as_slice() {
         [] => println!(
@@ -557,7 +542,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
         written => println!("· wrote {} (new sessions)", command_names(written)),
     }
     let indicator = (!config.claude_indicator_off())
-        .then(|| install_indicator(&Config::claude_dir(), config))
+        .then(|| install_indicator(&Config::claude_dir(), &config.base_url()))
         .transpose()?;
     match indicator {
         None => println!(
@@ -571,7 +556,7 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
         ),
     }
     for desktop in desktop_configs() {
-        match register_desktop(&desktop, &exe, codex::set_here(), !after_update) {
+        match register_desktop(&desktop, &exe) {
             Ok(false) => println!("· Claude Desktop chat: MCP server already registered"),
             Ok(true) => println!(
                 "· registered MCP server for Claude Desktop chat — quit and reopen the app to use it"
@@ -697,14 +682,13 @@ fn settle_compute(
     use crate::claude_code::{DEFAULT_MODEL, LOGIN_DEADLINE, Why, usable};
     use crate::llm::Compute;
 
-    match Compute::detect(config) {
-        Ok(Compute::None) => {}
-        Ok(found) => return Ok((found, None)),
-        Err(why) => {
-            // A file that cannot be read at all takes no other choice: an error.
-            config.saved_compute()?;
-            return Ok((Compute::None, Some(why)));
-        }
+    let unreadable = config.unreadable_compute().then(|| unreadable(config));
+    let found = Compute::detect(config);
+    if found != Compute::None {
+        return Ok((found, unreadable));
+    }
+    if unreadable.is_some() {
+        return Ok((Compute::None, unreadable));
     }
     let Ok(mut status) = client.get("/api/status") else {
         return Ok((
@@ -769,6 +753,15 @@ fn settle_compute(
     client.stop_daemon();
     client.ensure_current()?;
     Ok((compute, None))
+}
+
+/// For a config file whose `extraction` nobody can read.
+fn unreadable(config: &Config) -> String {
+    format!(
+        "{} says what extracts in a way Delias cannot read (\"extraction\"), so nothing was\n\
+         chosen in its place. Correct it there, or replace it: delias setup --key <KEY>",
+        config.config_path().display()
+    )
 }
 
 /// What extracting through Claude Code means for whoever pays for it, or why
@@ -909,14 +902,8 @@ fn set_history(config: &Config, distil: bool) -> Result<()> {
     }
     let queued = out["queued"].as_u64().unwrap_or(0);
     println!("\n· queued {queued} entries from your history");
-    if let Some(unread) = out["unread"].as_u64().filter(|n| *n > 0) {
-        println!(
-            "· {unread} transcript(s) could not be read, which the log names \
-             (deliasd.log). To read them too:  delias history"
-        );
-    }
 
-    match crate::llm::Compute::detect(config).unwrap_or(crate::llm::Compute::None) {
+    match crate::llm::Compute::detect(config) {
         crate::llm::Compute::None => {
             println!("  Nothing is distilled until a model is connected — the queue waits.");
             println!("  Connect one with `delias setup`.\n");
@@ -1179,7 +1166,7 @@ fn steering(config: &Config, key: &str, model: Option<&str>) -> Result<()> {
         // The same distinction doctor draws: promising a fallback that is not
         // connected would mislead exactly the person who set this key
         // *because* they have no model of their own.
-        match crate::llm::Compute::detect(config).unwrap_or(crate::llm::Compute::None) {
+        match crate::llm::Compute::detect(config) {
             crate::llm::Compute::None => println!(
                 "The steering check will ask {}, and nothing is behind it: connect a \
                  model and it becomes the fallback.",
@@ -1357,7 +1344,7 @@ pub fn claude_code(config: &Config, on: bool, model: Option<String>) -> Result<(
         }
         config.refuse_claude_code()?;
         println!("· Delias no longer extracts through your Claude Code");
-        let left = Compute::detect(config).unwrap_or(Compute::None);
+        let left = Compute::detect(config);
         restart_daemon(config, &left);
         match left {
             Compute::None => {
@@ -1381,13 +1368,12 @@ pub fn claude_code(config: &Config, on: bool, model: Option<String>) -> Result<(
         ),
         Err(why) => anyhow::bail!(why.reason()),
     }
-    let saved = config
-        .saved_compute()?
-        .transpose()
-        .map_err(anyhow::Error::msg)?;
+    if config.unreadable_compute() {
+        anyhow::bail!(unreadable(config));
+    }
     // Choosing a model is no yes to being billed, unless it takes one to run.
     let yes = model.is_none() || login(&config.home, LOGIN_DEADLINE) == Ok(Login::Billed);
-    let saved = match saved {
+    let saved = match config.saved_compute() {
         None => None,
         Some(Compute::ClaudeCode { model }) => Some(model),
         Some(saved) => {
@@ -1647,11 +1633,8 @@ fn print_steering(config: &Config, has_model: bool) {
         println!("                 of the agent's message before it, and for one that reads as");
         println!("                 a rule the message you typed it in, would go to it.");
         // As the shell there names it.
-        let var = match cfg!(windows) {
-            true => format!("$env:{var}"),
-            false => format!("${var}"),
-        };
-        println!("                   delias setup --steering-key \"{var}\"");
+        let shell = if cfg!(windows) { "$env:" } else { "$" };
+        println!("                   delias setup --steering-key \"{shell}{var}\"");
     }
 }
 
@@ -1705,11 +1688,7 @@ pub fn status(config: &Config) -> Result<()> {
             }
             println!("{}", for_saving(serde_json::to_string_pretty(&s)?));
         }
-        // By this very answer: asked again, one that has come up would say so.
-        Err(e) if e.is::<ureq::Error>() => {
-            println!("daemon: not running (try `delias daemon start`)");
-        }
-        Err(e) => println!("daemon: {e}"),
+        Err(_) => println!("daemon: not running (try `delias daemon start`)"),
     }
     Ok(())
 }
@@ -1741,7 +1720,14 @@ pub fn export(config: &Config, out: Option<std::path::PathBuf>) -> Result<()> {
     match out {
         Some(path) => {
             // Everything the agent knows about the user: owner-only, like the store.
-            let mut file = crate::os::private_file(&path)?;
+            let mut f = std::fs::OpenOptions::new();
+            f.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut f, 0o600);
+            let mut file = f.open(&path)?;
+            // `mode` only applies to a new file; an older export keeps its own.
+            #[cfg(unix)]
+            file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
             std::io::Write::write_all(&mut file, text.as_bytes())?;
             println!("· {} memories written to {}", rows.len(), path.display());
         }
@@ -1787,20 +1773,6 @@ pub fn end_quietly_on_a_closed_pipe() {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL)
     };
-    // Windows has no signal for it: `println!` panics.
-    #[cfg(windows)]
-    {
-        let others = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |panic| {
-            let said = panic.payload_as_str().unwrap_or_default();
-            // Its two words for a pipe that nobody reads.
-            let closed = ["(os error 109)", "(os error 232)"];
-            if closed.iter().any(|e| said.ends_with(e)) {
-                std::process::exit(1);
-            }
-            others(panic)
-        }));
-    }
 }
 
 /// Print the store's key, for a password manager: with it, a copy of the
@@ -1843,10 +1815,9 @@ pub fn key_restore(config: &Config) -> Result<()> {
     if std::io::stdin().is_terminal() {
         eprintln!("Paste the key, as `delias key show` printed it, and press Enter:");
     }
-    // One line, in whatever way a program or a file writes it.
-    let mut line = Vec::new();
-    std::io::BufRead::read_until(&mut std::io::stdin().lock(), b'\n', &mut line)?;
-    let key = crate::encrypt::Key::parse(&crate::os::text(line).unwrap_or_default()).context(
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let key = crate::encrypt::Key::parse(&line).context(
         "that is not a Delias key: it is `delias-key-` and 64 hex characters, as `delias key show` prints",
     )?;
     if !crate::encrypt::opens(&db, &key) {

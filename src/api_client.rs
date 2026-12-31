@@ -7,8 +7,6 @@ pub struct ApiClient {
     base: String,
     log: std::path::PathBuf,
     pid: std::path::PathBuf,
-    /// Sent as `X-Delias-Home`, so that no other home's daemon answers.
-    home: String,
     agent: ureq::Agent,
     /// The session this caller acts for, when it knows one: sent as
     /// `X-Delias-Session`, so the daemon answers in that session's mode.
@@ -36,7 +34,7 @@ const LOG_ROTATE_AT: u64 = 5 * 1024 * 1024;
 pub fn open_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     // On a machine that has never run Delias the directory does not exist yet:
     // the first thing that starts the daemon is often `install`, before
-    // anything else has created it. The daemon keeps it all to its owner.
+    // anything else has created it. The daemon narrows its permissions.
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -44,9 +42,7 @@ pub fn open_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
         .map(|m| m.len() > LOG_ROTATE_AT)
         .unwrap_or(false)
     {
-        // Windows renames no file that an older daemon still writes to: the log
-        // then grows until the next start.
-        std::fs::rename(path, path.with_extension("log.1")).ok();
+        std::fs::rename(path, path.with_extension("log.1"))?;
     }
     std::fs::File::options()
         .create(true)
@@ -61,7 +57,7 @@ pub const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long the daemon may take to be connected to, which a listening port on
 /// this machine does at once. A closed one is refused at once too, except on
 /// Windows, which goes on trying it for two seconds.
-pub const CONNECT: std::time::Duration = std::time::Duration::from_millis(300);
+const CONNECT: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Percent-encode a query-string value (avoids a urlencoding dependency).
 pub fn encode(s: &str) -> String {
@@ -79,19 +75,19 @@ pub fn encode(s: &str) -> String {
 
 impl ApiClient {
     pub fn new(config: &Config) -> Self {
-        let base = config.base_url();
-        let agent: ureq::Agent = crate::net::asking(&base)
+        let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(WAIT))
             .timeout_connect(cfg!(windows).then_some(CONNECT))
+            // Nobody else's to see: it is on this machine.
+            .proxy(None)
             // Read error bodies ourselves so the daemon's message reaches the user.
             .http_status_as_error(false)
             .build()
             .into();
         Self {
-            base,
+            base: config.base_url(),
             log: config.log_path(),
             pid: config.pid_path(),
-            home: whose(),
             agent,
             session: None,
             mode: crate::mode::Choice::from_env(),
@@ -126,8 +122,7 @@ impl ApiClient {
     }
 
     /// Who is asking, on a request.
-    fn who<B>(&self, req: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
-        let mut req = req.header(crate::mode::HOME_HEADER, &self.home);
+    fn who<B>(&self, mut req: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
         if let Some(s) = &self.session {
             req = req.header(crate::mode::SESSION_HEADER, s);
         }
@@ -147,30 +142,8 @@ impl ApiClient {
         format!("{}{}", self.base, path)
     }
 
-    /// Did this home's daemon answer? One up to 0.1.3 answers whoever asks, and
-    /// does not say whose it is: ours is the one that the pid file here names.
-    fn is_ours<B>(&self, answer: &ureq::http::Response<B>) -> bool {
-        answer.headers().contains_key(crate::mode::HOME_HEADER) || self.running().is_some()
-    }
-
-    /// Asked before anything is sent to be kept: one up to 0.1.3 would keep it,
-    /// or stop, whoever asks.
-    fn not_anothers(&self) -> Result<()> {
-        match self.down() {
-            Some(why) if why == ANOTHER_HOME => anyhow::bail!(why),
-            _ => Ok(()),
-        }
-    }
-
-    fn finish(
-        &self,
-        mut resp: ureq::http::Response<ureq::Body>,
-        what: &str,
-    ) -> Result<serde_json::Value> {
+    fn finish(mut resp: ureq::http::Response<ureq::Body>, what: &str) -> Result<serde_json::Value> {
         let status = resp.status();
-        if status.is_success() && !self.is_ours(&resp) {
-            anyhow::bail!(ANOTHER_HOME);
-        }
         let body: serde_json::Value = resp
             .body_mut()
             .read_json()
@@ -202,7 +175,7 @@ impl ApiClient {
             .build()
             .call()
             .with_context(|| format!("GET {path}"))?;
-        self.finish(resp, path)
+        Self::finish(resp, path)
     }
 
     pub fn post(&self, path: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
@@ -224,7 +197,6 @@ impl ApiClient {
         body: &serde_json::Value,
         timeout: std::time::Duration,
     ) -> Result<serde_json::Value> {
-        self.not_anothers()?;
         let resp = self
             .who(self.agent.post(self.url(path)))
             .config()
@@ -232,49 +204,27 @@ impl ApiClient {
             .build()
             .send_json(body)
             .with_context(|| format!("POST {path}"))?;
-        self.finish(resp, path)
+        Self::finish(resp, path)
     }
 
     pub fn put(&self, path: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
-        self.not_anothers()?;
         let resp = self
             .who(self.agent.put(self.url(path)))
             .send_json(body)
             .with_context(|| format!("PUT {path}"))?;
-        self.finish(resp, path)
+        Self::finish(resp, path)
     }
 
     pub fn delete(&self, path: &str) -> Result<serde_json::Value> {
-        self.not_anothers()?;
         let resp = self
             .who(self.agent.delete(self.url(path)))
             .call()
             .with_context(|| format!("DELETE {path}"))?;
-        self.finish(resp, path)
+        Self::finish(resp, path)
     }
 
     pub fn healthy(&self) -> bool {
-        self.down().is_none()
-    }
-
-    /// Why this home's daemon does not answer, for the user to read: none runs,
-    /// or another home's has the port. `None` when it does.
-    pub fn down(&self) -> Option<String> {
-        self.health().err()
-    }
-
-    /// What this home's daemon says of itself, or why it does not. Whoever
-    /// decides by it asks once: between two answers one may come or leave.
-    fn health(&self) -> std::result::Result<serde_json::Value, String> {
-        let asked = self.who(self.agent.get(self.url("/api/health"))).call();
-        let not_running = |_| NOT_RUNNING.to_string();
-        let mut answer = asked.map_err(not_running)?;
-        let said = answer.body_mut().read_json().unwrap_or_default();
-        match answer.status() {
-            s if s.is_success() && self.is_ours(&answer) => Ok(said),
-            s if s.is_success() || s == OF_ANOTHER_HOME => Err(ANOTHER_HOME.into()),
-            _ => Err(NOT_RUNNING.into()),
-        }
+        self.get("/api/health").is_ok()
     }
 
     /// The same question on a caller's own clock.
@@ -284,7 +234,8 @@ impl ApiClient {
     /// a probe begun a moment before it can run five seconds past it, and
     /// no amount of checking the clock around the call changes that.
     pub fn healthy_within(&self, timeout: std::time::Duration) -> bool {
-        self.who(self.agent.get(self.url("/api/health")))
+        self.agent
+            .get(self.url("/api/health"))
             .config()
             .timeout_global(Some(timeout))
             .build()
@@ -301,21 +252,18 @@ impl ApiClient {
             .parse()
             .ok()?;
         let (args, env) = crate::os::process(pid).filter(|_| pid != std::process::id())?;
-        let named = |name: &std::ffi::OsStr| {
-            (name.to_str()).is_some_and(|name| crate::os::same_name(name, "DELIAS_PORT"))
-        };
-        let port = env.iter().find(|(name, _)| named(name));
+        let port = env.iter().find(|(name, _)| name == "DELIAS_PORT");
         let port: Option<u16> = port.and_then(|(_, p)| p.to_str()?.parse().ok());
         let port = port.unwrap_or(crate::config::DEFAULT_PORT);
         let here = self.base.ends_with(&format!(":{port}"));
         (here && args.contains("delias daemon run")).then_some(Running { pid, env })
     }
 
-    /// Why this home's daemon should be replaced, if it should: an upgrade
-    /// leaves an older one than this binary running, and an agent on Windows may
-    /// take along the one it started.
+    /// Why the daemon that answers should be replaced, if it should: see
+    /// `gives_way`. One that is not this home's own is used as it is.
     pub fn outdated(&self) -> Option<&'static str> {
-        gives_way(&self.health().ok()?, starts_apart())
+        self.running()?;
+        gives_way(&self.get("/api/health").ok()?)
     }
 
     /// `ensure_daemon`, and no older one than this binary: this is how an
@@ -325,20 +273,15 @@ impl ApiClient {
         if let Some(why) = self.outdated() {
             eprintln!("· replacing the daemon, which is {why}");
         }
-        self.start_daemon(LEAVES_WITHIN + 2 * WAIT, &|| self.current())
+        self.start_daemon(LEAVES_WITHIN + 2 * WAIT, false, &|| self.current())
     }
 
-    /// Does a daemon answer that an upgrade has nothing to do with?
+    /// Does a daemon answer that an upgrade has nothing to do with? By one
+    /// answer: between two, an older one may have left.
     pub fn current(&self) -> bool {
-        self.amiss().is_none()
-    }
-
-    /// `down`, or else `outdated`, by one answer.
-    pub fn amiss(&self) -> Option<String> {
-        match self.health() {
-            Ok(health) => gives_way(&health, starts_apart()).map(str::to_string),
-            Err(why) => Some(why),
-        }
+        let own = self.running().is_some();
+        self.get("/api/health")
+            .is_ok_and(|health| !own || gives_way(&health).is_none())
     }
 
     /// What a new daemon does first: an older one is told to stop, and one
@@ -367,10 +310,6 @@ impl ApiClient {
     /// that hangs is ended.
     pub fn stop_daemon(&self) {
         let was = self.running().map(|was| was.pid);
-        // Another home's is neither told nor waited for.
-        if was.is_none() && self.not_anothers().is_err() {
-            return;
-        }
         // By its number: the next one may already answer here.
         self.post("/api/shutdown", &serde_json::json!({ "pid": was }))
             .ok();
@@ -404,18 +343,21 @@ impl ApiClient {
     }
 
     /// Ensure the daemon is running: if the health check fails, spawn
-    /// `delias daemon run` detached and wait briefly for it to come up.
+    /// `delias daemon run` detached and wait briefly for it to come up. This is
+    /// how the MCP server starts one, and Codex on Windows ends whatever its
+    /// server started, detached or not.
     pub fn ensure_daemon(&self) -> Result<()> {
-        self.start_daemon(WAIT, &|| self.healthy())
+        self.start_daemon(WAIT, cfg!(windows), &|| self.healthy())
     }
 
-    fn start_daemon(&self, patience: std::time::Duration, up: &dyn Fn() -> bool) -> Result<()> {
+    fn start_daemon(
+        &self,
+        patience: std::time::Duration,
+        ends_with_agent: bool,
+        up: &dyn Fn() -> bool,
+    ) -> Result<()> {
         if up() {
             return Ok(());
-        }
-        // Another home's: none of ours can have the port while it does.
-        if let Some(why) = self.down().filter(|why| why != NOT_RUNNING) {
-            anyhow::bail!(why);
         }
         let exe = crate::update::lasting_exe()?;
         // Everything the daemon logs goes to a file next to the database.
@@ -434,7 +376,10 @@ impl ApiClient {
         if let Some(last) = self.running() {
             daemon.env_clear().envs(last.env);
         }
-        mark(&mut daemon, starts_apart());
+        match ends_with_agent {
+            true => daemon.env(ENDS_WITH_AGENT, "1"),
+            false => daemon.env_remove(ENDS_WITH_AGENT),
+        };
         // A terminal that closes, or a Ctrl-C at the command that started it,
         // ends that command, and the daemon has to outlive both.
         let mut daemon = crate::os::start_apart(&mut daemon).context("spawning daemon")?;
@@ -466,64 +411,25 @@ impl ApiClient {
     }
 }
 
-const NOT_RUNNING: &str = "not running";
-
-/// The status of an answer to a client of someone else (`whose`):
-/// "Misdirected Request".
-pub const OF_ANOTHER_HOME: u16 = 421;
-
-/// And what it is told.
-pub const ANOTHER_HOME: &str = "another user's Delias, or another program, has this port. Give \
-    yours one of its own: set DELIAS_PORT, such as to 5759, where your agents start, and run \
-    `delias install`";
-
-/// Whose Delias this is, or is asked for: the user's, by their home directory,
-/// which someone else on this machine has elsewhere, and so has the same person
-/// in WSL and on Windows. Not by the folder of Delias: it may be moved, and an
-/// agent that was not started from a shell does not know of `DELIAS_HOME`.
-///
-/// Known limit: two distributions of WSL with one user name are taken for one.
-pub fn whose() -> String {
-    let home = crate::os::home().unwrap_or_default();
-    encode(&crate::os::real(&home).unwrap_or(home).to_string_lossy())
-}
-
 /// How long a daemon told to stop may take: longer than the 30 seconds that a
 /// save, the slowest thing an agent asks for, is waited for.
 pub const LEAVES_WITHIN: std::time::Duration = std::time::Duration::from_secs(40);
 
-/// Set for a daemon by whoever may start one that the agent does not end with
-/// itself. Where this one ends with it all the same, something around them all
-/// ends it, which nobody can change.
-const STARTED_APART: &str = "DELIAS_STARTED_APART";
+/// Set for a daemon that the agent may end with itself, by whoever starts it.
+const ENDS_WITH_AGENT: &str = "DELIAS_ENDS_WITH_AGENT";
 
-/// May this process start such a daemon, or did one that may start this?
-pub fn starts_apart() -> bool {
-    crate::os::may_start_apart() || std::env::var_os(STARTED_APART).is_some()
+/// Is this process such a daemon?
+pub fn ends_with_agent() -> bool {
+    std::env::var_os(ENDS_WITH_AGENT).is_some()
 }
 
-/// Tell what is started here, whatever the environment it is given says.
-pub fn mark(starts: &mut std::process::Command, apart: bool) {
-    match apart {
-        true => starts.env(STARTED_APART, "1"),
-        false => starts.env_remove(STARTED_APART),
-    };
-}
-
-/// Will this daemon end with its agent, where another would not?
-pub fn is_tied() -> bool {
-    crate::os::ends_with_agent() && std::env::var_os(STARTED_APART).is_none()
-}
-
-/// Why a daemon that says this of itself should give way to one that is
-/// started `apart` or not, if it should.
-fn gives_way(health: &serde_json::Value, apart: bool) -> Option<&'static str> {
-    let version = health["version"].as_str().unwrap_or_default();
-    if crate::update::older(version) {
+/// Why a daemon that says this of itself should give way to one that a command
+/// or a hook starts, if it should. An upgrade leaves an older one running.
+fn gives_way(health: &serde_json::Value) -> Option<&'static str> {
+    if crate::update::older(health["version"].as_str().unwrap_or_default()) {
         return Some("of an older version");
     }
-    (health["ends_with_agent"] == true && apart && !crate::update::newer(version))
-        .then_some("about to end with the agent that started it")
+    (health["ends_with_agent"] == true).then_some("about to end with the agent that started it")
 }
 
 /// A daemon that runs, and the environment it was started with.
@@ -535,34 +441,6 @@ pub struct Running {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Whoever starts a daemon takes what it started, or it would wait for a
-    /// better one that nobody starts. Only one that an agent ends gives way,
-    /// and only to who may start one apart.
-    #[test]
-    fn nobody_replaces_the_daemon_they_started() {
-        for (by, its_agent_ends_it) in [(true, true), (true, false), (false, true), (false, false)]
-        {
-            let mut daemon = std::process::Command::new("delias");
-            // Taken over from the one before, with its environment.
-            daemon.env(STARTED_APART, "1");
-            mark(&mut daemon, by);
-            let marked = daemon
-                .get_envs()
-                .any(|(name, value)| name == STARTED_APART && value.is_some());
-            assert_eq!(marked, by);
-            let health = serde_json::json!({
-                "version": env!("CARGO_PKG_VERSION"),
-                "ends_with_agent": its_agent_ends_it && !marked,
-            });
-            assert_eq!(gives_way(&health, by), None, "{by} {its_agent_ends_it}");
-            assert_eq!(gives_way(&health, false), None);
-            let replaced = gives_way(&health, true).is_some();
-            assert_eq!(replaced, its_agent_ends_it && !by);
-        }
-        let newer = serde_json::json!({ "version": "999.0.0", "ends_with_agent": true });
-        assert_eq!(gives_way(&newer, true), None);
-    }
 
     /// A hook names its process always, and its session as the process's
     /// only from a thread the user is in.
@@ -629,12 +507,5 @@ mod tests {
             LOG_ROTATE_AT + 1,
             "and the old one kept once"
         );
-
-        // Where it cannot be put aside, as a file in use on Windows, the
-        // daemon starts all the same and writes on in it.
-        std::fs::write(&path, vec![b'x'; LOG_ROTATE_AT as usize + 1]).unwrap();
-        std::fs::remove_file(path.with_extension("log.1")).unwrap();
-        std::fs::create_dir_all(path.with_extension("log.1").join("in the way")).unwrap();
-        assert!(open_log(&path).is_ok());
     }
 }

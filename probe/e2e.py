@@ -346,7 +346,7 @@ if WINDOWS:
         code, out, _ = run(*shell, "~/.local/bin/delias status")
         check(f"the skill's status in {name}", code == 0 and "running on" in out.splitlines()[0] and '"history"' in out, (code, out))
         code, out, _ = run(*shell, "~/.local/bin/delias doctor")
-        check(f"the skill's doctor in {name}", "hooks" in out and "cannot run them" not in out, (code, out))
+        check(f"the skill's doctor in {name}", "hooks" in out, (code, out))
 # A copy made with `>` and read back on another machine.
 for shell in ("powershell", "pwsh") if WINDOWS else ("sh",):
     file, there = work / f"{shell}.json", work / f"from-{shell}"

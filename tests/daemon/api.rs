@@ -711,24 +711,15 @@ fn an_edited_memory_is_not_left_in_the_temp_folder() {
         .to_string();
     let temp = d.home.join("temp");
     std::fs::create_dir(&temp).unwrap();
-    // One written on Windows, closed as it was.
-    let lines = d.save("deploys\r\ngo out", "", "")["id"].clone();
-    let editor = d.home.join("editor");
-    write_script(&editor, "#!/bin/sh\nexit 0\n");
-    let vars = [("EDITOR", editor.to_str().unwrap())];
-    let (said, _) = d.cli_with(&vars, &["edit", lines.as_str().unwrap()]);
-    assert!(said.contains("unchanged"), "{said}");
     for (exit, content) in [
         (1, "deploys go out on Tuesdays"),
-        // As Notepad may save it: a mark before it, and two characters an end
-        // of line.
-        (0, "deploys go out on Fridays\nafter noon"),
+        (0, "deploys go out on Fridays"),
     ] {
         let editor = d.home.join("editor");
         write_script(
             &editor,
             &format!(
-                "#!/bin/sh\nls -ld \"$(dirname \"$1\")\" > '{}'\ncp \"$1\" \"$1~\"\nprintf '\\357\\273\\277deploys go out on Fridays\\r\\nafter noon\\r\\n' > \"$1\"\nexit {exit}\n",
+                "#!/bin/sh\nls -ld \"$(dirname \"$1\")\" > '{}'\ncp \"$1\" \"$1~\"\necho 'deploys go out on Fridays' > \"$1\"\nexit {exit}\n",
                 d.home.join("seen").display()
             ),
         );
@@ -776,147 +767,6 @@ fn an_edit_that_leaves_its_folder_behind_says_so() {
     assert!(out.status.success(), "{said}");
 }
 
-/// Two people on one computer, or Windows and its Linux, share the ports. What
-/// one says is not put into the memory of the other, whose daemon was first.
-#[test]
-fn a_daemon_of_another_home_is_not_taken_for_ours() {
-    let theirs = Daemon::start();
-    let ours = scratch("delias-other-home");
-    let input = ours.join("input");
-    let event = serde_json::json!({"cwd": "/p", "prompt": "hi", "transcript_path": "/p/t.jsonl"});
-    std::fs::write(&input, event.to_string()).unwrap();
-    let run = |args: &[&str]| {
-        let mut run = delias(&ours, theirs.port);
-        run.stdin(std::fs::File::open(&input).unwrap());
-        let out = run.args(args).output().unwrap();
-        let said = [out.stdout, out.stderr].concat();
-        (String::from_utf8(said).unwrap(), out.status.success())
-    };
-    for (args, fine) in [
-        (&["remember", "the heron waits by the weir"][..], false),
-        (&["list"], false),
-        (&["daemon", "start"], false),
-        (&["daemon", "stop"], true),
-        (&["status"], true),
-        (&["doctor", "--report"], true),
-        (&["hook", "session-start"], true),
-        (&["hook", "prompt"], true),
-        (&["hook", "stop"], true),
-        (&["hook", "session-end"], true),
-    ] {
-        let (said, ok) = run(args);
-        assert!(ok == fine, "{args:?}: {said}");
-        assert!(said.contains("DELIAS_PORT"), "{args:?}: {said}");
-        assert!(!said.contains("not running"), "{args:?}: {said}");
-    }
-    let all = theirs.get("/api/memories?all=true");
-    assert_eq!(all.as_array().unwrap().len(), 0, "{all}");
-    // And it runs on, for its own.
-    let (said, ok) = theirs.cli(&["remember", "the heron waits by the weir"]);
-    assert!(ok, "{said}");
-}
-
-/// An agent that was not started from a shell does not know of `DELIAS_HOME`,
-/// and a home may be named through a link. It is the same user's all the same.
-#[test]
-fn a_client_is_answered_wherever_it_thinks_the_folder_is() {
-    let d = Daemon::start();
-    let linked = scratch("delias-linked-home").join("home");
-    link(&d.home, &linked).unwrap();
-    for (name, value) in [
-        ("DELIAS_HOME", d.home.join(".delias")),
-        ("HOME", linked.clone()),
-        ("USERPROFILE", linked),
-    ] {
-        let mut run = delias(&d.home, d.port);
-        let out = run.env(name, value).args(["remember", name]).output();
-        assert!(out.unwrap().status.success(), "{name}");
-    }
-    let (said, _) = d.cli(&["list"]);
-    assert_eq!(
-        d.get("/api/memories").as_array().unwrap().len(),
-        3,
-        "{said}"
-    );
-}
-
-/// A daemon up to 0.1.3 answers whoever asks and does not say whose it is: only
-/// the home whose file names it takes it for its own.
-#[test]
-fn an_older_daemon_of_another_home_is_not_taken_for_ours() {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let (send, asked) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for peer in listener.incoming() {
-            let mut peer = peer.unwrap();
-            let mut text = [0; 4096];
-            let read = peer.read(&mut text).unwrap_or(0);
-            let line = String::from_utf8_lossy(&text[..read]);
-            send.send(line.lines().next().unwrap_or("").to_string())
-                .unwrap();
-            let said = r#"{"ok":true,"version":"0.1.3"}"#;
-            let long = said.len();
-            let head = format!("HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {long}");
-            peer.write_all(format!("{head}\r\n\r\n{said}").as_bytes())
-                .ok();
-        }
-    });
-    let home = scratch("delias-older-other");
-    for args in [&["status"][..], &["list"], &["remember", "the heron waits"]] {
-        let out = delias(&home, port).args(args).output().unwrap();
-        let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
-        assert!(said.contains("DELIAS_PORT"), "{args:?}: {said}");
-        let asked: Vec<_> = asked.try_iter().collect();
-        assert!(asked.iter().all(|a| a.starts_with("GET")), "{asked:?}");
-    }
-    // As an agent's server and an install ask, which go on without it.
-    let client = delias::api_client::ApiClient::new(&delias::config::Config { home, port });
-    let memory = serde_json::json!({ "content": "the heron waits" });
-    assert!(client.post("/api/memories", &memory).is_err());
-    assert!(client.put("/api/memories/1", &memory).is_err());
-    assert!(client.delete("/api/memories/1").is_err());
-    let began = std::time::Instant::now();
-    client.stop_daemon();
-    assert!(began.elapsed() < std::time::Duration::from_secs(20));
-    let asked: Vec<_> = asked.try_iter().collect();
-    assert!(asked.iter().all(|a| a.starts_with("GET")), "{asked:?}");
-}
-
-/// One that comes up right after a command has asked is not there for it: the
-/// command says so, and does not ask again to say something else.
-#[test]
-fn what_a_command_says_of_the_daemon_is_one_answer() {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let (send, asked) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for (nth, peer) in listener.incoming().enumerate() {
-            let mut peer = peer.unwrap();
-            let read = peer.read(&mut [0; 4096]);
-            send.send(()).unwrap();
-            // The first of each command's gets no answer, any other a good one.
-            if nth % 2 == 1 && read.is_ok() {
-                let answer = b"HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n\r\n{}";
-                peer.write_all(answer).ok();
-            }
-        }
-    });
-    let home = scratch("delias-one-answer");
-    for args in [&["status"][..], &["daemon", "stop"]] {
-        let out = delias(&home, port).args(args).output().unwrap();
-        let said = String::from_utf8(out.stdout).unwrap();
-        assert!(said.starts_with("daemon: not running"), "{args:?}: {said}");
-        assert_eq!(asked.try_iter().count(), 1, "{args:?} asked again");
-        // The other half of the pair, for the next command to begin anew.
-        let mut rest = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        rest.write_all(b"x").unwrap();
-        asked.recv().unwrap();
-    }
-}
-
 /// A company's proxy, named in the environment, knows nothing of this machine.
 #[test]
 fn a_proxy_is_not_asked_for_the_daemon() {
@@ -948,22 +798,8 @@ fn a_daemon_does_not_hold_the_folder_it_was_started_from() {
     std::fs::rename(&project, d.home.join("renamed")).unwrap();
 }
 
-/// An `EDITOR` that is not there is named, not only what the system says of it.
-#[test]
-fn an_editor_that_does_not_start_is_named() {
-    let d = Daemon::start();
-    let id = d.save("deploys go out on Tuesdays", "", "")["id"].to_string();
-    let out = delias(&d.home, d.port)
-        .args(["edit", id.trim_matches('"')])
-        .env("EDITOR", "no-such-editor")
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("no-such-editor"), "{said}");
-    assert!(!out.status.success(), "{said}");
-}
-
 /// `delias list | head -1`: the reader has gone before the command prints.
+#[cfg(unix)]
 #[test]
 fn a_printing_command_whose_reader_has_gone_ends_quietly() {
     let d = Daemon::start();
@@ -989,18 +825,6 @@ fn a_printing_command_whose_reader_has_gone_ends_quietly() {
             !said.contains("panicked") && !said.contains("Broken pipe"),
             "{args:?}: {said}"
         );
-    }
-    // A disk with no room left is no reader that has gone. On Windows a file
-    // that is only read stands for it.
-    #[cfg(not(target_os = "macos"))]
-    {
-        let full = match cfg!(windows) {
-            true => std::fs::File::open(d.home.join("delias.db")),
-            false => std::fs::File::create("/dev/full"),
-        };
-        let mut export = delias(&d.home, d.port);
-        let out = export.arg("export").stdout(full.unwrap()).output().unwrap();
-        assert!(!out.status.success() && !out.stderr.is_empty(), "{out:?}");
     }
     // One that repairs is not ended without a word halfway through.
     let (reader, writer) = std::io::pipe().unwrap();

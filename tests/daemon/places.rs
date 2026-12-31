@@ -196,51 +196,6 @@ fn a_move_made_unseen_is_told_with_a_command() {
     assert!(!said.contains("moved?"), "{said}");
 }
 
-/// A store brought from another system names its folders by that one's paths:
-/// `doctor` says that they are gone, and the command takes them as they stand.
-/// A folder named with a separator at its end is the same folder.
-#[test]
-fn a_project_from_another_system_is_moved_by_its_name() {
-    let (theirs, sep) = match cfg!(windows) {
-        true => ("/Users/me/app", "/"),
-        false => (r"C:\Users\me\app", "\\"),
-    };
-    let d = Daemon::start_seeded(&[], |s| {
-        let mut note = delias::store::NewMemory::new("the parser is written by hand");
-        note.project = Some(theirs.into());
-        s.insert(note).unwrap();
-        let mut note = delias::store::NewMemory::new("the walrus eats at noon");
-        note.project = Some(format!("{theirs}{sep}vendor{sep}lib"));
-        s.insert(note).unwrap();
-    });
-    let base = delias::os::real(&d.home).unwrap();
-    let ours = under(&base, "app");
-    for repository in ["app/.git", "app/vendor/lib/.git"] {
-        std::fs::create_dir_all(under(&base, repository)).unwrap();
-    }
-    let (said, _) = d.cli(&["doctor"]);
-    let gone = format!("folder is gone: {theirs} (1 notes, 0 passages)");
-    assert!(said.contains(&gone), "{said}");
-    // Nothing but a separator is around every project, and moves none.
-    let (said, ok) = d.cli(&["relocate", "\\", &ours]);
-    assert!(!ok && !said.contains("moved"), "{said}");
-    let (said, ok) = d.cli(&["relocate", &format!("{theirs}{sep}"), &ours]);
-    assert!(ok && said.contains("moved 2 notes"), "{said}");
-    let inside = d.get(&format!(
-        "/api/memories?project={}",
-        under(&base, "app/vendor/lib")
-    ));
-    assert_eq!(inside.as_array().unwrap().len(), 1, "{inside}");
-
-    let ended = format!("{ours}{}", std::path::MAIN_SEPARATOR);
-    let (said, _) = d.cli(&["list", "--project", &ended]);
-    assert!(said.contains("written by hand"), "{said}");
-    let (said, ok) = d.cli(&["remember", "deploys go out on Fridays", "--project", &ended]);
-    assert!(ok, "{said}");
-    let held = d.get(&format!("/api/memories?project={ours}"));
-    assert_eq!(held.as_array().unwrap().len(), 2, "{held}");
-}
-
 /// PowerShell reads what a program prints in the code page of its console.
 #[test]
 fn the_projects_in_status_are_read_alike_in_every_code_page() {
@@ -254,64 +209,21 @@ fn the_projects_in_status_are_read_alike_in_every_code_page() {
     assert!(status.to_string().contains("/José/app"), "{status}");
 }
 
-/// On Windows a folder is spelled in several ways: git writes `C:/app`, its
-/// shell says `/c/app`, and some editors `c:\app`. What is saved or asked for
-/// by any of them is that folder's, and still is once the folder has moved.
+/// On Windows git writes `C:/app`, and some editors `c:\app`.
 #[cfg(windows)]
 #[test]
 fn a_folder_is_one_project_however_it_is_spelled() {
     let d = Daemon::start();
-    let base = delias::os::real(&d.home).unwrap();
-    let (app, moved) = (under(&base, "app"), under(&base, "moved"));
-    std::fs::create_dir_all(under(&base, "app/.git")).unwrap();
-    let (drive, rest) = app.split_once(r":\").unwrap();
-    let (drive, slashed) = (drive.to_lowercase(), rest.replace('\\', "/"));
-    let spelled = [
-        app.clone(),
-        app.replace('\\', "/"),
-        format!("/{drive}/{slashed}"),
-        format!(r"{drive}:\{rest}"),
-    ];
-    let notes = [
-        "the walrus eats at noon",
-        "releases are cut every Friday",
-        "the parser is written by hand",
-        "invoices go out in euros",
-    ];
-    let start = |cwd: &str| d.hook("session-start", serde_json::json!({ "cwd": cwd }));
-    let read = |project: &str| {
-        let kept = d.get(&format!("/api/memories?project={project}"));
-        let found = d.get(&format!("/api/search?q=heron&project={project}"));
-        let shown = d.get(&format!("/api/context?project={project}"));
-        (
-            kept.as_array().unwrap().len(),
-            found["passages"][0].is_object(),
-            shown.to_string().contains("walrus"),
-        )
-    };
-
-    for (note, folder) in notes.iter().zip(&spelled) {
-        assert_eq!(d.save(note, "claude-code", folder)["project"], app);
+    let app = under(&delias::os::real(&d.home).unwrap(), "app");
+    std::fs::create_dir_all(format!(r"{app}\.git")).unwrap();
+    let lower = app[..1].to_lowercase() + &app[1..];
+    d.save("the walrus eats at noon", "claude-code", &app);
+    for folder in [app.replace('\\', "/"), lower] {
+        let saved = d.save(&format!("a note from {folder}"), "claude-code", &folder);
+        assert_eq!(saved["project"], app);
+        let (shown, _) = d.hook("session-start", serde_json::json!({ "cwd": folder }));
+        assert!(shown.contains("walrus"), "{folder}");
     }
-    d.said_in("s", &spelled[3], "a heron waits by the river");
-    d.status_when("kept", |s| s["archive"]["passages"] == 1);
-    for folder in &spelled {
-        assert_eq!(read(folder), (4, true, true), "{folder}");
-        assert!(start(folder).0.contains("walrus"), "{folder}");
-    }
-    std::fs::rename(&app, &moved).unwrap();
-    start(&moved);
-    for folder in &spelled {
-        assert_eq!(read(folder), (4, true, true), "{folder}");
-    }
-    for folder in &spelled {
-        let later = d.save("the last invoice was paid", "claude-code", folder);
-        assert_eq!(later["project"], moved, "{folder}");
-    }
-    d.said_in("s2", &spelled[2], "the heron flew away at dusk");
-    d.status_when("kept", |s| s["archive"]["passages"] == 2);
-    let found = d.get(&format!("/api/search?q=dusk&project={moved}"));
-    assert!(found["passages"][0].is_object(), "{found}");
 }
 
 /// A project named by a link to it is read where a save through the link is

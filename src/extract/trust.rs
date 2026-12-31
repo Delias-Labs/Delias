@@ -119,13 +119,8 @@ pub fn prepare_saved(
                 ) {
                     Ok(parts) => held_back(&content, &parts, llm),
                     Err(e) => {
-                        tracing::warn!("could not read the stretch behind {source_ref}: {e:#}");
-                        // One that is gone excuses the check; one that is there
-                        // and cannot be read now vouches for nothing.
-                        let there = e
-                            .downcast_ref::<std::io::Error>()
-                            .is_some_and(|e| e.kind() != std::io::ErrorKind::NotFound);
-                        there && held_back(&content, &nobody, llm)
+                        tracing::warn!("could not read the stretch behind {source_ref}: {e}");
+                        false
                     }
                 }
             });
@@ -162,8 +157,8 @@ pub fn held_back(content: &str, parts: &Parts, llm: &(dyn crate::llm::Voucher + 
     // the question is asked. Empty here is a property of the window as well
     // as of the range — `evidence_parts` reaches one budget further for a
     // first turn precisely because the window used to cut one off — so what
-    // arrives empty really is a stretch with nobody in it. The one case that
-    // excuses the check is a stretch that is gone, and that never gets here:
+    // arrives empty really is a stretch with nobody in it. The one case that excuses the check is a
+    // stretch that can no longer be read at all, and that never gets here:
     // `prepare_saved` lets the memory through.
     crate::steer::needs_vouching(content, &parts.said_by_user) && unvouched(content, &[parts], llm)
 }

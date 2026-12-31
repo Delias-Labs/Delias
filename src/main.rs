@@ -385,14 +385,13 @@ fn main() -> anyhow::Result<()> {
             }
             DaemonAction::Stop => {
                 let client = api_client::ApiClient::new(&config);
-                match client.down().filter(|_| client.running().is_none()) {
+                if client.healthy() || client.running().is_some() {
                     // Until it is gone: a start that follows is a new one, with
                     // the settings of whoever asks for it.
-                    None => {
-                        client.stop_daemon();
-                        println!("daemon stopped");
-                    }
-                    Some(why) => println!("daemon: {why}"),
+                    client.stop_daemon();
+                    println!("daemon stopped");
+                } else {
+                    println!("daemon not running");
                 }
                 Ok(())
             }

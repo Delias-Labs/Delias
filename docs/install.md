@@ -44,8 +44,8 @@ open before does not know the new `PATH`. The first command works in Git Bash to
 same place, but asks you nothing: run `delias install` in PowerShell afterwards for its questions.
 Three things to know:
 
-- Delias needs Claude Code 2.1.139 or later there, because it is started without a shell.
-  `delias doctor` tells you if yours is older.
+- Delias needs Claude Code 2.1.139 or later there, because it is started without a shell. An older one
+  runs none of its hooks.
 - The program is not signed yet. Smart App Control, where it is turned on, blocks an unsigned program
   that Microsoft does not know, and Windows has no way to allow a single one.
 - There is one build, for 64-bit x86. Windows on ARM runs it through its own emulation.
@@ -85,8 +85,7 @@ company keeps the `AppData` folder on a server. Delias takes a proxy from `HTTPS
 on a Mac, and not from the settings of Windows.
 
 If two people use one computer, or you run Delias both on Windows and in WSL, give each its own
-[port](cli.md#environment-variables). Delias says so when it meets the other one, except between two
-WSL distributions where you have the same user name.
+[port](cli.md#environment-variables). Otherwise both use the memory of whoever started first.
 
 ## Install through the plugin
 
@@ -173,8 +172,7 @@ tells you so once.
 Choose **Review hooks** or **Trust all and continue**.
 
 **The Claude desktop app** gains `recall` and `remember` in its chat after you quit and reopen
-it. The chat searches every project, and what it saves belongs to no project. If you run several
-Delias, it uses the one whose `delias install` you ran last. Delias does not
+it. The chat searches every project, and what it saves belongs to no project. Delias does not
 capture the chat itself, because the app keeps those conversations on its servers. The Code
 tab of the app is Claude Code and works as above.
 

@@ -13,7 +13,7 @@ use crate::transcript::{Entry, parse_chunk};
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Quiet period after a write before the file is read, so a burst of appends
@@ -224,7 +224,7 @@ pub fn restart_worth_saying(store: &Store, path: &Path, process: Option<&str>) -
         return false;
     }
     let path = canonical(path);
-    if is_codex_subagent(&path) {
+    if codex_session(&path).is_some_and(|c| c.subagent) {
         return false;
     }
     let key = format!("{RESTART_TOLD}{}", path.display());
@@ -339,7 +339,7 @@ fn claude_process_in(claude_dir: &Path, session: &str) -> Option<String> {
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .find_map(|e| {
             let v: serde_json::Value =
-                serde_json::from_str(&crate::os::read_text(&e.path()).ok()?).ok()?;
+                serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok()?;
             (v["sessionId"].as_str()? == session)
                 .then(|| process_key(&v))
                 .flatten()
@@ -365,7 +365,7 @@ fn claude_file(pid: u32) -> Option<serde_json::Value> {
     let path = crate::config::Config::claude_dir()
         .join("sessions")
         .join(format!("{pid}.json"));
-    serde_json::from_str(&crate::os::read_text(&path).ok()?).ok()
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
 /// Has the process behind this key exited? Only when its file is gone, or
@@ -377,7 +377,7 @@ fn has_exited(claude_dir: &Path, key: &str) -> bool {
         return true;
     };
     match std::fs::read(claude_dir.join("sessions").join(format!("{pid}.json"))) {
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Err(_) => true,
         Ok(raw) => serde_json::from_slice::<serde_json::Value>(&raw)
             .ok()
             .and_then(|v| process_key(&v))
@@ -396,11 +396,11 @@ pub fn agent_process() -> Option<String> {
     let npm = std::env::var("DELIAS_NPM_PID").ok();
     let mut pid = crate::os::parent_id();
     for _ in 0..8 {
-        let seen = crate::os::seen(pid)??;
-        if !seen.shell && npm.as_deref() != Some(&pid.to_string()) {
-            return Some(format!("{pid}:{}", seen.started));
+        let (ppid, started, shell) = crate::os::seen(pid)??;
+        if !shell && npm.as_deref() != Some(&pid.to_string()) {
+            return Some(format!("{pid}:{started}"));
         }
-        pid = seen.parent;
+        pid = ppid;
     }
     None
 }
@@ -414,7 +414,7 @@ pub fn is_running(key: &str) -> bool {
     let Some((Ok(pid), started)) = key.split_once(':').map(|(p, s)| (p.parse(), s)) else {
         return false;
     };
-    crate::os::seen(pid).is_none_or(|seen| seen.is_some_and(|now| now.started == started))
+    crate::os::seen(pid).is_none_or(|seen| seen.is_some_and(|(_, now, _)| now == started))
 }
 
 fn process_key(v: &serde_json::Value) -> Option<String> {
@@ -561,11 +561,11 @@ pub fn agent_save_due(
         }
         (s.meta_get(&key)?, pause_window(&s))
     };
-    let mut file = crate::os::open(&path)?;
-    let codex = header(&file)?;
+    let codex = codex_session(&path);
     if codex.as_ref().is_some_and(|c| c.subagent) {
         return Ok(None);
     }
+    let mut file = std::fs::File::open(&path)?;
     let meta = file.metadata()?;
     let size = meta.len();
     let now = store.lock().unwrap().mode_of(&crate::mode::Who {
@@ -619,7 +619,7 @@ pub fn agent_save_due(
         }
         // Nor is what was said in the session this one was copied from.
         _ => {
-            let end = copied_end(&path, &file)?;
+            let end = copied_end(&path, &meta);
             (end, head_start, false, end)
         }
     };
@@ -853,15 +853,13 @@ pub fn history_calls(most: usize) -> u64 {
 fn calls_for(paths: &[PathBuf], most: usize) -> u64 {
     let mut calls = 0u64;
     for path in paths {
-        let Ok(mut file) = crate::os::open(path) else {
+        let Ok(mut file) = std::fs::File::open(path) else {
             continue;
         };
-        let start = match header(&file) {
-            Ok(Some(_)) => import_end(&mut file),
-            Ok(None) => copied_end(path, &file),
-            Err(e) => Err(e),
+        let mut pos = match codex_session(path) {
+            Some(_) => import_end(&mut file).unwrap_or(0),
+            None => file.metadata().map(|m| copied_end(path, &m)).unwrap_or(0),
         };
-        let mut pos = start.unwrap_or(0);
         // What the call being filled holds, and the range being cut.
         let (mut call, mut chars) = (0usize, 0usize);
         let mut range = |chars: &mut usize| {
@@ -927,7 +925,7 @@ pub const CLAUDE_DIRS_KEY: &str = "claude_dirs";
 /// `CLAUDE_CONFIG_DIR`, and every one a hook has reported.
 fn claude_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![
-        crate::os::home()
+        crate::os::home_dir()
             .expect("no home directory")
             .join(".claude"),
     ];
@@ -1005,10 +1003,11 @@ pub fn sources() -> Vec<(PathBuf, usize)> {
 /// /var is a symlink to /private/var, and comparing a resolved path with a raw
 /// root rejects perfectly legitimate transcripts.
 pub fn is_followed(path: &Path) -> bool {
-    let path = canonical(path);
-    sources()
-        .iter()
-        .any(|(root, _)| path.starts_with(canonical(root)))
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    sources().iter().any(|(root, _)| {
+        let root = root.canonicalize().unwrap_or_else(|_| root.clone());
+        path.starts_with(root)
+    })
 }
 
 /// What a Codex rollout says about itself in its first line.
@@ -1024,12 +1023,9 @@ pub(crate) struct CodexSession {
 
 /// Is this transcript a Codex subagent's own thread? The session of a hook
 /// running there is not noted as its process's (`mode::HOOK_HEADER`): it is
-/// not a session the user is in. One that is there and cannot be read may be.
+/// not a session the user is in.
 pub fn is_codex_subagent(transcript: &Path) -> bool {
-    match crate::os::open(transcript).and_then(|file| header(&file)) {
-        Ok(codex) => codex.is_some_and(|c| c.subagent),
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-    }
+    codex_session(transcript).is_some_and(|c| c.subagent)
 }
 
 /// The header of a Codex rollout, or `None` for any other transcript.
@@ -1037,19 +1033,13 @@ pub fn is_codex_subagent(transcript: &Path) -> bool {
 /// A rollout's lines carry neither the session nor the working directory, so
 /// a stretch read from the middle of the file cannot say which project it
 /// belongs to. The first line says, for the whole file.
-pub(crate) fn header(file: &std::fs::File) -> std::io::Result<Option<CodexSession>> {
+pub(crate) fn codex_session(path: &Path) -> Option<CodexSession> {
     use std::io::BufRead;
-    let mut file = file;
-    file.seek(SeekFrom::Start(0))?;
-    // A line cut in the middle of a letter, or no text at all, is no header.
-    let mut first = Vec::new();
-    std::io::BufReader::new(file).read_until(b'\n', &mut first)?;
-    file.seek(SeekFrom::Start(0))?;
-    Ok(codex_header(&first))
-}
-
-fn codex_header(first: &[u8]) -> Option<CodexSession> {
-    let v: serde_json::Value = serde_json::from_slice(first).ok()?;
+    let mut first = String::new();
+    std::io::BufReader::new(std::fs::File::open(path).ok()?)
+        .read_line(&mut first)
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_str(&first).ok()?;
     if v.get("type")?.as_str()? != "session_meta" {
         return None;
     }
@@ -1089,18 +1079,18 @@ fn codex_header(first: &[u8]) -> Option<CodexSession> {
 /// than one pass, with the watcher looking in between, is read in part.
 /// And a filesystem that keeps no birth time copies nothing here — but such a
 /// file already looks like history, and is followed from its end.
-fn copied_end(path: &Path, file: &std::fs::File) -> std::io::Result<u64> {
-    Ok(copied_from(path, file)?.0)
+fn copied_end(path: &Path, meta: &std::fs::Metadata) -> u64 {
+    copied_from(path, meta).0
 }
 
 /// `copied_end`, and the transcript the copy came from.
-fn copied_from(path: &Path, file: &std::fs::File) -> std::io::Result<(u64, Option<PathBuf>)> {
+fn copied_from(path: &Path, meta: &std::fs::Metadata) -> (u64, Option<PathBuf>) {
     // Remembered for the file as it is: until a new session's cursor moves,
     // every event would look again, and a file that opens with old lines but
     // is no copy makes each look read the whole directory.
-    type Seen = (PathBuf, i64, u64, Option<PathBuf>);
+    type Seen = (PathBuf, Option<i64>, u64, Option<PathBuf>);
     static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
-    let id = file_id(file)?;
+    let id = file_id(path);
     if let Some(found) = SEEN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1108,13 +1098,13 @@ fn copied_from(path: &Path, file: &std::fs::File) -> std::io::Result<(u64, Optio
         .find(|(p, i, _, _)| p == path && *i == id)
         .map(|(_, _, e, from)| (*e, from.clone()))
     {
-        return Ok(found);
+        return found;
     }
-    let (end, settled, from) = copied_end_uncached(path, &file.metadata()?)?;
+    let (end, settled, from) = copied_end_uncached(path, meta);
     // Not while the file holds only its opening bookkeeping: the copy may
     // not be written yet, and a remembered "none" would never look again.
     if !settled {
-        return Ok((end, from));
+        return (end, from);
     }
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     // Bounded: the files met in one daemon's life, forgetting the oldest.
@@ -1122,27 +1112,26 @@ fn copied_from(path: &Path, file: &std::fs::File) -> std::io::Result<(u64, Optio
         seen.remove(0);
     }
     seen.push((path.to_path_buf(), id, end, from.clone()));
-    Ok((end, from))
+    (end, from)
 }
 
 /// The copied length, and whether that is the final word on this file: it is
 /// once a line of its own has been reached, or a copy confirmed.
-fn copied_end_uncached(
-    path: &Path,
-    meta: &std::fs::Metadata,
-) -> std::io::Result<(u64, bool, Option<PathBuf>)> {
+fn copied_end_uncached(path: &Path, meta: &std::fs::Metadata) -> (u64, bool, Option<PathBuf>) {
     use std::io::BufRead;
     let Ok(Ok(born)) = meta
         .created()
         .map(|t| t.duration_since(std::time::UNIX_EPOCH))
     else {
-        return Ok((0, true, None));
+        return (0, true, None);
     };
     let cutoff = crate::store::iso(born.as_secs() as i64 - 60);
-    let file = crate::os::open(path)?;
+    let Ok(file) = std::fs::File::open(path) else {
+        return (0, false, None);
+    };
     let (mut pos, mut end, mut last, mut own) = (0u64, 0u64, None::<String>, false);
     for line in std::io::BufReader::new(file).split(b'\n') {
-        let line = line?;
+        let Ok(line) = line else { break };
         pos += line.len() as u64 + 1;
         let Ok(v) = serde_json::from_slice::<serde_json::Value>(&line) else {
             continue;
@@ -1162,14 +1151,10 @@ fn copied_end_uncached(
         end = pos.min(meta.len());
         last = Some(id.to_string());
     }
-    let from = match last {
-        Some(id) => shared_with_a_sibling(path, &id)?,
-        None => None,
-    };
-    Ok(match from {
+    match last.and_then(|id| shared_with_a_sibling(path, &id)) {
         Some(from) => (end, true, Some(from)),
         None => (0, own, None),
-    })
+    }
 }
 
 /// Does another transcript in `path`'s directory hold a line with this
@@ -1181,30 +1166,18 @@ fn copied_end_uncached(
 /// recognised, and its copy is read again, as before. And the test is
 /// symmetric: a late-written file forked after its old run, and first met
 /// once the fork exists, skips that run too.
-///
-/// One that another program holds for a moment may be the parent, and that
-/// session one that is not recorded: an error then, and the file is looked at
-/// again. One that cannot be read for good is not waited for: nothing said in
-/// this session would ever be remembered. Known limit: one held for hours
-/// counts as held, and nothing of this session is recorded until it is free.
-fn shared_with_a_sibling(path: &Path, id: &str) -> std::io::Result<Option<PathBuf>> {
+fn shared_with_a_sibling(path: &Path, id: &str) -> Option<PathBuf> {
     let needle = format!(r#""uuid":"{id}""#).into_bytes();
-    let Some(dir) = path.parent() else {
-        return Ok(None);
-    };
-    let mut unread = None;
-    for item in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let p = item.path();
-        if p == path || p.extension().is_none_or(|e| e != "jsonl") {
-            continue;
-        }
-        match holds(&p, &needle) {
-            Ok(true) => return Ok(Some(p)),
-            Err(e) if crate::os::is_held(&e) => unread = Some(e),
-            _ => {}
-        }
-    }
-    unread.map_or(Ok(None), Err)
+    let dir = path.parent()?;
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|i| i.path())
+        .find(|p| {
+            p != path
+                && p.extension().is_some_and(|e| e == "jsonl")
+                && holds(p, &needle).unwrap_or(false)
+        })
 }
 
 /// Meta, per fork: the session it was copied from. Written when the copy is
@@ -1242,7 +1215,7 @@ pub fn newest_session(cwd: &str) -> Option<(String, &'static str, std::time::Sys
         .filter_map(|path| {
             let written = std::fs::metadata(&path).ok()?.modified().ok()?;
             if canonical(&path).starts_with(&codex) {
-                let s = header(&crate::os::open(&path).ok()?).ok()??;
+                let s = codex_session(&path)?;
                 let here = s.cwd.is_some_and(|c| {
                     dirs.contains(&c)
                         || dirs.contains(&canonical(Path::new(&c)).display().to_string())
@@ -1252,7 +1225,8 @@ pub fn newest_session(cwd: &str) -> Option<(String, &'static str, std::time::Sys
                 let dir = path.parent()?.file_name()?.to_str()?;
                 slugs
                     .iter()
-                    .any(|s| crate::os::same_name(s, dir))
+                    // An editor on Windows names the drive `c:`.
+                    .any(|s| s == dir || cfg!(windows) && s.eq_ignore_ascii_case(dir))
                     .then(|| Some((session_of(&path)?, "claude-code", written)))?
             }
         })
@@ -1262,7 +1236,7 @@ pub fn newest_session(cwd: &str) -> Option<(String, &'static str, std::time::Sys
 /// Streamed, so a transcript of any size is searched in bounded memory; each
 /// chunk keeps the previous one's tail, so a match across the seam is found.
 fn holds(path: &Path, needle: &[u8]) -> std::io::Result<bool> {
-    let mut file = crate::os::open(path)?;
+    let mut file = std::fs::File::open(path)?;
     let mut buf = vec![0u8; 1 << 20];
     let mut kept = 0;
     loop {
@@ -1375,22 +1349,18 @@ fn ingest_window(
     // them made two cursors, and every byte was extracted twice.
     let spelled = path;
     let path = &canonical(path);
-    // Everything is decided by the file as it was opened. One held for longer
-    // is read at the next event or flush.
-    let mut file = match crate::os::open(path) {
-        // Vanished between event and read.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, false)),
-        file => file?,
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(_) => return Ok((0, false)), // vanished between event and read
     };
-    let meta = file.metadata()?;
-    let inode = Some(file_id(&file)?);
+    let inode = file_id(path);
     let size = meta.len();
     let at = |offset, session_id| Cursor {
         inode,
         offset,
         session_id,
     };
-    let codex = header(&file)?;
+    let codex = codex_session(path);
     let by_a_person = codex.as_ref().is_none_or(|c| c.typed);
 
     let mut prior = store.lock().unwrap().cursor(&path.to_string_lossy())?;
@@ -1452,6 +1422,7 @@ fn ingest_window(
         return Ok((0, false));
     }
 
+    let mut file = std::fs::File::open(path)?;
     file.seek(SeekFrom::Start(start))?;
     let mut buf = Vec::new();
     (&mut file).take(READ_CAP).read_to_end(&mut buf)?;
@@ -1473,7 +1444,7 @@ fn ingest_window(
     }
     // Copied from another session: stepped over the same way.
     if start == 0 && codex.is_none() {
-        let (skip, from) = copied_from(path, &file)?;
+        let (skip, from) = copied_from(path, &meta);
         if skip > 0 {
             let s = store.lock().unwrap();
             if let (Some(fork), Some(parent)) =
@@ -1876,27 +1847,17 @@ fn job_payload(
     })
 }
 
-fn file_id(file: &std::fs::File) -> std::io::Result<i64> {
-    Ok(crate::os::number_of(file)? as i64)
+fn file_id(path: &Path) -> Option<i64> {
+    Some(crate::os::number(path)? as i64)
 }
 
-/// `ingest_file` for one of many: one that cannot be read must never keep the
-/// others from being read, nor stop the watcher. It is read the next time.
-fn ingest_or_say(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> usize {
+/// `ingest_file`, for one of many: a transcript that cannot be read must never
+/// stop the others.
+fn ingest_one(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> usize {
     ingest_file(store, path, force).unwrap_or_else(|e| {
-        say_once(path, &e);
+        tracing::warn!("ingest {} failed: {e}", path.display());
         0
     })
-}
-
-/// Into the log once: a file nobody can ever read is tried every minute.
-fn say_once(path: &Path, why: &anyhow::Error) {
-    static SAID: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
-    let said = format!("{} was not read: {why:#}", path.display());
-    let mut before = SAID.lock().unwrap_or_else(|e| e.into_inner());
-    if before.insert(said.clone()) {
-        tracing::warn!("{said}");
-    }
 }
 
 /// Read every transcript that grew while the daemon was not running.
@@ -1906,7 +1867,7 @@ fn say_once(path: &Path, why: &anyhow::Error) {
 pub fn reconcile(store: &Arc<Mutex<Store>>) -> anyhow::Result<usize> {
     let mut caught = 0;
     for path in transcripts(&sources()) {
-        caught += ingest_or_say(store, &path, false);
+        caught += ingest_one(store, &path, false);
     }
     if caught > 0 {
         tracing::info!("caught up on {caught} transcript entries missed while down");
@@ -1922,12 +1883,11 @@ pub fn reconcile(store: &Arc<Mutex<Store>>) -> anyhow::Result<usize> {
 /// from March, so waiting for a full batch means never distilling its tail.
 ///
 /// Minutes on a long history, so `stops` is asked before each transcript: what
-/// is left is there for the next time. Returns what was queued, and how many
-/// transcripts could not be read, which only another `delias history` tries.
+/// is left is there for the next time.
 pub fn distil_history(
     store: &Arc<Mutex<Store>>,
     stops: &dyn Fn() -> bool,
-) -> anyhow::Result<(usize, usize)> {
+) -> anyhow::Result<usize> {
     let go_on = || {
         anyhow::ensure!(
             !stops(),
@@ -1935,30 +1895,12 @@ pub fn distil_history(
         );
         Ok(())
     };
-    let (mut queued, mut unread) = distil_parked(store, &go_on)?;
+    let mut queued = distil_parked(store, &go_on)?;
     for path in transcripts(&sources()) {
         go_on()?;
-        let read = ingest_file(store, &path, true);
-        queued += or_unread(read, &canonical(&path), &mut unread)?;
+        queued += ingest_one(store, &path, true);
     }
-    Ok((queued, unread.len()))
-}
-
-/// What was queued out of the transcript at `path`. One that cannot be read
-/// keeps no other from being read; a store that fails, fails them all.
-fn or_unread(
-    read: anyhow::Result<usize>,
-    path: &Path,
-    unread: &mut HashSet<PathBuf>,
-) -> anyhow::Result<usize> {
-    read.or_else(|e| match e.is::<rusqlite::Error>() {
-        true => Err(e),
-        false => {
-            say_once(path, &e);
-            unread.insert(path.into());
-            Ok(0)
-        }
-    })
+    Ok(queued)
 }
 
 /// Queue the history parked in each transcript: exactly `[0, history_end)`.
@@ -1969,52 +1911,39 @@ fn or_unread(
 fn distil_parked(
     store: &Arc<Mutex<Store>>,
     go_on: &dyn Fn() -> anyhow::Result<()>,
-) -> anyhow::Result<(usize, HashSet<PathBuf>)> {
+) -> anyhow::Result<usize> {
     let _one_at_a_time = INGEST.lock().unwrap_or_else(|e| e.into_inner());
     let parked = store.lock().unwrap().parked_history()?;
-    let (mut queued, mut unread) = (0, HashSet::new());
-    for (path, history_end) in parked {
-        go_on()?;
-        // One that cannot be read stays marked for the next time.
-        let read = distil_one(store, &path, history_end);
-        queued += or_unread(read, Path::new(&path), &mut unread)?;
-    }
-    Ok((queued, unread))
-}
-
-fn distil_one(
-    store: &Arc<Mutex<Store>>,
-    path_str: &str,
-    history_end: u64,
-) -> anyhow::Result<usize> {
-    let path = Path::new(path_str);
-    let cursor = store.lock().unwrap().cursor(path_str)?;
-    let parked = match crate::os::open(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        file => {
-            let file = file?;
-            let (long, id) = (file.metadata()?.len(), Some(file_id(&file)?));
-            (long >= history_end && cursor.is_some_and(|c| c.inode == id)).then_some(file)
-        }
-    };
-    // Gone, replaced or cut short since it was parked: the bytes below
-    // the mark are no longer that history, whatever they are now.
-    let Some(mut file) = parked else {
-        store.lock().unwrap().clear_history_end(path_str)?;
-        return Ok(0);
-    };
-    let codex = header(&file)?;
-    let mut pos = match codex {
-        Some(_) => import_end(&mut file)?.min(history_end),
-        // A fork made before the install is parked like its parent, and
-        // the parent's history is distilled from the parent.
-        None => copied_end(path, &file)?.min(history_end),
-    };
     let mut queued = 0;
-    while pos < history_end {
-        queued += distil_window(store, path_str, &mut file, &codex, &mut pos, history_end)?;
+    for (path_str, history_end) in parked {
+        go_on()?;
+        let path = Path::new(&path_str);
+        let file = std::fs::File::open(path).ok();
+        let meta = file.as_ref().and_then(|f| f.metadata().ok());
+        let cursor = store.lock().unwrap().cursor(&path_str)?;
+        // Gone, replaced or cut short since it was parked: the bytes below
+        // the mark are no longer that history, whatever they are now.
+        let same_file = meta.as_ref().is_some_and(|m| {
+            m.len() >= history_end && cursor.as_ref().is_some_and(|c| c.inode == file_id(path))
+        });
+        let (Some(file), true) = (file, same_file) else {
+            store.lock().unwrap().clear_history_end(&path_str)?;
+            continue;
+        };
+        let codex = codex_session(path);
+        let mut file = file;
+        let mut pos = match (&codex, &meta) {
+            (Some(_), _) => import_end(&mut file)?.min(history_end),
+            // A fork made before the install is parked like its parent, and
+            // the parent's history is distilled from the parent.
+            (None, Some(m)) => copied_end(path, m).min(history_end),
+            (None, None) => 0,
+        };
+        while pos < history_end {
+            queued += distil_window(store, &path_str, &mut file, &codex, &mut pos, history_end)?;
+        }
+        store.lock().unwrap().clear_history_end(&path_str)?;
     }
-    store.lock().unwrap().clear_history_end(path_str)?;
     Ok(queued)
 }
 
@@ -2128,7 +2057,7 @@ fn flush_idle(store: &Arc<Mutex<Store>>, sources: &[(PathBuf, usize)]) -> anyhow
             .cursor(&canonical(&path).to_string_lossy())?
             .map_or(0, |c| c.offset);
         if meta.len() > read_to {
-            flushed += ingest_or_say(store, &path, true);
+            flushed += ingest_one(store, &path, true);
         }
     }
     Ok(flushed)
@@ -2165,9 +2094,6 @@ fn watch_loop(store: &Arc<Mutex<Store>>) -> anyhow::Result<()> {
 
     std::fs::create_dir_all(projects_dir()).ok();
     let (tx, rx) = std::sync::mpsc::channel();
-    // Known limit: on Windows a burst of changes too long for the system's
-    // buffer is not told of, and nothing is after the folder was deleted or its
-    // network share dropped; the idle flush reads what they touched.
     let mut watcher = notify::recommended_watcher(move |res| {
         let _ = tx.send(res);
     })?;
@@ -2201,7 +2127,7 @@ fn watch_loop(store: &Arc<Mutex<Store>>) -> anyhow::Result<()> {
         }
 
         for path in touched {
-            ingest_or_say(store, &path, false);
+            ingest_one(store, &path, false);
         }
 
         // Sources read afresh each time, so a directory a hook reports after
@@ -2257,7 +2183,7 @@ mod tests {
     fn a_process_runs_until_another_has_its_number() {
         assert!(agent_process().is_some_and(|key| is_running(&key)));
         let me = std::process::id();
-        let started = crate::os::seen(me).flatten().unwrap().started;
+        let (_, started, _) = crate::os::seen(me).flatten().unwrap();
         assert!(is_running(&format!("{me}:{started}")));
         assert!(!is_running(&format!("{me}:Thu Jan 1 00:00:00 1970")));
         assert!(!is_running("not a key"));
@@ -2290,28 +2216,6 @@ mod tests {
     struct Fixture {
         store: Arc<Mutex<Store>>,
         path: PathBuf,
-    }
-
-    /// What `run` finds while no other program can open `path`, as while a
-    /// scanner or a backup has it.
-    fn while_held<T>(path: &Path, run: impl FnOnce() -> T) -> T {
-        #[cfg(windows)]
-        let _held = {
-            use std::os::windows::fs::OpenOptionsExt;
-            let mut alone = std::fs::OpenOptions::new();
-            alone.read(true).share_mode(0).open(path).unwrap()
-        };
-        #[cfg(unix)]
-        let allow = |mode: u32| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-        };
-        #[cfg(unix)]
-        allow(0o000);
-        let found = run();
-        #[cfg(unix)]
-        allow(0o600);
-        found
     }
 
     impl Fixture {
@@ -2352,7 +2256,7 @@ mod tests {
         /// Say yes to history, as the daemon does: returns what was queued.
         fn allow_history(&self) -> usize {
             self.meta(HISTORY_KEY, HISTORY_DISTIL);
-            distil_parked(&self.store, &|| Ok(())).unwrap().0
+            distil_parked(&self.store, &|| Ok(())).unwrap()
         }
 
         fn append(&self, text: &str) {
@@ -2991,112 +2895,6 @@ mod tests {
         assert_eq!(counted, f.calls(10_000), "the count took in the copy");
     }
 
-    /// For the one who may read any file, `while_held` holds nothing.
-    fn may_read_all() -> bool {
-        #[cfg(unix)]
-        // SAFETY: a plain system call.
-        return unsafe { libc::geteuid() } == 0;
-        #[cfg(windows)]
-        false
-    }
-
-    /// A transcript another program holds for a moment is neither gone nor read:
-    /// whoever looks at it then comes to it again, and nothing in it is lost.
-    #[test]
-    fn a_transcript_that_is_held_is_read_later() {
-        if may_read_all() {
-            return;
-        }
-        // A session under way.
-        let f = Fixture::new();
-        f.append("we settled on postgres");
-        let read = || ingest_file(&f.store, &f.path, true);
-        assert!(while_held(&f.path, read).is_err());
-        assert!(f.cursor().is_none() && f.queued().is_empty());
-        assert_eq!(f.ingest(true), 1);
-        // Nobody knows whose session it is.
-        assert!(while_held(&f.path, || is_codex_subagent(&f.path)));
-        assert!(!is_codex_subagent(&f.path));
-
-        // History with a yes.
-        let f = Fixture::with_prior_history();
-        f.say("2020-01-01T00:00:00.000Z", "we settled on postgres");
-        f.ingest(true);
-        assert_eq!(while_held(&f.path, || f.allow_history()), 0);
-        // Which says how many it could not read.
-        let read = || distil_parked(&f.store, &|| Ok(())).unwrap();
-        assert_eq!(while_held(&f.path, read).1.len(), 1);
-        assert!(f.allow_history() > 0, "the history was given up");
-
-        // A fork whose parent cannot be looked into: its copy is not its own.
-        let f = Fixture::new();
-        let old = "2020-01-01T00:00:00.000Z";
-        let parent = f.path.with_file_name("parent.jsonl");
-        std::fs::write(&parent, said("p1", "parent", old, "we settled on postgres")).unwrap();
-        f.append_raw(&said("p1", "fork", old, "we settled on postgres"));
-        let parted = f.size();
-        let now = crate::store::iso(crate::store::now());
-        f.append_raw(&said("f1", "fork", &now, "and then tried sqlite"));
-        let read = || ingest_file(&f.store, &f.path, true);
-        #[cfg(windows)]
-        assert!(while_held(&parent, read).is_err());
-        read().unwrap();
-        let jobs = f.queued();
-        assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0]["start"].as_u64(), Some(parted));
-
-        // The file by which a running Claude Code is known.
-        let dir = crate::store::scratch("delias-running");
-        let file = dir.join("sessions/7.json");
-        std::fs::create_dir(dir.join("sessions")).unwrap();
-        std::fs::write(&file, "{}").unwrap();
-        assert!(!while_held(&file, || has_exited(&dir, "7:then")));
-        std::fs::remove_file(&file).unwrap();
-        assert!(has_exited(&dir, "7:then"));
-    }
-
-    /// A neighbour nobody can ever read keeps no session from being recorded, no
-    /// question from being asked, and no history from being read.
-    #[test]
-    fn a_neighbour_that_cannot_be_read_stops_nobody() {
-        if may_read_all() {
-            return;
-        }
-        let old = "2020-01-01T00:00:00.000Z";
-        let late = |f: &Fixture| {
-            let neighbour = f.path.with_file_name("neighbour.jsonl");
-            std::fs::create_dir(&neighbour).unwrap();
-            f.append_raw(&said("only-here", "late", old, &"we deploy ".repeat(300)));
-            let locked = f.path.with_file_name("locked.jsonl");
-            std::fs::write(&locked, "{}").unwrap();
-            locked
-        };
-        let f = Fixture::new();
-        // On Windows a held one is waited for instead.
-        let read = |f: &Fixture, locked: &Path| match cfg!(unix) {
-            true => while_held(locked, || ingest_file(&f.store, &f.path, true)).unwrap(),
-            false => ingest_file(&f.store, &f.path, true).unwrap(),
-        };
-        let locked = late(&f);
-        assert!(agent_save_due(&f.store, &f.path, None).unwrap().is_some());
-        read(&f, &locked);
-        assert_eq!(f.queued().len(), 1);
-
-        // History with a yes, where one of two files has lost its reader. It is
-        // another project's: a held neighbour may be this one's parent.
-        let f = Fixture::with_prior_history();
-        f.meta("history_at", &(crate::store::now() + 60).to_string());
-        let locked = late(&f);
-        read(&f, &locked);
-        let first = f.path.with_file_name("other").join("a.jsonl");
-        std::fs::create_dir(first.parent().unwrap()).unwrap();
-        std::fs::write(&first, said("a1", "a", old, "we settled on postgres")).unwrap();
-        ingest_file(&f.store, &first, true).unwrap();
-        let allowed = || f.allow_history();
-        assert_eq!(while_held(&first, allowed), 1, "one file held the other up");
-        assert_eq!(f.allow_history(), 1, "and it is read later");
-    }
-
     /// Old lines alone are not a copy: a transcript can be written late, and
     /// its lines then predate its file. With nobody sharing their ids, it is
     /// read from the start.
@@ -3598,7 +3396,6 @@ mod tests {
 
     /// One file seen through a symlink and through its real path is one
     /// file: one cursor, read once.
-    #[cfg(unix)]
     #[test]
     fn a_symlinked_path_does_not_read_a_file_twice() {
         let f = Fixture::new();
@@ -3644,8 +3441,17 @@ mod tests {
         flush_idle(&store, &[(root.clone(), 2)]).unwrap();
         assert_eq!(queued(&store), 0, "a live session was flushed");
 
-        // Quiet for ten minutes: flushed, small as it is.
+        // Quiet for ten minutes: flushed, small as it is, and whatever else
+        // cannot be read, which a folder stands for.
         age(600);
+        #[cfg(unix)]
+        {
+            let stuck = file.with_file_name("stuck.jsonl");
+            std::fs::create_dir(&stuck).unwrap();
+            let long_ago = std::time::SystemTime::now() - Duration::from_secs(600);
+            let stuck = std::fs::File::open(&stuck).unwrap();
+            stuck.set_modified(long_ago).unwrap();
+        }
         flush_idle(&store, &[(root.clone(), 2)]).unwrap();
         assert_eq!(queued(&store), 1, "a quiet short session was never flushed");
 
@@ -3846,11 +3652,8 @@ mod tests {
             transcripts(&[(root.join("claude"), 2), (root.join("codex"), 4)])
                 .iter()
                 .map(|p| {
-                    p.strip_prefix(&root)
-                        .unwrap()
-                        .to_str()
-                        .unwrap()
-                        .replace('\\', "/")
+                    let p = p.strip_prefix(&root).unwrap().display();
+                    p.to_string().replace('\\', "/")
                 })
                 .collect();
         found.sort();

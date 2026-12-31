@@ -76,7 +76,6 @@ make symbolic links, which Windows allows in its Developer Mode, and run `sh`, w
 | `src/secrets.rs`, `src/encrypt.rs` | Redaction, encryption of the store |
 | `src/steer.rs` | What in a note could send an agent somewhere, or switch a check off |
 | `src/os.rs`, `src/os/` | What Windows does in another way than macOS and Linux |
-| `src/net.rs` | The one way to make a request: one to this computer takes no proxy |
 | `src/cli.rs`, `src/cli/` | Commands, `install`, `setup`, `doctor` |
 | `assets/dashboard.html` | The dashboard, one file with no build step |
 | `plugins/delias/` | The plugin for Claude Code and Codex |
