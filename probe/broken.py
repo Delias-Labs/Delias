@@ -36,7 +36,6 @@ if sys.platform == "win32":
         ("a home named from there", "src/api_client.rs", "daemon.current_dir(&home).env(\"DELIAS_HOME\", home);", "daemon.current_dir(&home);", DAEMON, "a_daemon_does_not_hold_the_folder_it_was_started_from"),
         ("another folder named from there", "src/api_client.rs", "daemon.env(name, std::path::absolute(dir)?);", "daemon.env(name, dir);", DAEMON, "a_daemon_does_not_hold_the_folder_it_was_started_from"),
         ("a name someone gives", "src/project.rs", "let project = crate::os::spelled(project);", "let project = project.to_string();", UNIT, "a_folder_that_is_gone_has_one_name_too"),
-        ("a name a hook gives", "src/project.rs", "    let dir = crate::os::spelled(dir);\n    resolve(", "    resolve(", DAEMON, "a_folder_is_one_project_however_it_is_spelled"),
         ("a name a transcript gives", "src/project.rs", "let dir = crate::os::spelled(dir);\n        self.project_at(", "let dir = dir.to_string();\n        self.project_at(", UNIT, "a_folder_that_is_gone_has_one_name_too"),
         ("a name that is only looked up", "src/project.rs", "let dir = crate::os::spelled(dir);\n        match", "let dir = dir.to_string();\n        match", UNIT, "a_folder_that_is_gone_has_one_name_too"),
         ("the other apostrophe", "src/cli/claude.rs", "\\u{2018}\\u{2019}", "\\u{2018}", UNIT, "hooks_on_windows_take_any_path"),

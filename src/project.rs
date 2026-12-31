@@ -80,8 +80,7 @@ fn main_worktree(here: &Path, gitdir_line: &str) -> Option<PathBuf> {
 
 /// `resolve`, for the string form the rest of the system passes around.
 pub fn resolve_str(dir: &str) -> String {
-    let dir = crate::os::spelled(dir);
-    resolve(Path::new(&dir)).to_string_lossy().into_owned()
+    resolve(Path::new(dir)).to_string_lossy().into_owned()
 }
 
 /// A project someone names — an agent's tool call, a request to the API, a
