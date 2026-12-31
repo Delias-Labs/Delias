@@ -180,7 +180,10 @@ the memory over.
 Known limits: what both places already had stays there twice, and a session started in a git
 worktree does not show by itself that its repository moved. On a disk that does not number its
 folders for good, such as a USB stick with FAT, say every move yourself. On Windows a folder on a
-network drive is known by the drive's address, so keep the drive connected while you work there.
+network drive is known by its address, `\\server\share\app`, so keep the drive connected while you
+work there. Delias never asks another computer about such an address, because Windows would send it
+your login. Say every move of such a folder yourself, and open the project by the drive's letter:
+opened by the address, each folder in it is a project of its own.
 Memory brought from a Mac or Linux to Windows, or back, stays under its old projects: `relocate`
 takes only folders of the system it runs on.
 

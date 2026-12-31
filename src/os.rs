@@ -73,11 +73,14 @@ pub fn read_text(path: &std::path::Path) -> std::io::Result<String> {
 }
 
 /// A folder's name as Windows writes it, also of one that is gone: for `C:\app`
-/// git says `C:/app`, Git Bash `/c/app`, and some editors `c:\app`.
+/// git says `C:/app`, Git Bash `/c/app`, and some editors `c:\app`. For
+/// `\\server\share` both say `//server/share`.
 pub fn spelled(name: &str) -> String {
     match name.as_bytes() {
+        _ if cfg!(unix) => name.into(),
+        [b'/', b'/', ..] => name.replace('/', "\\"),
         [b'/', drive, b'/', ..] | [drive, b':', b'/' | b'\\', ..]
-            if cfg!(windows) && drive.is_ascii_alphabetic() =>
+            if drive.is_ascii_alphabetic() =>
         {
             let drive = drive.to_ascii_uppercase() as char;
             format!("{drive}:{}", name[2..].replace('/', "\\"))

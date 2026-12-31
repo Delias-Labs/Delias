@@ -48,12 +48,12 @@ impl Store {
     /// other. When it was last seen under another path, and no folder stands
     /// there now, what is stored there comes along.
     pub fn arrived(&self, project: &str) -> rusqlite::Result<()> {
-        if !Path::new(project).is_absolute() || !Path::new(project).is_dir() {
+        if !Path::new(project).is_absolute() || !crate::project::is_dir(project) {
             return Ok(());
         }
         let here = crate::project::resolve_str(project);
         // A linked worktree whose repository moved names where that was.
-        if !Path::new(&here).is_dir() {
+        if !crate::project::is_dir(&here) {
             return Ok(());
         }
         let folder = crate::project::identity(&here);

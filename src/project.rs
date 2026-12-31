@@ -25,11 +25,12 @@ pub fn resolve(dir: &Path) -> PathBuf {
 /// produces something that names the right directory but does not compare
 /// equal to it.
 fn canonical(p: &Path) -> PathBuf {
-    crate::os::real(p).unwrap_or_else(|_| p.to_path_buf())
+    let real = crate::os::may_look(p).then(|| crate::os::real(p).ok());
+    real.flatten().unwrap_or_else(|| p.to_path_buf())
 }
 
 fn walk_up(dir: &Path) -> PathBuf {
-    for anc in dir.ancestors() {
+    for anc in dir.ancestors().filter(|anc| crate::os::may_look(anc)) {
         let dot_git = anc.join(".git");
 
         // The ordinary case: a repository checkout.
@@ -92,7 +93,7 @@ pub fn resolve_str(dir: &str) -> String {
 pub fn named(project: &str) -> String {
     let project = crate::os::spelled(project);
     let path = Path::new(&project);
-    if path.is_absolute() && path.is_dir() {
+    if path.is_absolute() && is_dir(&project) {
         resolve_str(&project)
     } else {
         project
@@ -115,8 +116,8 @@ pub fn asked(given: String) -> Asked {
     Asked { given, leads_to }
 }
 
-fn is_dir(path: &str) -> bool {
-    Path::new(path).is_dir()
+pub fn is_dir(path: &str) -> bool {
+    crate::os::may_look(Path::new(path)) && Path::new(path).is_dir()
 }
 
 /// Where folders were, as far as Delias saw (`Store::arrived`,
@@ -348,17 +349,37 @@ mod tests {
         }
         moves.went(r"C:\w\x", r"C:\w\out");
         assert_eq!(moves.resolve("/c/w/x/src"), r"C:\w\out");
-        for other in [
-            r"\\server\share",
-            "//server/share",
-            "/work/app",
-            "/1/app",
-            "c:app",
-            "/c",
-            "",
-        ] {
+        for other in [r"\\server\share", "/work/app", "/1/app", "c:app", "/c", ""] {
             assert_eq!(crate::os::spelled(other), other);
         }
+    }
+
+    /// Named through a link by an address every administrator can open: a look,
+    /// on CI's machine too, would find the repository by its real name.
+    #[cfg(windows)]
+    #[test]
+    fn a_network_address_is_a_name_and_no_question_to_its_server() {
+        let base = tmp();
+        std::fs::create_dir_all(base.join("repo/.git")).unwrap();
+        std::fs::create_dir_all(base.join("repo/src")).unwrap();
+        std::os::windows::fs::symlink_dir("repo", base.join("link")).unwrap();
+        let src = base
+            .join(r"link\src")
+            .to_string_lossy()
+            .replacen(':', "$", 1);
+        let src = format!(r"\\localhost\{src}");
+        for name in [src.clone(), src.replace('\\', "/")] {
+            assert_eq!(named(&name), src);
+            assert_eq!(Moves::default().resolve(&name), src);
+        }
+        assert!(!is_dir(&src));
+        let store = crate::store::Store::open(&base.join("t.db")).unwrap();
+        store.arrived(&src).unwrap();
+        assert_eq!(store.moves().unwrap(), Moves::default());
+        for name in [r"\\?\UNC\s\x", r"\\.\UNC\s\x", r"\??\UNC\s\x"] {
+            assert!(!crate::os::may_look(Path::new(name)), "{name}");
+        }
+        assert!(crate::os::may_look(Path::new(r"\\?\C:\x")));
     }
 
     #[test]

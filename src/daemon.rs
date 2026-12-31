@@ -1895,7 +1895,7 @@ fn gone(sizes: Vec<(String, i64, i64)>) -> Vec<String> {
         .into_iter()
         .filter(|(project, ..)| {
             let p = std::path::Path::new(project);
-            p.is_absolute() && !p.is_dir()
+            p.is_absolute() && crate::os::may_look(p) && !p.is_dir()
         })
         .map(|(project, notes, passages)| format!("{project} ({notes} notes, {passages} passages)"))
         .collect()
@@ -2579,6 +2579,15 @@ async fn search(
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    /// Whether it is, nobody asked its server.
+    #[cfg(windows)]
+    #[test]
+    fn a_network_folder_is_not_said_to_be_gone() {
+        let sizes = [r"\\localhost\nosuch\app", r"C:\nosuch\app"].map(|p| (p.into(), 1, 0));
+        let said = gone(sizes.into());
+        assert_eq!(said, [r"C:\nosuch\app (1 notes, 0 passages)"]);
+    }
 
     /// The port of a daemon that has just ended may be taken for a moment on
     /// Windows. Elsewhere one that is taken is refused at once.

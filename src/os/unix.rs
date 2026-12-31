@@ -146,6 +146,11 @@ pub fn private_file(path: &Path) -> io::Result<std::fs::File> {
     Ok(file)
 }
 
+/// Whether the disk may be asked about a folder that anybody can have named.
+pub fn may_look(_: &Path) -> bool {
+    true
+}
+
 /// `canonicalize`, as Windows needs more than that.
 pub fn real(path: &Path) -> io::Result<PathBuf> {
     std::fs::canonicalize(path)

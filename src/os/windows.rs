@@ -4,7 +4,7 @@ use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Child, Command};
 use std::sync::Arc;
 use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -140,6 +140,16 @@ pub fn stat(path: &Path) -> io::Result<Stat> {
 /// Closed to others by the folder it is in, which is the user's own.
 pub fn private_file(path: &Path) -> io::Result<std::fs::File> {
     std::fs::File::create(path)
+}
+
+/// Whether the disk may be asked about a folder that anybody can have named.
+/// One without a drive letter can be `\\server\share`, and with any question
+/// about that one Windows gives the server the user's login.
+pub fn may_look(path: &Path) -> bool {
+    let Some(Component::Prefix(start)) = path.components().next() else {
+        return false;
+    };
+    matches!(start.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
 }
 
 /// `canonicalize`, spelled as programs and people spell it: it answers
