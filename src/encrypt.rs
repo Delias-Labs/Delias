@@ -235,13 +235,8 @@ fn write_private(path: &Path, key: &Key) -> Result<PathBuf> {
         flush_dir(dir_of(d));
     }
     let tmp = with_suffix(path, &format!(".tmp-{}", std::process::id()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options
-        .open(&tmp)
-        .with_context(|| format!("writing {}", tmp.display()))?;
+    let mut file =
+        crate::os::private_file(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
     std::io::Write::write_all(&mut file, format!("{}\n", key.hex()).as_bytes())?;
     file.sync_all()?;
     Ok(tmp)
@@ -643,8 +638,16 @@ mod tests {
     /// writing to a store no one can open with the key kept.
     #[test]
     fn a_new_store_behind_two_links_is_made_by_one_of_them_at_a_time() {
+        new_store_behind_two_links(false);
+        new_store_behind_two_links(true);
+    }
+
+    fn new_store_behind_two_links(empty_file_there: bool) {
         let shared = dir("two-links-target");
         let real = shared.join("real.db");
+        if empty_file_there {
+            std::fs::File::create(&real).unwrap();
+        }
         let place = Place::File(shared.join("key"));
         let [a, b] = ["two-links-a", "two-links-b"].map(|name| {
             let link = dir(name).join("delias.db");
@@ -663,7 +666,8 @@ mod tests {
             });
             let early = rx.recv_timeout(std::time::Duration::from_millis(500));
             assert!(early.is_err(), "opened while the other link held the lock");
-            assert!(!real.exists(), "file was touched");
+            let size = std::fs::metadata(&real).ok().map(|m| m.len());
+            assert_eq!(size, empty_file_there.then_some(0), "file was touched");
             drop(lock);
             opening.join().unwrap()
         });

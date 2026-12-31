@@ -18,6 +18,21 @@ pub type Env = Vec<(std::ffi::OsString, std::ffi::OsString)>;
 /// agent never is.
 pub type Seen = (u32, String, bool);
 
+/// What the disk says of a file or a folder, with the number it keeps when it
+/// is renamed: by one look, so that both are of the same file.
+pub struct Stat {
+    meta: std::fs::Metadata,
+    pub number: u64,
+}
+
+impl std::ops::Deref for Stat {
+    type Target = std::fs::Metadata;
+
+    fn deref(&self) -> &Self::Target {
+        &self.meta
+    }
+}
+
 const STEPPED_OVER: [&str; 18] = [
     "sh",
     "bash",

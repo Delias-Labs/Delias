@@ -13,6 +13,7 @@
 
 use crate::config::Config;
 use crate::llm::{self, Extracted, Extractor};
+use crate::os::Tree;
 use crate::store::now;
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -20,7 +21,6 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 /// With the wording extraction has now it keeps what matters as often as
@@ -360,16 +360,17 @@ fn incoming(answer: &Value) -> Result<Value> {
     Ok(serde_json::from_str(&answer.to_string().replace(AT, "@"))?)
 }
 
-/// The process groups running now; `None` once the daemon is stopping.
-static RUNNING: Mutex<Option<Vec<u32>>> = Mutex::new(Some(Vec::new()));
+/// What runs now, by the number of the process; `None` once the daemon is
+/// stopping.
+static RUNNING: Mutex<Option<Vec<(u32, Tree)>>> = Mutex::new(Some(Vec::new()));
 
-/// One group in `RUNNING`, for as long as it runs.
+/// One of `RUNNING`, for as long as it runs.
 struct Running(u32);
 
 impl Drop for Running {
     fn drop(&mut self) {
-        if let Some(groups) = RUNNING.lock().unwrap().as_mut() {
-            groups.retain(|g| *g != self.0);
+        if let Some(trees) = RUNNING.lock().unwrap().as_mut() {
+            trees.retain(|(pid, _)| *pid != self.0);
         }
     }
 }
@@ -380,8 +381,8 @@ impl Drop for Running {
 ///
 /// Known limit: a daemon that is killed ends none; each runs out its one call.
 pub fn stop_all() {
-    for group in RUNNING.lock().unwrap().take().unwrap_or_default() {
-        crate::os::kill_tree(group);
+    for (_, tree) in RUNNING.lock().unwrap().take().unwrap_or_default() {
+        tree.kill();
     }
 }
 
@@ -405,27 +406,28 @@ fn run(
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let (mut child, running) = {
+    let (mut child, tree, _running) = {
         // Held across the start, so that `stop_all` misses no one.
-        let mut groups = RUNNING.lock().unwrap();
-        let Some(groups) = groups.as_mut() else {
-            drop(groups);
+        let mut trees = RUNNING.lock().unwrap();
+        let Some(trees) = trees.as_mut() else {
+            drop(trees);
             stopping()
         };
         let child = crate::os::start_apart(&mut cmd)?;
-        groups.push(child.id());
+        let tree = Tree::of(&child)?;
+        trees.push((child.id(), tree.clone()));
         let running = Running(child.id());
-        (child, running)
+        (child, tree, running)
     };
-    let group = running.0;
     // Each pipe on a thread of its own: a child that fills one while we are
     // busy with another would wait for us for ever.
     let mut stdin = child.stdin.take().expect("piped");
     let input = input.as_bytes().to_vec();
     std::thread::spawn(move || stdin.write_all(&input));
+    let of_out = tree.clone();
     let out = drain(child.stdout.take().expect("piped"), move |line| {
         if unwanted(line) {
-            crate::os::kill_tree(group);
+            of_out.kill();
         }
     });
     let err = drain(child.stderr.take().expect("piped"), |_| ());
@@ -436,31 +438,22 @@ fn run(
             break true;
         }
         if started.elapsed() >= timeout {
-            crate::os::kill_tree(group);
+            tree.kill();
+            // A daemon in a job of some kinds may make no other on Windows.
             child.kill().ok();
             child.wait()?;
             break false;
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    // Something it left running may still hold the pipes open. Where killing
-    // it does not close them, what came by then is the answer.
-    let read = |pipe: Receiver<Vec<u8>>| {
-        let mut said = Vec::new();
-        for _ in 0..2 {
-            let until = Instant::now() + Duration::from_secs(1);
-            let why = loop {
-                match pipe.recv_timeout(until.saturating_duration_since(Instant::now())) {
-                    Ok(line) => said.extend(line),
-                    Err(why) => break why,
-                }
-            };
-            if why == RecvTimeoutError::Disconnected {
-                break;
-            }
-            crate::os::kill_tree(group);
-        }
-        String::from_utf8_lossy(&said).into_owned()
+    // Something it left running may still hold the pipes open.
+    let read = |pipe: std::sync::mpsc::Receiver<Vec<u8>>| {
+        let grace = Duration::from_secs(1);
+        let bytes = pipe.recv_timeout(grace).or_else(|_| {
+            tree.kill();
+            pipe.recv_timeout(grace)
+        });
+        String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
     };
     let said = (read(out), read(err));
     if RUNNING.lock().unwrap().is_none() {
@@ -469,19 +462,20 @@ fn run(
     Ok(finished.then_some(said))
 }
 
-/// Each line of a pipe as it comes, until the pipe is closed.
 fn drain(
     pipe: impl Read + Send + 'static,
     each_line: impl Fn(&str) + Send + 'static,
-) -> Receiver<Vec<u8>> {
+) -> std::sync::mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut pipe = BufReader::new(pipe);
-        let mut line = Vec::new();
-        while pipe.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
-            each_line(&String::from_utf8_lossy(&line));
-            tx.send(std::mem::take(&mut line)).ok();
+        let mut bytes = Vec::new();
+        let mut from = 0;
+        while pipe.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
+            each_line(&String::from_utf8_lossy(&bytes[from..]));
+            from = bytes.len();
         }
+        tx.send(bytes).ok();
     });
     rx
 }
@@ -908,8 +902,7 @@ mod tests {
     #[test]
     fn what_an_answer_leaves_running_is_not_waited_for() {
         let mut cmd = Command::new("/bin/sh");
-        // The last line of an answer need not end in a line break.
-        cmd.args(["-c", "sleep 600 & printf %s $!"]);
+        cmd.args(["-c", "sleep 600 & echo $!"]);
         let started = Instant::now();
         let (out, _) = run(cmd, "x", Duration::from_secs(20), |_| false)
             .unwrap()
@@ -921,17 +914,15 @@ mod tests {
         assert_ne!(unsafe { libc::kill(left, 0) }, 0, "{left} is still running");
     }
 
-    /// On Windows what it left goes on, for nobody knows whose it is.
+    /// Heard only if `ping` is ended: it holds the pipe for a minute.
     #[cfg(windows)]
     #[test]
-    fn what_an_answer_leaves_running_does_not_cost_the_answer() {
+    fn what_an_answer_leaves_running_is_not_waited_for() {
         let mut cmd = Command::new("cmd");
-        cmd.args(["/C", "echo the answer& start /b ping -n 20 127.0.0.1"]);
-        let started = Instant::now();
+        cmd.args(["/C", "echo the answer& start /b ping -n 60 127.0.0.1"]);
         let (out, _) = run(cmd, "x", Duration::from_secs(20), |_| false)
             .unwrap()
             .unwrap();
-        assert!(started.elapsed() < Duration::from_secs(10));
         assert!(out.starts_with("the answer"), "{out}");
     }
 

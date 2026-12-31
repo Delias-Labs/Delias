@@ -264,11 +264,11 @@ pub fn once_at(dir: &Path) -> String {
 /// its number and when it was made, as exactly as the disk keeps it. Not the
 /// device number, which changes between mounts. `None` where either is not known.
 pub fn identity(dir: &str) -> Option<String> {
-    let meta = std::fs::metadata(dir).ok().filter(|m| m.is_dir())?;
+    let there = crate::os::stat(Path::new(dir)).ok();
+    let meta = there.filter(|m| m.is_dir())?;
     let born = meta.created().ok()?;
     let born = born.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    let number = crate::os::number(Path::new(dir))?;
-    (born > 0).then(|| format!("{number}:{born}"))
+    (born > 0).then(|| format!("{}:{born}", meta.number))
 }
 
 #[cfg(test)]

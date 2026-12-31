@@ -20,13 +20,17 @@ CASES = [
     ("its mark on the next one", "src/api_client.rs", "false => daemon.env_remove(ENDS_WITH_AGENT),", "false => &mut daemon,", DAEMON, "a_daemon_that_may_end_with_its_agent_is_replaced"),
     ("a folder's name in another spelling", "src/project.rs", "canonical(Path::new(path)).as_os_str() == path", "canonical(Path::new(path)) == Path::new(path)", DAEMON, "a_project_named_through_a_link_is_read_where_it_is_saved" if sys.platform != "win32" else "a_folder_is_one_project_however_it_is_spelled"),
     ("a newer daemon", "src/api_client.rs", "older(health) || tied && health[\"version\"] == env!(\"CARGO_PKG_VERSION\")", "older(health) || tied", UNIT, "only_a_worse_daemon_gives_way"),
-    ("an answer with no line break at its end", "src/claude_code.rs", "for _ in 0..2 {", "for _ in 0..1 {", UNIT, "what_an_answer_leaves_running_is_not_waited_for"),
+    ("a link to an empty store", "src/encrypt.rs", "crate::os::real(path).unwrap_or_else(", "crate::os::real(path).map(|_| path.into()).unwrap_or_else(", UNIT, "a_new_store_behind_two_links_is_made_by_one_of_them_at_a_time"),
     ("a link to a store not made yet", "src/encrypt.rs", ".take(40)", ".take(2)", UNIT, "a_new_store_behind_two_links_is_made_by_one_of_them_at_a_time"),
     ("a billed key in small letters", "src/claude_code.rs", "let name = name.to_ascii_uppercase();", "let name = name.to_string();", UNIT, "the_child_is_not_told_about_the_session_around_it"),
     ("letters of an unknown kind", "src/os.rs", "String::from_utf8(bytes).ok()", "Some(String::from_utf8_lossy(&bytes).into_owned())", UNIT, "a_text_is_read_whatever_program_saved_it"),
     ("a mark in an edited memory", "src/cli.rs", "Ok(crate::os::read_text(&path)?)", "Ok(std::fs::read_to_string(&path)?)", DAEMON, "an_edited_memory_is_not_left_in_the_temp_folder"),
 ]
-if sys.platform == "win32":
+if sys.platform != "win32":
+    CASES += [
+        ("a private file", "src/os/unix.rs", "file.set_permissions(std::fs::Permissions::from_mode(0o600))?;", "", UNIT, "a_private_file_is_closed_before_anything_is_in_it"),
+    ]
+else:
     CASES += [
         ("the MCP server's daemon is marked", "src/api_client.rs", "self.start_daemon(WAIT, cfg!(windows),", "self.start_daemon(WAIT, false,", DAEMON, "a_daemon_that_may_end_with_its_agent_is_replaced"),
         ("a closed port", "src/api_client.rs", ".timeout_connect(cfg!(windows).then_some(CONNECT))", ".timeout_connect(None)", UNIT, "a_daemon_that_is_not_there_is_not_waited_for"),
@@ -40,7 +44,6 @@ if sys.platform == "win32":
         ("a name that is only looked up", "src/project.rs", "let dir = crate::os::spelled(dir);\n        match", "let dir = dir.to_string();\n        match", UNIT, "a_folder_that_is_gone_has_one_name_too"),
         ("the other apostrophe", "src/cli/claude.rs", "\\u{2018}\\u{2019}", "\\u{2018}", UNIT, "hooks_on_windows_take_any_path"),
         ("npx", "src/os/windows.rs", " || p.cmd().iter().any(npx)", "", UNIT, "npx_is_stepped_over_and_another_script_is_not"),
-        ("an answer whose pipe stays open", "src/claude_code.rs", "tx.send(std::mem::take(&mut line)).ok();\n        }", "}\n        tx.send(line).ok();", UNIT, "what_an_answer_leaves_running_does_not_cost_the_answer"),
         ("two hooks that differ in their arguments", "src/cli/claude.rs", "(matcher.clone(), line(h))", "(matcher.clone(), h[\"command\"].to_string())", UNIT, "hooks_on_windows_take_any_path"),
         ("status, saved", "src/cli.rs", "for_saving(serde_json::to_string_pretty(&s)?)", "serde_json::to_string_pretty(&s)?", DAEMON, "the_projects_in_status_are_read_alike_in_every_code_page"),
         ("the native program", "src/claude_code.rs", "[&str; 2] = [\n    \"claude.exe\",\n", "[&str; 1] = [\n", DAEMON, "a_claude_code_on_the_path_is_found"),
@@ -53,7 +56,7 @@ if sys.platform == "win32":
         ("a folder that is gone", "src/project.rs", "let raw = crate::os::spelled(gitdir_line.trim().strip_prefix(\"gitdir:\")?.trim());", "let raw = gitdir_line.trim().strip_prefix(\"gitdir:\")?.trim().to_string();", UNIT, "a_moved_folder_is_followed_to_where_it_is"),
         ("the store's log", "src/encrypt.rs", "Connection::open(own_file(path))?", "Connection::open(path)?", UNIT, "encrypt::"),
         ("a path as people spell it", "src/os/windows.rs", "let real = std::fs::canonicalize(path)?;", "return std::fs::canonicalize(path);\n    #[allow(unreachable_code)]\n    let real = path.to_path_buf();", UNIT, "a_path_is_spelled_as_people_spell_it"),
-        ("all that it started", "src/os/windows.rs", "[\"/T\", \"/F\", \"/PID\"", "[\"/F\", \"/PID\"", UNIT, "a_program_is_killed_with_all_it_started"),
+        ("all that it started", "src/os/windows.rs", "unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };", "", UNIT, "what_an_answer_leaves_running_is_not_waited_for"),
         ("ending a process", "src/os/windows.rs", "look(pid, Process::kill);", "look(pid, |_| ());", UNIT, "a_shell_is_stepped_over_and_a_process_that_ended_is_gone"),
         ("no process has the number 0", "src/os/windows.rs", "found.filter(|_| pid != 0)", "found", UNIT, "a_shell_is_stepped_over_and_a_process_that_ended_is_gone"),
     ]

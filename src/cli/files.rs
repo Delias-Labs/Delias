@@ -17,12 +17,7 @@ pub(super) fn write_text_atomic(path: &std::path::Path, text: &str) -> Result<()
         std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("delias-tmp");
-    std::fs::write(&tmp, text)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    }
+    std::io::Write::write_all(&mut crate::os::private_file(&tmp)?, text.as_bytes())?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }

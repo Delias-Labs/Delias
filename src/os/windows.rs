@@ -1,14 +1,18 @@
-use super::{Env, STEPPED_OVER, Seen};
+use super::{Env, STEPPED_OVER, Seen, Stat};
 use std::ffi::OsString;
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::Arc;
 use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
+};
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
 };
@@ -42,7 +46,10 @@ pub fn seen(pid: u32) -> Option<Option<Seen>> {
     })?;
     // 0 is the parent of one that has none, and Windows counts its idle time
     // under it.
-    Some(found.filter(|_| pid != 0))
+    let found = found.filter(|_| pid != 0);
+    // Begun at no time: another account's, which Windows does not let us see.
+    let known = found.as_ref().is_none_or(|(_, started, _)| started != "0");
+    known.then_some(found)
 }
 
 pub fn parent_id() -> u32 {
@@ -73,13 +80,30 @@ pub fn end(pid: u32) {
     look(pid, Process::kill);
 }
 
-/// Kill a program that `start_apart` started, with all it has started.
-///
-/// Known limit: what was started by one of them that has ended is not found.
-pub fn kill_tree(pid: u32) {
-    let mut kill = Command::new("taskkill");
-    kill.args(["/T", "/F", "/PID", &pid.to_string()]);
-    kill.creation_flags(CREATE_NO_WINDOW).output().ok();
+/// A program that `start_apart` started, with all it has started: Windows
+/// keeps the list, and not by numbers, which it gives out again.
+#[derive(Clone)]
+pub struct Tree(Arc<OwnedHandle>);
+
+impl Tree {
+    /// Taken before the program has started another.
+    pub fn of(child: &Child) -> io::Result<Tree> {
+        // SAFETY: plain system calls, and nobody else has the new handle.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            // Refused for one that has ended already: it left nothing to kill.
+            AssignProcessToJobObject(job, child.as_raw_handle());
+            Ok(Tree(Arc::new(OwnedHandle::from_raw_handle(job))))
+        }
+    }
+
+    pub fn kill(&self) {
+        // SAFETY: a plain system call on a handle that is open.
+        unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };
+    }
 }
 
 /// Start a program that no Ctrl-C of the terminal's reaches, with no window of
@@ -104,14 +128,18 @@ pub fn start_apart(cmd: &mut Command) -> io::Result<Child> {
         .or_else(|_| cmd.creation_flags(apart).spawn())
 }
 
-/// The number a file or a folder keeps when it is renamed.
-pub fn number(path: &Path) -> Option<u64> {
-    let file = std::fs::OpenOptions::new()
-        .access_mode(0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)
-        .ok()?;
-    Some(winapi_util::file::information(&file).ok()?.file_index())
+pub fn stat(path: &Path) -> io::Result<Stat> {
+    let mut it = std::fs::OpenOptions::new();
+    let file = it.access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    let file = file.open(path)?;
+    let number = winapi_util::file::information(&file)?.file_index();
+    let meta = file.metadata()?;
+    Ok(Stat { meta, number })
+}
+
+/// Closed to others by the folder it is in, which is the user's own.
+pub fn private_file(path: &Path) -> io::Result<std::fs::File> {
+    std::fs::File::create(path)
 }
 
 /// `canonicalize`, spelled as programs and people spell it: it answers
@@ -200,22 +228,5 @@ mod tests {
             found.ends_with(r"\Work") && !found.starts_with(r"\\"),
             "{found}"
         );
-    }
-
-    #[test]
-    fn a_program_is_killed_with_all_it_started() {
-        let mut cmd = Command::new("cmd");
-        cmd.args(["/c", "ping -n 60 127.0.0.1"])
-            .stdout(Stdio::piped());
-        let begun = std::time::Instant::now();
-        let mut child = start_apart(&mut cmd).unwrap();
-        let mut out = child.stdout.take().unwrap();
-        // The first words of `ping`: it runs.
-        io::Read::read_exact(&mut out, &mut [0; 8]).unwrap();
-        kill_tree(child.id());
-        child.wait().unwrap();
-        // The pipe is closed by the last process that holds it.
-        io::Read::read_to_end(&mut out, &mut Vec::new()).unwrap();
-        assert!(begun.elapsed().as_secs() < 30, "`ping` went on to its end");
     }
 }

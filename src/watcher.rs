@@ -7,6 +7,7 @@
 //! the cursor never lands mid-line, never goes backwards silently, and a daemon
 //! that was down catches up on the next start.
 
+use crate::os::Stat;
 use crate::project::Moves;
 use crate::store::{Cursor, Store};
 use crate::transcript::{Entry, parse_chunk};
@@ -570,7 +571,7 @@ pub fn agent_save_due(
         return Ok(None);
     }
     let mut file = std::fs::File::open(&path)?;
-    let meta = file.metadata()?;
+    let meta = crate::os::stat(&path)?;
     let size = meta.len();
     let now = store.lock().unwrap().mode_of(&crate::mode::Who {
         session: session.map(str::to_string),
@@ -862,7 +863,7 @@ fn calls_for(paths: &[PathBuf], most: usize) -> u64 {
         };
         let mut pos = match codex_session(path) {
             Some(_) => import_end(&mut file).unwrap_or(0),
-            None => file.metadata().map(|m| copied_end(path, &m)).unwrap_or(0),
+            None => crate::os::stat(path).map_or(0, |m| copied_end(path, &m)),
         };
         // What the call being filled holds, and the range being cut.
         let (mut call, mut chars) = (0usize, 0usize);
@@ -1082,18 +1083,18 @@ pub(crate) fn codex_session(path: &Path) -> Option<CodexSession> {
 /// than one pass, with the watcher looking in between, is read in part.
 /// And a filesystem that keeps no birth time copies nothing here — but such a
 /// file already looks like history, and is followed from its end.
-fn copied_end(path: &Path, meta: &std::fs::Metadata) -> u64 {
+fn copied_end(path: &Path, meta: &Stat) -> u64 {
     copied_from(path, meta).0
 }
 
 /// `copied_end`, and the transcript the copy came from.
-fn copied_from(path: &Path, meta: &std::fs::Metadata) -> (u64, Option<PathBuf>) {
+fn copied_from(path: &Path, meta: &Stat) -> (u64, Option<PathBuf>) {
     // Remembered for the file as it is: until a new session's cursor moves,
     // every event would look again, and a file that opens with old lines but
     // is no copy makes each look read the whole directory.
     type Seen = (PathBuf, Option<i64>, u64, Option<PathBuf>);
     static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
-    let id = file_id(path);
+    let id = file_id(meta);
     if let Some(found) = SEEN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1352,13 +1353,11 @@ fn ingest_window(
     // them made two cursors, and every byte was extracted twice.
     let spelled = path;
     let path = &canonical(path);
-    // Before its size: of a file that took its place in between, the number is
-    // another at the next look, and it is read from its start.
-    let inode = file_id(path);
-    let meta = match std::fs::metadata(path) {
+    let meta = match crate::os::stat(path) {
         Ok(m) => m,
         Err(_) => return Ok((0, false)), // vanished between event and read
     };
+    let inode = file_id(&meta);
     let size = meta.len();
     let at = |offset, session_id| Cursor {
         inode,
@@ -1852,8 +1851,8 @@ fn job_payload(
     })
 }
 
-fn file_id(path: &Path) -> Option<i64> {
-    Some(crate::os::number(path)? as i64)
+fn file_id(meta: &Stat) -> Option<i64> {
+    Some(meta.number as i64)
 }
 
 /// Read every transcript that grew while the daemon was not running.
@@ -1915,12 +1914,12 @@ fn distil_parked(
         go_on()?;
         let path = Path::new(&path_str);
         let file = std::fs::File::open(path).ok();
-        let meta = file.as_ref().and_then(|f| f.metadata().ok());
+        let meta = crate::os::stat(path).ok();
         let cursor = store.lock().unwrap().cursor(&path_str)?;
         // Gone, replaced or cut short since it was parked: the bytes below
         // the mark are no longer that history, whatever they are now.
         let same_file = meta.as_ref().is_some_and(|m| {
-            m.len() >= history_end && cursor.as_ref().is_some_and(|c| c.inode == file_id(path))
+            m.len() >= history_end && cursor.as_ref().is_some_and(|c| c.inode == file_id(m))
         });
         let (Some(file), true) = (file, same_file) else {
             store.lock().unwrap().clear_history_end(&path_str)?;

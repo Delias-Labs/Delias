@@ -1724,15 +1724,7 @@ pub fn export(config: &Config, out: Option<std::path::PathBuf>) -> Result<()> {
     match out {
         Some(path) => {
             // Everything the agent knows about the user: owner-only, like the store.
-            let mut f = std::fs::OpenOptions::new();
-            f.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut f, 0o600);
-            let mut file = f.open(&path)?;
-            // `mode` only applies to a new file; an older export keeps its own.
-            #[cfg(unix)]
-            file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
-            std::io::Write::write_all(&mut file, text.as_bytes())?;
+            std::io::Write::write_all(&mut crate::os::private_file(&path)?, text.as_bytes())?;
             println!("· {} memories written to {}", rows.len(), path.display());
         }
         None => {

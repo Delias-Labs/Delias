@@ -1,6 +1,6 @@
-use super::{Env, STEPPED_OVER, Seen};
+use super::{Env, STEPPED_OVER, Seen, Stat};
 use std::io;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -107,11 +107,20 @@ pub fn end(pid: u32) {
     Command::new("kill").arg(pid.to_string()).status().ok();
 }
 
-/// Kill a program that `start_apart` started, with all it has started.
-pub fn kill_tree(pid: u32) {
-    // SAFETY: a plain system call; a group already gone is an error ignored.
-    unsafe {
-        libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+/// A program that `start_apart` started, with all it has started.
+#[derive(Clone)]
+pub struct Tree(libc::pid_t);
+
+impl Tree {
+    pub fn of(child: &Child) -> io::Result<Tree> {
+        Ok(Tree(child.id() as libc::pid_t))
+    }
+
+    pub fn kill(&self) {
+        // SAFETY: a plain system call; a group already gone is an error ignored.
+        unsafe {
+            libc::killpg(self.0, libc::SIGKILL);
+        }
     }
 }
 
@@ -121,9 +130,20 @@ pub fn start_apart(cmd: &mut Command) -> io::Result<Child> {
     cmd.process_group(0).spawn()
 }
 
-/// The number a file or a folder keeps when it is renamed.
-pub fn number(path: &Path) -> Option<u64> {
-    Some(std::fs::metadata(path).ok()?.ino())
+pub fn stat(path: &Path) -> io::Result<Stat> {
+    let meta = std::fs::metadata(path)?;
+    let number = meta.ino();
+    Ok(Stat { meta, number })
+}
+
+/// A file for its owner alone, empty, from its first moment on.
+pub fn private_file(path: &Path) -> io::Result<std::fs::File> {
+    let mut it = std::fs::OpenOptions::new();
+    let file = it.create(true).truncate(true).write(true).mode(0o600);
+    let file = file.open(path)?;
+    // `mode` is for a new one; one that was there has its own.
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(file)
 }
 
 /// `canonicalize`, as Windows needs more than that.
@@ -141,6 +161,19 @@ pub fn lock_dir(dir: &Path) -> io::Result<std::fs::File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Also over one that others could read.
+    #[test]
+    fn a_private_file_is_closed_before_anything_is_in_it() {
+        let path = crate::store::scratch("delias-private").join("settings");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        for _ in 0..2 {
+            let meta = private_file(&path).unwrap().metadata().unwrap();
+            assert_eq!((meta.mode() & 0o777, meta.len()), (0o600, 0));
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
 
     /// A home such as `/home/jos\xe9` reaches the next daemon as it is.
     #[test]

@@ -197,12 +197,8 @@ impl Config {
 
         // Holds an API key, so it is written owner-only and atomically.
         let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&root)?)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-        }
+        let text = serde_json::to_string_pretty(&root)?;
+        std::io::Write::write_all(&mut crate::os::private_file(&tmp)?, text.as_bytes())?;
         std::fs::rename(&tmp, &path)
     }
 
