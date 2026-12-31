@@ -17,15 +17,6 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 # --- what are we running on -------------------------------------------------
 
-# Git Bash and its like, where the installer for Windows does the work.
-case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*)
-    # Fetched here: curl goes through HTTPS_PROXY, and Windows' own PowerShell does not.
-    curl -fsSL "https://raw.githubusercontent.com/$REPO/main/install.ps1" |
-      powershell.exe -NoProfile -ExecutionPolicy Bypass -Command 'iex ([Console]::In.ReadToEnd())'
-    exit ;;
-esac
-
 target() {
   os=$(uname -s)
   arch=$(uname -m)
@@ -47,6 +38,15 @@ elif command -v wget >/dev/null 2>&1; then
 else
   die "need curl or wget"
 fi
+
+# Git Bash and its like, where the installer for Windows does the work.
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    # Fetched here: it goes through HTTPS_PROXY, and Windows' own PowerShell does not.
+    fetch "https://raw.githubusercontent.com/$REPO/main/install.ps1" - |
+      powershell.exe -NoProfile -ExecutionPolicy Bypass -Command 'iex ([Console]::In.ReadToEnd())'
+    exit ;;
+esac
 
 # Whichever of the two spellings this machine has.
 if command -v sha256sum >/dev/null 2>&1; then

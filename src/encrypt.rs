@@ -94,7 +94,7 @@ impl Place {
         // the process happened to start in, and be lost from the next one.
         let base = crate::os::config_dir().context(
             "there is no home or config directory to keep the store's key in: \
-             set HOME, XDG_CONFIG_HOME or DELIAS_KEY_FILE",
+             give the full path of a file for it in DELIAS_KEY_FILE",
         )?;
         Ok(Self::File(keys_in(&base.join("delias"), &dir)))
     }
@@ -294,7 +294,8 @@ pub fn connect(path: &Path, place: &Place) -> Result<Connection> {
 
 /// The store's file itself, at the end of the links from `path`, made yet or not.
 fn own_file(path: &Path) -> PathBuf {
-    let next = |at: &PathBuf| Some(at.with_file_name(std::fs::read_link(at).ok()?));
+    // A `..` in one is of the folder it is in, which can be behind a link too.
+    let next = |at: &PathBuf| Some(store_dir(at).join(std::fs::read_link(at).ok()?));
     // Links in a ring have no end: Linux gives up after as many.
     let links = std::iter::successors(Some(path.into()), next).take(40);
     crate::os::real(path).unwrap_or_else(|_| links.last().unwrap_or_default())
@@ -681,6 +682,18 @@ mod tests {
             assert_eq!(found(store, "replica").len(), 2);
         }
         assert_eq!(std::fs::read_link(&a).unwrap(), Path::new("next.db"));
+    }
+
+    #[test]
+    fn a_link_in_a_linked_folder_leads_on_from_where_the_folder_is() {
+        let base = dir("linked");
+        let there = base.join("disk").join("data");
+        std::fs::create_dir_all(&there).unwrap();
+        let to = Path::new("..").join("real.db");
+        crate::os::link(to, there.join("delias.db")).unwrap();
+        crate::os::link(&there, base.join("home")).unwrap();
+        let file = own_file(&base.join("home").join("delias.db"));
+        assert_eq!(store_dir(&file), store_dir(&base.join("disk").join("x")));
     }
 
     #[test]

@@ -2709,7 +2709,7 @@ mod tests {
     fn a_server_named_localhost_is_asked_at_its_nearest_address_first() {
         let near = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = near.local_addr().unwrap().port();
-        let _far = std::net::TcpListener::bind(("::1", port));
+        let _far = std::net::TcpListener::bind(("::1", port)).unwrap();
         std::thread::spawn(move || {
             let (mut call, _) = near.accept().unwrap();
             // Windows breaks off a call that is closed with its request unread.

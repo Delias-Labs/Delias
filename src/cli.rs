@@ -296,6 +296,11 @@ pub fn move_label(config: &Config, id: &str, mode: &str) -> Result<()> {
 pub fn relocate(config: &Config, from: &std::path::Path, to: &std::path::Path) -> Result<()> {
     // Looked at here and not in the daemon, which any program can call: a look
     // at a network address gives that computer the user's login.
+    let named = |path: &std::path::Path| match path.to_str() {
+        Some(name) => crate::os::spelled(name).into(),
+        None => path.to_path_buf(),
+    };
+    let (from, to) = (&named(from), &named(to));
     let to = match crate::os::real(to) {
         Ok(to) if to.is_dir() => to.to_string_lossy().into_owned(),
         _ => anyhow::bail!("{} is not a folder", to.display()),

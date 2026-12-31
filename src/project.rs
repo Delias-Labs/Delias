@@ -57,14 +57,14 @@ fn walk_up(dir: &Path) -> PathBuf {
 /// included — their gitdir sits under `.git/modules/` instead.
 fn main_worktree(here: &Path, gitdir_line: &str) -> Option<PathBuf> {
     let raw = crate::os::spelled(gitdir_line.trim().strip_prefix("gitdir:")?.trim());
-    let path = Path::new(&raw);
+    let raw = Path::new(&raw);
+    // `/mnt/c/repo`, which git in WSL wrote, is a folder of another system.
+    if raw.has_root() && !raw.is_absolute() {
+        return None;
+    }
     // git writes an absolute path, but a relative one is legal and resolves
     // against the directory holding the `.git` file.
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        here.join(path)
-    };
+    let path = here.join(raw);
 
     // .../.git/worktrees/<name> — drop the last two components and check that
     // what remains really is a `.git` directory before trusting it.
@@ -349,7 +349,13 @@ mod tests {
     fn a_folder_that_is_gone_has_one_name_too() {
         let mut moves = Moves::default();
         moves.seen(Some("x".into()), r"C:\w\x");
-        for src in [r"C:\w\x\src", r"c:\w\x\src", "C:/w/x/src", "/c/w/x/src"] {
+        for src in [
+            r"C:\w\x\src",
+            r"c:\w\x\src",
+            r"\\?\C:\w\x\src",
+            "C:/w/x/src",
+            "/c/w/x/src",
+        ] {
             assert_eq!(moves.resolve(src), r"C:\w\x");
             assert_eq!(moves.follow(src), r"C:\w\x\src");
             assert_eq!(named(src), r"C:\w\x\src");
@@ -417,6 +423,11 @@ mod tests {
 
         assert_eq!(resolve(&tree), repo);
         assert_eq!(resolve(&repo), repo, "and the main one is unaffected");
+        if cfg!(windows) {
+            let wsl = "gitdir: /mnt/c/repo/.git/worktrees/review\n";
+            std::fs::write(tree.join(".git"), wsl).unwrap();
+            assert_eq!(resolve(&tree), tree);
+        }
     }
 
     #[test]

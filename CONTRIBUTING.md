@@ -57,8 +57,9 @@ cargo test --release --test perf -- --nocapture
 
 CI runs all of this on Linux, macOS, and Windows, except the performance checks, which run on Linux
 only. To build on Windows you need [Strawberry Perl](https://strawberryperl.com), and
-`OPENSSL_SRC_PERL` set to its `perl.exe` if Git's `perl` comes first on your `PATH`. The tests also
-make symbolic links, which Windows allows in its Developer Mode, and run `sh`, which comes with Git.
+`OPENSSL_SRC_PERL` set to its `perl.exe` if Git's `perl` comes first on your `PATH`. Run the tests in
+Git Bash, installed in its usual folder and started as administrator: they need its `sh`, make
+symbolic links, and open a folder of your computer by its network address.
 
 ## Code map
 

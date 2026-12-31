@@ -810,12 +810,15 @@ fn a_daemon_does_not_hold_the_folder_it_was_started_from() {
         // The folders stay what they were, also those named from there.
         .env("DELIAS_HOME", "..")
         .env("CODEX_HOME", "codex")
+        .env("CLAUDE_CONFIG_DIR", "claude")
         .status();
     assert!(start.unwrap().success());
     assert_ne!(pid(), was);
     let (_, env) = delias::os::process(pid().parse().unwrap()).unwrap();
-    let codex = env.iter().find(|(name, _)| name == "CODEX_HOME").unwrap();
-    assert!(codex.1.to_str().unwrap().ends_with(r"\project\codex"));
+    for (name, dir) in [("CODEX_HOME", "codex"), ("CLAUDE_CONFIG_DIR", "claude")] {
+        let (_, at) = env.iter().find(|(is, _)| is == name).unwrap();
+        assert!(std::path::Path::new(at).ends_with(format!(r"project\{dir}")));
+    }
     std::fs::rename(&project, d.home.join("renamed")).unwrap();
 }
 

@@ -544,9 +544,10 @@ fn install_and_doctor_keep_a_second_profile_as_it_was() {
     let claude = bin.join("claude");
     write_script(
         &claude,
-        &format!("#!/bin/sh\necho \"$@\" >> {}\n", calls.display()),
+        &format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display()),
     );
-    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let path = std::env::split_paths(SYSTEM_PATH).chain([bin]);
+    let path = std::env::join_paths(path).unwrap().into_string().unwrap();
     let dir = config_dir.to_string_lossy().into_owned();
     let extra = [("CLAUDE_CONFIG_DIR", dir.as_str()), ("PATH", path.as_str())];
 
@@ -835,6 +836,66 @@ fn the_installer_places_the_binary_and_runs_its_install() {
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
         assert!(said.contains(&format!(">> ~/{own}\n")), "{own}: {said}");
     }
+}
+
+/// The installer for Windows places the program, also over one that runs, and
+/// leaves it there when what it has fetched is not what was published. PATH,
+/// which is this machine's own, stays: the folder is one the user chose.
+#[cfg(windows)]
+#[test]
+fn the_installer_for_windows_replaces_a_program_that_runs() {
+    let home = scratch("delias-installer");
+    let run = |command: &mut Command| {
+        let out = command.stdin(std::process::Stdio::null()).output().unwrap();
+        let said = [out.stdout, out.stderr].concat();
+        (
+            String::from_utf8_lossy(&said).into_owned(),
+            out.status.success(),
+        )
+    };
+    let built = std::path::Path::new(env!("CARGO_BIN_EXE_delias"));
+    let pack = home.join("pack.tar.gz");
+    let mut tar = Command::new(r"C:\Windows\System32\tar.exe");
+    tar.arg("-czf").arg(&pack).arg("-C");
+    let (said, ok) = run(tar.arg(built.parent().unwrap()).arg("delias.exe"));
+    assert!(ok, "{said}");
+    let mut hash = Command::new("certutil");
+    let (said, _) = run(hash.arg("-hashfile").arg(&pack).arg("SHA256"));
+    let sum = said.lines().nth(1).unwrap().to_owned();
+    let pack = std::fs::read(pack).unwrap();
+    let install = |sum: String| {
+        let pack = pack.clone();
+        let release = stub(move |request| match request.contains(".sha256 ") {
+            true => ("200 OK", format!("{sum}  delias.tar.gz\n").into()),
+            false => ("200 OK", pack.clone()),
+        });
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("install.ps1");
+        run(Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(script)
+            .env_remove("HTTPS_PROXY")
+            .env("DELIAS_BASE_URL", release)
+            .env("DELIAS_BIN_DIR", home.join("bin"))
+            .env("DELIAS_SKIP_INSTALL", "1"))
+    };
+    let (said, ok) = install(sum.clone());
+    let version = concat!("installed delias ", env!("CARGO_PKG_VERSION"));
+    assert!(ok && said.contains(version), "{said}");
+    let exe = home.join("bin").join("delias.exe");
+    let mut runs = delias_at(&exe, &home, free_port())
+        .args(["daemon", "run"])
+        .spawn()
+        .unwrap();
+    let placed = || std::fs::metadata(&exe).unwrap().created().unwrap();
+    let first = placed();
+    let (said, ok) = install("0".repeat(64));
+    assert!(!ok && said.contains("checksum mismatch"), "{said}");
+    assert_eq!(placed(), first);
+    let (said, ok) = install(sum);
+    assert!(ok, "{said}");
+    assert_ne!(placed(), first);
+    runs.kill().unwrap();
+    runs.wait().unwrap();
 }
 
 /// Wherever the plugin can put the binary, the first session installs it and
@@ -1305,6 +1366,7 @@ fn a_daemon_that_may_end_with_its_agent_is_replaced() {
     assert_eq!(wait(false), next, "it was replaced again");
     first.kill().ok();
     first.wait().unwrap();
+    assert_eq!(wait(false), next, "it ended with the first");
     // What such a daemon starts, as an update does, is another such one.
     for command in ["stop", "start"] {
         let mut daemon = delias(&home, port);
@@ -1342,7 +1404,7 @@ fn an_older_daemon_goes_on_where_the_new_one_cannot_open_the_store() {
                 let start = run(&["daemon", "start"]);
                 let said = String::from_utf8_lossy(&start.stderr).into_owned();
                 assert!(start.status.success(), "{key}: {said}");
-                assert!(said.contains("the older daemon goes on"), "{key}: {said}");
+                assert!(said.contains("the one that runs goes on"), "{key}: {said}");
                 assert!(start.stdout.is_empty(), "{key}: it says that it started");
                 assert!(began.elapsed() < Duration::from_secs(4), "{key}: it hung");
                 assert!(!was_stopped(last), "{key}: it was stopped");
@@ -1564,6 +1626,37 @@ fn the_npm_package_places_the_binary_and_runs_it() {
     assert_eq!(run(), placed);
     assert!(elsewhere.join("delias").is_file());
     assert_eq!(std::fs::read_to_string(&bin).unwrap(), shim);
+}
+
+/// The same package on Windows, with an installer that only puts the program
+/// where it is told to.
+#[cfg(windows)]
+#[test]
+fn the_npm_package_runs_the_installer_for_windows() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let package = scratch("delias-npm");
+    for file in ["package.json", "delias.js"] {
+        std::fs::copy(root.join("npm").join(file), package.join(file)).unwrap();
+    }
+    let place = format!(
+        "[void](mkdir $env:DELIAS_BIN_DIR); copy '{}' $env:DELIAS_BIN_DIR; 'placed'",
+        env!("CARGO_BIN_EXE_delias")
+    );
+    std::fs::write(package.join("install.ps1"), place).unwrap();
+    for said in ["placed", ""] {
+        let run = Command::new("node")
+            .arg(package.join("delias.js"))
+            .arg("--version")
+            .env("DELIAS_BIN_DIR", package.join("bin"))
+            .output();
+        let Ok(run) = run else {
+            eprintln!("skipped: there is no node here");
+            return;
+        };
+        let version = concat!("delias ", env!("CARGO_PKG_VERSION"));
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), version);
+        assert_eq!(String::from_utf8_lossy(&run.stderr).trim(), said);
+    }
 }
 
 /// The chat of the Claude desktop app reads settings of its own. The app from

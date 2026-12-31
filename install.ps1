@@ -12,9 +12,11 @@
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
   # Windows' own PowerShell does not look at it, and `delias` does.
   if ($env:HTTPS_PROXY) {
-    $proxy = New-Object Net.WebProxy $env:HTTPS_PROXY
+    # `user:word@host:8080` is one too.
+    $url = $env:HTTPS_PROXY -replace '^(?!\w+://)', 'http://'
+    $proxy = New-Object Net.WebProxy $url
     # Nor at the name and the password in it.
-    $name, $password = ([Uri]$env:HTTPS_PROXY).UserInfo -split ':', 2 | ForEach-Object { [Uri]::UnescapeDataString($_) }
+    $name, $password = ([Uri]$url).UserInfo -split ':', 2 | ForEach-Object { [Uri]::UnescapeDataString($_) }
     if ($name) { $proxy.Credentials = New-Object Net.NetworkCredential $name, $password }
     [Net.WebRequest]::DefaultWebProxy = $proxy
   }
@@ -78,7 +80,7 @@
     } else {
       $key.SetValue('Path', (@($bin) + @($path -split ';' | Where-Object { $_ }) -join ';'), 'ExpandString')
       # Only this call tells the programs that run, so that a new terminal knows.
-      [Environment]::SetEnvironmentVariable('DELIAS_PATH_SET', $null, 'User')
+      [Environment]::SetEnvironmentVariable('DELIAS_PATH_SET', [NullString]::Value, 'User')
       $known = $true
       Write-Host "- added $bin to your PATH; if this terminal does not find delias, open a new one"
     }

@@ -18,8 +18,11 @@ pub(super) fn write_text_atomic(path: &std::path::Path, text: &str) -> Result<()
     }
     let tmp = path.with_extension("delias-tmp");
     std::io::Write::write_all(&mut crate::os::private_file(&tmp)?, text.as_bytes())?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    let put = std::fs::rename(&tmp, path);
+    if put.is_err() {
+        std::fs::remove_file(&tmp).ok();
+    }
+    put.with_context(|| format!("writing {}", path.display()))
 }
 
 pub(super) fn read_json(path: &std::path::Path) -> Result<serde_json::Value> {

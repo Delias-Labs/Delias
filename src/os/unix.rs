@@ -112,8 +112,8 @@ pub fn end(pid: u32) {
 pub struct Tree(libc::pid_t);
 
 impl Tree {
-    pub fn of(child: &Child) -> io::Result<Tree> {
-        Ok(Tree(child.id() as libc::pid_t))
+    pub fn of(child: &Child) -> Tree {
+        Tree(child.id() as libc::pid_t)
     }
 
     pub fn kill(&self) {
@@ -131,9 +131,17 @@ pub fn start_apart(cmd: &mut Command) -> io::Result<Child> {
 }
 
 pub fn stat(path: &Path) -> io::Result<Stat> {
-    let meta = std::fs::metadata(path)?;
+    std::fs::metadata(path).map(stat_from)
+}
+
+/// The same of a file that is open, whatever has its name by now.
+pub fn stat_of(file: &std::fs::File) -> io::Result<Stat> {
+    file.metadata().map(stat_from)
+}
+
+fn stat_from(meta: std::fs::Metadata) -> Stat {
     let number = meta.ino();
-    Ok(Stat { meta, number })
+    Stat { meta, number }
 }
 
 /// A file for its owner alone, empty, from its first moment on.
@@ -143,12 +151,10 @@ pub fn private_file(path: &Path) -> io::Result<std::fs::File> {
     match it.create_new(true).open(path) {
         // `mode` is for a new one; one that was there has its own.
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            let file = it
-                .create_new(false)
-                .create(true)
-                .truncate(true)
-                .open(path)?;
+            let file = it.create_new(false).open(path)?;
+            // Emptied last: where the disk refuses, what it holds is kept.
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            file.set_len(0)?;
             Ok(file)
         }
         // Not asked twice: there are disks that refuse to change it.

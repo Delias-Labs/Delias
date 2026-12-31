@@ -605,7 +605,8 @@ fn capture(status: &serde_json::Value) {
 /// where its stderr goes; the last warnings are the part worth a glance.
 fn log(config: &Config) {
     let log = config.log_path();
-    if let Ok(text) = std::fs::read_to_string(&log) {
+    if let Ok(text) = std::fs::read(&log) {
+        let text = String::from_utf8_lossy(&text);
         let complaints: Vec<&str> = text
             .lines()
             .filter(|l| l.contains("WARN") || l.contains("ERROR"))

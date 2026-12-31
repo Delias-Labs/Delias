@@ -59,14 +59,14 @@ const STEPPED_OVER: [&str; 18] = [
 /// PowerShell writes UTF-16.
 pub fn read_text(path: &std::path::Path) -> std::io::Result<String> {
     let bytes = std::fs::read(path)?;
-    let text = match bytes.strip_prefix(&[0xff, 0xfe]) {
-        Some(wide) => {
-            let units = wide
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]));
-            String::from_utf16(&units.collect::<Vec<_>>()).ok()
-        }
-        None => String::from_utf8(bytes).ok(),
+    let wide = |unit: fn([u8; 2]) -> u16| {
+        let units = bytes.chunks_exact(2).map(|c| unit([c[0], c[1]]));
+        String::from_utf16(&units.collect::<Vec<_>>()).ok()
+    };
+    let text = match bytes[..] {
+        [0xff, 0xfe, ..] => wide(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => wide(u16::from_be_bytes),
+        _ => String::from_utf8(bytes).ok(),
     }
     .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "not UTF-8 text"))?;
     Ok(text.trim_start_matches('\u{feff}').into())
@@ -87,12 +87,13 @@ pub fn canonical(path: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// A folder's name as Windows writes it, also of one that is gone: for `C:\app`
-/// git says `C:/app`, Git Bash `/c/app`, and some editors `c:\app`. For
-/// `\\server\share` both say `//server/share`.
+/// git says `C:/app`, Git Bash `/c/app`, some editors `c:\app`, and Windows
+/// itself at times `\\?\C:\app`. For `\\server\share` git says `//server/share`.
 pub fn spelled(name: &str) -> String {
     match name.as_bytes() {
         _ if cfg!(unix) => name.into(),
         [b'/', b'/', ..] => name.replace('/', "\\"),
+        [b'\\', b'\\', b'?', b'\\', _, b':', ..] => spelled(&name[4..]),
         [b'/', drive, b'/', ..] | [drive, b':', b'/' | b'\\', ..]
             if drive.is_ascii_alphabetic() =>
         {

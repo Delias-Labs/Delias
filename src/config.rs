@@ -10,14 +10,14 @@ pub struct Config {
 
 impl Config {
     pub fn load() -> Self {
-        let home = std::env::var_os("DELIAS_HOME").map_or_else(
-            || {
+        let home = std::env::var_os("DELIAS_HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
                 crate::os::home_dir()
                     .expect("no home directory")
                     .join(".delias")
-            },
-            PathBuf::from,
-        );
+            });
         let port = std::env::var("DELIAS_PORT")
             .ok()
             .and_then(|p| p.parse().ok())

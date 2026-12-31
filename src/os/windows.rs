@@ -37,10 +37,13 @@ fn look<T>(pid: u32, take: impl Fn(&Process) -> T) -> Option<Option<T>> {
 pub fn seen(pid: u32) -> Option<Option<Seen>> {
     let found = look(pid, |p| {
         let name = p.name().to_string_lossy().to_lowercase();
-        // npx is a `node` like any other: its script says which.
-        let npx = |arg: &OsString| arg.to_string_lossy().ends_with("npx-cli.js");
+        // npx and npm are a `node` like any other: its script says which.
+        let npm = |arg: &OsString| {
+            let arg = arg.to_string_lossy();
+            arg.ends_with("npx-cli.js") || arg.ends_with("npm-cli.js")
+        };
         let shell =
-            STEPPED_OVER.contains(&name.trim_end_matches(".exe")) || p.cmd().iter().any(npx);
+            STEPPED_OVER.contains(&name.trim_end_matches(".exe")) || p.cmd().iter().any(npm);
         let parent = p.parent().map_or(0, Pid::as_u32);
         (parent, p.start_time().to_string(), shell)
     })?;
@@ -56,8 +59,9 @@ pub fn parent_id() -> u32 {
     seen(std::process::id()).flatten().map_or(0, |me| me.0)
 }
 
-/// The command line and the environment of a process of this user's; `None`
-/// where the system does not show both.
+/// The command line, in small letters, because a program is started by its name
+/// in any, and the environment of a process of this user's; `None` where the
+/// system does not show both.
 pub fn process(pid: u32) -> Option<(String, Env)> {
     let (args, env) = look(pid, |p| {
         let args: Vec<_> = p.cmd().iter().map(|a| a.to_string_lossy()).collect();
@@ -70,7 +74,8 @@ pub fn process(pid: u32) -> Option<(String, Env)> {
             .filter(|(name, _)| !name.is_empty())
             .map(|(name, value)| (name.into(), value.into()))
             .collect();
-        (args.join(" ").replacen(".exe ", " ", 1), env)
+        let args = args.join(" ").to_lowercase();
+        (args.replacen(".exe ", " ", 1), env)
     })??;
     (!env.is_empty()).then_some((args, env))
 }
@@ -81,28 +86,28 @@ pub fn end(pid: u32) {
 }
 
 /// A program that `start_apart` started, with all it has started: Windows
-/// keeps the list, and not by numbers, which it gives out again.
+/// keeps the list, and not by numbers, which it gives out again. `None` where it
+/// has no room for one.
 #[derive(Clone)]
-pub struct Tree(Arc<OwnedHandle>);
+pub struct Tree(Option<Arc<OwnedHandle>>);
 
 impl Tree {
     /// Taken before the program has started another.
-    pub fn of(child: &Child) -> io::Result<Tree> {
+    pub fn of(child: &Child) -> Tree {
         // SAFETY: plain system calls, and nobody else has the new handle.
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if job.is_null() {
-                return Err(io::Error::last_os_error());
-            }
             // Refused for one that has ended already: it left nothing to kill.
             AssignProcessToJobObject(job, child.as_raw_handle());
-            Ok(Tree(Arc::new(OwnedHandle::from_raw_handle(job))))
+            Tree((!job.is_null()).then(|| Arc::new(OwnedHandle::from_raw_handle(job))))
         }
     }
 
     pub fn kill(&self) {
-        // SAFETY: a plain system call on a handle that is open.
-        unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };
+        if let Some(job) = &self.0 {
+            // SAFETY: a plain system call on a handle that is open.
+            unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+        }
     }
 }
 
@@ -131,8 +136,12 @@ pub fn start_apart(cmd: &mut Command) -> io::Result<Child> {
 pub fn stat(path: &Path) -> io::Result<Stat> {
     let mut it = std::fs::OpenOptions::new();
     let file = it.access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
-    let file = file.open(path)?;
-    let number = winapi_util::file::information(&file)?.file_index();
+    stat_of(&file.open(path)?)
+}
+
+/// The same of a file that is open, whatever has its name by now.
+pub fn stat_of(file: &std::fs::File) -> io::Result<Stat> {
+    let number = winapi_util::file::information(file)?.file_index();
     let meta = file.metadata()?;
     Ok(Stat { meta, number })
 }
@@ -146,6 +155,10 @@ pub fn private_file(path: &Path) -> io::Result<std::fs::File> {
 /// Whether the disk may be asked about a folder that anybody can have named.
 /// One without a drive letter can be `\\server\share`, and with any question
 /// about that one Windows gives the server the user's login.
+///
+/// Known limit: a link on a drive that leads to a server is followed. Whoever
+/// works in such a folder has been there, and a plain disk can be behind a link
+/// that has no letter either.
 pub fn may_look(path: &Path) -> bool {
     let Some(Component::Prefix(start)) = path.components().next() else {
         return false;
@@ -215,14 +228,20 @@ mod tests {
 
     #[test]
     fn npx_is_stepped_over_and_another_script_is_not() {
-        for (script, wrapper) in [("npx-cli.js", true), ("server.js", false)] {
-            let mut node = Command::new("findstr")
+        for (script, wrapper) in [
+            ("npx-cli.js", true),
+            ("npm-cli.js", true),
+            ("server.js", false),
+        ] {
+            let mut node = Command::new("FINDSTR.EXE")
                 .arg(script)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .spawn()
                 .unwrap();
             let (_, _, stepped_over) = seen(node.id()).flatten().unwrap();
+            let (args, _) = process(node.id()).unwrap();
+            assert_eq!(args, format!("findstr {script}"));
             node.kill().unwrap();
             node.wait().unwrap();
             assert_eq!(stepped_over, wrapper, "{script}");

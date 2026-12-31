@@ -417,10 +417,10 @@ impl ApiClient {
             if ended && self.running().is_none() {
                 break;
             }
-            // It could not open the store, and has left the older one alone.
+            // It could not open the store, and has left the other one alone.
             if ended && self.healthy() {
                 eprintln!(
-                    "· the new version could not start, so the older daemon goes on; see {}",
+                    "· a new daemon could not start, so the one that runs goes on; see {}",
                     self.log.display()
                 );
                 return Ok(());
@@ -506,12 +506,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_daemon_that_is_not_there_is_not_waited_for() {
-        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = taken.local_addr().unwrap().port();
-        drop(taken);
         let client = ApiClient::new(&crate::config::Config {
             home: crate::store::scratch("delias-nobody"),
-            port,
+            port: 1,
         });
         let begun = std::time::Instant::now();
         assert!(!client.healthy());

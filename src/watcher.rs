@@ -571,7 +571,7 @@ pub fn agent_save_due(
         return Ok(None);
     }
     let mut file = std::fs::File::open(&path)?;
-    let meta = crate::os::stat(&path)?;
+    let meta = crate::os::stat_of(&file)?;
     let size = meta.len();
     let now = store.lock().unwrap().mode_of(&crate::mode::Who {
         session: session.map(str::to_string),
@@ -863,7 +863,7 @@ fn calls_for(paths: &[PathBuf], most: usize) -> u64 {
         };
         let mut pos = match codex_session(path) {
             Some(_) => import_end(&mut file).unwrap_or(0),
-            None => crate::os::stat(path).map_or(0, |m| copied_end(path, &m)),
+            None => crate::os::stat_of(&file).map_or(0, |m| copied_end(path, &m)),
         };
         // What the call being filled holds, and the range being cut.
         let (mut call, mut chars) = (0usize, 0usize);
@@ -1909,7 +1909,7 @@ fn distil_parked(
         go_on()?;
         let path = Path::new(&path_str);
         let file = std::fs::File::open(path).ok();
-        let meta = crate::os::stat(path).ok();
+        let meta = file.as_ref().and_then(|f| crate::os::stat_of(f).ok());
         let cursor = store.lock().unwrap().cursor(&path_str)?;
         // Gone, replaced or cut short since it was parked: the bytes below
         // the mark are no longer that history, whatever they are now.

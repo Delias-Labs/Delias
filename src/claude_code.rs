@@ -414,7 +414,7 @@ fn run(
             stopping()
         };
         let child = crate::os::start_apart(&mut cmd)?;
-        let tree = Tree::of(&child)?;
+        let tree = Tree::of(&child);
         trees.push((child.id(), tree.clone()));
         let running = Running(child.id());
         (child, tree, running)

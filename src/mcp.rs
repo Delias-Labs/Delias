@@ -1099,6 +1099,22 @@ mod tests {
     }
 
     #[test]
+    fn the_footer_names_the_folder_and_the_project() {
+        let home = crate::os::home_dir().unwrap();
+        let footer = |cwd: &std::path::Path| {
+            let state = serde_json::json!({
+                "config": {"statusline_items": ["current-dir", "project-name"]},
+                "thread": {"workspace": {"cwd": cwd}}});
+            super::footer(&state, "delias")
+        };
+        let app = format!("~{0}work{0}app · app · delias", std::path::MAIN_SEPARATOR);
+        assert_eq!(footer(&home.join("work").join("app")), app);
+        assert!(footer(&home).starts_with("~ · "));
+        let other = home.with_file_name("no-such-user");
+        assert!(footer(&other).starts_with(other.to_str().unwrap()));
+    }
+
+    #[test]
     fn render_shows_what_the_model_needs_to_act() {
         let backend = Backend::Direct(store(), Arc::new(None));
         let mut new = NewMemory::new("deploys run on GitHub Actions");

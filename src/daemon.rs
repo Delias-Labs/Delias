@@ -361,8 +361,9 @@ async fn serve(
     // while it was down; extraction drains the queue behind it.
     crate::watcher::spawn(state.store.clone());
     // A new version, looked for once a day (a minute in, so a start is never
-    // held up by the network), and installed only if the user said so.
-    {
+    // held up by the network), and installed only if the user said so. Not by a
+    // daemon that ends with its agent: the install would end halfway with both.
+    if !crate::api_client::ends_with_agent() {
         let (store, log) = (state.store.clone(), config.log_path());
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(60));
@@ -1837,7 +1838,7 @@ async fn shelf(
 
 #[derive(Deserialize)]
 struct RelocateBody {
-    /// Both as `cli::relocate` found them.
+    /// Both as `cli::relocate` found them, which looks at network folders too.
     from: String,
     to: String,
 }
@@ -1855,6 +1856,10 @@ async fn relocate(
         .any(|p| !std::path::Path::new(p).is_absolute())
     {
         return Err(err(StatusCode::BAD_REQUEST, "give both folders in full"));
+    }
+    if crate::project::stands(&from) {
+        let why = format!("{from} is still there, so nothing was moved from it");
+        return Err(err(StatusCode::CONFLICT, why));
     }
     let store = state.store.lock().unwrap();
     if !store.holds_project(&from)? {

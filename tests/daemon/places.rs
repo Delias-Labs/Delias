@@ -181,9 +181,12 @@ fn a_move_made_unseen_is_told_with_a_command() {
             "{from}: {said}"
         );
     }
-    let short = serde_json::json!({"from": "ws/app", "to": at("new")});
-    let (status, _) = d.answer("POST", "/api/projects/moved", Some(short));
-    assert_eq!(status, 400);
+    // Whoever asks the daemon itself.
+    for (from, code) in [("ws/app".into(), 400), (at("stayed"), 409)] {
+        let asked = serde_json::json!({"from": from, "to": at("new")});
+        let (status, _) = d.answer("POST", "/api/projects/moved", Some(asked));
+        assert_eq!(status, code);
+    }
     // What the command of 0.1.3 asks, with no look at the folders.
     let old = serde_json::json!({"from": at("stayed"), "to": at("nowhere")});
     let (status, _) = d.answer("POST", "/api/projects/relocate", Some(old));
@@ -240,15 +243,22 @@ fn a_claude_code_folder_is_followed_where_this_computer_has_it() {
 
 /// PowerShell reads what a program prints in the code page of its console.
 #[test]
-fn the_projects_in_status_are_read_alike_in_every_code_page() {
+fn json_is_read_alike_in_every_code_page() {
     let d = Daemon::start();
     d.save("the parser is written by hand", "", "/José/app");
-    let (said, _) = d.cli(&["status"]);
-    let (_, json) = said.split_once('{').unwrap();
-    let json = format!("{{{}}}", json.rsplit_once('}').unwrap().0);
-    assert!(json.is_ascii() || cfg!(unix), "{json}");
-    let status: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert!(status.to_string().contains("/José/app"), "{status}");
+    for args in [
+        &["status"][..],
+        &["search", "parser", "--json"],
+        &["export"],
+    ] {
+        let (said, _) = d.cli(args);
+        let start = said.find(['{', '[']).unwrap();
+        let end = said.rfind(['}', ']']).unwrap();
+        let json = &said[start..=end];
+        assert!(json.is_ascii() || cfg!(unix), "{json}");
+        let read: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert!(read.to_string().contains("/José/app"), "{args:?}: {read}");
+    }
 }
 
 /// For `C:\app` git writes `C:/app`, some editors `c:\app`, and Git Bash `/c/app`.
@@ -262,28 +272,33 @@ fn a_folder_is_one_project_however_it_is_spelled() {
     d.save("the walrus eats at noon", "claude-code", &app);
     let slashes = app.replace('\\', "/");
     let bash = format!("/{}{}", &lower[..1], &slashes[2..]);
-    for folder in [slashes, lower, bash] {
-        let saved = d.save(&format!("a note from {folder}"), "claude-code", &folder);
+    for folder in [&slashes, &lower, &bash] {
+        let saved = d.save(&format!("a note from {folder}"), "claude-code", folder);
         assert_eq!(saved["project"], app);
         let (shown, _) = d.hook("session-start", serde_json::json!({ "cwd": folder }));
         assert!(shown.contains("walrus"), "{folder}");
-        let (listed, _) = d.cli(&["list", "-p", &folder]);
+        let (listed, _) = d.cli(&["list", "-p", folder]);
         assert!(listed.contains("walrus"), "{folder}: {listed}");
     }
+    std::fs::rename(&app, format!("{app}2")).unwrap();
+    let (said, ok) = d.cli(&["relocate", &bash, &format!("{bash}2")]);
+    assert!(ok && said.contains("moved 4 notes"), "{said}");
 }
 
 /// A project named by a link to it is read where a save through the link is
 /// stored. A folder with memory of its own is still read by its name, even
 /// with a repository around it, and so is a path that became a link.
-#[cfg(unix)]
 #[test]
 fn a_project_named_through_a_link_is_read_where_it_is_saved() {
     let d = Daemon::start();
-    let base = std::fs::canonicalize(&d.home).unwrap();
-    let at = |p: &str| base.join(p).to_string_lossy().into_owned();
+    let base = delias::os::real(&d.home).unwrap();
+    let at = |p: &str| {
+        let whole = base.join(p).to_string_lossy().into_owned();
+        whole.replace('/', std::path::MAIN_SEPARATOR_STR)
+    };
     std::fs::create_dir_all(at("app/src")).unwrap();
     std::fs::create_dir_all(at("outer/notes")).unwrap();
-    std::os::unix::fs::symlink(at("app"), at("link")).unwrap();
+    link(at("app"), at("link")).unwrap();
     // Before `app` and `outer` are repositories.
     let old = d.save("the walrus eats at noon", "claude-code", &at("outer/notes"));
     std::fs::create_dir(at("app/.git")).unwrap();
@@ -331,7 +346,7 @@ fn a_project_named_through_a_link_is_read_where_it_is_saved() {
     let (all, _) = d.cli(&["list", "--all", "-p", &at("outer/notes")]);
     assert!(all.contains("walrus") && !all.contains("otter"), "{all}");
     // And hides nothing from a link to the folder, saved to the repository.
-    std::os::unix::fs::symlink(at("outer/notes"), at("to-notes")).unwrap();
+    link(at("outer/notes"), at("to-notes")).unwrap();
     d.save("the heron waits", "claude-code", &at("to-notes"));
     assert!(listed("to-notes").to_string().contains("heron"));
 
@@ -342,7 +357,7 @@ fn a_project_named_through_a_link_is_read_where_it_is_saved() {
     }
     d.save("the badger digs", "claude-code", &at("left"));
     std::fs::remove_dir(at("left")).unwrap();
-    std::os::unix::fs::symlink(at("copy"), at("left")).unwrap();
+    link(at("copy"), at("left")).unwrap();
     d.save("the lynx hides", "claude-code", &at("copy"));
     assert!(listed("left").to_string().contains("badger"));
 
@@ -352,9 +367,11 @@ fn a_project_named_through_a_link_is_read_where_it_is_saved() {
     std::fs::create_dir(at("wt")).unwrap();
     let gitdir = format!("gitdir: {}", at("app/.git/worktrees/wt"));
     std::fs::write(at("wt/.git"), gitdir).unwrap();
-    std::os::unix::fs::symlink(at("wt"), at("to-wt")).unwrap();
+    link(at("wt"), at("to-wt")).unwrap();
     d.hook("session-start", serde_json::json!({"cwd": at("app")}));
-    std::fs::remove_file(at("link")).unwrap();
+    let left = at("link");
+    let gone = std::fs::remove_file(&left).or_else(|_| std::fs::remove_dir(&left));
+    gone.unwrap();
     std::fs::rename(at("app"), at("app2")).unwrap();
     d.hook("session-start", serde_json::json!({"cwd": at("app2")}));
     assert!(listed("app2").to_string().contains("parser"));

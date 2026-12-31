@@ -399,6 +399,17 @@ fn register_leaves_no_temp_file_behind() {
     assert!(!path.with_extension("delias-tmp").exists());
 }
 
+/// Windows lets nobody replace a file that another program holds open, as no
+/// system lets a file replace a folder.
+#[test]
+fn a_file_that_cannot_be_replaced_is_named_and_leaves_no_copy() {
+    let path = crate::store::scratch("delias-held").join("settings.json");
+    std::fs::create_dir(&path).unwrap();
+    let err = super::files::write_text_atomic(&path, "{}").unwrap_err();
+    assert!(format!("{err:#}").contains("settings.json"), "{err:#}");
+    assert!(!path.with_extension("delias-tmp").exists());
+}
+
 /// A settings file kept in a dotfiles repository is written there, and the
 /// link to it stays a link.
 #[test]
@@ -430,12 +441,19 @@ fn a_text_is_read_whatever_program_saved_it() {
         port: 0,
     };
     let path = config.home.join("text");
-    for wide in [false, true] {
+    let wide = [
+        None,
+        Some(u16::to_le_bytes as fn(_) -> _),
+        Some(u16::to_be_bytes),
+    ];
+    for unit in wide {
         let save = |path: &std::path::Path, text: &str| {
             let text = format!("\u{feff}{text}");
-            let units = text.encode_utf16().flat_map(u16::to_le_bytes);
-            let bytes = if wide { units.collect() } else { text.into() };
-            std::fs::write::<_, Vec<u8>>(path, bytes).unwrap();
+            let bytes = match unit {
+                Some(unit) => text.encode_utf16().flat_map(unit).collect(),
+                None => text.into_bytes(),
+            };
+            std::fs::write(path, bytes).unwrap();
         };
         save(&path, r#"{"model": "größe"}"#);
         assert_eq!(read_json(&path).unwrap()["model"], "größe");
@@ -549,19 +567,14 @@ fn hooks_install_without_disturbing_foreign_ones() {
 
 #[test]
 fn installing_hooks_twice_changes_nothing() {
-    let path = tmp_config("{}");
-    assert_eq!(
-        install_hooks(&path, "/bin/delias").unwrap(),
-        crate::hook::EVENTS.len()
-    );
-    assert_eq!(install_hooks(&path, "/bin/delias").unwrap(), 0);
-    assert_eq!(
-        read_json(&path).unwrap()["hooks"]["PreCompact"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    for exe in ["/bin/delias", "/my tools/delias-dev"] {
+        for file in ["settings.json", "hooks.json"] {
+            let path = tmp_config("{}").with_file_name(file);
+            let events = crate::hook::EVENTS.len();
+            assert_eq!(install_hooks(&path, exe).unwrap(), events);
+            assert_eq!(install_hooks(&path, exe).unwrap(), 0, "{exe} in {file}");
+        }
+    }
 }
 
 #[cfg(unix)]
