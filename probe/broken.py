@@ -71,6 +71,7 @@ else:
         ("a network address, said to be gone", "src/daemon.rs", " && crate::os::may_look(p)", "", UNIT, "a_network_folder_is_not_said_to_be_gone"),
         ("a folder on another computer that was left", "src/project.rs", "        self.moved.retain(|from, _| ask(from));\n", "", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
         ("a folder on another computer that is known", "src/project.rs", "        self.known.retain(|_, at| ask(at));\n", "", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
+        ("a move told on another system", "src/project.rs", "crate::os::may_look(place) || !place.is_absolute()", "crate::os::may_look(place)", UNIT, "what_was_said_before_a_move_is_kept_where_the_folder_is_now"),
         ("a folder on another computer has no number", "src/project.rs", "is_dir(dir).then(|| crate::os::stat(Path::new(dir)))", "Some(crate::os::stat(Path::new(dir)))", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
         ("relocate from a network folder that stands", "src/daemon.rs", "now.is_dir() && now.as_os_str() == from.as_str()", "crate::project::stands(&from)", DAEMON, "a_move_made_unseen_is_told_with_a_command"),
         ("a hook that a Mac wrote", "src/cli/claude.rs", "let foreign = cfg!(windows) && ", "let foreign = false && ", UNIT, "a_hook_another_system_wrote_is_not_ours"),

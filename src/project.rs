@@ -170,8 +170,12 @@ impl Moves {
         self.known
             .retain(|_, at| !carried.values().any(|c| c == at));
         self.known.extend(carried);
-        // A folder that may not be asked about is never known to be gone.
-        let ask = |place: &str| crate::os::may_look(Path::new(place));
+        // A folder at a network address, not asked about, is never known to be
+        // gone. One of another system is.
+        let ask = |place: &str| {
+            let place = Path::new(place);
+            crate::os::may_look(place) || !place.is_absolute()
+        };
         self.known.retain(|_, at| ask(at));
         self.moved.retain(|from, _| ask(from));
     }

@@ -194,16 +194,16 @@ fn a_session_in_a_moved_folder_brings_its_memory() {
 
     // Three moves on, the first name still leads there, and a folder moved
     // back is where it was, as is one that took the name another had left.
-    s.relocate(&at("1"), &at("2")).unwrap();
-    s.relocate(&at("2"), &at("3")).unwrap();
-    s.relocate(&at("3"), &at("4")).unwrap();
-    assert_eq!(s.moves().unwrap().follow(&at("1/x")), at("4/x"));
-    s.relocate(&at("4"), &at("other")).unwrap();
-    s.relocate(&at("other"), &at("4")).unwrap();
-    assert_eq!(s.moves().unwrap().follow(&at("4")), at("4"));
-    s.relocate(&at("5"), &at("4")).unwrap();
-    s.relocate(&at("6"), &at("5")).unwrap();
-    assert_eq!(s.moves().unwrap().follow(&at("5")), at("5"));
+    s.relocate("/1", "/2").unwrap();
+    s.relocate("/2", "/3").unwrap();
+    s.relocate("/3", "/4").unwrap();
+    assert_eq!(s.moves().unwrap().follow("/1/x"), "/4/x");
+    s.relocate("/4", &at("other")).unwrap();
+    s.relocate(&at("other"), "/4").unwrap();
+    assert_eq!(s.moves().unwrap().follow("/4"), "/4");
+    s.relocate("/5", "/4").unwrap();
+    s.relocate("/6", "/5").unwrap();
+    assert_eq!(s.moves().unwrap().follow("/5"), "/5");
 
     // A link left where it was is the same folder, not one that stayed.
     go("b", "d");
