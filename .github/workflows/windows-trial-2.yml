@@ -38,7 +38,7 @@ jobs:
               "e2e": {},
               # The two cases that the last run changed.
               "killed": {"shard": "1 1 'all that it started' 1"},
-              "gone": {"shard": "1 1 'a folder that is gone' 1"},
+              "port": {"shard": "1 1 'a port that is answered' 2"},
               # What a Mac cannot show; it has seen the cases before.
               **{f"broken{n}": {"shard": f'{n} 6 "the MCP server\'s daemon is marked"'} for n in range(1, 7)},
           }

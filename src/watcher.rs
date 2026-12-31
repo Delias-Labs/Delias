@@ -1003,11 +1003,10 @@ pub fn sources() -> Vec<(PathBuf, usize)> {
 /// /var is a symlink to /private/var, and comparing a resolved path with a raw
 /// root rejects perfectly legitimate transcripts.
 pub fn is_followed(path: &Path) -> bool {
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    sources().iter().any(|(root, _)| {
-        let root = root.canonicalize().unwrap_or_else(|_| root.clone());
-        path.starts_with(root)
-    })
+    let path = canonical(path);
+    sources()
+        .iter()
+        .any(|(root, _)| path.starts_with(canonical(root)))
 }
 
 /// What a Codex rollout says about itself in its first line.

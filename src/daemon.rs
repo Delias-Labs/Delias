@@ -191,13 +191,14 @@ pub fn run(config: Config) -> anyhow::Result<()> {
     if db.exists() {
         crate::encrypt::connect(&db, &crate::encrypt::Place::for_store(&db)?)?;
     }
-    crate::api_client::ApiClient::new(&config).take_over();
+    let client = crate::api_client::ApiClient::new(&config);
+    client.take_over();
     // The port first. A second daemon started in a race used to spawn its
     // workers, claim a job, and only then find the port taken and exit —
     // leaving that job stranded. (Jobs a stopped daemon left running are put
     // back by the extraction loop, once they are older than any job runs.)
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.port));
-    let listener = listen(addr)?;
+    let listener = listen(addr, &client)?;
     listener.set_nonblocking(true)?;
     config.ensure_home()?;
     // Windows lets nobody rename, move or delete a folder that a process works
@@ -223,15 +224,19 @@ pub fn run(config: Config) -> anyhow::Result<()> {
 }
 
 /// Take the port. Windows keeps that of a daemon that has just ended for a
-/// moment.
-fn listen(addr: std::net::SocketAddr) -> std::io::Result<std::net::TcpListener> {
+/// moment; one that answers there has not, and this one is not needed.
+fn listen(
+    addr: std::net::SocketAddr,
+    client: &crate::api_client::ApiClient,
+) -> std::io::Result<std::net::TcpListener> {
     let patience = std::time::Duration::from_secs(if cfg!(windows) { 3 } else { 0 });
     let until = std::time::Instant::now() + patience;
     loop {
         match std::net::TcpListener::bind(addr) {
             Err(e)
                 if e.kind() == std::io::ErrorKind::AddrInUse
-                    && std::time::Instant::now() < until =>
+                    && std::time::Instant::now() < until
+                    && !client.healthy_within(std::time::Duration::from_secs(1)) =>
             {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
@@ -2586,13 +2591,41 @@ mod tests {
     fn a_port_that_is_about_to_be_free_is_waited_for() {
         let left = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = left.local_addr().unwrap();
+        let client = asks(addr);
         let gone = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             drop(left);
         });
-        assert_eq!(super::listen(addr).is_ok(), cfg!(windows));
+        assert_eq!(super::listen(addr, &client).is_ok(), cfg!(windows));
         gone.join().unwrap();
-        super::listen(addr).unwrap();
+        super::listen(addr, &client).unwrap();
+    }
+
+    /// Two may start at once. The one that comes second would else wait for
+    /// the port and take it as soon as the user stops the first.
+    #[test]
+    fn a_port_where_a_daemon_answers_is_not_waited_for() {
+        let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = first.local_addr().unwrap();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for stream in first.incoming() {
+                let mut stream = stream.unwrap();
+                stream.read(&mut [0; 4096]).ok();
+                let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+                stream.write_all(ok).ok();
+            }
+        });
+        let begun = std::time::Instant::now();
+        super::listen(addr, &asks(addr)).unwrap_err();
+        assert!(begun.elapsed() < Duration::from_secs(2));
+    }
+
+    fn asks(addr: std::net::SocketAddr) -> crate::api_client::ApiClient {
+        crate::api_client::ApiClient::new(&crate::config::Config {
+            home: crate::store::scratch("delias-port"),
+            port: addr.port(),
+        })
     }
 
     /// An answer that took half of what the hook's client waits, or more,

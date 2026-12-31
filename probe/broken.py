@@ -22,6 +22,7 @@ if sys.platform == "win32":
     CASES += [
         ("the MCP server's daemon is marked", "src/api_client.rs", "self.start_daemon(WAIT, cfg!(windows),", "self.start_daemon(WAIT, false,", DAEMON, "a_daemon_that_may_end_with_its_agent_is_replaced"),
         ("a closed port", "src/api_client.rs", ".timeout_connect(cfg!(windows).then_some(CONNECT))", ".timeout_connect(None)", UNIT, "a_daemon_that_is_not_there_is_not_waited_for"),
+        ("a port that is answered", "src/daemon.rs", "\n                    && !client.healthy_within(std::time::Duration::from_secs(1))", "", UNIT, "a_port_where_a_daemon_answers_is_not_waited_for"),
         ("a port about to be free", "src/daemon.rs", "if cfg!(windows) { 3 } else { 0 }", "0", UNIT, "a_port_that_is_about_to_be_free_is_waited_for"),
         ("the folder it was started from", "src/daemon.rs", "std::env::set_current_dir(&config.home)?;", "", DAEMON, "a_daemon_does_not_hold_the_folder_it_was_started_from"),
         ("status, saved", "src/cli.rs", "for_saving(serde_json::to_string_pretty(&s)?)", "serde_json::to_string_pretty(&s)?", DAEMON, "the_projects_in_status_are_read_alike_in_every_code_page"),
