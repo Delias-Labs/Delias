@@ -1,0 +1,46 @@
+name: Windows trial links
+on:
+  push:
+    branches: [windows-trial]
+    paths: ['probe/links.py', '.github/workflows/windows-trial-links.yml']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  OPENSSL_SRC_PERL: C:/Strawberry/perl/bin/perl
+jobs:
+  links:
+    strategy:
+      fail-fast: false
+      matrix:
+        code: ["${{ github.sha }}"]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.code }}
+          path: code
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.92.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-trial-heard-${{ matrix.code == github.sha }}
+          save-if: false
+          workspaces: code
+          cache-on-failure: true
+      - run: cargo build
+        working-directory: code
+      # Windows writes down every connection, and has addresses enough for each
+      # question to name its own.
+      - shell: pwsh
+        run: |
+          auditpol /set /subcategory:"{0CCE9226-69AE-11D9-BED3-505054503030}" /success:enable
+          wevtutil sl Security /ms:1073741824
+          $to = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object IPAddress -notlike '127.*' | Select-Object -First 1).InterfaceIndex
+          2..250 | ForEach-Object { New-NetIPAddress -InterfaceIndex $to -IPAddress "10.77.0.$_" -PrefixLength 32 -SkipAsSource $true | Out-Null }
+          Start-Sleep 5
+          python -I -u -X utf8 probe/links.py code/target/debug/delias.exe "$env:RUNNER_TEMP\links"
+          exit $LASTEXITCODE
