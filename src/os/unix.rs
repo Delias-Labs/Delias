@@ -151,10 +151,14 @@ pub fn private_file(path: &Path) -> io::Result<std::fs::File> {
     match it.create_new(true).open(path) {
         // `mode` is for a new one; one that was there has its own.
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            let file = it.create_new(false).open(path)?;
+            let it = it.create_new(false).create(true).truncate(false);
+            let file = it.open(path)?;
             // Emptied last: where the disk refuses, what it holds is kept.
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            file.set_len(0)?;
+            // A pipe has no length to set.
+            if file.metadata()?.is_file() {
+                file.set_len(0)?;
+            }
             Ok(file)
         }
         // Not asked twice: there are disks that refuse to change it.
@@ -183,7 +187,7 @@ pub fn lock_dir(dir: &Path) -> io::Result<std::fs::File> {
 mod tests {
     use super::*;
 
-    /// Also over one that others could read.
+    /// Also over one that others could read, and behind a link to none yet.
     #[test]
     fn a_private_file_is_closed_before_anything_is_in_it() {
         let path = crate::store::scratch("delias-private").join("settings");
@@ -193,6 +197,15 @@ mod tests {
             let meta = private_file(&path).unwrap().metadata().unwrap();
             assert_eq!((meta.mode() & 0o777, meta.len()), (0o600, 0));
             std::fs::remove_file(&path).unwrap();
+        }
+        crate::os::link("later", &path).unwrap();
+        private_file(&path).unwrap();
+        assert!(path.with_file_name("later").is_file());
+        // macOS refuses to change the rights of a pipe.
+        if cfg!(target_os = "linux") {
+            let (_end, pipe) = std::io::pipe().unwrap();
+            let pipe = format!("/dev/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&pipe));
+            private_file(Path::new(&pipe)).unwrap();
         }
     }
 

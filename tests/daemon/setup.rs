@@ -886,7 +886,7 @@ fn the_installer_for_windows_replaces_a_program_that_runs() {
         .args(["daemon", "run"])
         .spawn()
         .unwrap();
-    let placed = || std::fs::metadata(&exe).unwrap().created().unwrap();
+    let placed = || delias::os::stat(&exe).unwrap().number;
     let first = placed();
     let (said, ok) = install("0".repeat(64));
     assert!(!ok && said.contains("checksum mismatch"), "{said}");

@@ -807,17 +807,22 @@ fn a_daemon_does_not_hold_the_folder_it_was_started_from() {
     let start = delias(&d.home, d.port)
         .args(["daemon", "start"])
         .current_dir(&project)
-        // The folders stay what they were, also those named from there.
+        // The folders stay what they were, also those named from there. The one
+        // of Claude Code is watched, and so held, and is in another place.
         .env("DELIAS_HOME", "..")
         .env("CODEX_HOME", "codex")
-        .env("CLAUDE_CONFIG_DIR", "claude")
+        .env("CLAUDE_CONFIG_DIR", r"..\claude")
         .status();
     assert!(start.unwrap().success());
     assert_ne!(pid(), was);
     let (_, env) = delias::os::process(pid().parse().unwrap()).unwrap();
-    for (name, dir) in [("CODEX_HOME", "codex"), ("CLAUDE_CONFIG_DIR", "claude")] {
+    for (name, dir) in [
+        ("CODEX_HOME", r"project\codex"),
+        ("CLAUDE_CONFIG_DIR", "claude"),
+    ] {
         let (_, at) = env.iter().find(|(is, _)| is == name).unwrap();
-        assert!(std::path::Path::new(at).ends_with(format!(r"project\{dir}")));
+        let at = std::path::Path::new(at);
+        assert!(at.is_absolute() && at.ends_with(dir), "{at:?}");
     }
     std::fs::rename(&project, d.home.join("renamed")).unwrap();
 }
