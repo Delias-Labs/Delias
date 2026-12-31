@@ -100,7 +100,7 @@ CASES = [
     ("a move from a root", "src/project.rs", ".filter_map(|(old, at)| moved(at, old, &place))", ".filter_map(|(old, at)| Some(format!(\"{old}{}\", place.strip_prefix(at.as_str())?)))", UNIT, "a_moved_folder_is_followed_to_where_it_is"),
     ('a share after an option', 'src/steer.rs', '        (r"|\\w\\w:", r"\\\\\\\\", r"\\\\", r"[\\w.-]{2,}"),', '        ("", r"\\\\\\\\", r"\\\\", r"[\\w.-]{2,}"),', UNIT, 'a_destination_without_a_scheme_still_names_somewhere'),
     ('a write asked about first', 'src/api_client.rs', 'Some(why) if why == ANOTHER_HOME => anyhow::bail!(why),', 'Some(why) if why == ANOTHER_HOME => Ok(()),', DAEMON, 'an_older_daemon_of_another_home_is_not_taken_for_ours'),
-    ("waiting for another's to leave", 'src/api_client.rs', 'r.status().is_success() && self.is_ours(&r)', 'r.status().is_success()', DAEMON, 'an_older_daemon_of_another_home_is_not_taken_for_ours'),
+    ("waiting for another's to leave", 'src/api_client.rs', 'if was.is_none() && self.not_anothers().is_err() {', 'if false {', DAEMON, 'an_older_daemon_of_another_home_is_not_taken_for_ours'),
     ('a newer daemon left alone', 'src/api_client.rs', ' && !crate::update::newer(version)', '', UNIT, 'nobody_replaces_the_daemon_they_started'),
     ('a share the user named', 'src/steer.rs', 'return shares.iter().any(|s| s == a || s.starts_with(&inside));', 'let _ = (&shares, inside);\n                return said_by_user.replace(\'/\', r"\\").contains(&a[2..]);', UNIT, 'a_destination_without_a_scheme_still_names_somewhere'),
     ('a dot after two slashes', 'src/steer.rs', 'r"[\\w-]+\\.[\\w.-]+"', 'r"[\\w.-]{2,}"', UNIT, 'a_destination_without_a_scheme_still_names_somewhere'),

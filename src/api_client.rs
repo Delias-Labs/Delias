@@ -289,7 +289,7 @@ impl ApiClient {
             .timeout_global(Some(timeout))
             .build()
             .call()
-            .is_ok_and(|r| r.status().is_success() && self.is_ours(&r))
+            .is_ok_and(|r| r.status().is_success())
     }
 
     /// This home's daemon on this port, if it runs. The pid file alone does
@@ -367,6 +367,10 @@ impl ApiClient {
     /// that hangs is ended.
     pub fn stop_daemon(&self) {
         let was = self.running().map(|was| was.pid);
+        // Another home's is neither told nor waited for.
+        if was.is_none() && self.not_anothers().is_err() {
+            return;
+        }
         // By its number: the next one may already answer here.
         self.post("/api/shutdown", &serde_json::json!({ "pid": was }))
             .ok();

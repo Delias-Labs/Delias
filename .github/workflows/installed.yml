@@ -33,9 +33,8 @@ jobs:
           # As in a shell whose own settings add this folder already.
           export PATH="$HOME/.local/bin:$PATH"
           curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh | sh
-          bin=$HOME/.local/bin
-          if command -v cygpath > /dev/null; then bin=$(cygpath -w "$bin"); fi
-          echo "$bin" >> "$GITHUB_PATH"
+          # Windows too finds a folder that is written the shell's way.
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           got=$(~/.local/bin/delias --version)
           echo "$got"
           test -z "$DELIAS_VERSION" || test "$got" = "delias ${DELIAS_VERSION#v}"
