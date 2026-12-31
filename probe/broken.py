@@ -15,7 +15,7 @@ CASES = [
     ("JSON in ASCII", "src/cli.rs", "for unit in c.encode_utf16(&mut [0; 2]) {", "for unit in [c as u32] {", UNIT, "json_in_ascii_says_the_same"),
     ("a daemon that ends with its agent", "src/api_client.rs", "health[\"ends_with_agent\"] == true &&", "false &&", DAEMON, "a_daemon_that_may_end_with_its_agent_is_replaced"),
     ("no better than the one that is there", "src/api_client.rs", " && !ends_with_agent()", "", DAEMON, "a_daemon_that_may_end_with_its_agent_is_replaced"),
-    ("a name it is stored under", "src/daemon.rs", "holds_project(&body.from)?", "holds_project(\"\")?", DAEMON, "a_move_made_unseen_is_told_with_a_command"),
+    ("a name it is stored under", "src/daemon.rs", "false => body.from,", "false => from,", DAEMON, "a_move_made_unseen_is_told_with_a_command"),
     ("what is asked of a session", "src/store/places.rs", ".filter(|p| Path::new(p).is_absolute())", "", UNIT, "places::"),
     ("a system that cannot say", "src/watcher.rs", "seen(pid).is_none_or(", "seen(pid).is_some_and(", UNIT, "a_process_runs_until_another_has_its_number"),
     ("its mark on the next one", "src/api_client.rs", "false => daemon.env_remove(ENDS_WITH_AGENT),", "false => &mut daemon,", DAEMON, "a_daemon_that_may_end_with_its_agent_is_replaced"),

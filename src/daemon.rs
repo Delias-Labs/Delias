@@ -1855,17 +1855,18 @@ async fn relocate(
         Ok(to) if to.is_dir() => to.to_string_lossy().into_owned(),
         _ => return refused(format!("{} is not a folder", body.to)),
     };
-    // By the name it is stored under, or as `resolve` would have stored it.
-    let from = match state.store.lock().unwrap().holds_project(&body.from)? {
-        true => body.from.clone(),
-        false => crate::project::once_at(from),
-    };
+    let from = crate::project::once_at(from);
     if from == to || crate::project::stands(&from) {
         return refused(format!(
             "{from} is still there, so nothing was moved from it"
         ));
     }
     let store = state.store.lock().unwrap();
+    // Or by the very name it is kept under, such as one that led through a link.
+    let from = match store.holds_project(&from)? {
+        true => from,
+        false => body.from,
+    };
     if !store.holds_project(&from)? {
         let mut why = format!("nothing is stored under {from}");
         let gone = gone(store.project_sizes()?);
