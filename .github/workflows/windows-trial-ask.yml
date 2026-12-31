@@ -34,4 +34,4 @@ jobs:
       - name: A daemon in a job
         if: always()
         shell: bash
-        run: python -u -X utf8 probe/job.py "$(cat unit.txt)" claude_code::
+        run: python -u -X utf8 probe/job.py "$(cat unit.txt)" claude_code
