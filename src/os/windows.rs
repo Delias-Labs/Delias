@@ -23,7 +23,8 @@ fn look<T>(pid: u32, take: impl Fn(&Process) -> T) -> Option<Option<T>> {
         .with_environ(UpdateKind::Always);
     let [pid, own] = [pid, std::process::id()].map(Pid::from_u32);
     let mut system = System::new();
-    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid, own]), true, what);
+    // `false`: told to drop the dead, it drops one that is asked for twice.
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid, own]), false, what);
     system.process(own)?;
     Some(system.process(pid).map(take))
 }
