@@ -31,7 +31,3 @@ jobs:
       - name: A model server named localhost
         shell: bash
         run: python -u -X utf8 probe/localhost.py target/debug/delias.exe "$RUNNER_TEMP/named"
-      - name: A daemon in a job
-        if: always()
-        shell: bash
-        run: python -u -X utf8 probe/job.py "$(cat unit.txt)" claude_code

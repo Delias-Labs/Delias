@@ -184,7 +184,7 @@ network drive is known by its address, `\\server\share\app`, so keep the drive c
 work there. Except for a folder you name to `relocate`, Delias never asks another computer about
 such an address, because Windows would send it your login. Say every move of such a folder
 yourself, and open the project by the drive's letter: opened by the address, each folder in it is a
-project of its own.
+project of its own. Name a `CLAUDE_CONFIG_DIR` there by the letter too.
 Memory brought from a Mac or Linux to Windows, or back, stays under its old projects: `relocate`
 takes only folders of the system it runs on.
 

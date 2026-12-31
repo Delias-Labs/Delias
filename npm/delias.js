@@ -46,6 +46,7 @@ if (!has || older(has, version)) {
       DELIAS_REPO: undefined,
     },
   });
+  if (installer.error) console.error(`error: ${installer.error.message}`);
   // Without a network, an older one is better than none.
   if (installer.status !== 0 && !has) process.exit(1);
 }

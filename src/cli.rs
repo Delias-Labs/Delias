@@ -294,7 +294,17 @@ pub fn move_label(config: &Config, id: &str, mode: &str) -> Result<()> {
 /// A project folder is somewhere else now, and no session start could tell
 /// (`delias relocate`).
 pub fn relocate(config: &Config, from: &std::path::Path, to: &std::path::Path) -> Result<()> {
-    let (from, to) = (std::path::absolute(from)?, std::path::absolute(to)?);
+    // Looked at here and not in the daemon, which any program can call: a look
+    // at a network address gives that computer the user's login.
+    let from = crate::project::once_at(&std::path::absolute(from)?);
+    let to = match crate::os::real(to) {
+        Ok(to) if to.is_dir() => to,
+        _ => anyhow::bail!("{} is not a folder", to.display()),
+    };
+    let now = crate::os::real(from.as_ref()).unwrap_or_default();
+    if now.is_dir() && now.as_os_str() == from.as_str() {
+        anyhow::bail!("{from} is still there, so nothing was moved from it");
+    }
     let out = client(config)?.post_within(
         "/api/projects/relocate",
         &json!({ "from": from, "to": to }),

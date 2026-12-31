@@ -1112,8 +1112,13 @@ async fn claude_dir(
 ) -> ApiResult<Json<serde_json::Value>> {
     // Resolved first: `/Users/x/../x`, or a symlink to home, must not slip
     // past the checks below, and what is kept is the real path.
-    let dir = crate::os::real(std::path::Path::new(&body.dir))
-        .map_err(|_| err(StatusCode::BAD_REQUEST, "not a directory"))?;
+    // Known limit: a network address is refused, because any program can call
+    // this. A drive's letter for it is not.
+    let dir = std::path::Path::new(&body.dir);
+    let dir = Some(dir)
+        .filter(|dir| crate::os::may_look(dir))
+        .and_then(|dir| crate::os::real(dir).ok())
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "not a directory"))?;
     // A path handed in decides which files are read and sent to a model, so
     // only what looks like a Claude Code directory is taken — never the root
     // or a home directory, under which every `projects/` would qualify.
@@ -1830,6 +1835,7 @@ async fn shelf(
 
 #[derive(Deserialize)]
 struct RelocateBody {
+    /// Both as `cli::relocate` found them.
     from: String,
     to: String,
 }
@@ -1841,25 +1847,12 @@ async fn relocate(
     State(state): State<AppState>,
     Json(body): Json<RelocateBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let refused = |why: String| Err(err(StatusCode::CONFLICT, why));
-    let (from, to) = (
-        std::path::Path::new(&body.from),
-        std::path::Path::new(&body.to),
-    );
-    if !from.is_absolute() || !to.is_absolute() {
+    let RelocateBody { from, to } = body;
+    if [&from, &to]
+        .iter()
+        .any(|p| !std::path::Path::new(p).is_absolute())
+    {
         return Err(err(StatusCode::BAD_REQUEST, "give both folders in full"));
-    }
-    let to = match crate::os::real(to) {
-        Ok(to) if to.is_dir() => to.to_string_lossy().into_owned(),
-        _ => return refused(format!("{} is not a folder", body.to)),
-    };
-    let from = crate::project::once_at(from);
-    // Its owner names it, so a network address is asked about as well.
-    let now = crate::os::real(from.as_ref()).unwrap_or_default();
-    if from == to || now.is_dir() && now.as_os_str() == from.as_str() {
-        return refused(format!(
-            "{from} is still there, so nothing was moved from it"
-        ));
     }
     let store = state.store.lock().unwrap();
     if !store.holds_project(&from)? {
@@ -1868,7 +1861,7 @@ async fn relocate(
         if !gone.is_empty() {
             why += &format!("; projects whose folder is gone:\n  {}", gone.join("\n  "));
         }
-        return refused(why);
+        return Err(err(StatusCode::CONFLICT, why));
     }
     let (notes, passages) = store.relocate(&from, &to)?;
     Ok(Json(serde_json::json!({

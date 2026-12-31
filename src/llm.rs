@@ -7,6 +7,8 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 /// Cheapest capable model; extraction is high-volume and low-difficulty.
 /// Overridable because model names move faster than releases do.
@@ -1341,10 +1343,11 @@ pub fn unsure_of() -> Option<&'static str> {
 /// name, and only its own API tells which they are. Where it does not tell,
 /// the answer is none if they are to be `local` for certain, and all if not.
 fn listed_models(base_url: &str, timeout: std::time::Duration, local: bool) -> Option<Vec<String>> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .build()
-        .into();
+    let agent = asking(
+        ureq::Agent::config_builder()
+            .timeout_global(Some(timeout))
+            .build(),
+    );
     let mut resp = agent.get(format!("{base_url}/models")).call().ok()?;
     let body: serde_json::Value = resp.body_mut().read_json().ok()?;
     let tags = format!("{}/api/tags", base_url.trim_end_matches("/v1"));
@@ -1410,12 +1413,6 @@ pub fn detect_local() -> Option<Compute> {
     };
 
     for (label, base_url) in candidates {
-        // Windows tries `localhost` as an address of IPv6 first, and to be
-        // refused there takes longer than is waited here.
-        let base_url = &match cfg!(windows) && overridden.is_none() {
-            true => base_url.replace("localhost", "127.0.0.1"),
-            false => base_url.to_string(),
-        };
         // Startup must not wait on a port nobody is listening to.
         let models = listed_models(base_url, std::time::Duration::from_millis(300), true);
         // The first model, but never an embedding one: it cannot hold a
@@ -1443,11 +1440,36 @@ const LOCAL_KEY: &str = "local";
 /// A client for a provider: a hung request that never returns is the thing
 /// to avoid, and every status comes back as a reply for the caller to read.
 fn client(timeout: std::time::Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .http_status_as_error(false)
-        .build()
-        .into()
+    asking(
+        ureq::Agent::config_builder()
+            .timeout_global(Some(timeout))
+            .http_status_as_error(false)
+            .build(),
+    )
+}
+
+fn asking(config: ureq::config::Config) -> ureq::Agent {
+    let names = NearestFirst(Default::default());
+    ureq::Agent::with_parts(config, DefaultConnector::default(), names)
+}
+
+/// Of the addresses of a name, 127.0.0.1 goes first. A model server on this
+/// machine listens there, and Windows puts the IPv6 one of `localhost` before
+/// it, where to be refused takes two seconds.
+#[derive(Debug)]
+struct NearestFirst(DefaultResolver);
+
+impl Resolver for NearestFirst {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let mut found = self.0.resolve(uri, config, timeout)?;
+        found.sort_by_key(|at| !(at.is_ipv4() && at.ip().is_loopback()));
+        Ok(found)
+    }
 }
 
 pub struct Anthropic {
@@ -2679,6 +2701,19 @@ mod tests {
             );
         }
         assert_eq!(crate::cli::guess_provider("something-odd"), None);
+    }
+
+    #[test]
+    fn a_server_named_localhost_is_asked_at_its_nearest_address_first() {
+        let never = NextTimeout {
+            after: ureq::unversioned::transport::time::Duration::NotHappening,
+            reason: ureq::Timeout::Global,
+        };
+        let config = ureq::Agent::config_builder().build();
+        let uri = "http://localhost:11434/v1".parse().unwrap();
+        let names = NearestFirst(Default::default());
+        let found = names.resolve(&uri, &config, never).unwrap();
+        assert_eq!(found[0], "127.0.0.1:11434".parse().unwrap(), "{found:?}");
     }
 
     #[test]

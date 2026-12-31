@@ -152,31 +152,24 @@ fn a_move_made_unseen_is_told_with_a_command() {
         "{said}"
     );
 
-    let ask = |from: String, to: String| {
-        d.answer(
-            "POST",
-            "/api/projects/relocate",
-            Some(serde_json::json!({"from": from, "to": to})),
-        )
-    };
     // The same folder by a network address, which every administrator can open.
     let shared = match cfg!(windows) {
         true => format!(r"\\localhost\{}", at("stayed").replacen(':', "$", 1)),
         false => at("stayed"),
     };
-    for (from, to, code, why) in [
-        (at("stayed"), at("new"), 409, "is still there"),
-        (shared, at("new"), 409, "is still there"),
-        (at("new"), at("new"), 409, "is still there"),
-        (at("ws/app"), at("nowhere"), 409, "is not a folder"),
-        ("ws/app".into(), at("new"), 400, "in full"),
-        (at("ws/ap"), at("new"), 409, gone.as_str()),
+    for (from, to, why) in [
+        (at("stayed"), at("new"), "is still there"),
+        (shared, at("new"), "is still there"),
+        (at("new"), at("new"), "is still there"),
+        (at("ws/app"), at("nowhere"), "is not a folder"),
+        (at("ws/ap"), at("new"), gone.as_str()),
     ] {
-        let (status, answer) = ask(from.clone(), to);
-        let text = answer["error"].as_str().unwrap_or_default();
+        let mut relocate = delias(&d.home, d.port);
+        let out = relocate.args(["relocate", &from, &to]).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
         assert!(
-            status == code && text.contains(why),
-            "{from}: {status} {text}"
+            !out.status.success() && said.contains(why),
+            "{from}: {said}"
         );
     }
     let held = |project: &str| {
@@ -185,8 +178,9 @@ fn a_move_made_unseen_is_told_with_a_command() {
     };
     assert_eq!((held(&at("ws/app")), held(&at("new"))), (1, 0));
 
-    // By way of a link, as /tmp is one on macOS.
+    // By way of a link, as /tmp is one on macOS, and with one left behind.
     link(at("ws"), at("link")).unwrap();
+    link(at("new"), at("ws/app")).unwrap();
     let (said, ok) = d.cli(&["relocate", &format!("{}/", at("link/app")), &at("new")]);
     assert!(ok, "{said}");
     assert_eq!(
@@ -200,6 +194,24 @@ fn a_move_made_unseen_is_told_with_a_command() {
     assert_eq!((held(&at("new")), held(&at("stayed"))), (1, 1));
     let (said, _) = d.cli(&["doctor"]);
     assert!(!said.contains("moved?"), "{said}");
+}
+
+/// Any program can name a Claude Code folder to the daemon, and on Windows a
+/// look at a network address gives that computer the user's login.
+#[test]
+fn a_claude_code_folder_is_followed_where_this_computer_has_it() {
+    let d = Daemon::start();
+    let here = under(&delias::os::real(&d.home).unwrap(), "claude");
+    std::fs::create_dir_all(under(here.as_ref(), "projects")).unwrap();
+    let follow = |dir: &str| {
+        let body = serde_json::json!({ "dir": dir });
+        d.answer("POST", "/api/claude-dir", Some(body)).0
+    };
+    if cfg!(windows) {
+        let shared = format!(r"\\localhost\{}", here.replacen(':', "$", 1));
+        assert_eq!(follow(&shared), 400);
+    }
+    assert_eq!(follow(&here), 200);
 }
 
 /// PowerShell reads what a program prints in the code page of its console.

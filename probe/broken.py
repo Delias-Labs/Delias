@@ -27,6 +27,7 @@ CASES = [
     ("a mark in an edited memory", "src/cli.rs", "Ok(crate::os::read_text(&path)?.replace", "Ok(std::fs::read_to_string(&path)?.replace", DAEMON, "an_edited_memory_is_not_left_in_the_temp_folder"),
     ("a daemon that an update started", "src/api_client.rs", "match ends_with_agent || self::ends_with_agent() {", "match ends_with_agent {", DAEMON, "a_daemon_that_may_end_with_its_agent_is_replaced"),
     ("the editor's line ends", "src/cli.rs", "read_text(&path)?.replace(\"\\r\\n\", \"\\n\")", "read_text(&path)?", DAEMON, "an_edited_memory_is_not_left_in_the_temp_folder"),
+    ("a server named localhost", "src/llm.rs", "found.sort_by_key(|at| !(at.is_ipv4() && at.ip().is_loopback()));", "found.reverse(); found.reverse();", UNIT, "a_server_named_localhost_is_asked_at_its_nearest_address_first"),
     ("an edit that changed nothing", "src/cli.rs", "let before = current.content.replace(\"\\r\\n\", \"\\n\");", "let before = current.content.clone();", DAEMON, "an_edited_memory_is_not_left_in_the_temp_folder"),
 ]
 if sys.platform != "win32":
@@ -73,7 +74,8 @@ else:
         ("a folder on another computer that is known", "src/project.rs", "        self.known.retain(|_, at| ask(at));\n", "", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
         ("a move told on another system", "src/project.rs", "crate::os::may_look(place) || !place.is_absolute()", "crate::os::may_look(place)", UNIT, "what_was_said_before_a_move_is_kept_where_the_folder_is_now"),
         ("a folder on another computer has no number", "src/project.rs", "is_dir(dir).then(|| crate::os::stat(Path::new(dir)))", "Some(crate::os::stat(Path::new(dir)))", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
-        ("relocate from a network folder that stands", "src/daemon.rs", "now.is_dir() && now.as_os_str() == from.as_str()", "crate::project::stands(&from)", DAEMON, "a_move_made_unseen_is_told_with_a_command"),
+        ("a Claude Code folder on another computer", "src/daemon.rs", ".filter(|dir| crate::os::may_look(dir))", "", DAEMON, "a_claude_code_folder_is_followed_where_this_computer_has_it"),
+    ("relocate from a network folder that stands", "src/cli.rs", "now.is_dir() && now.as_os_str() == from.as_str()", "crate::project::stands(&from)", DAEMON, "a_move_made_unseen_is_told_with_a_command"),
         ("a hook that a Mac wrote", "src/cli/claude.rs", "let foreign = cfg!(windows) && ", "let foreign = false && ", UNIT, "a_hook_another_system_wrote_is_not_ours"),
         ("all that it started", "src/os/windows.rs", "unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };", "", UNIT, "what_an_answer_leaves_running_is_not_waited_for"),
         ("ending a process", "src/os/windows.rs", "look(pid, Process::kill);", "look(pid, |_| ());", UNIT, "a_shell_is_stepped_over_and_a_process_that_ended_is_gone"),

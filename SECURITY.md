@@ -75,8 +75,9 @@ one, and `delias update` moves to it.
 
 ## What it does not protect
 
-- **A program running as you** can ask for the store's key the way Delias does, and can call the
-  local API. The API has no authentication.
+- **A program running as you** can ask for the store's key the way Delias does.
+- **Any program on the computer,** another user's too, can call the local API and read and change
+  your memories through it. The API has no authentication.
 - **Someone with write access to the store** can alter its pages or put older ones back undetected.
   They cannot read them.
 - **On Linux and Windows, a copy of your whole home directory** holds the key file with the data.
