@@ -72,16 +72,15 @@ or sent, and again before a row is written. It recognizes:
 [`src/secrets.rs`](../src/secrets.rs) has the full list.
 
 **It misses** a key of any other shape, a short password made of words, and, under another `…_KEY`
-name, a short value or one that contains `/`. It misses a password written away from its name, as
-on the next line of a YAML list or in `-Name DB_PASSWORD -Value …`, and one that starts with `-`
-after an option. A password with a quote in it can stay in part or whole. So can one whose closing
-quote is missing, and one deep in a long `.env` file pasted as a single line. Wrap those in
-`<private>`. When a new version learns another shape, what is already stored stays as it is.
+name, a short value or one that contains `/`. It misses a password that a command takes with no `=`
+or `:` before it, as in `--password …` or `setx DB_PASSWORD …`. A password with a quote in it can
+stay in part or whole. So can one whose closing quote is missing, and one deep in a long `.env` file
+pasted as a single line. Wrap those in `<private>`. When a new version learns another shape, what is
+already stored stays as it is.
 
 **It also removes some things that are not secrets.** Code assigned to such a name goes when it
 contains a digit, so `token = tokens[0]` becomes `token = [redacted secret]`. So does a public
-value that looks generated under a `_KEY` name, and the word after a flag such as `--secret` when it
-has letters and digits in it. Placeholders such as `$DB_PASSWORD`, URLs, and
+value that looks generated under a `_KEY` name. Placeholders such as `$DB_PASSWORD`, URLs, and
 paths that start with `/`, `.`, `~`, or a drive such as `C:\` stay.
 
 ## Encryption
@@ -97,7 +96,8 @@ The key is kept apart from the data:
   `$XDG_CONFIG_HOME`.
 - On Windows it is in a file under `.config\delias\keys` in your user folder, which Windows keeps
   other users without administrator rights out of.
-- `DELIAS_KEY_FILE` puts it in a file of your choice. Give an absolute path.
+- `DELIAS_KEY_FILE` puts it in a file of your choice. Give an absolute path, on a disk of this
+  computer: a network drive or a FAT disk may not keep other users out of it.
 
 **It protects** the memories and conversations in a copy of `~/.delias` alone, such as a backup, a
 synced folder, or a disk image. It does not protect `config.json` in that copy, which holds your

@@ -816,25 +816,26 @@ fn a_daemon_of_another_home_is_not_taken_for_ours() {
     assert!(ok, "{said}");
 }
 
-/// Its folder is moved to another disk while it runs, and a link left in its
-/// place. It is this home's all the same, and the next one opens what is there.
+/// An agent that was not started from a shell does not know of `DELIAS_HOME`,
+/// and a home may be named through a link. It is the same user's all the same.
 #[test]
-#[cfg(unix)]
-fn a_daemon_whose_folder_was_moved_makes_way_for_the_next() {
+fn a_client_is_answered_wherever_it_thinks_the_folder_is() {
     let d = Daemon::start();
-    let (said, ok) = d.cli(&["remember", "the heron waits by the weir"]);
-    assert!(ok, "{said}");
-    let moved = scratch("delias-moved").join("home");
-    std::fs::rename(&d.home, &moved).unwrap();
-    link(&moved, &d.home).unwrap();
-    let was = d.child.id().to_string();
-    let (said, ok) = d.cli(&["remember", "the otter sleeps under the bridge"]);
-    assert!(ok, "{said}");
-    let now = std::fs::read_to_string(moved.join("deliasd.pid")).unwrap();
-    assert_ne!(now.trim(), was);
-    let (said, ok) = d.cli(&["list"]);
-    assert!(
-        ok && said.contains("heron") && said.contains("otter"),
+    let linked = scratch("delias-linked-home").join("home");
+    link(&d.home, &linked).unwrap();
+    for (name, value) in [
+        ("DELIAS_HOME", d.home.join(".delias")),
+        ("HOME", linked.clone()),
+        ("USERPROFILE", linked),
+    ] {
+        let mut run = delias(&d.home, d.port);
+        let out = run.env(name, value).args(["remember", name]).output();
+        assert!(out.unwrap().status.success(), "{name}");
+    }
+    let (said, _) = d.cli(&["list"]);
+    assert_eq!(
+        d.get("/api/memories").as_array().unwrap().len(),
+        3,
         "{said}"
     );
 }

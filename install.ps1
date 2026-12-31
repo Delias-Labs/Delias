@@ -10,6 +10,8 @@
   $ProgressPreference = 'SilentlyContinue'
   # An old one asks for less than GitHub accepts.
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
+  # Windows' own PowerShell does not look at it, and `delias` does.
+  if ($env:HTTPS_PROXY) { [Net.WebRequest]::DefaultWebProxy = New-Object Net.WebProxy $env:HTTPS_PROXY }
 
   $repo = if ($env:DELIAS_REPO) { $env:DELIAS_REPO } else { 'Delias-Labs/Delias' }
   if (-not [Environment]::Is64BitOperatingSystem) {

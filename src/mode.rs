@@ -119,7 +119,7 @@ pub const PROCESS_HEADER: &str = "x-delias-process";
 /// its session and process too, and is not noted.
 pub const HOOK_HEADER: &str = "x-delias-hook";
 
-/// The home the caller's memory is in (`Config::home_id`). Not sent by an agent
+/// Whose Delias the caller asks for (`api_client::whose`). Not sent by an agent
 /// that speaks to `/mcp` itself, nor by the dashboard.
 pub const HOME_HEADER: &str = "x-delias-home";
 

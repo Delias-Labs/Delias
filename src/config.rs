@@ -27,16 +27,6 @@ impl Config {
         Self { home, port }
     }
 
-    /// The home as a request names it: the same before it is made and after,
-    /// whatever links lead to it.
-    pub fn home_id(&self) -> String {
-        let home = crate::os::real(&self.home).map_or_else(
-            |_| crate::project::once_at(&self.home),
-            |home| home.to_string_lossy().into_owned(),
-        );
-        crate::api_client::encode(&home)
-    }
-
     pub fn db_path(&self) -> PathBuf {
         self.home.join("delias.db")
     }
@@ -288,36 +278,5 @@ impl Config {
     pub fn ensure_home(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.home)?;
         crate::os::owner_only(&self.home)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The client of the first `delias install` names the home before anybody
-    /// has made it, and the daemon it starts names it after.
-    #[test]
-    fn a_home_has_one_name_before_it_is_made_and_after() {
-        let base = crate::store::scratch("delias-home-id");
-        std::fs::create_dir(base.join("there")).unwrap();
-        let mut homes = vec![base.join("a"), base.join("not/yet/b"), base.join("there")];
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(base.join("there"), base.join("link")).unwrap();
-            homes.extend([base.join("link/c"), base.join("link")]);
-            homes.push(base.join("there/../link/d"));
-        }
-        #[cfg(windows)]
-        {
-            let spelled = base.to_str().unwrap().to_lowercase().replace('\\', "/");
-            homes.push(PathBuf::from(spelled).join("e"));
-        }
-        for home in homes {
-            let config = Config { home, port: 1 };
-            let before = config.home_id();
-            std::fs::create_dir_all(&config.home).unwrap();
-            assert_eq!(before, config.home_id(), "{}", config.home.display());
-        }
     }
 }

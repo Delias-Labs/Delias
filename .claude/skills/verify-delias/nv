@@ -14,6 +14,9 @@ EVIDENCE=$REPO/target/verify-evidence/$RUN_ID
 STATE=$RUN/instance.env
 
 die() { echo "nv: $*" >&2; exit 1; }
+case "$(uname -s)" in
+MINGW*|MSYS*|CYGWIN*) die "on Windows run it in WSL: here it would touch your own memory" ;;
+esac
 load() { [ -f "$STATE" ] || die "no instance for RUN_ID=$RUN_ID — run: nv up"; . "$STATE"; }
 # Everything Delias reads from the environment, pinned to this instance. An
 # allowlist, not a denylist: any key or DELIAS_* setting in the caller's shell

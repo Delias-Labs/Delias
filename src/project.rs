@@ -42,7 +42,7 @@ fn walk_up(dir: &Path) -> PathBuf {
         // A linked worktree, a submodule, or anything else that keeps its git
         // directory elsewhere. The file holds one line: `gitdir: <path>`.
         if dot_git.is_file() {
-            return match std::fs::read_to_string(&dot_git)
+            return match crate::os::read_text(&dot_git)
                 .ok()
                 .and_then(|s| main_worktree(anc, &s))
             {
@@ -83,8 +83,14 @@ fn main_worktree(here: &Path, gitdir_line: &str) -> Option<PathBuf> {
 
 /// `resolve`, for the string form the rest of the system passes around.
 pub fn resolve_str(dir: &str) -> String {
-    let dir = crate::os::spelled(dir);
-    resolve(Path::new(&dir)).to_string_lossy().into_owned()
+    resolve(Path::new(&name(dir)))
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// `dir` as every folder is kept and asked for, whether it is there or not.
+fn name(dir: &str) -> String {
+    bare(&crate::os::spelled(dir)).to_string()
 }
 
 /// A project someone names — an agent's tool call, a request to the API, a
@@ -97,7 +103,7 @@ pub fn resolve_str(dir: &str) -> String {
 /// Known limit: what 0.1.3 and earlier kept under a folder that was not there,
 /// named with a separator at its end, is found in `delias export` only.
 pub fn named(project: &str) -> String {
-    let project = bare(&crate::os::spelled(project)).to_string();
+    let project = name(project);
     let path = Path::new(&project);
     if path.is_absolute() && path.is_dir() {
         resolve_str(&project)
@@ -145,7 +151,7 @@ pub struct Asked {
 }
 
 pub fn asked(given: String) -> Asked {
-    let given = bare(&crate::os::spelled(&given)).to_string();
+    let given = name(&given);
     let leads_to = (!stands(&given))
         .then(|| named(&given))
         .filter(|to| *to != given);
@@ -214,7 +220,7 @@ impl Moves {
 
     /// `dir` where it is now, when it was moved; as given otherwise.
     pub fn follow(&self, dir: &str) -> String {
-        let dir = crate::os::spelled(dir);
+        let dir = name(dir);
         match self.renamed(&dir) {
             Some(_) => self.resolve(&dir),
             None => dir,
@@ -223,7 +229,7 @@ impl Moves {
 
     /// `resolve_str`, for a working directory that may have moved since.
     pub fn resolve(&self, dir: &str) -> String {
-        let dir = crate::os::spelled(dir);
+        let dir = name(dir);
         self.project_at(&self.renamed(&dir).unwrap_or(dir))
     }
 
@@ -281,6 +287,9 @@ pub fn stands(path: &str) -> bool {
 
 /// What of `dir` comes after `folder`, when it is that folder or inside it:
 /// whole names, so `/a/bc` is not inside `/a/b`.
+///
+/// Known limit: a folder that is gone and was typed in another letter case
+/// (`cd c:\users\me\app`) is taken for another one.
 pub fn below<'a>(folder: &str, dir: &'a str) -> Option<&'a str> {
     if dir == folder {
         return Some("");
@@ -477,6 +486,16 @@ mod tests {
             assert_eq!(named(&named_so), gone, "not the repository around it");
             let ended = format!("{named_so}{}", std::path::MAIN_SEPARATOR);
             assert_eq!(named(&ended), gone, "a folder with a separator at its end");
+        }
+        // However it is come by, a folder has one name.
+        let (gone, still) = (s(&base.join("gone")), Moves::default());
+        let ended = format!("{gone}{}", std::path::MAIN_SEPARATOR);
+        for kept in [
+            resolve_str(&ended),
+            still.resolve(&ended),
+            still.follow(&ended),
+        ] {
+            assert_eq!(kept, gone);
         }
         assert_eq!(named("src"), "src", "a relative path is not this process's");
         assert_eq!(named(""), "");

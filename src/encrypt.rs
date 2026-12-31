@@ -3,10 +3,10 @@
 //! a synced folder, a disk image) does not reveal memory.
 //!
 //! Each store has its own random 256-bit key, kept apart from the data
-//! directory: in the login Keychain on macOS, in a file under
-//! `$XDG_CONFIG_HOME/delias/keys` elsewhere, or wherever `DELIAS_KEY_FILE`
-//! says. `connect` is the one way any process opens a store; it fetches the
-//! key, and makes one for a new store.
+//! directory: in the login Keychain on macOS, in a file under `delias/keys` in
+//! `os::config_dir` elsewhere, or wherever `DELIAS_KEY_FILE` says. `connect` is
+//! the one way any process opens a store; it fetches the key, and makes one for
+//! a new store.
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, ErrorCode};

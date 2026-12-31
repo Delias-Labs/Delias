@@ -605,6 +605,28 @@ mod tests {
         assert_eq!(read.unwrap(), "x");
     }
 
+    /// Another program has this file for so many milliseconds.
+    fn hold(path: &Path, share: u32, long: u64) -> std::thread::JoinHandle<()> {
+        let mut it = std::fs::OpenOptions::new();
+        let held = it.read(true).share_mode(share).open(path).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(long));
+            drop(held);
+        })
+    }
+
+    #[test]
+    fn a_worktree_whose_git_file_is_held_is_of_its_repository() {
+        let base = real(&crate::store::scratch("delias-held-git")).unwrap();
+        let (repo, tree) = (base.join("repo"), base.join("tree"));
+        std::fs::create_dir_all(repo.join(".git/worktrees/tree")).unwrap();
+        std::fs::create_dir(&tree).unwrap();
+        std::fs::write(tree.join(".git"), "gitdir: ../repo/.git/worktrees/tree").unwrap();
+        let holder = hold(&tree.join(".git"), 0, 100);
+        assert_eq!(crate::project::resolve(&tree), repo);
+        holder.join().unwrap();
+    }
+
     /// Nor does one that holds a file of settings stop a change of it, and what
     /// was to be put there is not left behind.
     #[test]
@@ -615,12 +637,7 @@ mod tests {
             std::fs::write(&new, "new").unwrap();
             std::fs::write(&path, "old").unwrap();
             // As one that reads it lets others read it too, and no more.
-            let mut it = std::fs::OpenOptions::new();
-            let held = it.read(true).share_mode(1).open(&path).unwrap();
-            let holder = std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(long));
-                drop(held);
-            });
+            let holder = hold(&path, 1, long);
             assert_eq!(crate::os::replace(&new, &path).is_ok(), done);
             holder.join().unwrap();
             let kept = if done { "new" } else { "old" };

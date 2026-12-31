@@ -42,7 +42,8 @@ class Server(http.server.BaseHTTPRequestHandler):
         self.reply(b"")
 
     def do_GET(self):
-        file = served / self.path.split("?")[0].lstrip("/")
+        # In full, when this is asked as a proxy.
+        file = served / urllib.parse.urlsplit(self.path).path.lstrip("/")
         if file.is_file():
             return self.reply(file.read_bytes(), "text/plain; charset=utf-8" if file.suffix == ".ps1" else "application/octet-stream")
         ollama = self.server.server_port == 11434
@@ -200,6 +201,9 @@ if WINDOWS:
     code, out, took = run("powershell", "-NoProfile", "-Command", f"irm {site}/install.ps1 | iex; '=='; delias --version; (Get-Location).Path", timeout=300)
     last = out.split("==")[-1]
     check("the command works in the terminal that installed it", code == 0 and "delias 0." in last and str(app) in last, (code, out))
+    # A company's proxy, named to programs and not to Windows.
+    code, out, took = run(*again, timeout=300, more={"HTTPS_PROXY": site, "DELIAS_BASE_URL": "http://releases.test", "DELIAS_SKIP_INSTALL": "1"})
+    check("installed through the proxy that HTTPS_PROXY names", code == 0 and "checksum ok" in out, (code, out))
     # curl in Git Bash, and npx: both end in the same installer.
     (work / "install.sh").write_bytes((repo / "install.sh").read_bytes().replace(b"https://raw.githubusercontent.com/$REPO/main", site.encode()))
     code, out, took = run(r"C:\Program Files\Git\bin\sh.exe", work / "install.sh", timeout=300)

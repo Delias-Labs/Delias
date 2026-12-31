@@ -137,7 +137,10 @@ pub(super) fn install_indicator(claude_dir: &std::path::Path, config: &Config) -
     for (name, body) in INDICATOR {
         let body = body
             .replace("http://127.0.0.1:5757", &config.base_url())
-            .replace("HOME = ''", &format!("HOME = '{}'", config.home_id()));
+            .replace(
+                "HOME = ''",
+                &format!("HOME = '{}'", crate::api_client::whose()),
+            );
         let path = dir.join(name);
         if std::fs::read_to_string(&path).is_ok_and(|b| b == body) {
             continue;

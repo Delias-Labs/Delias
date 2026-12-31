@@ -20,8 +20,10 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 # Git Bash and its like, where the installer for Windows does the work.
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
-    exec powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \
-      "irm https://raw.githubusercontent.com/$REPO/main/install.ps1 | iex" ;;
+    # Fetched here: curl goes through HTTPS_PROXY, and Windows' own PowerShell does not.
+    curl -fsSL "https://raw.githubusercontent.com/$REPO/main/install.ps1" |
+      powershell.exe -NoProfile -ExecutionPolicy Bypass -Command 'iex ([Console]::In.ReadToEnd())'
+    exit ;;
 esac
 
 target() {

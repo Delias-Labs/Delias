@@ -542,8 +542,7 @@ fn on_tool_done(config: &Config) -> anyhow::Result<()> {
     if payload.get("agent_id").is_some_and(|a| !a.is_null()) {
         return Ok(());
     }
-    // No separate health check: this runs after every tool call, and the post
-    // fails the same way a check would.
+    // Nothing is said of a daemon that is down: this runs after every tool call.
     let Saving { due, late, news } = save_due(&ApiClient::new(config), &payload, false)?;
     let said: Vec<&str> = [
         news.as_str(),

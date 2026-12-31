@@ -91,7 +91,7 @@ impl ApiClient {
             base,
             log: config.log_path(),
             pid: config.pid_path(),
-            home: config.home_id(),
+            home: whose(),
             agent,
             session: None,
             mode: crate::mode::Choice::from_env(),
@@ -468,15 +468,25 @@ impl ApiClient {
 
 const NOT_RUNNING: &str = "not running";
 
-/// The status of an answer to a client whose memory is in another home:
+/// The status of an answer to a client of someone else (`whose`):
 /// "Misdirected Request".
 pub const OF_ANOTHER_HOME: u16 = 421;
 
 /// And what it is told.
-pub const ANOTHER_HOME: &str = "the Delias on this port is another user's, or keeps its memory \
-    in another folder. If it is the one you want, set DELIAS_HOME for this agent too. If not, \
-    give yours a port of its own: set DELIAS_PORT, such as to 5759, where your agents start, \
-    and run `delias install`";
+pub const ANOTHER_HOME: &str = "another user's Delias, or another program, has this port. Give \
+    yours one of its own: set DELIAS_PORT, such as to 5759, where your agents start, and run \
+    `delias install`";
+
+/// Whose Delias this is, or is asked for: the user's, by their home directory,
+/// which someone else on this machine has elsewhere, and so has the same person
+/// in WSL and on Windows. Not by the folder of Delias: it may be moved, and an
+/// agent that was not started from a shell does not know of `DELIAS_HOME`.
+///
+/// Known limit: two distributions of WSL with one user name are taken for one.
+pub fn whose() -> String {
+    let home = crate::os::home().unwrap_or_default();
+    encode(&crate::os::real(&home).unwrap_or(home).to_string_lossy())
+}
 
 /// How long a daemon told to stop may take: longer than the 30 seconds that a
 /// save, the slowest thing an agent asks for, is waited for.

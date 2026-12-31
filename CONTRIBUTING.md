@@ -22,7 +22,8 @@ build must touch neither.
 
 - `cargo test` is safe. Its tests use scratch directories, free ports, and a key file of their
   own.
-- To try a change by hand, use the script that starts a throwaway instance:
+- To try a change by hand, use the script that starts a throwaway instance. It is for macOS and
+  Linux; on Windows run it in WSL:
 
 ```sh
 NV=.claude/skills/verify-delias/nv

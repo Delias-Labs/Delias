@@ -339,7 +339,7 @@ fn claude_process_in(claude_dir: &Path, session: &str) -> Option<String> {
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .find_map(|e| {
             let v: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok()?;
+                serde_json::from_str(&crate::os::read_text(&e.path()).ok()?).ok()?;
             (v["sessionId"].as_str()? == session)
                 .then(|| process_key(&v))
                 .flatten()
@@ -365,7 +365,7 @@ fn claude_file(pid: u32) -> Option<serde_json::Value> {
     let path = crate::config::Config::claude_dir()
         .join("sessions")
         .join(format!("{pid}.json"));
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    serde_json::from_str(&crate::os::read_text(&path).ok()?).ok()
 }
 
 /// Has the process behind this key exited? Only when its file is gone, or
@@ -3085,7 +3085,7 @@ mod tests {
         // History with a yes, where one of two files has lost its reader. It is
         // another project's: a held neighbour may be this one's parent.
         let f = Fixture::with_prior_history();
-        f.meta("history_at", &(crate::store::now() + 2).to_string());
+        f.meta("history_at", &(crate::store::now() + 60).to_string());
         let locked = late(&f);
         read(&f, &locked);
         let first = f.path.with_file_name("other").join("a.jsonl");

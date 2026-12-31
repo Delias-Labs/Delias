@@ -37,11 +37,11 @@ jobs:
               "daemon2": {"tests": "--test daemon -- mcp:: modes:: places:: scopes:: setup:: store_file::"},
               "e2e": {},
               **{f"broken{n}": {"shard": f"{n} 8"} for n in range(1, 9)},
-              **{f"new{n}": {"shard": f"{n} 4 'a share after an option'"} for n in range(1, 5)},
-              "held": {"shard": "1 1 'settings held for a moment' 2"},
+              "spelled": {"shard": "1 1 'the port of one that has ended' 6"},
+              "held": {"shard": "1 1 'a git file that is held' 4"},
           }
           only = re.search(r"\[only ([^\]]+)\]", os.environ["MESSAGE"])
-          names = only[1].split() if only else [n for n in parts if "new" not in n and n != "held"]
+          names = only[1].split() if only else [n for n in parts if n not in ("held", "spelled")]
           print("parts=" + json.dumps([{"name": n, **parts[n]} for n in names]))
           PY
   test:

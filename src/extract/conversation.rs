@@ -504,7 +504,7 @@ fn job_entries(payload: &serde_json::Value) -> Result<Vec<(u64, Entry)>> {
         .and_then(|e| e.as_u64())
         .context("job has no end offset")?;
 
-    let mut file = std::fs::File::open(path).with_context(|| format!("opening {path}"))?;
+    let mut file = crate::os::open(path.as_ref()).with_context(|| format!("opening {path}"))?;
     file.seek(SeekFrom::Start(start))?;
     // A job names at most one read window; an older or damaged one that
     // names more is read as far as that, never allocated whole.

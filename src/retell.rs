@@ -427,7 +427,7 @@ fn agent_before(source_ref: &str, pauses: &Pauses) -> Option<String> {
     let (path, at) = source_ref.strip_prefix("transcript:")?.rsplit_once('#')?;
     let at: u64 = at.parse().ok()?;
     let from = at.saturating_sub(LOOKBACK);
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = crate::os::open(path.as_ref()).ok()?;
     file.seek(SeekFrom::Start(from)).ok()?;
     let mut buf = Vec::new();
     file.take(at - from).read_to_end(&mut buf).ok()?;

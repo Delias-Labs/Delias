@@ -85,7 +85,8 @@ company keeps the `AppData` folder on a server. Delias takes a proxy from `HTTPS
 on a Mac, and not from the settings of Windows.
 
 If two people use one computer, or you run Delias both on Windows and in WSL, give each its own
-[port](cli.md#environment-variables). Delias says so when it meets the other one.
+[port](cli.md#environment-variables). Delias says so when it meets the other one, except between two
+WSL distributions where you have the same user name.
 
 ## Install through the plugin
 
