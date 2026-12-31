@@ -19,34 +19,36 @@ env:
   OPENSSL_SRC_PERL: C:/Strawberry/perl/bin/perl
 
 jobs:
+  # `[only unit daemon2]` in the commit message runs those parts alone.
+  pick:
+    runs-on: ubuntu-latest
+    outputs:
+      parts: ${{ steps.pick.outputs.parts }}
+    steps:
+      - id: pick
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, re
+          parts = {
+              "unit": {"tests": "--lib --bins"},
+              "daemon": {"tests": "--test daemon -- api:: archive:: brief:: claude_code:: hooks::"},
+              "daemon2": {"tests": "--test daemon -- mcp:: modes:: places:: scopes:: setup:: store_file::"},
+              "e2e": {},
+              **{f"broken{n}": {"shard": f"{n} 8"} for n in range(1, 9)},
+              **{f"new{n}": {"shard": f"{n} 4 'a share after an option'"} for n in range(1, 5)},
+          }
+          only = re.search(r"\[only ([^\]]+)\]", os.environ["MESSAGE"])
+          names = only[1].split() if only else [n for n in parts if "new" not in n]
+          print("parts=" + json.dumps([{"name": n, **parts[n]} for n in names]))
+          PY
   test:
+    needs: pick
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: unit
-            tests: --lib --bins
-          - name: daemon
-            tests: '--test daemon -- api:: archive:: brief:: claude_code:: hooks::'
-          - name: daemon2
-            tests: '--test daemon -- mcp:: modes:: places:: scopes:: setup:: store_file::'
-          - name: e2e
-          - name: broken1
-            shard: 1
-          - name: broken2
-            shard: 2
-          - name: broken3
-            shard: 3
-          - name: broken4
-            shard: 4
-          - name: broken5
-            shard: 5
-          - name: broken6
-            shard: 6
-          - name: broken7
-            shard: 7
-          - name: broken8
-            shard: 8
+        include: ${{ fromJSON(needs.pick.outputs.parts) }}
     name: ${{ matrix.name }}
     runs-on: windows-latest
     timeout-minutes: 45
@@ -87,4 +89,4 @@ jobs:
           python -I -u -X utf8 probe/e2e.py target/debug/delias.exe "$RUNNER_TEMP/e2e"
       - name: Without each fix its test fails
         if: matrix.shard
-        run: python -I -u -X utf8 probe/broken.py ${{ matrix.shard }} 8
+        run: python -I -u -X utf8 probe/broken.py ${{ matrix.shard }}

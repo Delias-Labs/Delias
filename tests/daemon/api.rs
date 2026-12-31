@@ -847,6 +847,17 @@ fn an_older_daemon_of_another_home_is_not_taken_for_ours() {
         let asked: Vec<_> = asked.try_iter().collect();
         assert!(asked.iter().all(|a| a.starts_with("GET")), "{asked:?}");
     }
+    // As an agent's server and an install ask, which go on without it.
+    let client = delias::api_client::ApiClient::new(&delias::config::Config { home, port });
+    let memory = serde_json::json!({ "content": "the heron waits" });
+    assert!(client.post("/api/memories", &memory).is_err());
+    assert!(client.put("/api/memories/1", &memory).is_err());
+    assert!(client.delete("/api/memories/1").is_err());
+    let began = std::time::Instant::now();
+    client.stop_daemon();
+    assert!(began.elapsed() < std::time::Duration::from_secs(20));
+    let asked: Vec<_> = asked.try_iter().collect();
+    assert!(asked.iter().all(|a| a.starts_with("GET")), "{asked:?}");
 }
 
 /// One that comes up right after a command has asked is not there for it: the

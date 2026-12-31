@@ -198,9 +198,20 @@ const RULES: &[Rule] = &[
             !option && !none && assigned_secret(v, name)
         },
     },
+    // Generated, and by chance with a `-` in front.
     Rule {
         kind: "secret",
-        pattern: r#"(?i)\bConvertTo-SecureString(?:[ \t]+-(?:String|AsPlainText|Force))*[ \t]+(?P<s>"[^"\n]*"|'[^'\n]*'|\\+"[^"\n]*"|\\+'[^'\n]*'|[^\s"'`;,()|&<>-][^\s"'`;,()]*)"#,
+        pattern: r#"(?i)(?:^|[\s"'`(\[{=]|{BREAK})--?{NAME}[ \t]+(?P<s>-[a-z0-9_][a-z0-9_-]+)"#,
+        accept: |v, _| looks_random(v),
+    },
+    Rule {
+        kind: "secret",
+        pattern: r#"(?i)(?P<s>{QUOTED})[ \t]*\|[ \t]*ConvertTo-SecureString\b"#,
+        accept: |v, _| not_a_placeholder(v.trim_matches(['"', '\'', '\\'])),
+    },
+    Rule {
+        kind: "secret",
+        pattern: r#"(?i)\bConvertTo-SecureString(?:[ \t]+-(?:String|AsPlainText|Force))*[ \t:]+(?P<s>"[^"\n]*"|'[^'\n]*'|\\+"[^"\n]*"|\\+'[^'\n]*'|[^\s"'`;,()|&<>-][^\s"'`;,()]*)"#,
         // Without quotes it may be the next word of a sentence.
         accept: |v, _| {
             let quoted = v.ends_with(['"', '\'']);
@@ -1041,6 +1052,22 @@ mod tests {
                 "ConvertTo-SecureString -String kX9mP2vL7qR4 -AsPlainText",
                 "ConvertTo-SecureString -String [redacted secret] -AsPlainText",
             ),
+            (
+                "ConvertTo-SecureString -String:'correct horse' -Force",
+                "ConvertTo-SecureString -String:[redacted secret] -Force",
+            ),
+            (
+                "'correct horse' | ConvertTo-SecureString -AsPlainText -Force",
+                "[redacted secret] | ConvertTo-SecureString -AsPlainText -Force",
+            ),
+            (
+                "deploy --token -kX9mP2vL7qR4tZ --now",
+                "deploy --token [redacted secret] --now",
+            ),
+            (
+                "deploy -Password -Token kX9mP2vL7qR4 -Force",
+                "deploy -Password -Token [redacted secret] -Force",
+            ),
             // After an option that takes no value.
             (
                 "tool --no-password --token gh8Kq2mZ9pL4xW7",
@@ -1093,6 +1120,8 @@ mod tests {
         kept("use --password-stdin or --password <KEY> or --token $TOKEN2 or --token \"$env:T2\"");
         kept("the --secret flag of 2 commands, and --max-tokens 4096 with --token-limit 8k");
         kept("ConvertTo-SecureString $plain -AsPlainText -Force");
+        kept("'$plain' | ConvertTo-SecureString -AsPlainText -Force");
+        kept("tool --token -verbose --password --force-with-lease");
         kept(r"SECRET_FILE=keys\db2.txt");
         // Code without a digit under the same names stays; code with one goes
         // too, because its shape cannot tell it from a password.

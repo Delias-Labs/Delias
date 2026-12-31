@@ -1,0 +1,41 @@
+name: Windows trial path
+
+# Only on this branch, which never goes to main.
+on:
+  push:
+    branches: [windows-trial]
+    paths: ['.github/workflows/windows-trial-path.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  path:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: |
+          for d in one two; do mkdir -p "$HOME/$d"; cp "$(command -v whoami.exe)" "$HOME/$d/in-$d.exe"; done
+          echo "$HOME/one" >> "$GITHUB_PATH"
+          cygpath -w "$HOME/two" >> "$GITHUB_PATH"
+      - run: |
+          command -v in-one || echo "WRONG the shell's spelling is not found"
+          command -v in-two || echo "WRONG the spelling of Windows is not found"
+          command -v in-two
+  disk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.92.0
+      - run: |
+          truncate -s 64M fat.img && mkfs.vfat fat.img && sudo mkdir /mnt/fat
+          sudo mount -o loop,uid=$(id -u),umask=077 fat.img /mnt/fat
+          touch /mnt/fat/x && chmod 640 /mnt/fat/x && echo "WRONG this disk lets rights change"
+          cargo build 2>&1 | tail -1
+          export DELIAS_KEY_FILE=/mnt/fat/key DELIAS_HOME=$PWD/home DELIAS_PORT=5899 DELIAS_MODEL_URL= DELIAS_UPDATE_URL= DELIAS_LOCAL_URL= DELIAS_CLAUDE=
+          target/debug/delias remember "the heron waits" && target/debug/delias list && ls -l /mnt/fat
+          target/debug/delias daemon stop

@@ -173,9 +173,16 @@ const CODEX_FORWARDS: [&str; 7] = [
 ];
 
 /// Those of them that are set here, for an app that forwards none: not the
-/// mode, which is one session's.
+/// mode, which is one session's. A folder in full, because the app starts the
+/// server in another.
 pub(super) fn set_here() -> serde_json::Value {
-    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let set = |name: &str| {
+        let value = std::env::var(name).ok().filter(|v| !v.is_empty())?;
+        match name {
+            "DELIAS_PORT" | "DELIAS_KEY_FILE" => Some(value),
+            _ => Some(std::path::absolute(value).ok()?.to_string_lossy().into()),
+        }
+    };
     CODEX_FORWARDS
         .iter()
         .filter(|name| **name != "DELIAS_MODE")

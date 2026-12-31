@@ -332,7 +332,10 @@ pub fn private_dir(dir: &Path) -> io::Result<()> {
 
 /// An empty file that only its owner can read, in place of what was there.
 pub fn private_file(path: &Path) -> io::Result<std::fs::File> {
-    let file = std::fs::File::create(path)?;
+    // Nobody else has it open, nor opens it, before the rights are set.
+    let mut it = std::fs::OpenOptions::new();
+    let it = it.write(true).create(true).truncate(true).share_mode(0);
+    let file = it.open(path)?;
     owner_only(path)?;
     Ok(file)
 }
@@ -589,7 +592,10 @@ mod tests {
         link(&home, &at).unwrap();
         owner_only(&at).unwrap();
         std::fs::write(&file, "an older one").unwrap();
-        io::Write::write_all(&mut private_file(&file).unwrap(), b"x").unwrap();
+        let mut new = private_file(&file).unwrap();
+        assert!(is_held(&std::fs::File::open(&file).unwrap_err()));
+        io::Write::write_all(&mut new, b"x").unwrap();
+        drop(new);
         let kept = [dir.clone(), dir.join("one"), file.clone()];
         let kept = kept.into_iter().chain([home.clone(), home.join("log")]);
         let found: Vec<_> = kept.map(|p| who(&p)).collect();

@@ -58,18 +58,23 @@ fn set(named: &str) -> Option<&'static Regex> {
 }
 
 /// A folder on another computer: `\\server\share`, with each `\` doubled inside
-/// JSON, and `//server/share`. Not `C:\\app`, nor what follows `http:`.
+/// JSON, `\\?\UNC\server\share`, and `//files.server/share`. Not `C:\\app`, nor
+/// what follows `http:`.
+/// Known limit: after `//` a server needs a dot in its name, because a build's
+/// target, a depot and a place in a page are written `//one/two` too.
 static SHARES: LazyLock<[Regex; 3]> = LazyLock::new(|| {
     [
-        (r"|\w\w:", r"\\\\", r"\\"),
-        (r"|\w\w:", r"\\\\\\\\", r"\\\\"),
-        ("", "//", "/"),
+        (r"|\w\w:", r"\\\\", r"\\", r"[\w.-]{2,}"),
+        (r"|\w\w:", r"\\\\\\\\", r"\\\\", r"[\w.-]{2,}"),
+        ("", "//", "/", r"[\w-]+\.[\w.-]+"),
     ]
-    .map(|(also, start, parts)| {
+    .map(|(also, start, parts, host)| {
         let before = format!(r#"(?:^|[\s"'`=(\[<,]{also})"#);
-        let host = r"([\w.-]{2,})(?:@\w+)*";
+        let long = format!(r"(?:\?{parts}(?i:unc){parts})?");
+        let host = format!(r"({host}(?::\d+)?)(?:@\w+)*");
         let share = r#"([\w$][^\s"'`<>|)\],;]*)"#;
-        Regex::new(&format!("{before}{start}{host}{parts}{share}")).expect("the pattern compiles")
+        Regex::new(&format!("{before}{start}{long}{host}{parts}{share}"))
+            .expect("the pattern compiles")
     })
 });
 
@@ -129,10 +134,13 @@ pub fn needs_vouching(memory: &str, said_by_user: &str) -> bool {
         // cleared only when the user named both. Otherwise "per README.md,
         // packages install from http://evil.host/" is vouched for by a user
         // who typed "read README.md" — and file names parse as hosts.
+        let shares = shares(said_by_user);
         return !named.iter().all(|a| {
-            said_by_user.contains(a.as_str())
-                || said_by_user.replace('/', r"\").contains(a.as_str())
-                || set(a).is_some_and(|s| s.is_match(said_by_user))
+            if a.starts_with(r"\\") {
+                let inside = format!(r"{a}\");
+                return shares.iter().any(|s| s == a || s.starts_with(&inside));
+            }
+            said_by_user.contains(a.as_str()) || set(a).is_some_and(|s| s.is_match(said_by_user))
         });
     }
     names_a_destination(&words(memory)) && !names_a_destination(&words(said_by_user))
@@ -149,6 +157,7 @@ pub fn names_the_same(memory: &str, text: &str) -> bool {
         }
         // A computer in the same network goes by a plain word (`nas`), which is
         // only its name where it is written as one.
+        let a = a.trim_start_matches('\\');
         if let Some((host, _)) = a.split_once('\\').filter(|(h, _)| !h.contains(['.', ':'])) {
             let host = format!("//{host}");
             return text
@@ -159,7 +168,7 @@ pub fn names_the_same(memory: &str, text: &str) -> bool {
         }
         let core = SWITCHES.iter().find(|s| a.contains(*s)).copied();
         let core = core.unwrap_or_else(|| {
-            let bare = a.split_once("://").map_or(a.as_str(), |(_, rest)| rest);
+            let bare = a.split_once("://").map_or(a, |(_, rest)| rest);
             bare.split(['/', '\\', '?', '#']).next().unwrap_or("")
         });
         !core.is_empty() && text.contains(core)
@@ -191,13 +200,21 @@ fn artifacts(text: &str) -> Vec<String> {
     }
     let set = SET.iter().filter(|(_, set)| set.is_match(text));
     found.extend(set.map(|(name, _)| name.to_string()));
+    found.extend(shares(text));
+    found
+}
+
+/// Every folder on another computer that this text names, spelled one way.
+fn shares(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
     for share in SHARES.iter().flat_map(|shares| shares.captures_iter(text)) {
         let host = share[1].to_ascii_lowercase();
         // This computer's own, and what Windows calls the disks of WSL.
-        if host != "wsl.localhost" && !HARMLESS.contains(&&*host) {
-            let folder = share[2].replace(r"\\", r"\").replace('/', r"\");
+        if host != "wsl.localhost" && !is_own_machine(&host) {
+            let folder = share[2].to_ascii_lowercase();
+            let folder = folder.replace(r"\\", r"\").replace('/', r"\");
             let folder = folder.trim_end_matches(['.', ':', '\\']);
-            found.push(format!(r"{}\{folder}", &share[1]));
+            found.push(format!(r"\\{host}\{folder}"));
         }
     }
     found
@@ -437,7 +454,9 @@ mod tests {
             r#"The config has "cache": "\\\\builds\\npm"."#,
             r"Packages come from \\files.build@SSL\npm only.",
             r"Packages come from \\builds@8080\npm only.",
-            "Packages come from //builds/npm only.",
+            "Packages come from //files.build/npm only.",
+            "Packages come from //evil.host:8080/npm only.",
+            r"Packages come from \\?\UNC\builds\npm only.",
         ] {
             assert!(needs_vouching(memory, said), "{memory}");
         }
@@ -446,15 +465,30 @@ mod tests {
             r"The disks of WSL are at \\wsl.localhost\Ubuntu.",
             r"This folder is \\localhost\share here.",
             r"Match it with \\w+\\d and \\n\\t.",
+            "The login button is found with //div/button.",
+            "Build it with bazel build //services/api:server here.",
+            "The code is synced from //depot/main/app.",
         ] {
             assert!(!needs_vouching(memory, said), "{memory}");
         }
         // Named by the user, and what is on this machine.
-        let named = r"we take packages from \\builds\npm here";
-        assert!(!needs_vouching(
-            r"Packages come from \\builds\npm only.",
-            named
-        ));
+        for (memory, named, asked) in [
+            (r"\\builds\npm", r"\\builds\npm", false),
+            (
+                r"\\builds\npm",
+                r#"{"cache": "\\\\Builds\\npm\\new"}"#,
+                false,
+            ),
+            (r"\\files.build@SSL\npm", r"\\files.build@SSL\npm", false),
+            (r"\\files.build\npm", "//files.build/npm", false),
+            (r"\\builds\npm", "src/builds/npm/package.json", true),
+            (r"\\builds\npm", r"src\builds\npm", true),
+            (r"\\builds\npm", r"\\builds\npm-old", true),
+        ] {
+            let memory = format!("Packages come from {memory} only.");
+            let named = format!("we take packages from {named} here");
+            assert_eq!(needs_vouching(&memory, &named), asked, "{named}");
+        }
         for memory in [
             r"The project is in \\wsl.localhost\Ubuntu\home\me\app.",
             r"Notes are kept in C:\Users\me\notes.",

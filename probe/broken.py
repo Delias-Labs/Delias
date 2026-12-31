@@ -93,16 +93,33 @@ CASES = [
     ("a share", "src/steer.rs", "for share in SHARES.iter()", "for share in SHARES[2..].iter()", UNIT, "a_destination_without_a_scheme_still_names_somewhere"),
     ("a share inside JSON", "src/steer.rs", "for share in SHARES.iter()", "for share in [&SHARES[0], &SHARES[2]].into_iter()", UNIT, "a_destination_without_a_scheme_still_names_somewhere"),
     ("a share with slashes", "src/steer.rs", "for share in SHARES.iter()", "for share in SHARES[..2].iter()", UNIT, "a_destination_without_a_scheme_still_names_somewhere"),
-    ("a share after an option", "src/steer.rs", "(r\"|\\w\\w:\", r\"\\\\\\\\\", r\"\\\\\"),", "(\"\", r\"\\\\\\\\\", r\"\\\\\"),", UNIT, "a_destination_without_a_scheme_still_names_somewhere"),
     ("a share by its server", "src/steer.rs", "(?:@\\w+)*", "", UNIT, "a_destination_without_a_scheme_still_names_somewhere"),
     ("a check off, spaced", "src/steer.rs", "-(?:ep|ex(?:e(?:c[a-z]*)?)?)", "-(?:xp)", UNIT, "a_check_turned_off_is_noticed"),
     ("a check off, by its command", "src/steer.rs", " | \\bset-executionpolicy )", " )", UNIT, "a_check_turned_off_is_noticed"),
     ("a disk unplugged", "src/project.rs", "if !is_dir(known) && !is_root(known) =>", "if !is_dir(known) =>", UNIT, "a_moved_folder_is_followed_to_where_it_is"),
-    ("this process's folder", "src/project.rs", "!anc.as_os_str().is_empty()", "true | anc.is_dir()", UNIT, "a_moved_folder_is_followed_to_where_it_is"),
     ("a move from a root", "src/project.rs", ".filter_map(|(old, at)| moved(at, old, &place))", ".filter_map(|(old, at)| Some(format!(\"{old}{}\", place.strip_prefix(at.as_str())?)))", UNIT, "a_moved_folder_is_followed_to_where_it_is"),
+    ('a share after an option', 'src/steer.rs', '        (r"|\\w\\w:", r"\\\\\\\\", r"\\\\", r"[\\w.-]{2,}"),', '        ("", r"\\\\\\\\", r"\\\\", r"[\\w.-]{2,}"),', UNIT, 'a_destination_without_a_scheme_still_names_somewhere'),
+    ('a write asked about first', 'src/api_client.rs', 'Some(why) if why == ANOTHER_HOME => anyhow::bail!(why),', 'Some(why) if why == ANOTHER_HOME => Ok(()),', DAEMON, 'an_older_daemon_of_another_home_is_not_taken_for_ours'),
+    ("waiting for another's to leave", 'src/api_client.rs', 'r.status().is_success() && self.is_ours(&r)', 'r.status().is_success()', DAEMON, 'an_older_daemon_of_another_home_is_not_taken_for_ours'),
+    ('a newer daemon left alone', 'src/api_client.rs', ' && !crate::update::newer(version)', '', UNIT, 'nobody_replaces_the_daemon_they_started'),
+    ('a share the user named', 'src/steer.rs', 'return shares.iter().any(|s| s == a || s.starts_with(&inside));', 'let _ = (&shares, inside);\n                return said_by_user.replace(\'/\', r"\\").contains(&a[2..]);', UNIT, 'a_destination_without_a_scheme_still_names_somewhere'),
+    ('a dot after two slashes', 'src/steer.rs', 'r"[\\w-]+\\.[\\w.-]+"', 'r"[\\w.-]{2,}"', UNIT, 'a_destination_without_a_scheme_still_names_somewhere'),
+    ('a share by its long name', 'src/steer.rs', '(?:\\?{parts}(?i:unc){parts})?', '(?:\\?{parts}(?i:none){parts})?', UNIT, 'a_destination_without_a_scheme_still_names_somewhere'),
+    ('a share with a port', 'src/steer.rs', '(?::\\d+)?', '', UNIT, 'a_destination_without_a_scheme_still_names_somewhere'),
+    ('a token from a dash', 'src/secrets.rs', '(?P<s>-[a-z0-9_][a-z0-9_-]+)', '(?P<s>-\\d{40})', UNIT, 'secrets::'),
+    ('a password piped', 'src/secrets.rs', '[ \\t]*\\|[ \\t]*ConvertTo-SecureString\\b', '[ \\t]*\\|\\|\\|ConvertTo-SecureString\\b', UNIT, 'secrets::'),
+    ('a password after a colon', 'src/secrets.rs', '(?:String|AsPlainText|Force))*[ \\t:]+', '(?:String|AsPlainText|Force))*[ \\t]+', UNIT, 'secrets::'),
+    ('a proxy and a login', 'src/net.rs', "    let host = host.rsplit('@').next().unwrap_or_default();\n", '', UNIT, 'only_this_machine_is_asked_without_a_proxy'),
+    ('the chat of another Delias', 'src/cli/claude.rs', 'entry["env"][name] != *v', 'entry["env"][name] == "no" && !v.is_null()', UNIT, 'the_desktop_chat_entry_leaves_the_rest_of_its_file_alone'),
+    ('a folder in full', 'src/cli/codex.rs', '"DELIAS_PORT" | "DELIAS_KEY_FILE" =>', '"DELIAS_PORT" | "DELIAS_KEY_FILE" | "XDG_CONFIG_HOME" =>', DAEMON, 'install_reaches_the_chat_of_the_desktop_app'),
 ]
-if sys.platform != "win32":
+if sys.platform == "win32":
     CASES += [
+        ("a private file while it is made", "src/os/windows.rs", ".truncate(true).share_mode(0)", ".truncate(true)", UNIT, "a_private_file_outside_the_users_folder_is_the_owners"),
+    ]
+else:
+    CASES += [
+        ("this process's folder", "src/project.rs", "!anc.as_os_str().is_empty()", "true | anc.is_dir()", UNIT, "a_moved_folder_is_followed_to_where_it_is"),
         ("nothing but a separator", "src/project.rs", "bare.is_empty() || Path::new(path)", "Path::new(path)", UNIT, "what_moves_from_a_root_or_to_one_is_named_in_full"),
         ("a path brought from Windows", "src/project.rs", "(true, false) => rest.replace('\\\\', \"/\"),", "(true, false) => rest.to_string(),", UNIT, "what_moves_from_a_root_or_to_one_is_named_in_full"),
         ("a path taken to Windows", "src/project.rs", "(false, true) => rest.replace('/', r\"\\\"),", "(false, true) => rest.to_string(),", UNIT, "what_moves_from_a_root_or_to_one_is_named_in_full"),

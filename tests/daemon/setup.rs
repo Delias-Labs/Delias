@@ -1653,12 +1653,15 @@ fn install_reaches_the_chat_of_the_desktop_app() {
     });
     let files: Vec<_> = files.collect();
     std::fs::write(&files[0], r#"{"theme": "dark"}"#).unwrap();
-    d.install(&[]);
+    d.install(&[("XDG_CONFIG_HOME", "settings")]);
     for file in &files {
         let said = std::fs::read_to_string(file).unwrap();
         let said: serde_json::Value = serde_json::from_str(&said).unwrap();
         let args = &said["mcpServers"]["delias"]["args"];
         assert_eq!(*args, serde_json::json!(["mcp", "--no-project"]), "{said}");
+        let folder = &said["mcpServers"]["delias"]["env"]["XDG_CONFIG_HOME"];
+        let folder = std::path::Path::new(folder.as_str().unwrap());
+        assert!(folder.is_absolute() && folder.ends_with("settings"));
     }
     let kept = std::fs::read_to_string(&files[0]).unwrap();
     assert!(kept.contains("dark"), "{kept}");

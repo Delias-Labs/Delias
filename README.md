@@ -41,6 +41,8 @@ You need macOS, Linux, or Windows. The easiest way is to send your agent this:
 Set up Delias for me. Follow what this prints: curl -fsSL https://raw.githubusercontent.com/Delias-Labs/Delias/main/plugins/delias/skills/setup/SKILL.md
 ```
 
+On Windows, write `irm` in place of `curl -fsSL`.
+
 Or run one of these yourself.
 
 **curl**

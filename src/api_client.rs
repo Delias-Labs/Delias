@@ -153,6 +153,15 @@ impl ApiClient {
         answer.headers().contains_key(crate::mode::HOME_HEADER) || self.running().is_some()
     }
 
+    /// Asked before anything is sent to be kept: one up to 0.1.3 would keep it,
+    /// or stop, whoever asks.
+    fn not_anothers(&self) -> Result<()> {
+        match self.down() {
+            Some(why) if why == ANOTHER_HOME => anyhow::bail!(why),
+            _ => Ok(()),
+        }
+    }
+
     fn finish(
         &self,
         mut resp: ureq::http::Response<ureq::Body>,
@@ -215,6 +224,7 @@ impl ApiClient {
         body: &serde_json::Value,
         timeout: std::time::Duration,
     ) -> Result<serde_json::Value> {
+        self.not_anothers()?;
         let resp = self
             .who(self.agent.post(self.url(path)))
             .config()
@@ -226,6 +236,7 @@ impl ApiClient {
     }
 
     pub fn put(&self, path: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
+        self.not_anothers()?;
         let resp = self
             .who(self.agent.put(self.url(path)))
             .send_json(body)
@@ -234,6 +245,7 @@ impl ApiClient {
     }
 
     pub fn delete(&self, path: &str) -> Result<serde_json::Value> {
+        self.not_anothers()?;
         let resp = self
             .who(self.agent.delete(self.url(path)))
             .call()
@@ -277,7 +289,7 @@ impl ApiClient {
             .timeout_global(Some(timeout))
             .build()
             .call()
-            .is_ok_and(|r| r.status().is_success())
+            .is_ok_and(|r| r.status().is_success() && self.is_ours(&r))
     }
 
     /// This home's daemon on this port, if it runs. The pid file alone does
@@ -492,10 +504,11 @@ pub fn is_tied() -> bool {
 /// Why a daemon that says this of itself should give way to one that is
 /// started `apart` or not, if it should.
 fn gives_way(health: &serde_json::Value, apart: bool) -> Option<&'static str> {
-    if crate::update::older(health["version"].as_str().unwrap_or_default()) {
+    let version = health["version"].as_str().unwrap_or_default();
+    if crate::update::older(version) {
         return Some("of an older version");
     }
-    (health["ends_with_agent"] == true && apart)
+    (health["ends_with_agent"] == true && apart && !crate::update::newer(version))
         .then_some("about to end with the agent that started it")
 }
 
@@ -533,6 +546,8 @@ mod tests {
             let replaced = gives_way(&health, true).is_some();
             assert_eq!(replaced, its_agent_ends_it && !by);
         }
+        let newer = serde_json::json!({ "version": "999.0.0", "ends_with_agent": true });
+        assert_eq!(gives_way(&newer, true), None);
     }
 
     /// A hook names its process always, and its session as the process's

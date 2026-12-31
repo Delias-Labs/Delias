@@ -533,6 +533,26 @@ pub(super) fn register_desktop(
     Ok(true)
 }
 
+/// What to say of the chat's entry when it is not for the Delias of this
+/// terminal: it is left alone, because it may be another profile's.
+pub(super) fn desktop_elsewhere(
+    path: &std::path::Path,
+    here: &serde_json::Value,
+) -> Option<String> {
+    let entry = read_json(path).ok()?["mcpServers"]["delias"].take();
+    let other = |name: &str| here.get(name).is_some_and(|v| entry["env"][name] != *v);
+    ["DELIAS_PORT", "DELIAS_HOME"]
+        .into_iter()
+        .any(other)
+        .then(|| {
+            format!(
+                "it uses another Delias, not the one on the port and in the folder \
+             set here. To make it use this one, take `delias` out of {} and run `delias install`",
+                path.display()
+            )
+        })
+}
+
 pub(super) fn registered_with(path: &std::path::Path, exe: &str) -> Result<bool> {
     let root = read_json(path)?;
     Ok(root

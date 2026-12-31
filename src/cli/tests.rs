@@ -513,8 +513,11 @@ fn the_desktop_chat_entry_leaves_the_rest_of_its_file_alone() {
     // A new entry says where this Delias is; one that is there may be another's.
     let here = || json!({"DELIAS_PORT": "5758"});
     assert!(!register_desktop(&path, "/elsewhere/delias", here()).unwrap());
+    assert!(desktop_elsewhere(&path, &here()).is_some());
+    assert!(desktop_elsewhere(&path, &json!({ "CODEX_HOME": "/c" })).is_none());
     let path = tmp_config("{}");
     assert!(register_desktop(&path, "/n", here()).unwrap());
+    assert!(desktop_elsewhere(&path, &here()).is_none());
     let entry = &read_json(&path).unwrap()["mcpServers"]["delias"];
     assert_eq!(entry["env"], here());
 }

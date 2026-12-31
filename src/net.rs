@@ -25,6 +25,8 @@ pub fn asking(url: &str) -> ConfigBuilder<AgentScope> {
 fn on_this_machine(url: &str) -> bool {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // After a name and a password.
+    let host = host.rsplit('@').next().unwrap_or_default();
     let name = match host.strip_prefix('[') {
         Some(six) => six.split(']').next(),
         None => host.split(':').next(),
@@ -47,6 +49,8 @@ mod tests {
             ("http://LocalHost:11434/v1", true),
             ("http://127.0.1.1:8080", true),
             ("http://0.0.0.0:11434", true),
+            ("http://me:pw@localhost:11434/v1", true),
+            ("http://localhost:pw@api.example.com/v1", false),
             ("http://127.example.com/v1", false),
             ("https://api.example.com/v1", false),
             ("https://localhost.example.com", false),

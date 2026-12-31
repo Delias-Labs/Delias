@@ -159,9 +159,14 @@ pub fn private_dir(dir: &Path) -> io::Result<()> {
 /// An empty file that only its owner can read, in place of what was there.
 pub fn private_file(path: &Path) -> io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    let mut new = std::fs::OpenOptions::new();
-    let file = (new.write(true).create(true).truncate(true).mode(0o600)).open(path)?;
-    // `mode` is only of a new file; an older one keeps its own.
+    let mut it = std::fs::OpenOptions::new();
+    it.write(true).truncate(true).mode(0o600);
+    // `mode` is only of a new file, which needs no more: some disks refuse to
+    // change it. An older one keeps its own.
+    if let Ok(new) = it.create_new(true).open(path) {
+        return Ok(new);
+    }
+    let file = it.create_new(false).create(true).open(path)?;
     owner_only(path)?;
     Ok(file)
 }
