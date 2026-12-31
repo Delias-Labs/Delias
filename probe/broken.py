@@ -21,7 +21,7 @@ CASES = [
     ("a folder's name in another spelling", "src/project.rs", "canonical(Path::new(path)).as_os_str() == path", "canonical(Path::new(path)) == Path::new(path)", DAEMON, "a_project_named_through_a_link_is_read_where_it_is_saved" if sys.platform != "win32" else "a_folder_is_one_project_however_it_is_spelled"),
     ("a newer daemon", "src/api_client.rs", "older(health) || tied && health[\"version\"] == env!(\"CARGO_PKG_VERSION\")", "older(health) || tied", UNIT, "only_a_worse_daemon_gives_way"),
     ("an answer with no line break at its end", "src/claude_code.rs", "for _ in 0..2 {", "for _ in 0..1 {", UNIT, "what_an_answer_leaves_running_is_not_waited_for"),
-    ("a link to a store not made yet", "src/encrypt.rs", "\n        .or_else(|_| std::fs::read_link(path).map(|to| path.with_file_name(to)))", "", UNIT, "a_new_store_behind_two_links_is_made_by_one_of_them_at_a_time"),
+    ("a link to a store not made yet", "src/encrypt.rs", ".take(40)", ".take(2)", UNIT, "a_new_store_behind_two_links_is_made_by_one_of_them_at_a_time"),
     ("a billed key in small letters", "src/claude_code.rs", "let name = name.to_ascii_uppercase();", "let name = name.to_string();", UNIT, "the_child_is_not_told_about_the_session_around_it"),
     ("letters of an unknown kind", "src/os.rs", "String::from_utf8(bytes).ok()", "Some(String::from_utf8_lossy(&bytes).into_owned())", UNIT, "a_text_is_read_whatever_program_saved_it"),
     ("a mark in an edited memory", "src/cli.rs", "Ok(crate::os::read_text(&path)?)", "Ok(std::fs::read_to_string(&path)?)", DAEMON, "an_edited_memory_is_not_left_in_the_temp_folder"),

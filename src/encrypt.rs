@@ -297,11 +297,12 @@ pub fn connect(path: &Path, place: &Place) -> Result<Connection> {
     open_with(path, &key, place)
 }
 
-/// The store's file itself, where `path` is a link to it, made yet or not.
+/// The store's file itself, at the end of the links from `path`, made yet or not.
 fn own_file(path: &Path) -> PathBuf {
-    crate::os::real(path)
-        .or_else(|_| std::fs::read_link(path).map(|to| path.with_file_name(to)))
-        .unwrap_or_else(|_| path.into())
+    let next = |at: &PathBuf| Some(at.with_file_name(std::fs::read_link(at).ok()?));
+    // Links in a ring have no end: Linux gives up after as many.
+    let links = std::iter::successors(Some(path.into()), next).take(40);
+    crate::os::real(path).unwrap_or_else(|_| links.last().unwrap_or_default())
 }
 
 /// The store directory's lock, held while it lives, and the store's key,
@@ -638,7 +639,7 @@ mod tests {
     }
 
     /// Two homes linking to one store take one lock, that of the directory of
-    /// the file the links name: two keys made at once would leave one process
+    /// the file the links end at: two keys made at once would leave one process
     /// writing to a store no one can open with the key kept.
     #[test]
     fn a_new_store_behind_two_links_is_made_by_one_of_them_at_a_time() {
@@ -647,7 +648,8 @@ mod tests {
         let place = Place::File(shared.join("key"));
         let [a, b] = ["two-links-a", "two-links-b"].map(|name| {
             let link = dir(name).join("delias.db");
-            crate::os::link(&real, &link).unwrap();
+            crate::os::link(&real, link.with_file_name("next.db")).unwrap();
+            crate::os::link("next.db", &link).unwrap();
             link
         });
         let open = |link: &Path| crate::store::Store::open_keyed(link, &place).unwrap();
@@ -673,7 +675,15 @@ mod tests {
         for store in [&through_a, &through_b] {
             assert_eq!(found(store, "replica").len(), 2);
         }
-        assert_eq!(std::fs::read_link(&a).unwrap(), real);
+        assert_eq!(std::fs::read_link(&a).unwrap(), Path::new("next.db"));
+    }
+
+    #[test]
+    fn a_store_that_links_to_itself_is_an_error() {
+        let ring = dir("ring").join("delias.db");
+        crate::os::link("delias.db", &ring).unwrap();
+        let place = Place::File(ring.with_file_name("key"));
+        assert!(connect(&ring, &place).is_err());
     }
 
     /// A store a development build left unencrypted is refused as it is: not
