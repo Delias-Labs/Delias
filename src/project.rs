@@ -249,6 +249,7 @@ pub fn stands(path: &str) -> bool {
 /// What of `dir` comes after `folder`, when it is that folder or inside it:
 /// whole names, so `/a/bc` is not inside `/a/b`. Windows has a session work in
 /// the folder as it was typed, in capitals or not.
+/// Known limit: of capitals, only those of A to Z.
 pub fn below<'a>(folder: &str, dir: &'a str) -> Option<&'a str> {
     let (start, rest) = dir.split_at_checked(folder.len())?;
     let same = start == folder || cfg!(windows) && start.eq_ignore_ascii_case(folder);

@@ -184,6 +184,10 @@ fn a_move_made_unseen_is_told_with_a_command() {
     let short = serde_json::json!({"from": "ws/app", "to": at("new")});
     let (status, _) = d.answer("POST", "/api/projects/moved", Some(short));
     assert_eq!(status, 400);
+    // What the command of 0.1.3 asks, with no look at the folders.
+    let old = serde_json::json!({"from": at("stayed"), "to": at("nowhere")});
+    let (status, _) = d.answer("POST", "/api/projects/relocate", Some(old));
+    assert_eq!(status, 404);
     let held = |project: &str| {
         let of = d.get(&format!("/api/memories?project={project}"));
         of.as_array().unwrap().len()
@@ -206,6 +210,11 @@ fn a_move_made_unseen_is_told_with_a_command() {
     assert_eq!((held(&at("new")), held(&at("stayed"))), (1, 1));
     let (said, _) = d.cli(&["doctor"]);
     assert!(!said.contains("moved?"), "{said}");
+
+    std::fs::rename(at("new"), at("NEW")).unwrap();
+    let (said, ok) = d.cli(&["relocate", &at("new"), &at("NEW")]);
+    assert!(ok, "{said}");
+    assert_eq!(held(&at("NEW")), 1);
 }
 
 /// Any program can name a Claude Code folder to the daemon, and on Windows a
@@ -213,8 +222,10 @@ fn a_move_made_unseen_is_told_with_a_command() {
 #[test]
 fn a_claude_code_folder_is_followed_where_this_computer_has_it() {
     let d = Daemon::start();
-    let here = under(&delias::os::real(&d.home).unwrap(), "claude");
+    let home = under(&delias::os::real(&d.home).unwrap(), "");
+    let here = under(home.as_ref(), "claude");
     std::fs::create_dir_all(under(here.as_ref(), "projects")).unwrap();
+    std::fs::create_dir_all(under(home.as_ref(), "projects")).unwrap();
     let follow = |dir: &str| {
         let body = serde_json::json!({ "dir": dir });
         d.answer("POST", "/api/claude-dir", Some(body)).0
@@ -223,6 +234,7 @@ fn a_claude_code_folder_is_followed_where_this_computer_has_it() {
         let shared = format!(r"\\localhost\{}", here.replacen(':', "$", 1));
         assert_eq!(follow(&shared), 400);
     }
+    assert_eq!(follow(&home), 400);
     assert_eq!(follow(&here), 200);
 }
 

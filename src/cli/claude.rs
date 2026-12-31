@@ -377,10 +377,12 @@ fn after_assignments(command: &str) -> &str {
 
 /// Claude Desktop's own settings, which its chat reads (its Code tab reads
 /// Claude Code's). Only where the app is installed; there is none for Linux.
+/// The app from the Store on Windows reads the second file, and the first only
+/// while there is no second: one made here would hide what the first holds. So
+/// a file is new only where there is none at all.
 pub(super) fn desktop_configs() -> Vec<std::path::PathBuf> {
     let folders: &[&str] = match std::env::consts::OS {
         "macos" => &["Library/Application Support/Claude"],
-        // The app from the Store reads a copy of its own, once it has made one.
         "windows" => &[
             r"AppData\Roaming\Claude",
             r"AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude",
@@ -388,11 +390,15 @@ pub(super) fn desktop_configs() -> Vec<std::path::PathBuf> {
         _ => &[],
     };
     let home = crate::os::home_dir().unwrap_or_default();
-    let found = folders.iter().map(|dir| home.join(dir));
+    let mut found: Vec<_> = folders.iter().map(|dir| home.join(dir)).collect();
+    found.retain(|dir| dir.is_dir());
+    for dir in &mut found {
+        dir.push("claude_desktop_config.json");
+    }
+    if found.iter().any(|file| file.exists()) {
+        found.retain(|file| file.exists());
+    }
     found
-        .filter(|dir| dir.is_dir())
-        .map(|dir| dir.join("claude_desktop_config.json"))
-        .collect()
 }
 
 /// Point the chat's `delias` server at this binary, serving no single

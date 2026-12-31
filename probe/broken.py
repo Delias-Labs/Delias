@@ -75,6 +75,8 @@ else:
         ("a move told on another system", "src/project.rs", "crate::os::may_look(place) || !place.is_absolute()", "crate::os::may_look(place)", UNIT, "what_was_said_before_a_move_is_kept_where_the_folder_is_now"),
         ("a folder on another computer has no number", "src/project.rs", "is_dir(dir).then(|| crate::os::stat(Path::new(dir)))", "Some(crate::os::stat(Path::new(dir)))", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
         ("a Claude Code folder on another computer", "src/daemon.rs", ".filter(|dir| crate::os::may_look(dir))", "", DAEMON, "a_claude_code_folder_is_followed_where_this_computer_has_it"),
+    ("a second file of the desktop app", "src/cli/claude.rs", "if found.iter().any(|file| file.exists()) {", "if false {", DAEMON, "install_reaches_the_chat_of_the_desktop_app"),
+    ("relocate to its own name in other capitals", "src/cli.rs", "now.is_dir() && now.as_os_str() != to.as_str()", "now.is_dir()", DAEMON, "a_move_made_unseen_is_told_with_a_command"),
     ("relocate from a folder typed in other capitals", "src/cli.rs", "crate::project::below(&from, &now.to_string_lossy()) == Some(\"\")", "now.as_os_str() == from.as_str()", DAEMON, "a_move_made_unseen_is_told_with_a_command"),
     ("relocate from a network folder that stands", "src/cli.rs", "let stands = now.is_dir()", "let stands = crate::project::is_dir(&from)", DAEMON, "a_move_made_unseen_is_told_with_a_command"),
         ("a hook that a Mac wrote", "src/cli/claude.rs", "let foreign = cfg!(windows) && ", "let foreign = false && ", UNIT, "a_hook_another_system_wrote_is_not_ours"),

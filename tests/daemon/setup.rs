@@ -1566,8 +1566,8 @@ fn the_npm_package_places_the_binary_and_runs_it() {
     assert_eq!(std::fs::read_to_string(&bin).unwrap(), shim);
 }
 
-/// The chat of the Claude desktop app reads settings of its own, and the app
-/// from the Store on Windows a copy of them.
+/// The chat of the Claude desktop app reads settings of its own. The app from
+/// the Store on Windows has a second file for them, which hides the first.
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn install_reaches_the_chat_of_the_desktop_app() {
@@ -1585,14 +1585,25 @@ fn install_reaches_the_chat_of_the_desktop_app() {
         folder.join("claude_desktop_config.json")
     });
     let files: Vec<_> = files.collect();
-    std::fs::write(&files[0], r#"{"theme": "dark"}"#).unwrap();
-    d.install(&[]);
-    for file in &files {
-        let said = std::fs::read_to_string(file).unwrap();
-        let said: serde_json::Value = serde_json::from_str(&said).unwrap();
-        let args = &said["mcpServers"]["delias"]["args"];
-        assert_eq!(*args, serde_json::json!(["mcp", "--no-project"]), "{said}");
+    // The app is new, or has the first file, or has all.
+    for there in [0, 1, files.len()] {
+        for file in &files {
+            std::fs::remove_file(file).ok();
+        }
+        for file in &files[..there] {
+            std::fs::write(file, r#"{"theme": "dark"}"#).unwrap();
+        }
+        d.install(&[]);
+        for (at, file) in files.iter().enumerate() {
+            if at >= there && there > 0 {
+                assert!(!file.exists(), "{}", file.display());
+                continue;
+            }
+            let said = std::fs::read_to_string(file).unwrap();
+            let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+            let args = &said["mcpServers"]["delias"]["args"];
+            assert_eq!(*args, serde_json::json!(["mcp", "--no-project"]), "{said}");
+            assert_eq!(said["theme"] == "dark", at < there, "{said}");
+        }
     }
-    let kept = std::fs::read_to_string(&files[0]).unwrap();
-    assert!(kept.contains("dark"), "{kept}");
 }

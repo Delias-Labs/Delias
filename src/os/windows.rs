@@ -137,7 +137,8 @@ pub fn stat(path: &Path) -> io::Result<Stat> {
     Ok(Stat { meta, number })
 }
 
-/// Closed to others by the folder it is in, which is the user's own.
+/// Closed to others where it is in the user's own folder.
+/// Known limit: anywhere else it has the rights of that place.
 pub fn private_file(path: &Path) -> io::Result<std::fs::File> {
     std::fs::File::create(path)
 }
