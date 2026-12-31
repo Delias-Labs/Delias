@@ -2611,7 +2611,7 @@ mod tests {
             use std::io::{Read, Write};
             for stream in first.incoming() {
                 let mut stream = stream.unwrap();
-                stream.read(&mut [0; 4096]).ok();
+                assert!(stream.read(&mut [0; 4096]).unwrap() > 0);
                 let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
                 stream.write_all(ok).ok();
             }
