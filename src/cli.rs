@@ -296,17 +296,19 @@ pub fn move_label(config: &Config, id: &str, mode: &str) -> Result<()> {
 pub fn relocate(config: &Config, from: &std::path::Path, to: &std::path::Path) -> Result<()> {
     // Looked at here and not in the daemon, which any program can call: a look
     // at a network address gives that computer the user's login.
-    let from = crate::project::once_at(&std::path::absolute(from)?);
     let to = match crate::os::real(to) {
-        Ok(to) if to.is_dir() => to,
+        Ok(to) if to.is_dir() => to.to_string_lossy().into_owned(),
         _ => anyhow::bail!("{} is not a folder", to.display()),
     };
+    let from = crate::project::once_at(&std::path::absolute(from)?);
     let now = crate::os::real(from.as_ref()).unwrap_or_default();
-    if now.is_dir() && now.as_os_str() == from.as_str() {
+    // Not where a link was left, nor `app` that is `App` now.
+    let stands = now.is_dir() && now.as_os_str() != to.as_str();
+    if from == to || stands && crate::project::below(&from, &now.to_string_lossy()) == Some("") {
         anyhow::bail!("{from} is still there, so nothing was moved from it");
     }
     let out = client(config)?.post_within(
-        "/api/projects/relocate",
+        "/api/projects/moved",
         &json!({ "from": from, "to": to }),
         Duration::from_secs(60),
     )?;

@@ -341,7 +341,9 @@ async fn serve(
         .route("/api/memories/{id}/share", post(share).delete(unshare))
         .route("/api/sessions/{id}", get(session).delete(discard_session))
         .route("/api/sessions/{id}/mode", post(session_mode))
-        .route("/api/projects/relocate", post(relocate))
+        // Not `relocate`: the command of 0.1.3 calls that one, and leaves it
+        // to the daemon to look at the folders.
+        .route("/api/projects/moved", post(relocate))
         .route("/api/sessions/latest", get(latest_session))
         .route("/api/sessions/own", get(own_session))
         .route("/api/indicator", get(indicator))

@@ -142,7 +142,7 @@ ask("an imported memory and its evidence", imported)
 
 ask("doctor, status and a restart, with all of that stored", lambda at: [delias(*c)[:30] for c in (("doctor",), ("status",), ("daemon", "stop"), ("daemon", "start"), ("list",))])
 time.sleep(20)  # What the daemon does by itself.
-ask("POST /api/projects/relocate", lambda at: [http("POST", "/api/projects/relocate", {"from": a, "to": b}) for a, b in ((str(work / "gone"), at(FORMS[0])), (at(FORMS[0]), str(app)))])
+ask("POST /api/projects/moved", lambda at: [http("POST", "/api/projects/moved", {"from": a, "to": b}) for a, b in ((str(work / "gone"), at(FORMS[0])), (at(FORMS[0]), str(app)))])
 ask("POST /api/claude-dir", lambda at: [http("POST", "/api/claude-dir", {"dir": at(f)}) for f in FORMS])
 ask("control: the user says a folder moved there", lambda at: delias("relocate", work / "gone", at(FORMS[0])), heard=True)
 print(delias("daemon", "stop"))

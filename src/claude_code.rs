@@ -439,7 +439,7 @@ fn run(
         }
         if started.elapsed() >= timeout {
             tree.kill();
-            // A daemon in a job of some kinds may make no other on Windows.
+            // On Windows also one that could not be put into its job.
             child.kill().ok();
             child.wait()?;
             break false;
@@ -919,7 +919,9 @@ mod tests {
     #[test]
     fn what_an_answer_leaves_running_is_not_waited_for() {
         let mut cmd = Command::new("cmd");
-        cmd.args(["/C", "echo the answer& start /b ping -n 60 127.0.0.1"]);
+        // It reads first, and so starts `ping` once it is in its job.
+        let script = "set /p x=& echo the answer& start /b ping -n 60 127.0.0.1";
+        cmd.args(["/C", script]);
         let (out, _) = run(cmd, "x", Duration::from_secs(20), |_| false)
             .unwrap()
             .unwrap();

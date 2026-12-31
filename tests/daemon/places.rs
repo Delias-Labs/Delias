@@ -163,6 +163,15 @@ fn a_move_made_unseen_is_told_with_a_command() {
         (at("new"), at("new"), "is still there"),
         (at("ws/app"), at("nowhere"), "is not a folder"),
         (at("ws/ap"), at("new"), gone.as_str()),
+        // Windows finds a folder by its name in other capitals.
+        (
+            at("STAYED"),
+            at("new"),
+            match cfg!(windows) {
+                true => "is still there",
+                false => "nothing is stored",
+            },
+        ),
     ] {
         let mut relocate = delias(&d.home, d.port);
         let out = relocate.args(["relocate", &from, &to]).output().unwrap();
@@ -172,6 +181,9 @@ fn a_move_made_unseen_is_told_with_a_command() {
             "{from}: {said}"
         );
     }
+    let short = serde_json::json!({"from": "ws/app", "to": at("new")});
+    let (status, _) = d.answer("POST", "/api/projects/moved", Some(short));
+    assert_eq!(status, 400);
     let held = |project: &str| {
         let of = d.get(&format!("/api/memories?project={project}"));
         of.as_array().unwrap().len()

@@ -2703,17 +2703,19 @@ mod tests {
         assert_eq!(crate::cli::guess_provider("something-odd"), None);
     }
 
+    /// The one at the other address of the name takes a call and never answers.
     #[test]
     fn a_server_named_localhost_is_asked_at_its_nearest_address_first() {
-        let never = NextTimeout {
-            after: ureq::unversioned::transport::time::Duration::NotHappening,
-            reason: ureq::Timeout::Global,
-        };
-        let config = ureq::Agent::config_builder().build();
-        let uri = "http://localhost:11434/v1".parse().unwrap();
-        let names = NearestFirst(Default::default());
-        let found = names.resolve(&uri, &config, never).unwrap();
-        assert_eq!(found[0], "127.0.0.1:11434".parse().unwrap(), "{found:?}");
+        let near = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = near.local_addr().unwrap().port();
+        let _far = std::net::TcpListener::bind(("::1", port));
+        std::thread::spawn(move || {
+            let (mut call, _) = near.accept().unwrap();
+            let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+            std::io::Write::write_all(&mut call, reply).unwrap();
+        });
+        let ask = client(std::time::Duration::from_secs(5));
+        ask.get(format!("http://localhost:{port}")).call().unwrap();
     }
 
     #[test]

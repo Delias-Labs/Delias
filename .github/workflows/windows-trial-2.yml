@@ -38,7 +38,7 @@ jobs:
               "e2e": {},
               # The cases that the last commit changed.
               "changed1": {"shard": "1 1 'a server named localhost' 1"},
-              "changed2": {"shard": "1 1 'a Claude Code folder on another computer' 2"},
+              "changed2": {"shard": "1 1 'a Claude Code folder on another computer' 3"},
               "wrapper": {"shard": "1 1 'the native program' 1"},
               "ending": {"shard": "1 1 'a folder that is gone' 2"},
               # What a Mac cannot show; it has seen the cases before.

@@ -363,8 +363,9 @@ if WINDOWS:
     bash = r"C:\Program Files\Git\bin\bash.exe"
     for shell in (["powershell", "-NoProfile", "-Command"], ["pwsh", "-NoProfile", "-Command"], [bash, "-c"]):
         name = pathlib.Path(shell[0]).stem
-        code, out, _ = run(*shell, "~/.local/bin/delias status")
-        check(f"the skill's status in {name}", code == 0 and "running on" in out.splitlines()[0] and '"history"' in out, (code, out))
+        look = "grep" if name == "bash" else "Select-String"
+        code, out, _ = run(*shell, f"~/.local/bin/delias status | {look} daemon:; ~/.local/bin/delias status | {look} '\"history\"'")
+        check(f"the skill's status in {name}", "running on" in out and '"history": ' in out and len(out.split("\n")) < 12, (code, out))
         code, out, _ = run(*shell, "~/.local/bin/delias doctor")
         check(f"the skill's doctor in {name}", "hooks" in out, (code, out))
 # A copy made with `>` and read back on another machine.

@@ -8,8 +8,9 @@ description: Install Delias, the local memory for AI agents, or check and repair
 The user asks you so that they do not have to do it themselves. Take every step for them, and keep
 your messages short and plain. Run these commands outside your sandbox, if you have one. Write
 `~/.local/bin/delias` in full, also to the user, unless `delias` is somewhere else on this machine.
+In PowerShell, write `Select-String` in place of `grep`.
 
-1. **Install,** unless the first line of `~/.local/bin/delias status` says that the daemon is running.
+1. **Install,** unless `~/.local/bin/delias status | grep daemon:` says that the daemon is running.
    Leave out the first command if the program is there:
 
    ```sh
@@ -50,9 +51,9 @@ your messages short and plain. Run these commands outside your sandbox, if you h
      and continue**, or **Review hooks** to look first.
    - If `doctor` advises a copy of the store's key, they get it with `~/.local/bin/delias key show`
      in their own terminal.
-   - If `"history"` is `false` in what `~/.local/bin/delias status` prints, ask whether that model
-     should also read the sessions from before the install. Say how many there are and how large, if
-     the install said so, and what one stretch costs by Models and cost: a session takes one or more.
+   - If `~/.local/bin/delias status | grep '"history"'` says `false`, ask whether that model should
+     also read the sessions from before the install. Say how many there are and how large, if the
+     install said so, and what one stretch costs by Models and cost: a session takes one or more.
      After a yes, run `~/.local/bin/delias history >/dev/null`, in PowerShell `> $null`: it prints
      memories.
 

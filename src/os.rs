@@ -73,8 +73,8 @@ pub fn read_text(path: &std::path::Path) -> std::io::Result<String> {
 }
 
 /// The real name of a path that somebody else gave, such as an agent, a web
-/// page, a transcript or a `.git` file, or the path itself where the disk may
-/// not be asked or does not know it, without a `..` that leads out of it.
+/// page, a transcript or a `.git` file. The path itself where the disk does not
+/// know it, or may not be asked, and then without a `..` that leads out of it.
 /// `real` is for what is ours, and for what the user names in a command.
 pub fn canonical(path: &std::path::Path) -> std::path::PathBuf {
     let known = match may_look(path) {
