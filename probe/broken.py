@@ -25,6 +25,8 @@ CASES = [
     ("a billed key in small letters", "src/claude_code.rs", "let name = name.to_ascii_uppercase();", "let name = name.to_string();", UNIT, "the_child_is_not_told_about_the_session_around_it"),
     ("letters of an unknown kind", "src/os.rs", "String::from_utf8(bytes).ok()", "Some(String::from_utf8_lossy(&bytes).into_owned())", UNIT, "a_text_is_read_whatever_program_saved_it"),
     ("a mark in an edited memory", "src/cli.rs", "Ok(crate::os::read_text(&path)?)", "Ok(std::fs::read_to_string(&path)?)", DAEMON, "an_edited_memory_is_not_left_in_the_temp_folder"),
+    ("a daemon that an update started", "src/api_client.rs", "match ends_with_agent || self::ends_with_agent() {", "match ends_with_agent {", DAEMON, "a_daemon_that_may_end_with_its_agent_is_replaced"),
+    ("the editor's line ends", "src/cli.rs", ".replace(\"\\r\\n\", \"\\n\")", "", DAEMON, "an_edited_memory_is_not_left_in_the_temp_folder"),
 ]
 if sys.platform != "win32":
     CASES += [
@@ -58,6 +60,8 @@ else:
         ("a path as people spell it", "src/os/windows.rs", "let real = std::fs::canonicalize(path)?;", "return std::fs::canonicalize(path);\n    #[allow(unreachable_code)]\n    let real = path.to_path_buf();", UNIT, "a_path_is_spelled_as_people_spell_it"),
         ("a network address, on the way up", "src/project.rs", ".filter(|anc| crate::os::may_look(anc))", "", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
         ("a network address, behind a link", "src/os.rs", "match may_look(path) {", "match true {", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
+        ("a network address, in full", "src/os.rs", "false if path.is_absolute() => std::path::absolute(path).ok(),", "", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
+        ("a folder of another system", "src/os.rs", "false if path.is_absolute() =>", "false =>", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
         ("a folder typed in other capitals", "src/project.rs", "cfg!(windows) && start.eq_ignore_ascii_case(folder)", "false", UNIT, "a_folder_that_is_gone_has_one_name_too"),
         ("a network address, asked if it is there", "src/project.rs", "crate::os::may_look(Path::new(path)) && ", "", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
         ("a network address, with slashes", "src/os.rs", "[b'/', b'/', ..] => name.replace('/', \"\\\\\"),", "", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),

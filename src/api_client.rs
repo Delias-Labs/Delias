@@ -392,7 +392,8 @@ impl ApiClient {
         if let Some(last) = self.running() {
             daemon.env_clear().envs(last.env);
         }
-        match ends_with_agent {
+        // What such a daemon starts, as an update does, is one too.
+        match ends_with_agent || self::ends_with_agent() {
             true => daemon.env(ENDS_WITH_AGENT, "1"),
             false => daemon.env_remove(ENDS_WITH_AGENT),
         };

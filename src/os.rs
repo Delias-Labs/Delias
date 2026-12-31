@@ -74,14 +74,16 @@ pub fn read_text(path: &std::path::Path) -> std::io::Result<String> {
 
 /// The real name of a path that somebody else gave, such as an agent, a web
 /// page, a transcript or a `.git` file, or the path itself where the disk may
-/// not be asked or does not know it. `real` is for what is ours, and for what
-/// the user names in a command.
+/// not be asked or does not know it, without a `..` that leads out of it.
+/// `real` is for what is ours, and for what the user names in a command.
 pub fn canonical(path: &std::path::Path) -> std::path::PathBuf {
     let known = match may_look(path) {
-        true => real(path),
-        false => std::path::absolute(path),
+        true => real(path).ok(),
+        // Not `/home/jo/app`, a project from another system.
+        false if path.is_absolute() => std::path::absolute(path).ok(),
+        false => None,
     };
-    known.unwrap_or_else(|_| path.to_path_buf())
+    known.unwrap_or_else(|| path.to_path_buf())
 }
 
 /// A folder's name as Windows writes it, also of one that is gone: for `C:\app`

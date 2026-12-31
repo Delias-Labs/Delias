@@ -1305,6 +1305,13 @@ fn a_daemon_that_may_end_with_its_agent_is_replaced() {
     assert_eq!(wait(false), next, "it was replaced again");
     first.kill().ok();
     first.wait().unwrap();
+    // What such a daemon starts, as an update does, is another such one.
+    for command in ["stop", "start"] {
+        let mut daemon = delias(&home, port);
+        daemon.env("DELIAS_ENDS_WITH_AGENT", "1");
+        assert!(daemon.args(["daemon", command]).status().unwrap().success());
+    }
+    wait(true);
 }
 
 /// Where the store cannot be opened, the daemon that has it open goes on, and

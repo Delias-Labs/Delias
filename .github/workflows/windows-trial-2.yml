@@ -37,8 +37,8 @@ jobs:
               "daemon2": {"tests": "--test daemon -- mcp:: modes:: places:: scopes:: setup:: store_file::"},
               "e2e": {},
               # The cases that the last commit changed.
-              "changed1": {"shard": "1 2 'a network address, on the way up' 6"},
-              "changed2": {"shard": "2 2 'a network address, on the way up' 6"},
+              "changed1": {"shard": "1 1 'a network address, on the way up' 8"},
+              "changed2": {"shard": "1 1 'a daemon that an update started' 2"},
               "wrapper": {"shard": "1 1 'the native program' 1"},
               "ending": {"shard": "1 1 'a folder that is gone' 2"},
               # What a Mac cannot show; it has seen the cases before.
@@ -77,6 +77,12 @@ jobs:
       - name: Build
         if: matrix.name == 'e2e'
         run: cargo build
+      - name: A frozen daemon's port
+        if: matrix.name == 'e2e'
+        shell: bash
+        run: |
+          pip install -q psutil
+          python -I -u -X utf8 probe/frozen.py target/debug/delias.exe "$RUNNER_TEMP/frozen"
       - name: The real agents
         timeout-minutes: 12
         if: matrix.name == 'e2e'

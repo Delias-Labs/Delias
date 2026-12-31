@@ -139,11 +139,21 @@ pub fn stat(path: &Path) -> io::Result<Stat> {
 /// A file for its owner alone, empty, from its first moment on.
 pub fn private_file(path: &Path) -> io::Result<std::fs::File> {
     let mut it = std::fs::OpenOptions::new();
-    let file = it.create(true).truncate(true).write(true).mode(0o600);
-    let file = file.open(path)?;
-    // `mode` is for a new one; one that was there has its own.
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    Ok(file)
+    let it = it.write(true).mode(0o600);
+    match it.create_new(true).open(path) {
+        // `mode` is for a new one; one that was there has its own.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            let file = it
+                .create_new(false)
+                .create(true)
+                .truncate(true)
+                .open(path)?;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            Ok(file)
+        }
+        // Not asked twice: there are disks that refuse to change it.
+        new => new,
+    }
 }
 
 /// Whether the disk may be asked about a folder that anybody can have named.

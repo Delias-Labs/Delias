@@ -374,6 +374,8 @@ mod tests {
         let store = crate::store::Store::open(&base.join("t.db")).unwrap();
         store.arrived(&src).unwrap();
         assert_eq!(store.moves().unwrap(), Moves::default());
+        assert_eq!(resolve_str(r"\\s\x\a\..\b"), r"\\s\x\b");
+        assert_eq!(resolve_str("/home/jo/app"), "/home/jo/app");
         for name in [r"\\?\UNC\s\x", r"\\.\UNC\s\x", r"\??\UNC\s\x"] {
             assert!(!crate::os::may_look(Path::new(name)), "{name}");
         }

@@ -701,7 +701,8 @@ fn an_edit_with_empty_or_overlong_content_is_refused() {
 
 /// `delias edit` hands the text to an editor in a folder only its owner can
 /// open, and nothing of it is left whether the editor saved or gave up. The
-/// mark that some editors put before a text is not a part of it.
+/// mark that some editors put before a text is not a part of it, nor is the
+/// way they end a line.
 #[test]
 fn an_edited_memory_is_not_left_in_the_temp_folder() {
     const TEMP: &str = if cfg!(windows) { "TMP" } else { "TMPDIR" };
@@ -714,13 +715,13 @@ fn an_edited_memory_is_not_left_in_the_temp_folder() {
     std::fs::create_dir(&temp).unwrap();
     for (exit, content) in [
         (1, "deploys go out on Tuesdays"),
-        (0, "deploys go out on Fridays"),
+        (0, "deploys go out on Fridays\nand Mondays"),
     ] {
         let editor = d.home.join("editor");
         write_script(
             &editor,
             &format!(
-                "#!/bin/sh\nls -ld \"$(dirname \"$1\")\" > '{}'\ncp \"$1\" \"$1~\"\nprintf '\\357\\273\\277deploys go out on Fridays\\n' > \"$1\"\nexit {exit}\n",
+                "#!/bin/sh\nls -ld \"$(dirname \"$1\")\" > '{}'\ncp \"$1\" \"$1~\"\nprintf '\\357\\273\\277deploys go out on Fridays\\r\\nand Mondays\\r\\n' > \"$1\"\nexit {exit}\n",
                 d.home.join("seen").display()
             ),
         );

@@ -13,8 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The code of this push, and that of before, which must be heard.
-        code: ["${{ github.sha }}", 3f89cc7b38771dcd0b72b047600e9b81d6cc0670]
+        code: ["${{ github.sha }}"]
     runs-on: windows-latest
     timeout-minutes: 40
     steps:

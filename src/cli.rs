@@ -261,7 +261,8 @@ fn via_editor(initial: &str) -> Result<String> {
         if !status.success() {
             anyhow::bail!("{editor} exited with {status}");
         }
-        Ok(crate::os::read_text(&path)?)
+        // Notepad may end lines in its own way.
+        Ok(crate::os::read_text(&path)?.replace("\r\n", "\n"))
     })();
     if let Err(e) = std::fs::remove_dir_all(&dir) {
         eprintln!(
