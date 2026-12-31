@@ -1352,11 +1352,13 @@ fn ingest_window(
     // them made two cursors, and every byte was extracted twice.
     let spelled = path;
     let path = &canonical(path);
+    // Before its size: of a file that took its place in between, the number is
+    // another at the next look, and it is read from its start.
+    let inode = file_id(path);
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(_) => return Ok((0, false)), // vanished between event and read
     };
-    let inode = file_id(path);
     let size = meta.len();
     let at = |offset, session_id| Cursor {
         inode,

@@ -209,7 +209,7 @@ fn the_projects_in_status_are_read_alike_in_every_code_page() {
     assert!(status.to_string().contains("/José/app"), "{status}");
 }
 
-/// On Windows git writes `C:/app`, and some editors `c:\app`.
+/// For `C:\app` git writes `C:/app`, some editors `c:\app`, and Git Bash `/c/app`.
 #[cfg(windows)]
 #[test]
 fn a_folder_is_one_project_however_it_is_spelled() {
@@ -218,7 +218,9 @@ fn a_folder_is_one_project_however_it_is_spelled() {
     std::fs::create_dir_all(format!(r"{app}\.git")).unwrap();
     let lower = app[..1].to_lowercase() + &app[1..];
     d.save("the walrus eats at noon", "claude-code", &app);
-    for folder in [app.replace('\\', "/"), lower] {
+    let slashes = app.replace('\\', "/");
+    let bash = format!("/{}{}", &lower[..1], &slashes[2..]);
+    for folder in [slashes, lower, bash] {
         let saved = d.save(&format!("a note from {folder}"), "claude-code", &folder);
         assert_eq!(saved["project"], app);
         let (shown, _) = d.hook("session-start", serde_json::json!({ "cwd": folder }));

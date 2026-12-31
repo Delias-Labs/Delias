@@ -297,14 +297,20 @@ pub fn connect(path: &Path, place: &Place) -> Result<Connection> {
     open_with(path, &key, place)
 }
 
+/// The store's file itself, where `path` is a link to it, made yet or not.
+fn own_file(path: &Path) -> PathBuf {
+    crate::os::real(path)
+        .or_else(|_| std::fs::read_link(path).map(|to| path.with_file_name(to)))
+        .unwrap_or_else(|_| path.into())
+}
+
 /// The store directory's lock, held while it lives, and the store's key,
 /// made now if there is none. Making a key happens once, by one process: a
 /// daemon and a command started together would otherwise each make their
 /// own key, and only one of them can be kept.
 /// The directory is the real file's, so every link to a store takes one lock.
 fn locked_key(path: &Path, place: &Place) -> Result<(std::fs::File, Key)> {
-    let real = crate::os::real(path).unwrap_or_else(|_| path.to_path_buf());
-    let lock = crate::os::lock_dir(&store_dir(&real))?;
+    let lock = crate::os::lock_dir(&store_dir(&own_file(path)))?;
     let key = match place.load()? {
         Some(key) => key,
         None => place.create(Key::random()?)?,
@@ -342,7 +348,7 @@ fn keyed(path: &Path, key: &Key) -> Result<Connection> {
     cipher_ready();
     // On Windows SQLite names its log after the link it is given: through two
     // links a store would have two, and neither would show what is in the other.
-    let conn = Connection::open(crate::os::real(path).unwrap_or_else(|_| path.into()))?;
+    let conn = Connection::open(own_file(path))?;
     conn.execute_batch(&format!("PRAGMA key = \"{}\"; {CIPHER}", key.sql()))?;
     Ok(conn)
 }
@@ -638,7 +644,6 @@ mod tests {
     fn a_new_store_behind_two_links_is_made_by_one_of_them_at_a_time() {
         let shared = dir("two-links-target");
         let real = shared.join("real.db");
-        std::fs::File::create(&real).unwrap();
         let place = Place::File(shared.join("key"));
         let [a, b] = ["two-links-a", "two-links-b"].map(|name| {
             let link = dir(name).join("delias.db");
@@ -656,11 +661,7 @@ mod tests {
             });
             let early = rx.recv_timeout(std::time::Duration::from_millis(500));
             assert!(early.is_err(), "opened while the other link held the lock");
-            assert_eq!(
-                std::fs::metadata(&real).unwrap().len(),
-                0,
-                "file was touched"
-            );
+            assert!(!real.exists(), "file was touched");
             drop(lock);
             opening.join().unwrap()
         });

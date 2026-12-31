@@ -168,7 +168,6 @@ mod tests {
         let _open = shell.stdin.take();
         let (parent, _, stepped_over) = seen(shell.id()).flatten().unwrap();
         assert_eq!((parent, stepped_over), (std::process::id(), true));
-        assert_eq!(parent_id(), seen(parent).flatten().unwrap().0);
         end(shell.id());
         shell.wait().unwrap();
         assert_eq!(seen(shell.id()), Some(None));

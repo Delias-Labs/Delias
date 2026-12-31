@@ -57,6 +57,20 @@ pub fn read_text(path: &std::path::Path) -> std::io::Result<String> {
     Ok(text.trim_start_matches('\u{feff}').into())
 }
 
+/// A folder's name as Windows writes it, also of one that is gone: for `C:\app`
+/// git says `C:/app`, Git Bash `/c/app`, and some editors `c:\app`.
+pub fn spelled(name: &str) -> String {
+    match name.as_bytes() {
+        [b'/', drive, b'/', ..] | [drive, b':', b'/' | b'\\', ..]
+            if cfg!(windows) && drive.is_ascii_alphabetic() =>
+        {
+            let drive = drive.to_ascii_uppercase() as char;
+            format!("{drive}:{}", name[2..].replace('/', "\\"))
+        }
+        _ => name.into(),
+    }
+}
+
 /// `path` in `base`, written with `/` and spelled as this system spells it.
 #[cfg(test)]
 pub fn under(base: &std::path::Path, path: &str) -> String {

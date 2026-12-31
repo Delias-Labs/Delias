@@ -289,6 +289,8 @@ fn behind_a_gateway() -> bool {
 /// started from, and keys that would be billed. `CLAUDE_CONFIG_DIR` and
 /// `CLAUDE_CODE_OAUTH_TOKEN` stay: they say whose login it is.
 fn not_for_the_child(name: &str) -> bool {
+    // Windows finds a variable by its name in any case.
+    let name = name.to_ascii_uppercase();
     [
         "CLAUDECODE",
         "ANTHROPIC_API_KEY",
@@ -301,7 +303,7 @@ fn not_for_the_child(name: &str) -> bool {
         "CLAUDE_CODE_EXECPATH",
         "CLAUDE_CODE_SSE_PORT",
     ]
-    .contains(&name)
+    .contains(&&*name)
         || [
             "CLAUDE_CODE_SESSION_",
             "CLAUDE_CODE_CHILD_",
@@ -952,6 +954,7 @@ mod tests {
         for name in [
             "CLAUDECODE",
             "ANTHROPIC_API_KEY",
+            "anthropic_api_key",
             "ANTHROPIC_AUTH_TOKEN",
             "CLAUDE_CODE_SESSION_ID",
             "CLAUDE_CODE_ENTRYPOINT",

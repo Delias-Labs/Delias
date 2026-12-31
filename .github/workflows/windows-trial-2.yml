@@ -37,10 +37,10 @@ jobs:
               "daemon2": {"tests": "--test daemon -- mcp:: modes:: places:: scopes:: setup:: store_file::"},
               "e2e": {},
               # The cases that the last commit changed.
-              "changed1": {"shard": "1 2 'the folder it was started from' 5"},
-              "changed2": {"shard": "2 2 'the folder it was started from' 5"},
-              "wrapper": {"shard": "1 1 \"a folder's name in another spelling\" 1"},
-              "ending": {"shard": "1 1 'ending a process' 2"},
+              "changed1": {"shard": "1 2 'a name someone gives' 4"},
+              "changed2": {"shard": "2 2 'a name someone gives' 4"},
+              "wrapper": {"shard": "1 1 'the native program' 1"},
+              "ending": {"shard": "1 1 'a folder that is gone' 2"},
               # What a Mac cannot show; it has seen the cases before.
               **{f"broken{n}": {"shard": f'{n} 6 "the MCP server\'s daemon is marked"'} for n in range(1, 7)},
           }

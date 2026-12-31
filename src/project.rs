@@ -59,8 +59,8 @@ fn walk_up(dir: &Path) -> PathBuf {
 /// Returns None for anything that is not a linked worktree, submodules
 /// included — their gitdir sits under `.git/modules/` instead.
 fn main_worktree(here: &Path, gitdir_line: &str) -> Option<PathBuf> {
-    let raw = gitdir_line.trim().strip_prefix("gitdir:")?.trim();
-    let path = Path::new(raw);
+    let raw = crate::os::spelled(gitdir_line.trim().strip_prefix("gitdir:")?.trim());
+    let path = Path::new(&raw);
     // git writes an absolute path, but a relative one is legal and resolves
     // against the directory holding the `.git` file.
     let path = if path.is_absolute() {
@@ -72,16 +72,16 @@ fn main_worktree(here: &Path, gitdir_line: &str) -> Option<PathBuf> {
     // .../.git/worktrees/<name> — drop the last two components and check that
     // what remains really is a `.git` directory before trusting it.
     let common = path.parent()?.parent()?;
-    // On Windows git writes `C:/repo`, and everyone else `C:\repo`.
     (path.parent()?.file_name()? == "worktrees" && common.file_name()? == ".git")
         .then(|| common.parent())
         .flatten()
-        .map(|root| root.components().collect())
+        .map(Path::to_path_buf)
 }
 
 /// `resolve`, for the string form the rest of the system passes around.
 pub fn resolve_str(dir: &str) -> String {
-    resolve(Path::new(dir)).to_string_lossy().into_owned()
+    let dir = crate::os::spelled(dir);
+    resolve(Path::new(&dir)).to_string_lossy().into_owned()
 }
 
 /// A project someone names — an agent's tool call, a request to the API, a
@@ -91,11 +91,12 @@ pub fn resolve_str(dir: &str) -> String {
 /// repository encloses where it was, and a relative path is not resolved
 /// against wherever this process happens to run.
 pub fn named(project: &str) -> String {
-    let path = Path::new(project);
+    let project = crate::os::spelled(project);
+    let path = Path::new(&project);
     if path.is_absolute() && path.is_dir() {
-        resolve_str(project)
+        resolve_str(&project)
     } else {
-        project.to_string()
+        project
     }
 }
 
@@ -177,15 +178,17 @@ impl Moves {
 
     /// `dir` where it is now, when it was moved; as given otherwise.
     pub fn follow(&self, dir: &str) -> String {
-        match self.renamed(dir) {
-            Some(_) => self.resolve(dir),
-            None => dir.to_string(),
+        let dir = crate::os::spelled(dir);
+        match self.renamed(&dir) {
+            Some(_) => self.resolve(&dir),
+            None => dir,
         }
     }
 
     /// `resolve_str`, for a working directory that may have moved since.
     pub fn resolve(&self, dir: &str) -> String {
-        self.project_at(&self.renamed(dir).unwrap_or_else(|| dir.to_string()))
+        let dir = crate::os::spelled(dir);
+        self.project_at(&self.renamed(&dir).unwrap_or(dir))
     }
 
     /// The project `at` is in, by the name it has now. One whose folder is
@@ -233,21 +236,16 @@ impl Moves {
 }
 
 /// Is a folder there, by that very name? Not where a link to one is, nor where
-/// a disk that ignores the case of names has it in another, nor for another
-/// spelling of it, such as `C:/app`: the store compares letter by letter.
+/// a disk that ignores the case of names has it in another: the store compares
+/// letter by letter.
 pub fn stands(path: &str) -> bool {
     is_dir(path) && canonical(Path::new(path)).as_os_str() == path
 }
 
 /// What of `dir` comes after `folder`, when it is that folder or inside it:
-/// whole names, so `/a/bc` is not inside `/a/b`. Some editors write the letter
-/// of a Windows drive small, also of a folder that nobody can look up any more.
+/// whole names, so `/a/bc` is not inside `/a/b`.
 pub fn below<'a>(folder: &str, dir: &'a str) -> Option<&'a str> {
-    let letter = usize::from(cfg!(windows));
-    let (drive, folder) = folder.split_at_checked(letter)?;
-    let (of, dir) = dir.split_at_checked(letter)?;
     dir.strip_prefix(folder)
-        .filter(|_| of.eq_ignore_ascii_case(drive))
         .filter(|rest| rest.is_empty() || rest.starts_with(std::path::is_separator))
 }
 
@@ -341,14 +339,27 @@ mod tests {
     /// None of these folders is on the disk, so nothing but the name says it.
     #[cfg(windows)]
     #[test]
-    fn a_small_drive_letter_names_the_same_folder() {
+    fn a_folder_that_is_gone_has_one_name_too() {
         let mut moves = Moves::default();
         moves.seen(Some("x".into()), r"C:\w\x");
-        assert_eq!(moves.resolve(r"c:\w\x\src"), r"C:\w\x");
+        for src in [r"C:\w\x\src", r"c:\w\x\src", "C:/w/x/src", "/c/w/x/src"] {
+            assert_eq!(moves.resolve(src), r"C:\w\x");
+            assert_eq!(moves.follow(src), r"C:\w\x\src");
+            assert_eq!(named(src), r"C:\w\x\src");
+        }
         moves.went(r"C:\w\x", r"C:\w\out");
-        assert_eq!(moves.resolve(r"c:\w\x\src"), r"C:\w\out");
-        assert_eq!(below(r"C:\w", r"c:\wider"), None);
-        assert_eq!(below(r"C:\w", r"D:\w"), None);
+        assert_eq!(moves.resolve("/c/w/x/src"), r"C:\w\out");
+        for other in [
+            r"\\server\share",
+            "//server/share",
+            "/work/app",
+            "/1/app",
+            "c:app",
+            "/c",
+            "",
+        ] {
+            assert_eq!(crate::os::spelled(other), other);
+        }
     }
 
     #[test]

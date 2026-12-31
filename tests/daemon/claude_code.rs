@@ -830,11 +830,24 @@ fn setup_after_signing_in_connects_claude_code() {
 }
 
 /// With nothing set it is the first on PATH. What npm puts there on Windows is
-/// a script, and the program it starts is in a folder beside it.
+/// a script, and the program it starts is in a folder beside it; Claude Code's
+/// own installer puts the program itself there.
 #[test]
 fn a_claude_code_on_the_path_is_found() {
     let claude = FakeClaude::new();
     let d = claude.unchosen(0);
+    let found = || {
+        let path = [claude.dir.clone()].into_iter();
+        let path = path.chain(std::env::split_paths(SYSTEM_PATH));
+        let out = delias(&d.home, d.port)
+            .args(["setup", "--claude-code"])
+            .env_remove("DELIAS_CLAUDE")
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    found();
     if cfg!(windows) {
         let npm = claude
             .dir
@@ -843,16 +856,8 @@ fn a_claude_code_on_the_path_is_found() {
         for file in ["claude", "claude.exe"] {
             std::fs::rename(claude.dir.join(file), npm.join(file)).unwrap();
         }
+        found();
     }
-    let path = [claude.dir.clone()].into_iter();
-    let path = path.chain(std::env::split_paths(SYSTEM_PATH));
-    let out = delias(&d.home, d.port)
-        .args(["setup", "--claude-code"])
-        .env_remove("DELIAS_CLAUDE")
-        .env("PATH", std::env::join_paths(path).unwrap())
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
 }
 
 /// Someone whose model on this machine was down when an update ran is told,

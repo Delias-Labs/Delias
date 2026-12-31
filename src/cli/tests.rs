@@ -456,7 +456,7 @@ fn a_text_is_read_whatever_program_saved_it() {
         config.save_flag("codex_statusline", false).unwrap();
         assert_eq!(chosen(), "anthropic (größe)");
     }
-    std::fs::write(&path, b"gr\xf6\xdfe").unwrap();
+    std::fs::write(&path, b"{\"a\": \"gr\xf6\xdfe\"}").unwrap();
     assert!(read_json(&path).is_err(), "letters of an unknown kind");
 }
 
