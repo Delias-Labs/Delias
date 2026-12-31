@@ -190,8 +190,13 @@ fn hook(path: &std::path::Path, exe: &str, subcommand: &str) -> serde_json::Valu
     }
 }
 
+/// PowerShell takes each of these for a quote, and two of one for itself.
+const QUOTES: &str = "'\u{2018}\u{2019}\u{201a}\u{201b}";
+
 fn in_powershell(exe: &str, subcommand: &str) -> String {
-    format!("& '{}' hook {subcommand}", exe.replace('\'', "''"))
+    let twice = |c| std::iter::repeat_n(c, 1 + usize::from(QUOTES.contains(c)));
+    let quoted: String = exe.chars().flat_map(twice).collect();
+    format!("& '{quoted}' hook {subcommand}")
 }
 
 /// Add our hook commands to Claude Code's `settings.json` or Codex's
@@ -316,8 +321,8 @@ pub(super) fn repoint(command: &str, exe: &str, subcommand: &str) -> Option<Stri
                 let binary = quoted.strip_suffix(&format!("' hook {subcommand}"))?;
                 // A quote in a name is doubled there: a single one ends the
                 // first word of several.
-                let one = !binary.replace("''", "").contains('\'');
-                (one.then_some(binary)?, in_powershell(exe, subcommand))
+                let single = |q| binary.replace(&format!("{q}{q}"), "").contains(q);
+                (!QUOTES.chars().any(single)).then_some((binary, in_powershell(exe, subcommand)))?
             }
             None => (command, exe.to_string()),
         };

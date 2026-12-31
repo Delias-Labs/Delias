@@ -242,8 +242,9 @@ fn via_editor(initial: &str) -> Result<String> {
     let editor = std::env::var("EDITOR")
         .or_else(|_| std::env::var("VISUAL"))
         .unwrap_or_else(|_| if cfg!(windows) { "notepad" } else { "vi" }.into());
-    // The store is encrypted and the shared temp folder is not: a folder only
-    // the owner can open, removed with whatever the editor left in it.
+    // The store is encrypted and the temp folder is not, and shared but on
+    // Windows: a folder only the owner can open, removed with whatever the
+    // editor left in it.
     // Known limit: a signal that ends `delias` meanwhile leaves the folder.
     let dir = std::env::temp_dir().join(format!("delias-edit-{}", uuid::Uuid::now_v7()));
     #[cfg_attr(windows, allow(unused_mut))]
@@ -1767,7 +1768,7 @@ fn ascii(json: &str) -> String {
 
 /// From here on `delias search x | head -1` ends as `grep` would, instead of
 /// aborting on the closed pipe. The end is at once, so nothing but printing
-/// may be left to do.
+/// may be left to do. Known limit: on Windows it still aborts.
 pub fn end_quietly_on_a_closed_pipe() {
     #[cfg(unix)]
     unsafe {

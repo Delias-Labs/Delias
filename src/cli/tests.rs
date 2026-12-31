@@ -593,12 +593,24 @@ fn a_moved_binary_is_repointed_not_duplicated() {
 fn hooks_on_windows_take_any_path() {
     let new = r"C:\Users\Jane O'Neil\bin\delias.exe";
     let line = r"& 'C:\Users\Jane O''Neil\bin\delias.exe' hook stop";
-    for (file, ours) in [
+    // PowerShell takes the other apostrophe for a quote as well.
+    let (typeset, typeset_line) = (new.replace('\'', "’"), line.replace("''", "’’"));
+    for (file, new, ours) in [
         (
             "settings.json",
+            new,
             json!({"type": "command", "command": new, "args": ["hook", "stop"]}),
         ),
-        ("hooks.json", json!({"type": "command", "command": line})),
+        (
+            "hooks.json",
+            new,
+            json!({"type": "command", "command": line}),
+        ),
+        (
+            "hooks.json",
+            &typeset,
+            json!({"type": "command", "command": typeset_line}),
+        ),
     ] {
         let path = tmp_config("{}").with_file_name(file);
         let install = |exe| install_hooks(&path, exe).unwrap();

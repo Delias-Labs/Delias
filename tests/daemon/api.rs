@@ -700,7 +700,8 @@ fn an_edit_with_empty_or_overlong_content_is_refused() {
 }
 
 /// `delias edit` hands the text to an editor in a folder only its owner can
-/// open, and nothing of it is left whether the editor saved or gave up.
+/// open, and nothing of it is left whether the editor saved or gave up. The
+/// mark that some editors put before a text is not a part of it.
 #[test]
 fn an_edited_memory_is_not_left_in_the_temp_folder() {
     const TEMP: &str = if cfg!(windows) { "TMP" } else { "TMPDIR" };
@@ -719,7 +720,7 @@ fn an_edited_memory_is_not_left_in_the_temp_folder() {
         write_script(
             &editor,
             &format!(
-                "#!/bin/sh\nls -ld \"$(dirname \"$1\")\" > '{}'\ncp \"$1\" \"$1~\"\necho 'deploys go out on Fridays' > \"$1\"\nexit {exit}\n",
+                "#!/bin/sh\nls -ld \"$(dirname \"$1\")\" > '{}'\ncp \"$1\" \"$1~\"\nprintf '\\357\\273\\277deploys go out on Fridays\\n' > \"$1\"\nexit {exit}\n",
                 d.home.join("seen").display()
             ),
         );
@@ -772,7 +773,10 @@ fn an_edit_that_leaves_its_folder_behind_says_so() {
 fn a_proxy_is_not_asked_for_the_daemon() {
     let d = Daemon::start();
     let nowhere = "http://127.0.0.1:9";
-    let proxy = ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "http_proxy"].map(|n| (n, nowhere));
+    let mut proxy = ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "http_proxy"]
+        .map(|n| (n, nowhere))
+        .to_vec();
+    proxy.extend([("NO_PROXY", ""), ("no_proxy", "")]);
     let (said, ok) = d.cli_with(&proxy, &["remember", "the heron waits by the weir"]);
     assert!(ok, "{said}");
     let (shown, _) = d.hook_with("session-start", serde_json::json!({"cwd": "/p"}), &proxy);
@@ -794,11 +798,15 @@ fn a_daemon_does_not_hold_the_folder_it_was_started_from() {
     let start = delias(&d.home, d.port)
         .args(["daemon", "start"])
         .current_dir(&project)
-        // The home stays what it was, also one that is named from there.
+        // The folders stay what they were, also those named from there.
         .env("DELIAS_HOME", "..")
+        .env("CODEX_HOME", "codex")
         .status();
     assert!(start.unwrap().success());
     assert_ne!(pid(), was);
+    let (_, env) = delias::os::process(pid().parse().unwrap()).unwrap();
+    let codex = env.iter().find(|(name, _)| name == "CODEX_HOME").unwrap();
+    assert!(codex.1.to_str().unwrap().ends_with(r"\project\codex"));
     std::fs::rename(&project, d.home.join("renamed")).unwrap();
 }
 

@@ -15,18 +15,20 @@ use windows_sys::Win32::System::Threading::{
 
 pub use std::env::home_dir;
 
-fn look<T>(pid: u32, take: impl Fn(&Process) -> T) -> Option<T> {
+/// What to take from the process with this number; the outer `None` where the
+/// system cannot say, and so does not show this very process either.
+fn look<T>(pid: u32, take: impl Fn(&Process) -> T) -> Option<Option<T>> {
     let what = ProcessRefreshKind::nothing()
         .with_cmd(UpdateKind::Always)
         .with_environ(UpdateKind::Always);
-    let pid = Pid::from_u32(pid);
+    let [pid, own] = [pid, std::process::id()].map(Pid::from_u32);
     let mut system = System::new();
-    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, what);
-    system.process(pid).map(take)
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid, own]), true, what);
+    system.process(own)?;
+    Some(system.process(pid).map(take))
 }
 
-/// The process with this number; the outer `None` where the system cannot say,
-/// which is never here.
+/// The process with this number; the outer `None` where the system cannot say.
 pub fn seen(pid: u32) -> Option<Option<Seen>> {
     let found = look(pid, |p| {
         let name = p.name().to_string_lossy().to_lowercase();
@@ -36,7 +38,7 @@ pub fn seen(pid: u32) -> Option<Option<Seen>> {
             STEPPED_OVER.contains(&name.trim_end_matches(".exe")) || p.cmd().iter().any(npx);
         let parent = p.parent().map_or(0, Pid::as_u32);
         (parent, p.start_time().to_string(), shell)
-    });
+    })?;
     // 0 is the parent of one that has none, and Windows counts its idle time
     // under it.
     Some(found.filter(|_| pid != 0))
@@ -61,7 +63,7 @@ pub fn process(pid: u32) -> Option<(String, Env)> {
             .map(|(name, value)| (name.into(), value.into()))
             .collect();
         (args.join(" ").replacen(".exe ", " ", 1), env)
-    })?;
+    })??;
     (!env.is_empty()).then_some((args, env))
 }
 

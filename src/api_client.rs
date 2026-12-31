@@ -262,10 +262,17 @@ impl ApiClient {
     /// Does a daemon answer that is older than this binary, which is what an
     /// upgrade leaves running? One that is not this home's own is used as it is.
     pub fn outdated(&self) -> bool {
-        self.running().is_some()
-            && self.get("/api/health").is_ok_and(|health| {
-                crate::update::older(health["version"].as_str().unwrap_or_default())
-            })
+        self.own_is(older)
+    }
+
+    /// Does one answer whose place this process's daemon should take?
+    pub fn replaceable(&self) -> bool {
+        self.own_is(gives_way)
+    }
+
+    /// By one answer: between two, the daemon may have left.
+    fn own_is(&self, so: fn(&serde_json::Value) -> bool) -> bool {
+        self.running().is_some() && self.get("/api/health").is_ok_and(|health| so(&health))
     }
 
     /// `ensure_daemon`, and no older one than this binary: this is how an
@@ -278,17 +285,11 @@ impl ApiClient {
         self.start_daemon(LEAVES_WITHIN + 2 * WAIT, false, &|| self.current())
     }
 
-    /// Does a daemon answer that an upgrade has nothing to do with? By one
-    /// answer: between two, an older one may have left.
+    /// Does a daemon answer that an upgrade has nothing to do with?
     pub fn current(&self) -> bool {
         let own = self.running().is_some();
         self.get("/api/health")
             .is_ok_and(|health| !own || !gives_way(&health))
-    }
-
-    /// Does one answer whose place this process's daemon should take?
-    pub fn replaceable(&self) -> bool {
-        self.healthy() && !self.current()
     }
 
     /// What a new daemon does first: such a one is told to stop, and one
@@ -377,6 +378,14 @@ impl ApiClient {
             .stdin(std::process::Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log);
+        // On Windows it works in another folder: what is named from this one is
+        // named in full.
+        for name in ["CODEX_HOME", "CLAUDE_CONFIG_DIR"] {
+            let dir = std::env::var_os(name).filter(|dir| cfg!(windows) && !dir.is_empty());
+            if let Some(dir) = dir {
+                daemon.env(name, std::path::absolute(dir)?);
+            }
+        }
         // One that takes over from another keeps its environment: a key or a
         // model found there is the user's choice, and not that of whoever
         // happens to run this.
@@ -436,12 +445,16 @@ pub fn ends_with_agent() -> bool {
     std::env::var_os(ENDS_WITH_AGENT).is_some()
 }
 
-/// Should a daemon that says this of itself give way to a new one? An older one
-/// should, which an upgrade leaves running, and one that its agent may end,
-/// unless the new one is no better.
-fn gives_way(health: &serde_json::Value) -> bool {
+fn older(health: &serde_json::Value) -> bool {
     crate::update::older(health["version"].as_str().unwrap_or_default())
-        || health["ends_with_agent"] == true && !ends_with_agent()
+}
+
+/// Should a daemon that says this of itself give way to a new one? An older one
+/// should, which an upgrade leaves running, and one of the same version that
+/// its agent may end, unless the new one is no better.
+fn gives_way(health: &serde_json::Value) -> bool {
+    let tied = health["ends_with_agent"] == true && !ends_with_agent();
+    older(health) || tied && health["version"] == env!("CARGO_PKG_VERSION")
 }
 
 /// A daemon that runs, and the environment it was started with.
@@ -468,6 +481,24 @@ mod tests {
         };
         assert_eq!(named(true), (true, false));
         assert_eq!(named(false), (true, true));
+    }
+
+    #[test]
+    fn only_a_worse_daemon_gives_way() {
+        let own = env!("CARGO_PKG_VERSION");
+        for (version, ends_with_agent, so) in [
+            ("0.0.1", false, true),
+            ("0.0.1", true, true),
+            (own, true, true),
+            (own, false, false),
+            ("99.0.0", true, false),
+            ("99.0.0", false, false),
+        ] {
+            let health = serde_json::json!({
+                "version": version, "ends_with_agent": ends_with_agent,
+            });
+            assert_eq!(gives_way(&health), so, "{health}");
+        }
     }
 
     /// Every hook asks, also while no daemon runs.

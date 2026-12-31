@@ -239,9 +239,14 @@ pub fn stands(path: &str) -> bool {
 }
 
 /// What of `dir` comes after `folder`, when it is that folder or inside it:
-/// whole names, so `/a/bc` is not inside `/a/b`.
+/// whole names, so `/a/bc` is not inside `/a/b`. Some editors write the letter
+/// of a Windows drive small, also of a folder that nobody can look up any more.
 pub fn below<'a>(folder: &str, dir: &'a str) -> Option<&'a str> {
+    let letter = usize::from(cfg!(windows));
+    let (drive, folder) = folder.split_at_checked(letter)?;
+    let (of, dir) = dir.split_at_checked(letter)?;
     dir.strip_prefix(folder)
+        .filter(|_| of.eq_ignore_ascii_case(drive))
         .filter(|rest| rest.is_empty() || rest.starts_with(std::path::is_separator))
 }
 
@@ -330,6 +335,19 @@ mod tests {
         // Two are never in one place.
         let moves = after("v/x; w/y; w/y -> w/x; w -> v");
         assert_eq!(moves.known, BTreeMap::from([("y".into(), at("v/x"))]));
+    }
+
+    /// None of these folders is on the disk, so nothing but the name says it.
+    #[cfg(windows)]
+    #[test]
+    fn a_small_drive_letter_names_the_same_folder() {
+        let mut moves = Moves::default();
+        moves.seen(Some("x".into()), r"C:\w\x");
+        assert_eq!(moves.resolve(r"c:\w\x\src"), r"C:\w\x");
+        moves.went(r"C:\w\x", r"C:\w\out");
+        assert_eq!(moves.resolve(r"c:\w\x\src"), r"C:\w\out");
+        assert_eq!(below(r"C:\w", r"c:\wider"), None);
+        assert_eq!(below(r"C:\w", r"D:\w"), None);
     }
 
     #[test]

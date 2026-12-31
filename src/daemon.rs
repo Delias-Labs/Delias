@@ -1862,11 +1862,6 @@ async fn relocate(
         ));
     }
     let store = state.store.lock().unwrap();
-    // Or by the very name it is kept under, such as one that led through a link.
-    let from = match store.holds_project(&from)? {
-        true => from,
-        false => body.from,
-    };
     if !store.holds_project(&from)? {
         let mut why = format!("nothing is stored under {from}");
         let gone = gone(store.project_sizes()?);
@@ -2592,7 +2587,9 @@ mod tests {
         let left = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = left.local_addr().unwrap();
         if !cfg!(windows) {
+            let began = std::time::Instant::now();
             super::listen(addr, &asks(addr)).unwrap_err();
+            assert!(began.elapsed() < Duration::from_secs(1));
             return;
         }
         std::thread::spawn(move || {

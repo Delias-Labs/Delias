@@ -435,25 +435,28 @@ fn run(
         }
         if started.elapsed() >= timeout {
             crate::os::kill_tree(group);
+            child.kill().ok();
             child.wait()?;
             break false;
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    // Something it left running may still hold the pipes open: what came by
-    // then is the answer.
-    let until = Instant::now() + Duration::from_secs(2);
+    // Something it left running may still hold the pipes open. Where killing
+    // it does not close them, what came by then is the answer.
     let read = |pipe: Receiver<Vec<u8>>| {
         let mut said = Vec::new();
-        loop {
-            match pipe.recv_timeout(until.saturating_duration_since(Instant::now())) {
-                Ok(line) => said.extend(line),
-                Err(RecvTimeoutError::Disconnected) => break,
-                Err(RecvTimeoutError::Timeout) => {
-                    crate::os::kill_tree(group);
-                    break;
+        for _ in 0..2 {
+            let until = Instant::now() + Duration::from_secs(1);
+            let why = loop {
+                match pipe.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                    Ok(line) => said.extend(line),
+                    Err(why) => break why,
                 }
+            };
+            if why == RecvTimeoutError::Disconnected {
+                break;
             }
+            crate::os::kill_tree(group);
         }
         String::from_utf8_lossy(&said).into_owned()
     };
@@ -903,7 +906,8 @@ mod tests {
     #[test]
     fn what_an_answer_leaves_running_is_not_waited_for() {
         let mut cmd = Command::new("/bin/sh");
-        cmd.args(["-c", "sleep 600 & echo $!"]);
+        // The last line of an answer need not end in a line break.
+        cmd.args(["-c", "sleep 600 & printf %s $!"]);
         let started = Instant::now();
         let (out, _) = run(cmd, "x", Duration::from_secs(20), |_| false)
             .unwrap()

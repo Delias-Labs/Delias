@@ -192,11 +192,6 @@ fn a_move_made_unseen_is_told_with_a_command() {
         )
     );
     assert_eq!((held(&at("new")), held(&at("stayed"))), (1, 1));
-    // Kept by the link's name, as of a folder that was gone before Delias came.
-    d.save("the otter sleeps on its back", "", &at("link/gone"));
-    let (said, ok) = d.cli(&["relocate", &at("link/gone"), &at("new")]);
-    assert!(ok, "{said}");
-    assert_eq!(held(&at("new")), 2);
     let (said, _) = d.cli(&["doctor"]);
     assert!(!said.contains("moved?"), "{said}");
 }
@@ -238,11 +233,11 @@ fn a_folder_is_one_project_however_it_is_spelled() {
 #[test]
 fn a_project_named_through_a_link_is_read_where_it_is_saved() {
     let d = Daemon::start();
-    let base = delias::os::real(&d.home).unwrap();
-    let at = |p: &str| under(&base, p);
+    let base = std::fs::canonicalize(&d.home).unwrap();
+    let at = |p: &str| base.join(p).to_string_lossy().into_owned();
     std::fs::create_dir_all(at("app/src")).unwrap();
     std::fs::create_dir_all(at("outer/notes")).unwrap();
-    link(at("app"), at("link")).unwrap();
+    std::os::unix::fs::symlink(at("app"), at("link")).unwrap();
     // Before `app` and `outer` are repositories.
     let old = d.save("the walrus eats at noon", "claude-code", &at("outer/notes"));
     std::fs::create_dir(at("app/.git")).unwrap();
@@ -289,7 +284,7 @@ fn a_project_named_through_a_link_is_read_where_it_is_saved() {
     let (all, _) = d.cli(&["list", "--all", "-p", &at("outer/notes")]);
     assert!(all.contains("walrus") && !all.contains("otter"), "{all}");
     // And hides nothing from a link to the folder, saved to the repository.
-    link(at("outer/notes"), at("to-notes")).unwrap();
+    std::os::unix::fs::symlink(at("outer/notes"), at("to-notes")).unwrap();
     d.save("the heron waits", "claude-code", &at("to-notes"));
     assert!(listed("to-notes").to_string().contains("heron"));
 
@@ -300,7 +295,7 @@ fn a_project_named_through_a_link_is_read_where_it_is_saved() {
     }
     d.save("the badger digs", "claude-code", &at("left"));
     std::fs::remove_dir(at("left")).unwrap();
-    link(at("copy"), at("left")).unwrap();
+    std::os::unix::fs::symlink(at("copy"), at("left")).unwrap();
     d.save("the lynx hides", "claude-code", &at("copy"));
     assert!(listed("left").to_string().contains("badger"));
 
@@ -308,9 +303,9 @@ fn a_project_named_through_a_link_is_read_where_it_is_saved() {
     // old path.
     std::fs::create_dir_all(at("app/.git/worktrees/wt")).unwrap();
     std::fs::create_dir(at("wt")).unwrap();
-    let gitdir = format!("gitdir: {}", at("app/.git/worktrees/wt")).replace('\\', "/");
+    let gitdir = format!("gitdir: {}", at("app/.git/worktrees/wt"));
     std::fs::write(at("wt/.git"), gitdir).unwrap();
-    link(at("wt"), at("to-wt")).unwrap();
+    std::os::unix::fs::symlink(at("wt"), at("to-wt")).unwrap();
     d.hook("session-start", serde_json::json!({"cwd": at("app")}));
     std::fs::remove_file(at("link")).unwrap();
     std::fs::rename(at("app"), at("app2")).unwrap();

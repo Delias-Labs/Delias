@@ -1282,14 +1282,20 @@ fn a_daemon_that_may_end_with_its_agent_is_replaced() {
     };
     let tied = wait(true);
     // Nothing is wrong with it, and another such one is no better.
-    let doctor = delias(&home, port).arg("doctor").output().unwrap();
-    let doctor = String::from_utf8(doctor.stdout).unwrap();
+    let mut doctor = delias(&home, port);
+    let doctor = doctor.env("PATH", SYSTEM_PATH).arg("doctor").output();
+    let doctor = String::from_utf8(doctor.unwrap().stdout).unwrap();
     assert!(doctor.contains("daemon         running on"), "{doctor}");
-    let second = delias(&home, port)
+    let mut second = delias(&home, port)
         .args(["daemon", "run"])
         .env("DELIAS_ENDS_WITH_AGENT", "1")
-        .status();
-    assert!(!second.unwrap().success());
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    while second.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < until, "it took the place");
+        std::thread::sleep(Duration::from_millis(100));
+    }
     assert_eq!(wait(true), tied);
     hook();
     let next = wait(false);

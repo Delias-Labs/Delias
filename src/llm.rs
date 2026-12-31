@@ -1412,7 +1412,7 @@ pub fn detect_local() -> Option<Compute> {
     for (label, base_url) in candidates {
         // Windows tries `localhost` as an address of IPv6 first, and to be
         // refused there takes longer than is waited here.
-        let base_url = &match cfg!(windows) {
+        let base_url = &match cfg!(windows) && overridden.is_none() {
             true => base_url.replace("localhost", "127.0.0.1"),
             false => base_url.to_string(),
         };
