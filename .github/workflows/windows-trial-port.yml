@@ -7,24 +7,23 @@ permissions:
   contents: read
 jobs:
   port:
-    strategy:
-      fail-fast: false
-      matrix:
-        how: [plain, shared, disabled, noforce]
     runs-on: windows-latest
     timeout-minutes: 6
     steps:
       - shell: pwsh
         run: |
-          function look($when) { "== $when"; foreach ($d in 'LanmanServer', 'srv2', 'srvnet') { "$d : " + ((sc.exe query $d | Select-String STATE) -replace '\s+', ' ') }
-            Get-NetTCPConnection -LocalPort 445 -ErrorAction SilentlyContinue | ForEach-Object { "  445 $($_.LocalAddress) $($_.State) pid $($_.OwningProcess)" } }
-          look before
-          if ('${{ matrix.how }}' -eq 'shared') { mkdir shared | Out-Null; New-SmbShare -Name shared -Path "$pwd\shared" | Out-Null; Test-Path '\\127.0.0.1\shared' }
-          if ('${{ matrix.how }}' -eq 'disabled') { Set-Service LanmanServer -StartupType Disabled }
-          Stop-Service LanmanServer -Force; look 'the service told to stop'
-          foreach ($try in 1..8) {
-            foreach ($d in 'srv2', 'srvnet') { "stop $d : " + ((sc.exe stop $d | Select-String 'FAILED|STATE|error') -join ' ' -replace '\s+', ' ') }
-            Start-Sleep 3; look "try $try"
-            if (-not (Get-NetTCPConnection -LocalPort 445 -State Listen -ErrorAction SilentlyContinue)) { 'FREE'; break }
-          }
-          sc.exe enumdepend srvnet 4096 | Select-String 'SERVICE_NAME|STATE'
+          auditpol /set /subcategory:"{0CCE9226-69AE-11D9-BED3-505054503030}" /success:enable /failure:enable
+          @'
+          import os, subprocess, time
+          Q = "*[System[(EventID=5156)] and EventData[Data[@Name='DestPort']='445']]"
+          def came():
+              ran = subprocess.run(["wevtutil", "qe", "Security", "/q:" + Q, "/f:xml"], capture_output=True, text=True, errors="replace")
+              return ran.stdout, ran.stderr
+          for n, look in enumerate((lambda p: os.path.isdir(p), lambda p: None, os.path.exists, os.path.realpath), 40):
+              t = time.time(); before = came()[0].count("<Event "); took = time.time() - t
+              said = look(rf"\\127.0.0.{n}\nosuch\app"); time.sleep(0.7)
+              out, err = came()
+              print(n, "said", said, "events", out.count("<Event ") - before, "of this address", out.count(f"127.0.0.{n}<"), f"asking took {took:.2f} s", err[:100], flush=True)
+          print(out[-900:])
+          '@ | Set-Content look.py
+          python -I look.py
