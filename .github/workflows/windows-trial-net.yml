@@ -23,9 +23,31 @@ jobs:
               if ($d.LogonType -eq '3') { "  event $($_.Id): user $($d.TargetDomainName)\$($d.TargetUserName) by $($d.AuthenticationPackageName) $($d.LmPackageName) from $($d.IpAddress)" }
             }
           }
-          foreach ($name in 'C:\nosuch\app', '\\127.0.0.1\nosuch\app') {
+          Get-Service LanmanServer, LanmanWorkstation | ForEach-Object { "$($_.Name) $($_.Status)" }
+          mkdir shared | Out-Null; New-SmbShare -Name shared -Path "$pwd\shared" | Out-Null
+          foreach ($name in 'C:\nosuch\app', '\\127.0.0.1\nosuch\app', '\\127.0.0.1\shared') {
             $t = Get-Date; Start-Sleep 1
             .\probe.exe $name
-            Start-Sleep 4
+            Start-Sleep 3
             "network logons while it looked:"; $l = logons $t; if ($l) { $l } else { "  none" }
           }
+          "all logons of this hour, by type:"
+          Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4624,4625; StartTime=(Get-Date).AddHours(-1)} -ErrorAction SilentlyContinue | ForEach-Object { (([xml]$_.ToXml()).Event.EventData.Data | Where-Object Name -eq LogonType).'#text' } | Group-Object | ForEach-Object { "  type $($_.Name): $($_.Count)" }
+      # A server of somebody's own: does the look bring it a user's name?
+      - shell: pwsh
+        if: always()
+        run: |
+          Stop-Service LanmanServer -Force
+          foreach ($d in 'srv2', 'srvnet') { sc.exe stop $d | Out-Null }
+          pip install -q impacket 2>&1 | Select-Object -Last 2
+          mkdir empty | Out-Null
+          $py = "from impacket import smbserver as s; import logging; logging.basicConfig(level=logging.INFO); x=s.SimpleSMBServer('0.0.0.0',445); x.addShare('OTHER','empty'); x.setSMB2Support(True); x.start()"
+          Set-Content server.py $py
+          $p = Start-Process python server.py -PassThru -NoNewWindow -RedirectStandardError server.txt -RedirectStandardOutput server-out.txt
+          Start-Sleep 5
+          "server runs: $(-not $p.HasExited)"
+          $ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' } | Select-Object -First 1).IPAddress
+          foreach ($name in '\\127.0.0.1\nosuch\app', "\\$ip\nosuch\app") { .\probe.exe $name; Start-Sleep 2 }
+          "what the server heard, with no hash:"
+          Get-Content server.txt, server-out.txt | Where-Object { $_ -notmatch '::' } | Select-Object -Last 25
+          Stop-Process $p
