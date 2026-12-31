@@ -1,0 +1,21 @@
+name: Windows trial ask
+on:
+  push:
+    branches: [windows-trial]
+    paths: ['.github/workflows/windows-trial-ask.yml']
+permissions: {}
+jobs:
+  ask:
+    runs-on: windows-latest
+    steps:
+      - name: A name with no password
+        shell: powershell
+        run: |
+          foreach ($login in 'Jane', 'Jane:', 'Jane:a:b') {
+            $name, $password = $login -split ':', 2
+            foreach ($given in $password, "$password") {
+              try { $c = New-Object Net.NetworkCredential $name, $given; "$login -> [$($c.UserName)] [$($c.Password)]" }
+              catch { "$login -> $($_.Exception.Message)" }
+            }
+          }
+          exit 0
