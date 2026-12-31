@@ -380,6 +380,13 @@ for shell in ("powershell", "pwsh") if WINDOWS else ("sh",):
     check(f"a copy made with > in {shell} holds every letter", here == back and "größe" in str(here), (said, here, back))
 code, out, _ = run(exe, "list", "--all")
 print(out)
+# How the agents themselves write the folder in what they record.
+for agent, where in (("claude", home / ".claude" / "projects"), ("codex", home / ".codex" / "sessions")):
+    lines = [line for f in where.rglob("*.jsonl") for line in f.read_text(encoding="utf-8").splitlines()]
+    named = {m for line in lines for m in re.findall(r'"cwd":\s*("(?:[^"\\]|\\.)*")', line)}
+    named = {json.loads(n) for n in named}
+    print(f"      {agent} writes its folder as {named}, in {len(lines)} lines")
+    check(f"{agent} writes the folder as people do", named and all(n.startswith(str(work)[:3]) for n in named), named)
 check("the project is the folder as people write it", str(app) in run(exe, "export")[1].replace("\\\\", "\\"), out)
 run(exe, "daemon", "stop")
 print(f"\n{len(failed)} failed: {failed}")
