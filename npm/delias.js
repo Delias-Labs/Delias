@@ -26,9 +26,11 @@ if (has === 'delias.js') {
 }
 if (!has || older(has, version)) {
   const windows = process.platform === 'win32';
+  // Not by its bare name, which Windows looks for in the working folder first.
+  const powershell = `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
   // By its text and not as a file, which a company's rules may forbid to run.
   const [runner, ...script] = windows
-    ? ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'iex ([Console]::In.ReadToEnd())']
+    ? [powershell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'iex ([Console]::In.ReadToEnd())']
     : ['sh', path.join(__dirname, 'install.sh')];
   const installer = spawnSync(runner, script, {
     input: windows ? fs.readFileSync(path.join(__dirname, 'install.ps1')) : '',

@@ -37,8 +37,8 @@ jobs:
               "daemon2": {"tests": "--test daemon -- mcp:: modes:: places:: scopes:: setup:: store_file::"},
               "e2e": {},
               # The cases that the last commit changed.
-              "changed1": {"shard": "1 1 'a network address, on the way up' 3"},
-              "changed2": {"shard": "1 1 'a folder of another system' 3"},
+              "changed1": {"shard": "1 1 'a folder on another computer that was left' 3"},
+              "changed2": {"shard": "1 1 'relocate from a network folder that stands' 2"},
               "wrapper": {"shard": "1 1 'the native program' 1"},
               "ending": {"shard": "1 1 'a folder that is gone' 2"},
               # What a Mac cannot show; it has seen the cases before.

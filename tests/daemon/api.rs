@@ -742,6 +742,14 @@ fn an_edited_memory_is_not_left_in_the_temp_folder() {
             content
         );
     }
+
+    // Closed as it was opened, whatever ends its lines.
+    let id = d.save("one\r\ntwo", "", "")["id"].to_string();
+    let editor = d.home.join("looks");
+    write_script(&editor, "#!/bin/sh\n");
+    let editor = [("EDITOR", editor.to_str().unwrap())];
+    let (said, _) = d.cli_with(&editor, &["edit", id.trim_matches('"')]);
+    assert_eq!(said.trim(), "unchanged");
 }
 
 /// The text of a memory that could not be removed is in the open: `edit` says

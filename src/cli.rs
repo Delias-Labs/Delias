@@ -221,8 +221,9 @@ pub fn edit(
         None => {
             let body = client.get(&format!("/api/memories/{id}"))?;
             let current: Memory = serde_json::from_value(body["memory"].clone())?;
-            let edited = via_editor(&current.content)?;
-            if edited == current.content {
+            let before = current.content.replace("\r\n", "\n");
+            let edited = via_editor(&before)?;
+            if edited == before {
                 println!("unchanged");
                 return Ok(());
             }

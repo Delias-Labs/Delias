@@ -170,6 +170,10 @@ impl Moves {
         self.known
             .retain(|_, at| !carried.values().any(|c| c == at));
         self.known.extend(carried);
+        // A folder that may not be asked about is never known to be gone.
+        let ask = |place: &str| crate::os::may_look(Path::new(place));
+        self.known.retain(|_, at| ask(at));
+        self.moved.retain(|from, _| ask(from));
     }
 
     /// `dir` where it is now, when it was moved; as given otherwise.
@@ -263,8 +267,8 @@ pub fn once_at(dir: &Path) -> String {
 /// its number and when it was made, as exactly as the disk keeps it. Not the
 /// device number, which changes between mounts. `None` where either is not known.
 pub fn identity(dir: &str) -> Option<String> {
-    let there = crate::os::stat(Path::new(dir)).ok();
-    let meta = there.filter(|m| m.is_dir())?;
+    let there = is_dir(dir).then(|| crate::os::stat(Path::new(dir)));
+    let meta = there?.ok()?;
     let born = meta.created().ok()?;
     let born = born.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     (born > 0).then(|| format!("{}:{born}", meta.number))
@@ -374,6 +378,15 @@ mod tests {
         let store = crate::store::Store::open(&base.join("t.db")).unwrap();
         store.arrived(&src).unwrap();
         assert_eq!(store.moves().unwrap(), Moves::default());
+        // Nor is it taken for gone: a project there now is not the one that
+        // moved away, and each in a folder that came there is its own.
+        assert_eq!(identity(&src), None);
+        let mut moves = Moves::default();
+        moves.went(&src, r"C:\elsewhere");
+        assert_eq!(moves.resolve(&src), src);
+        moves.seen(Some("work".into()), r"C:\gone\work");
+        moves.went(r"C:\gone\work", r"\\s\x\work");
+        assert_eq!(moves.resolve(r"C:\gone\work\app"), r"\\s\x\work\app");
         assert_eq!(resolve_str(r"\\s\x\a\..\b"), r"\\s\x\b");
         assert_eq!(resolve_str("/home/jo/app"), "/home/jo/app");
         for name in [r"\\?\UNC\s\x", r"\\.\UNC\s\x", r"\??\UNC\s\x"] {

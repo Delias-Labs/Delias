@@ -53,7 +53,8 @@ your messages short and plain. Run these commands outside your sandbox, if you h
    - If `"history"` is `false` in what `~/.local/bin/delias status` prints, ask whether that model
      should also read the sessions from before the install. Say how many there are and how large, if
      the install said so, and what one stretch costs by Models and cost: a session takes one or more.
-     After a yes, run `~/.local/bin/delias history` and discard its output, which holds memories.
+     After a yes, run `~/.local/bin/delias history >/dev/null`, in PowerShell `> $null`: it prints
+     memories.
 
 Ask before you change a model that is connected, and before `delias setup --claude-code`,
 `delias resume`, or `delias relocate`: they change who reads the conversations, may cost money, or

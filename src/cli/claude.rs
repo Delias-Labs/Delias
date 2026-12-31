@@ -289,7 +289,8 @@ fn line(hook: &serde_json::Value) -> String {
 /// aside, is `exe` or a program named `delias`. Only the name, not "delias"
 /// anywhere: a user's `delias-notify.sh hook stop` is theirs, and treating
 /// it as ours would repoint it at us. A wrapper (`bash -lc 'delias hook
-/// stop'`) still counts, so it is not run twice by a hook added beside it.
+/// stop'`) still counts, so it is not run twice by a hook added beside it. What
+/// another system wrote into a file shared with it runs nothing here.
 fn is_ours(command: &str, subcommand: &str, exe: &str) -> bool {
     let Some(at) = command.find(&format!(" hook {subcommand}")) else {
         return false;
@@ -299,11 +300,12 @@ fn is_ours(command: &str, subcommand: &str, exe: &str) -> bool {
         .next()
         .unwrap_or("")
         .trim_matches(['"', '\'']);
-    program == exe || is_named_delias(program)
+    let foreign = cfg!(windows) && crate::os::spelled(program).starts_with('/');
+    program == exe || is_named_delias(program) && !foreign
 }
 
 fn is_named_delias(program: &str) -> bool {
-    let name = program.rsplit(['/', '\\']).next().unwrap_or("");
+    let name = program.rsplit(std::path::is_separator).next().unwrap_or("");
     name == "delias" || name == "delias.exe"
 }
 

@@ -1854,7 +1854,9 @@ async fn relocate(
         _ => return refused(format!("{} is not a folder", body.to)),
     };
     let from = crate::project::once_at(from);
-    if from == to || crate::project::stands(&from) {
+    // Its owner names it, so a network address is asked about as well.
+    let now = crate::os::real(from.as_ref()).unwrap_or_default();
+    if from == to || now.is_dir() && now.as_os_str() == from.as_str() {
         return refused(format!(
             "{from} is still there, so nothing was moved from it"
         ));

@@ -644,6 +644,23 @@ fn hooks_on_windows_take_any_path() {
     }
 }
 
+/// A settings file shared by a Mac and Windows: each has a hook of its own, and
+/// leaves the other's.
+#[test]
+fn a_hook_another_system_wrote_is_not_ours() {
+    let theirs = match cfg!(windows) {
+        true => "A=1 /Users/me/.local/bin/delias hook stop",
+        false => r"& 'C:\Users\me\.local\bin\delias.exe' hook stop",
+    };
+    let theirs = json!([{"hooks": [{"type": "command", "command": theirs}]}]);
+    let path = tmp_config(&json!({"hooks": {"Stop": theirs}}).to_string());
+    for added in [crate::hook::EVENTS.len(), 0] {
+        assert_eq!(install_hooks(&path, "/x/delias").unwrap(), added);
+        let stop = &read_json(&path).unwrap()["hooks"]["Stop"];
+        assert_eq!((&stop[0], stop.as_array().unwrap().len()), (&theirs[0], 2));
+    }
+}
+
 /// A second profile's hooks carry `HOME=... DELIAS_PORT=...` in front
 /// of the binary; that prefix is what sends them to its own daemon.
 /// Install and doctor leave it alone when nothing moved, and when the

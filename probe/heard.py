@@ -107,7 +107,7 @@ for i, form in enumerate(FORMS[:3]):
         file.write_text(turn(where, f"s{i}"))
         return [hook(e, transcript_path=str(file), cwd=where, prompt="When do releases of the big app go out?", source="startup")[:40] for e in ("session-start", "prompt", "tool-done", "stop", "pre-compact", "session-end")]
     ask(f"a session that names {form}", session)
-ask("a transcript path of a hook", lambda at: [hook(e, transcript_path=at(FORMS[0]) + r"\t.jsonl", cwd=str(app))[:60] for e in ("ingest",)])
+ask("a transcript path of a hook", lambda at: [hook(e, transcript_path=at(FORMS[0]) + r"\t.jsonl", cwd=str(app))[:60] for e in ("ingest",)], heard=None)  # The agent wrote that file itself, so it has been there.
 
 
 def rollout(at):
@@ -148,8 +148,8 @@ time.sleep(5)
 led, wrong = connected(), 0
 for name, named, heard, said in asked:
     to = [n for n in named if n in led]
-    ok = bool(to) == heard
+    ok = heard is None or bool(to) == heard
     wrong += not ok
-    print(("ok    " if ok else "FAIL  ") + f"{name}: {len(to)} of {len(named)} addresses connected to" + (", as it must" if heard else "") + f"   [{said!r}]")
+    print(("ok    " if ok else "FAIL  ") + f"{name}: {len(to)} of {len(named)} addresses connected to" + {None: ", as it may", True: ", as it must", False: ""}[heard] + f"   [{said!r}]")
 print("addresses named:", next(number) - 2, "wrong:", wrong)
 sys.exit(wrong)

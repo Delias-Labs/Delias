@@ -159,8 +159,14 @@ fn a_move_made_unseen_is_told_with_a_command() {
             Some(serde_json::json!({"from": from, "to": to})),
         )
     };
+    // The same folder by a network address, which every administrator can open.
+    let shared = match cfg!(windows) {
+        true => format!(r"\\localhost\{}", at("stayed").replacen(':', "$", 1)),
+        false => at("stayed"),
+    };
     for (from, to, code, why) in [
         (at("stayed"), at("new"), 409, "is still there"),
+        (shared, at("new"), 409, "is still there"),
         (at("new"), at("new"), 409, "is still there"),
         (at("ws/app"), at("nowhere"), 409, "is not a folder"),
         ("ws/app".into(), at("new"), 400, "in full"),

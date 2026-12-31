@@ -24,12 +24,14 @@ CASES = [
     ("a link to a store not made yet", "src/encrypt.rs", ".take(40)", ".take(2)", UNIT, "a_new_store_behind_two_links_is_made_by_one_of_them_at_a_time"),
     ("a billed key in small letters", "src/claude_code.rs", "let name = name.to_ascii_uppercase();", "let name = name.to_string();", UNIT, "the_child_is_not_told_about_the_session_around_it"),
     ("letters of an unknown kind", "src/os.rs", "String::from_utf8(bytes).ok()", "Some(String::from_utf8_lossy(&bytes).into_owned())", UNIT, "a_text_is_read_whatever_program_saved_it"),
-    ("a mark in an edited memory", "src/cli.rs", "Ok(crate::os::read_text(&path)?)", "Ok(std::fs::read_to_string(&path)?)", DAEMON, "an_edited_memory_is_not_left_in_the_temp_folder"),
+    ("a mark in an edited memory", "src/cli.rs", "Ok(crate::os::read_text(&path)?.replace", "Ok(std::fs::read_to_string(&path)?.replace", DAEMON, "an_edited_memory_is_not_left_in_the_temp_folder"),
     ("a daemon that an update started", "src/api_client.rs", "match ends_with_agent || self::ends_with_agent() {", "match ends_with_agent {", DAEMON, "a_daemon_that_may_end_with_its_agent_is_replaced"),
-    ("the editor's line ends", "src/cli.rs", ".replace(\"\\r\\n\", \"\\n\")", "", DAEMON, "an_edited_memory_is_not_left_in_the_temp_folder"),
+    ("the editor's line ends", "src/cli.rs", "read_text(&path)?.replace(\"\\r\\n\", \"\\n\")", "read_text(&path)?", DAEMON, "an_edited_memory_is_not_left_in_the_temp_folder"),
+    ("an edit that changed nothing", "src/cli.rs", "let before = current.content.replace(\"\\r\\n\", \"\\n\");", "let before = current.content.clone();", DAEMON, "an_edited_memory_is_not_left_in_the_temp_folder"),
 ]
 if sys.platform != "win32":
     CASES += [
+        ("a hook that Windows wrote", "src/cli/claude.rs", "rsplit(std::path::is_separator)", "rsplit(['/', '\\\\'])", UNIT, "a_hook_another_system_wrote_is_not_ours"),
         ("a private file", "src/os/unix.rs", "file.set_permissions(std::fs::Permissions::from_mode(0o600))?;", "", UNIT, "a_private_file_is_closed_before_anything_is_in_it"),
     ]
 else:
@@ -67,6 +69,11 @@ else:
         ("a network address, asked if it is there", "src/project.rs", "crate::os::may_look(Path::new(path)) && ", "", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
         ("a network address, with slashes", "src/os.rs", "[b'/', b'/', ..] => name.replace('/', \"\\\\\"),", "", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
         ("a network address, said to be gone", "src/daemon.rs", " && crate::os::may_look(p)", "", UNIT, "a_network_folder_is_not_said_to_be_gone"),
+        ("a folder on another computer that was left", "src/project.rs", "        self.moved.retain(|from, _| ask(from));\n", "", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
+        ("a folder on another computer that is known", "src/project.rs", "        self.known.retain(|_, at| ask(at));\n", "", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
+        ("a folder on another computer has no number", "src/project.rs", "is_dir(dir).then(|| crate::os::stat(Path::new(dir)))", "Some(crate::os::stat(Path::new(dir)))", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
+        ("relocate from a network folder that stands", "src/daemon.rs", "now.is_dir() && now.as_os_str() == from.as_str()", "crate::project::stands(&from)", DAEMON, "a_move_made_unseen_is_told_with_a_command"),
+        ("a hook that a Mac wrote", "src/cli/claude.rs", "let foreign = cfg!(windows) && ", "let foreign = false && ", UNIT, "a_hook_another_system_wrote_is_not_ours"),
         ("all that it started", "src/os/windows.rs", "unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };", "", UNIT, "what_an_answer_leaves_running_is_not_waited_for"),
         ("ending a process", "src/os/windows.rs", "look(pid, Process::kill);", "look(pid, |_| ());", UNIT, "a_shell_is_stepped_over_and_a_process_that_ended_is_gone"),
         ("no process has the number 0", "src/os/windows.rs", "found.filter(|_| pid != 0)", "found", UNIT, "a_shell_is_stepped_over_and_a_process_that_ended_is_gone"),
