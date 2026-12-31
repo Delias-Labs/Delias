@@ -1,0 +1,51 @@
+name: Windows trial heard
+on:
+  push:
+    branches: [windows-trial]
+    paths: ['probe/heard.py', '.github/workflows/windows-trial-heard.yml', 'src/**']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  OPENSSL_SRC_PERL: C:/Strawberry/perl/bin/perl
+jobs:
+  heard:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The code of this push, and that of before, which must be heard.
+        code: ["${{ github.sha }}", 3f89cc7b38771dcd0b72b047600e9b81d6cc0670]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.code }}
+          path: code
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.92.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-trial
+          save-if: false
+          workspaces: code
+      - run: cargo build
+        working-directory: code
+      - shell: pwsh
+        run: |
+          Stop-Service LanmanServer -Force
+          foreach ($d in 'srv2', 'srvnet') { sc.exe stop $d | Out-Null }
+          pip install -q impacket 2>&1 | Select-Object -Last 2
+          mkdir empty | Out-Null
+          $py = "from impacket import smbserver as s; import logging; logging.basicConfig(level=logging.INFO); x=s.SimpleSMBServer('0.0.0.0',445); x.addShare('OTHER','empty'); x.setSMB2Support(True); x.start()"
+          Set-Content server.py $py
+          $p = Start-Process python server.py -PassThru -NoNewWindow -RedirectStandardError server.txt -RedirectStandardOutput server-out.txt
+          Start-Sleep 5
+          "server runs: $(-not $p.HasExited)"
+          python -I -u -X utf8 probe/heard.py code/target/debug/delias.exe "$env:RUNNER_TEMP\heard" server.txt
+          $code = $LASTEXITCODE
+          Get-Content server.txt | Where-Object { $_ -notmatch '::' } | Select-Object -Last 8
+          Stop-Process $p
+          exit $code

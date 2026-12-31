@@ -10,23 +10,19 @@
 //! deliberately do not: a submodule is a different codebase that happens to be
 //! checked out inside this one.
 
+use crate::os::canonical;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The project identity for a directory: the main worktree root of its
 /// repository, or the directory itself when it is not in one.
+///
+/// Canonical, so that two spellings of one directory are one project. Relative
+/// gitdir entries make this necessary rather than merely tidy: joining
+/// `../repo/.git/worktrees/wt` onto the worktree path produces something that
+/// names the right directory but does not compare equal to it.
 pub fn resolve(dir: &Path) -> PathBuf {
     canonical(&walk_up(dir))
-}
-
-/// Resolve `..`, symlinks and the like, so that two spellings of one directory
-/// are one project. Relative gitdir entries make this necessary rather than
-/// merely tidy: joining `../repo/.git/worktrees/wt` onto the worktree path
-/// produces something that names the right directory but does not compare
-/// equal to it.
-fn canonical(p: &Path) -> PathBuf {
-    let real = crate::os::may_look(p).then(|| crate::os::real(p).ok());
-    real.flatten().unwrap_or_else(|| p.to_path_buf())
 }
 
 fn walk_up(dir: &Path) -> PathBuf {
@@ -243,10 +239,12 @@ pub fn stands(path: &str) -> bool {
 }
 
 /// What of `dir` comes after `folder`, when it is that folder or inside it:
-/// whole names, so `/a/bc` is not inside `/a/b`.
+/// whole names, so `/a/bc` is not inside `/a/b`. Windows has a session work in
+/// the folder as it was typed, in capitals or not.
 pub fn below<'a>(folder: &str, dir: &'a str) -> Option<&'a str> {
-    dir.strip_prefix(folder)
-        .filter(|rest| rest.is_empty() || rest.starts_with(std::path::is_separator))
+    let (start, rest) = dir.split_at_checked(folder.len())?;
+    let same = start == folder || cfg!(windows) && start.eq_ignore_ascii_case(folder);
+    (same && (rest.is_empty() || rest.starts_with(std::path::is_separator))).then_some(rest)
 }
 
 /// A folder that is gone, spelled as `resolve` stored it: the way to it
@@ -348,7 +346,7 @@ mod tests {
             assert_eq!(named(src), r"C:\w\x\src");
         }
         moves.went(r"C:\w\x", r"C:\w\out");
-        assert_eq!(moves.resolve("/c/w/x/src"), r"C:\w\out");
+        assert_eq!(moves.resolve("/c/W/X/src"), r"C:\w\out");
         for other in [r"\\server\share", "/work/app", "/1/app", "c:app", "/c", ""] {
             assert_eq!(crate::os::spelled(other), other);
         }

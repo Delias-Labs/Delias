@@ -7,7 +7,7 @@
 //! the cursor never lands mid-line, never goes backwards silently, and a daemon
 //! that was down catches up on the next start.
 
-use crate::os::Stat;
+use crate::os::{Stat, canonical};
 use crate::project::Moves;
 use crate::store::{Cursor, Store};
 use crate::transcript::{Entry, parse_chunk};
@@ -1315,11 +1315,6 @@ fn import_end(file: &mut std::fs::File) -> std::io::Result<u64> {
 }
 
 static INGEST: Mutex<()> = Mutex::new(());
-
-/// The path a cursor is kept under.
-pub fn canonical(path: &Path) -> PathBuf {
-    crate::os::real(path).unwrap_or_else(|_| path.to_path_buf())
-}
 
 /// Read everything new in one transcript and queue it for extraction.
 ///

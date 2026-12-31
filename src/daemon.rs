@@ -813,8 +813,7 @@ async fn save_or_restart(
     body: StopBody,
     who: &Who,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let path = std::path::PathBuf::from(&body.path);
-    let resolved = crate::os::real(&path).unwrap_or(path);
+    let resolved = crate::os::canonical(body.path.as_ref());
     if !crate::watcher::is_followed(&resolved) {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -1196,14 +1195,13 @@ async fn ingest(
     if let (Some(session), Some("pre-compact")) = (&body.session, body.reason.as_deref()) {
         state.shown.lock().unwrap().remove(session);
     }
-    let path = std::path::PathBuf::from(&body.path);
     // The path arrives from a hook's stdin. Confine it to the transcript tree
     // so this endpoint can never be talked into reading somewhere else.
     //
     // Both sides are resolved before comparing: on macOS /var is a symlink to
     // /private/var, so comparing a canonicalised path against a raw root
     // rejects perfectly legitimate transcripts.
-    let resolved = crate::os::real(&path).unwrap_or(path);
+    let resolved = crate::os::canonical(body.path.as_ref());
     if !crate::watcher::is_followed(&resolved) {
         return Err(err(
             StatusCode::BAD_REQUEST,

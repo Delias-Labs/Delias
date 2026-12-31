@@ -217,8 +217,7 @@ fn read_on(
 
     // The same confinement as the ingest endpoint: a stored path is data, and
     // data decides which file gets read.
-    let resolved = std::path::Path::new(path);
-    let resolved = crate::os::real(resolved).unwrap_or_else(|_| resolved.to_path_buf());
+    let resolved = crate::os::canonical(path.as_ref());
     if !crate::watcher::is_followed(&resolved) {
         anyhow::bail!("that transcript is outside the transcript directory");
     }

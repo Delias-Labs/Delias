@@ -133,4 +133,4 @@ includes hidden memories. It does not include stored conversations. It works
 with the daemon stopped and needs only the store's key. The file is not encrypted, and only your
 user can read it, on Windows as far as its folder is closed to others. `delias import` reads it back.
 Import only a file you trust. Agents are shown what it says, and Delias looks for the folders it
-names, on Windows also on another computer.
+names.
