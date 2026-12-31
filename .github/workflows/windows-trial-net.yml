@@ -1,0 +1,31 @@
+name: Windows trial net
+on:
+  push:
+    branches: [windows-trial]
+    paths: ['probe/net/**', '.github/workflows/windows-trial-net.yml']
+permissions:
+  contents: read
+jobs:
+  net:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        run: |
+          rustc probe/net/probe.rs -o probe.exe
+          # Logon and its result, by number: the names differ between languages.
+          auditpol /set /subcategory:"{0CCE9215-69AE-11D9-BED3-505054503030}" /success:enable /failure:enable
+          "whoami: $(whoami)"
+          function logons($since) {
+            Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4624,4625; StartTime=$since} -ErrorAction SilentlyContinue | ForEach-Object {
+              $d = @{}; ([xml]$_.ToXml()).Event.EventData.Data | ForEach-Object { $d[$_.Name] = $_.'#text' }
+              if ($d.LogonType -eq '3') { "  event $($_.Id): user $($d.TargetDomainName)\$($d.TargetUserName) by $($d.AuthenticationPackageName) $($d.LmPackageName) from $($d.IpAddress)" }
+            }
+          }
+          foreach ($name in 'C:\nosuch\app', '\\127.0.0.1\nosuch\app') {
+            $t = Get-Date; Start-Sleep 1
+            .\probe.exe $name
+            Start-Sleep 4
+            "network logons while it looked:"; $l = logons $t; if ($l) { $l } else { "  none" }
+          }
