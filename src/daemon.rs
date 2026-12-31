@@ -2585,7 +2585,7 @@ mod tests {
     #[test]
     fn a_network_folder_is_not_said_to_be_gone() {
         let sizes = [r"\\localhost\nosuch\app", r"C:\nosuch\app"].map(|p| (p.into(), 1, 0));
-        let said = gone(sizes.into());
+        let said = super::gone(sizes.into());
         assert_eq!(said, [r"C:\nosuch\app (1 notes, 0 passages)"]);
     }
 
