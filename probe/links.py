@@ -18,7 +18,7 @@ env |= {"HOME": str(home), "USERPROFILE": str(home), "CODEX_HOME": str(home / ".
 
 
 def run(*args, cwd=work, stdin=""):
-    ran = subprocess.run([*map(str, args)], cwd=cwd, env=env, input=stdin.encode(), capture_output=True, timeout=300)
+    ran = subprocess.run([*map(str, args)], cwd=cwd, env=env, input=stdin.encode(), capture_output=True, timeout=60)
     return (ran.stdout + ran.stderr).decode("utf-8", "replace").strip()
 
 
@@ -48,16 +48,13 @@ def folder(n):
 
 
 def ask(name, question):
-    n = next(number)
-    made = question(n)
-    asked.append((name, n, made))
+    asked.append((name, next(number), question))
 
 
 def ask_folder(name, question):
+    """The folder is made before anything is asked, and looked at once then."""
     n = next(number)
-    repo = folder(n)
-    before = n in connected()
-    asked.append((name + (" (THE LINK ITSELF ASKED)" if before else ""), n, question(repo)))
+    asked.append((name, n, lambda _, repo=folder(n): question(repo)))
 
 
 def clone(n, *how):
@@ -85,7 +82,16 @@ ask_folder("node: fs.statSync of each name", lambda repo: run("node", "-e", "for
 ask_folder("DELIAS: a session in the repository", lambda repo: [run(exe, "hook", e, cwd=repo, stdin=json.dumps({"session_id": "s", "hook_event_name": e, "cwd": str(repo), "prompt": "When do the releases go out?", "source": "startup"}))[:30] for e in ("session-start", "prompt")])
 ask_folder("DELIAS: a page or a tool names the link", lambda repo: get("/api/context", project=str(repo / "docs"), session="s", source="startup"))
 ask_folder("DELIAS: a page or a tool names a folder behind it", lambda repo: get("/api/memories", project=str(repo / "docs" / "app")))
+print("made, and asked by that alone:", connected() or "none")
+said = {}
+for name, n, question in asked:
+    began = time.time()
+    try:
+        said[n] = question(n)
+    except Exception as e:
+        said[n] = f"{type(e).__name__}: {e}"
+    print(f"{time.time() - began:5.1f} s  {name}")
 run(exe, "daemon", "stop")
 there = connected()
-for name, n, said in asked:
-    print("ASKED " if n in there else "silent", name, "|", said)
+for name, n, _ in asked:
+    print("ASKED " if n in there else "silent", name, "|", said[n])

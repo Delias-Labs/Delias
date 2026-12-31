@@ -186,7 +186,8 @@ such an address, because Windows would send it your login. Say every move of suc
 yourself, and open the project by the drive's letter: opened by the address, each folder in it is a
 project of its own. Name a `CLAUDE_CONFIG_DIR` there by the letter too.
 Memory brought from a Mac or Linux to Windows, or back, stays under its old projects: `relocate`
-takes only folders of the system it runs on.
+takes only folders of the system it runs on. Only a folder such as `/d/app` becomes `D:\app` on
+Windows, as in Git Bash.
 
 ## Correcting memory
 

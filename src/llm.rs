@@ -1453,9 +1453,9 @@ fn asking(config: ureq::config::Config) -> ureq::Agent {
     ureq::Agent::with_parts(config, DefaultConnector::default(), names)
 }
 
-/// Of the addresses of a name, 127.0.0.1 goes first. A model server on this
-/// machine listens there, and Windows puts the IPv6 one of `localhost` before
-/// it, where to be refused takes two seconds.
+/// Of the addresses of a name, 127.0.0.1 goes first on Windows. A model server
+/// on this machine listens there, and Windows puts the IPv6 one of `localhost`
+/// before it, where to be refused takes two seconds.
 #[derive(Debug)]
 struct NearestFirst(DefaultResolver);
 
@@ -1467,7 +1467,7 @@ impl Resolver for NearestFirst {
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let mut found = self.0.resolve(uri, config, timeout)?;
-        found.sort_by_key(|at| !(at.is_ipv4() && at.ip().is_loopback()));
+        found.sort_by_key(|at| !(cfg!(windows) && at.is_ipv4() && at.ip().is_loopback()));
         Ok(found)
     }
 }
@@ -2704,6 +2704,7 @@ mod tests {
     }
 
     /// The one at the other address of the name takes a call and never answers.
+    #[cfg(windows)]
     #[test]
     fn a_server_named_localhost_is_asked_at_its_nearest_address_first() {
         let near = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

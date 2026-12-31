@@ -306,7 +306,8 @@ fn own_file(path: &Path) -> PathBuf {
 /// own key, and only one of them can be kept.
 /// The directory is the real file's, so every link to a store takes one lock.
 fn locked_key(path: &Path, place: &Place) -> Result<(std::fs::File, Key)> {
-    let lock = crate::os::lock_dir(&store_dir(&own_file(path)))?;
+    let dir = store_dir(&own_file(path));
+    let lock = crate::os::lock_dir(&dir).with_context(|| format!("opening {}", dir.display()))?;
     let key = match place.load()? {
         Some(key) => key,
         None => place.create(Key::random()?)?,
@@ -688,6 +689,17 @@ mod tests {
         crate::os::link("delias.db", &ring).unwrap();
         let place = Place::File(ring.with_file_name("key"));
         assert!(connect(&ring, &place).is_err());
+    }
+
+    /// Such as one on a disk that is not connected.
+    #[test]
+    fn a_link_to_a_folder_that_is_not_there_is_an_error_that_names_it() {
+        let link = dir("gone").join("delias.db");
+        let gone = link.with_file_name("disk");
+        crate::os::link(gone.join("delias.db"), &link).unwrap();
+        let err = connect(&link, &Place::File(link.with_file_name("key"))).unwrap_err();
+        let gone = gone.display().to_string();
+        assert!(format!("{err:#}").contains(&gone), "{err:#}");
     }
 
     /// A store a development build left unencrypted is refused as it is: not

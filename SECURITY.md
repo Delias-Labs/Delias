@@ -13,7 +13,8 @@ report, the discussion and the fix in a private advisory until it is
 published.
 
 In scope: anything that lets memory leave the machine unintentionally, lets
-another local user or process read it, gets a `<private>` span or a
+another local user or process read it other than [through the local
+API](#what-it-does-not-protect), gets a `<private>` span or a
 credential of a
 [known shape](docs/privacy.md#credentials) stored or sent, or lets the daemon be
 reached from off the host. A vulnerable crate compiled into Delias counts

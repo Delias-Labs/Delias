@@ -2590,9 +2590,10 @@ mod tests {
     fn a_port_that_is_about_to_be_free_is_waited_for() {
         let left = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = left.local_addr().unwrap();
+        let asks = asks(addr);
         if !cfg!(windows) {
             let began = std::time::Instant::now();
-            super::listen(addr, &asks(addr)).unwrap_err();
+            super::listen(addr, &asks).unwrap_err();
             assert!(began.elapsed() < Duration::from_secs(1));
             return;
         }
@@ -2600,7 +2601,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             drop(left);
         });
-        super::listen(addr, &asks(addr)).unwrap();
+        super::listen(addr, &asks).unwrap();
     }
 
     /// Two may start at once. The one that comes second would else wait for
@@ -2618,8 +2619,9 @@ mod tests {
                 stream.write_all(ok).ok();
             }
         });
+        let asks = asks(addr);
         let begun = std::time::Instant::now();
-        super::listen(addr, &asks(addr)).unwrap_err();
+        super::listen(addr, &asks).unwrap_err();
         assert!(begun.elapsed() < Duration::from_secs(2));
     }
 

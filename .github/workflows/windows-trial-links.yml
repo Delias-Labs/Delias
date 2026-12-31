@@ -15,7 +15,7 @@ jobs:
       matrix:
         code: ["${{ github.sha }}"]
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5
@@ -39,7 +39,7 @@ jobs:
         run: |
           auditpol /set /subcategory:"{0CCE9226-69AE-11D9-BED3-505054503030}" /success:enable
           wevtutil sl Security /ms:1073741824
-          $to = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object IPAddress -notlike '127.*' | Select-Object -First 1).InterfaceIndex
+          $to = (Get-NetIPAddress -IPAddress 127.0.0.1).InterfaceIndex
           2..250 | ForEach-Object { New-NetIPAddress -InterfaceIndex $to -IPAddress "10.77.0.$_" -PrefixLength 32 -SkipAsSource $true | Out-Null }
           Start-Sleep 5
           python -I -u -X utf8 probe/links.py code/target/debug/delias.exe "$env:RUNNER_TEMP\links"
