@@ -365,6 +365,7 @@ if WINDOWS:
         name = pathlib.Path(shell[0]).stem
         look = "grep" if name == "bash" else "Select-String"
         code, out, _ = run(*shell, f"~/.local/bin/delias status | {look} daemon:; ~/.local/bin/delias status | {look} '\"history\"'")
+        out = re.sub(r"\x1b\[\d*m", "", out)  # PowerShell 7 colours what it found.
         check(f"the skill's status in {name}", "running on" in out and '"history": ' in out and len(out.split("\n")) < 12, (code, out))
         code, out, _ = run(*shell, "~/.local/bin/delias doctor")
         check(f"the skill's doctor in {name}", "hooks" in out, (code, out))

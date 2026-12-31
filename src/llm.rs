@@ -2711,6 +2711,8 @@ mod tests {
         let _far = std::net::TcpListener::bind(("::1", port));
         std::thread::spawn(move || {
             let (mut call, _) = near.accept().unwrap();
+            // Windows breaks off a call that is closed with its request unread.
+            std::io::Read::read(&mut call, &mut [0; 1024]).unwrap();
             let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
             std::io::Write::write_all(&mut call, reply).unwrap();
         });
