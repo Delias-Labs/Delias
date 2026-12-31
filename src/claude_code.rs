@@ -20,6 +20,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 /// With the wording extraction has now it keeps what matters as often as
@@ -439,14 +440,22 @@ fn run(
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    // Something it left running may still hold the pipes open.
-    let read = |pipe: std::sync::mpsc::Receiver<Vec<u8>>| {
-        let grace = Duration::from_secs(1);
-        let bytes = pipe.recv_timeout(grace).or_else(|_| {
-            crate::os::kill_tree(group);
-            pipe.recv_timeout(grace)
-        });
-        String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
+    // Something it left running may still hold the pipes open: what came by
+    // then is the answer.
+    let until = Instant::now() + Duration::from_secs(2);
+    let read = |pipe: Receiver<Vec<u8>>| {
+        let mut said = Vec::new();
+        loop {
+            match pipe.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(line) => said.extend(line),
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    crate::os::kill_tree(group);
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&said).into_owned()
     };
     let said = (read(out), read(err));
     if RUNNING.lock().unwrap().is_none() {
@@ -455,20 +464,19 @@ fn run(
     Ok(finished.then_some(said))
 }
 
+/// Each line of a pipe as it comes, until the pipe is closed.
 fn drain(
     pipe: impl Read + Send + 'static,
     each_line: impl Fn(&str) + Send + 'static,
-) -> std::sync::mpsc::Receiver<Vec<u8>> {
+) -> Receiver<Vec<u8>> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut pipe = BufReader::new(pipe);
-        let mut bytes = Vec::new();
-        let mut from = 0;
-        while pipe.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
-            each_line(&String::from_utf8_lossy(&bytes[from..]));
-            from = bytes.len();
+        let mut line = Vec::new();
+        while pipe.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+            each_line(&String::from_utf8_lossy(&line));
+            tx.send(std::mem::take(&mut line)).ok();
         }
-        tx.send(bytes).ok();
     });
     rx
 }
@@ -905,6 +913,20 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         // SAFETY: signal 0 only asks whether the process exists.
         assert_ne!(unsafe { libc::kill(left, 0) }, 0, "{left} is still running");
+    }
+
+    /// On Windows what it left goes on, for nobody knows whose it is.
+    #[cfg(windows)]
+    #[test]
+    fn what_an_answer_leaves_running_does_not_cost_the_answer() {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "echo the answer& start /b ping -n 20 127.0.0.1"]);
+        let started = Instant::now();
+        let (out, _) = run(cmd, "x", Duration::from_secs(20), |_| false)
+            .unwrap()
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(out.starts_with("the answer"), "{out}");
     }
 
     /// A portion bigger than a pipe holds, to a child that writes as much

@@ -622,6 +622,9 @@ fn hooks_on_windows_take_any_path() {
             {"type": "command", "command": r"C:\tools\notify.exe", "args": ["hook", "stop"]},
             {"type": "command", "command": r"C:\tools\wrap.exe", "args": ["delias", "hook", "stop"]},
             {"type": "command", "command": r"& 'C:\wrap.ps1' 'C:\Old\delias.exe' hook stop"},
+            {"type": "command", "command": r"& 'C:\wrap.ps1' -Port 1 'C:\Old\delias.exe' hook stop"},
+            {"type": "command", "command": "env", "args": ["DELIAS_PORT=1", "delias", "hook", "stop"]},
+            {"type": "command", "command": "env", "args": ["DELIAS_PORT=2", "delias", "hook", "stop"]},
         ]);
         with(theirs.clone());
         install(new);

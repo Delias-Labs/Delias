@@ -5,7 +5,7 @@ the real Codex with a made-up model server, in a home folder with a space.
 
 Every check prints one line; the exit code is the number of failures.
 """
-import hashlib, http.server, json, os, pathlib, re, shutil, socket, subprocess, sys, tarfile, threading, time, urllib.request
+import base64, hashlib, http.server, json, os, pathlib, re, shutil, socket, subprocess, sys, tarfile, threading, time, urllib.request
 
 WINDOWS = os.name == "nt"
 program, work = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve()
@@ -42,7 +42,13 @@ class Server(http.server.BaseHTTPRequestHandler):
         self.reply(b"")
 
     def do_GET(self):
-        # In full, when this is asked as a proxy.
+        # In full, when this is asked as a proxy, and one with a password.
+        login = "Basic " + base64.b64encode("Jane:p@ss:1".encode()).decode()
+        if self.path.startswith("http://closed.test/") and self.headers.get("Proxy-Authorization") != login:
+            self.send_response(407)
+            self.send_header("Proxy-Authenticate", 'Basic realm="x"')
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
         file = served / urllib.parse.urlsplit(self.path).path.lstrip("/")
         if file.is_file():
             return self.reply(file.read_bytes(), "text/plain; charset=utf-8" if file.suffix == ".ps1" else "application/octet-stream")
@@ -213,6 +219,9 @@ if WINDOWS:
     # A company's proxy, named to programs and not to Windows.
     code, out, took = run(*again, timeout=300, more={"HTTPS_PROXY": site, "DELIAS_BASE_URL": "http://releases.test", "DELIAS_SKIP_INSTALL": "1"})
     check("installed through the proxy that HTTPS_PROXY names", code == 0 and "checksum ok" in out, (code, out))
+    for name, login, right in (("with", "Jane:p%40ss%3A1@", True), ("not without", "", False)):
+        code, out, took = run(*again, timeout=300, more={"HTTPS_PROXY": site.replace("://", "://" + login), "DELIAS_BASE_URL": "http://closed.test", "DELIAS_SKIP_INSTALL": "1"})
+        check(f"installed {name} the password that a proxy asks for", (code == 0 and "checksum ok" in out) == right, (code, out))
     # curl in Git Bash, and npx: both end in the same installer.
     (work / "install.sh").write_bytes((repo / "install.sh").read_bytes().replace(b"https://raw.githubusercontent.com/$REPO/main", site.encode()))
     code, out, took = run(r"C:\Program Files\Git\bin\sh.exe", work / "install.sh", timeout=300)

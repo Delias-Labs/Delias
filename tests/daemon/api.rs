@@ -789,12 +789,16 @@ fn a_daemon_does_not_hold_the_folder_it_was_started_from() {
     std::fs::create_dir(&project).unwrap();
     d.child.kill().unwrap();
     d.child.wait().unwrap();
-    d.child = delias(&d.home, d.port)
-        .args(["daemon", "run"])
+    let pid = || std::fs::read_to_string(d.home.join("deliasd.pid")).unwrap();
+    let was = pid();
+    let start = delias(&d.home, d.port)
+        .args(["daemon", "start"])
         .current_dir(&project)
-        .spawn()
-        .unwrap();
-    d.await_health();
+        // The home stays what it was, also one that is named from there.
+        .env("DELIAS_HOME", "..")
+        .status();
+    assert!(start.unwrap().success());
+    assert_ne!(pid(), was);
     std::fs::rename(&project, d.home.join("renamed")).unwrap();
 }
 

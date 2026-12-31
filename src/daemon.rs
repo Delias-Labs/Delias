@@ -201,11 +201,6 @@ pub fn run(config: Config) -> anyhow::Result<()> {
     let listener = listen(addr, &client)?;
     listener.set_nonblocking(true)?;
     config.ensure_home()?;
-    // Windows lets nobody rename, move or delete a folder that a process works
-    // in, such as the project of the agent that started this.
-    if cfg!(windows) {
-        std::env::set_current_dir(&config.home)?;
-    }
     // Before the store, whose upgrade may take a while: others see who is coming.
     std::fs::write(config.pid_path(), std::process::id().to_string())?;
     let store = Store::open(&config.db_path())?;
@@ -1860,7 +1855,11 @@ async fn relocate(
         Ok(to) if to.is_dir() => to.to_string_lossy().into_owned(),
         _ => return refused(format!("{} is not a folder", body.to)),
     };
-    let from = crate::project::once_at(from);
+    // By the name it is stored under, or as `resolve` would have stored it.
+    let from = match state.store.lock().unwrap().holds_project(&body.from)? {
+        true => body.from.clone(),
+        false => crate::project::once_at(from),
+    };
     if from == to || crate::project::stands(&from) {
         return refused(format!(
             "{from} is still there, so nothing was moved from it"
@@ -2591,14 +2590,15 @@ mod tests {
     fn a_port_that_is_about_to_be_free_is_waited_for() {
         let left = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = left.local_addr().unwrap();
-        let client = asks(addr);
-        let gone = std::thread::spawn(move || {
+        if !cfg!(windows) {
+            super::listen(addr, &asks(addr)).unwrap_err();
+            return;
+        }
+        std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             drop(left);
         });
-        assert_eq!(super::listen(addr, &client).is_ok(), cfg!(windows));
-        gone.join().unwrap();
-        super::listen(addr, &client).unwrap();
+        super::listen(addr, &asks(addr)).unwrap();
     }
 
     /// Two may start at once. The one that comes second would else wait for

@@ -958,12 +958,10 @@ pub const PROVIDERS: &[ProviderSpec] = &[
     },
 ];
 
-/// Local runtimes we can find without being told, and where they listen. Not
-/// `localhost`, which is first the address of IPv6: on Windows, to be refused
-/// there takes longer than they are given.
+/// Local runtimes we can find without being told, and the port they listen on.
 const LOCAL_RUNTIMES: &[(&str, &str)] = &[
-    ("ollama", "http://127.0.0.1:11434/v1"),
-    ("lm-studio", "http://127.0.0.1:1234/v1"),
+    ("ollama", "http://localhost:11434/v1"),
+    ("lm-studio", "http://localhost:1234/v1"),
 ];
 
 /// Where extraction compute is coming from.
@@ -1412,6 +1410,12 @@ pub fn detect_local() -> Option<Compute> {
     };
 
     for (label, base_url) in candidates {
+        // Windows tries `localhost` as an address of IPv6 first, and to be
+        // refused there takes longer than is waited here.
+        let base_url = &match cfg!(windows) {
+            true => base_url.replace("localhost", "127.0.0.1"),
+            false => base_url.to_string(),
+        };
         // Startup must not wait on a port nobody is listening to.
         let models = listed_models(base_url, std::time::Duration::from_millis(300), true);
         // The first model, but never an embedding one: it cannot hold a

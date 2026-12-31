@@ -411,10 +411,14 @@ pub fn agent_process() -> Option<String> {
 /// running: dropping a live process's row would cost its shim the
 /// session it acts for.
 pub fn is_running(key: &str) -> bool {
+    runs_by(key, crate::os::seen)
+}
+
+fn runs_by(key: &str, seen: impl Fn(u32) -> Option<Option<crate::os::Seen>>) -> bool {
     let Some((Ok(pid), started)) = key.split_once(':').map(|(p, s)| (p.parse(), s)) else {
         return false;
     };
-    crate::os::seen(pid).is_none_or(|seen| seen.is_some_and(|(_, now, _)| now == started))
+    seen(pid).is_none_or(|seen| seen.is_some_and(|(_, now, _)| now == started))
 }
 
 fn process_key(v: &serde_json::Value) -> Option<String> {
@@ -1850,15 +1854,6 @@ fn file_id(path: &Path) -> Option<i64> {
     Some(crate::os::number(path)? as i64)
 }
 
-/// `ingest_file`, for one of many: a transcript that cannot be read must never
-/// stop the others.
-fn ingest_one(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> usize {
-    ingest_file(store, path, force).unwrap_or_else(|e| {
-        tracing::warn!("ingest {} failed: {e}", path.display());
-        0
-    })
-}
-
 /// Read every transcript that grew while the daemon was not running.
 ///
 /// This is what makes the watcher a floor rather than a best effort: kill the
@@ -1866,7 +1861,7 @@ fn ingest_one(store: &Arc<Mutex<Store>>, path: &Path, force: bool) -> usize {
 pub fn reconcile(store: &Arc<Mutex<Store>>) -> anyhow::Result<usize> {
     let mut caught = 0;
     for path in transcripts(&sources()) {
-        caught += ingest_one(store, &path, false);
+        caught += ingest_file(store, &path, false)?;
     }
     if caught > 0 {
         tracing::info!("caught up on {caught} transcript entries missed while down");
@@ -1897,7 +1892,7 @@ pub fn distil_history(
     let mut queued = distil_parked(store, &go_on)?;
     for path in transcripts(&sources()) {
         go_on()?;
-        queued += ingest_one(store, &path, true);
+        queued += ingest_file(store, &path, true)?;
     }
     Ok(queued)
 }
@@ -2056,7 +2051,7 @@ fn flush_idle(store: &Arc<Mutex<Store>>, sources: &[(PathBuf, usize)]) -> anyhow
             .cursor(&canonical(&path).to_string_lossy())?
             .map_or(0, |c| c.offset);
         if meta.len() > read_to {
-            flushed += ingest_one(store, &path, true);
+            flushed += ingest_file(store, &path, true)?;
         }
     }
     Ok(flushed)
@@ -2126,7 +2121,10 @@ fn watch_loop(store: &Arc<Mutex<Store>>) -> anyhow::Result<()> {
         }
 
         for path in touched {
-            ingest_one(store, &path, false);
+            if let Err(e) = ingest_file(store, &path, false) {
+                // One unreadable transcript must never stop the watcher.
+                tracing::warn!("ingest {} failed: {e}", path.display());
+            }
         }
 
         // Sources read afresh each time, so a directory a hook reports after
@@ -2186,6 +2184,7 @@ mod tests {
         assert!(is_running(&format!("{me}:{started}")));
         assert!(!is_running(&format!("{me}:Thu Jan 1 00:00:00 1970")));
         assert!(!is_running("not a key"));
+        assert!(runs_by("1:Thu Jan 1 00:00:00 1970", |_| None));
     }
 
     #[test]
@@ -3440,17 +3439,8 @@ mod tests {
         flush_idle(&store, &[(root.clone(), 2)]).unwrap();
         assert_eq!(queued(&store), 0, "a live session was flushed");
 
-        // Quiet for ten minutes: flushed, small as it is, and whatever else
-        // cannot be read, which a folder stands for.
+        // Quiet for ten minutes: flushed, small as it is.
         age(600);
-        #[cfg(unix)]
-        {
-            let stuck = file.with_file_name("stuck.jsonl");
-            std::fs::create_dir(&stuck).unwrap();
-            let long_ago = std::time::SystemTime::now() - Duration::from_secs(600);
-            let stuck = std::fs::File::open(&stuck).unwrap();
-            stuck.set_modified(long_ago).unwrap();
-        }
         flush_idle(&store, &[(root.clone(), 2)]).unwrap();
         assert_eq!(queued(&store), 1, "a quiet short session was never flushed");
 

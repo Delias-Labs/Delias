@@ -82,7 +82,8 @@ terminal.
 Known limits on Windows: run the command in a terminal, not inside an app from the Microsoft Store,
 which can keep the change to your `PATH` to itself. The Claude desktop app is not found if your
 company keeps the `AppData` folder on a server. Delias takes a proxy from `HTTPS_PROXY`, as it does
-on a Mac, and not from the settings of Windows.
+on a Mac, and not from the settings of Windows. Do not share Claude Code's `settings.json` between
+Windows and a Mac: each needs its hooks written in its own way.
 
 If two people use one computer, or you run Delias both on Windows and in WSL, give each its own
 [port](cli.md#environment-variables). Otherwise both use the memory of whoever started first.

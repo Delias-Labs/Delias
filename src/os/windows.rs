@@ -1,4 +1,5 @@
 use super::{Env, STEPPED_OVER, Seen};
+use std::ffi::OsString;
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
@@ -29,7 +30,10 @@ fn look<T>(pid: u32, take: impl Fn(&Process) -> T) -> Option<T> {
 pub fn seen(pid: u32) -> Option<Option<Seen>> {
     let found = look(pid, |p| {
         let name = p.name().to_string_lossy().to_lowercase();
-        let shell = STEPPED_OVER.contains(&name.trim_end_matches(".exe"));
+        // npx is a `node` like any other: its script says which.
+        let npx = |arg: &OsString| arg.to_string_lossy().ends_with("npx-cli.js");
+        let shell =
+            STEPPED_OVER.contains(&name.trim_end_matches(".exe")) || p.cmd().iter().any(npx);
         let parent = p.parent().map_or(0, Pid::as_u32);
         (parent, p.start_time().to_string(), shell)
     });
@@ -166,6 +170,22 @@ mod tests {
         shell.wait().unwrap();
         assert_eq!(seen(shell.id()), Some(None));
         assert_eq!(seen(0), Some(None));
+    }
+
+    #[test]
+    fn npx_is_stepped_over_and_another_script_is_not() {
+        for (script, wrapper) in [("npx-cli.js", true), ("server.js", false)] {
+            let mut node = Command::new("findstr")
+                .arg(script)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let (_, _, stepped_over) = seen(node.id()).flatten().unwrap();
+            node.kill().unwrap();
+            node.wait().unwrap();
+            assert_eq!(stepped_over, wrapper, "{script}");
+        }
     }
 
     #[test]

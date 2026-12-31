@@ -11,7 +11,13 @@
   # An old one asks for less than GitHub accepts.
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
   # Windows' own PowerShell does not look at it, and `delias` does.
-  if ($env:HTTPS_PROXY) { [Net.WebRequest]::DefaultWebProxy = New-Object Net.WebProxy $env:HTTPS_PROXY }
+  if ($env:HTTPS_PROXY) {
+    $proxy = New-Object Net.WebProxy $env:HTTPS_PROXY
+    # Nor at the name and the password in it.
+    $name, $password = ([Uri]$env:HTTPS_PROXY).UserInfo -split ':', 2 | ForEach-Object { [Uri]::UnescapeDataString($_) }
+    if ($name) { $proxy.Credentials = New-Object Net.NetworkCredential $name, $password }
+    [Net.WebRequest]::DefaultWebProxy = $proxy
+  }
 
   $repo = if ($env:DELIAS_REPO) { $env:DELIAS_REPO } else { 'Delias-Labs/Delias' }
   if (-not [Environment]::Is64BitOperatingSystem) {

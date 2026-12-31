@@ -181,6 +181,8 @@ Known limits: what both places already had stays there twice, and a session star
 worktree does not show by itself that its repository moved. On a disk that does not number its
 folders for good, such as a USB stick with FAT, say every move yourself. On Windows a folder on a
 network drive is known by the drive's address, so keep the drive connected while you work there.
+Memory brought from a Mac or Linux to Windows, or back, stays under its old projects: `relocate`
+takes only folders of the system it runs on.
 
 ## Correcting memory
 

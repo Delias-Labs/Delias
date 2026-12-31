@@ -240,17 +240,16 @@ pub(super) fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> 
                         return true;
                     }
                     let command = h["command"].as_str().unwrap_or_default();
-                    let new = repoint(command, exe, subcommand);
-                    let command = new.clone().unwrap_or_else(|| command.to_string());
-                    if kept.iter().any(|(m, c)| *m == matcher && *c == command) {
-                        changed = true;
-                        return false;
-                    }
-                    if let Some(new) = new {
+                    if let Some(new) = repoint(command, exe, subcommand) {
                         h["command"] = json!(new);
                         changed = true;
                     }
-                    kept.push((matcher.clone(), command));
+                    let hook = (matcher.clone(), line(h));
+                    if kept.contains(&hook) {
+                        changed = true;
+                        return false;
+                    }
+                    kept.push(hook);
                     true
                 });
                 before == 0 || !hooks.is_empty()
@@ -272,9 +271,10 @@ pub(super) fn install_hooks(path: &std::path::Path, exe: &str) -> Result<usize> 
     Ok(added)
 }
 
-/// What a hook runs, with the arguments that Claude Code also takes apart.
+/// What a hook runs. On Windows its arguments may stand apart (`hook`).
 fn line(hook: &serde_json::Value) -> String {
-    let args = hook["args"].as_array().into_iter().flatten();
+    let args = hook["args"].as_array().filter(|_| cfg!(windows));
+    let args = args.into_iter().flatten();
     let words = std::iter::once(&hook["command"]).chain(args);
     let words: Vec<&str> = words.filter_map(|w| w.as_str()).collect();
     words.join(" ")
@@ -312,14 +312,16 @@ fn is_named_delias(program: &str) -> bool {
 pub(super) fn repoint(command: &str, exe: &str, subcommand: &str) -> Option<String> {
     if cfg!(windows) {
         let (binary, new) = match command.strip_prefix("& '") {
-            Some(quoted) => (
-                quoted.strip_suffix(&format!("' hook {subcommand}"))?,
-                in_powershell(exe, subcommand),
-            ),
+            Some(quoted) => {
+                let binary = quoted.strip_suffix(&format!("' hook {subcommand}"))?;
+                // A quote in a name is doubled there: a single one ends the
+                // first word of several.
+                let one = !binary.replace("''", "").contains('\'');
+                (one.then_some(binary)?, in_powershell(exe, subcommand))
+            }
             None => (command, exe.to_string()),
         };
-        let one = is_named_delias(binary) && !binary.contains("' '");
-        return (one && new != command).then_some(new);
+        return (is_named_delias(binary) && new != command).then_some(new);
     }
     let rest = after_assignments(command);
     let prefix = &command[..command.len() - rest.len()];

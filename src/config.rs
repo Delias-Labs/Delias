@@ -18,8 +18,6 @@ impl Config {
             },
             PathBuf::from,
         );
-        // The daemon does not stay in the folder it was started from.
-        let home = std::path::absolute(&home).unwrap_or(home);
         let port = std::env::var("DELIAS_PORT")
             .ok()
             .and_then(|p| p.parse().ok())

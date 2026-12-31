@@ -181,7 +181,7 @@ fn a_move_made_unseen_is_told_with_a_command() {
 
     // By way of a link, as /tmp is one on macOS.
     link(at("ws"), at("link")).unwrap();
-    let (said, ok) = d.cli(&["relocate", &at("link/app/"), &at("new")]);
+    let (said, ok) = d.cli(&["relocate", &format!("{}/", at("link/app")), &at("new")]);
     assert!(ok, "{said}");
     assert_eq!(
         said.trim(),
@@ -192,6 +192,11 @@ fn a_move_made_unseen_is_told_with_a_command() {
         )
     );
     assert_eq!((held(&at("new")), held(&at("stayed"))), (1, 1));
+    // Kept by the link's name, as of a folder that was gone before Delias came.
+    d.save("the otter sleeps on its back", "", &at("link/gone"));
+    let (said, ok) = d.cli(&["relocate", &at("link/gone"), &at("new")]);
+    assert!(ok, "{said}");
+    assert_eq!(held(&at("new")), 2);
     let (said, _) = d.cli(&["doctor"]);
     assert!(!said.contains("moved?"), "{said}");
 }

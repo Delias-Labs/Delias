@@ -764,7 +764,7 @@ fn tell_the_user(config: &Config) -> anyhow::Result<()> {
     // An upgrade left an older daemon running, or this agent would end the one
     // it started. Replaced now, when nobody waits for it, and by a process of
     // its own, which this hook does not wait for.
-    if client.outdated().is_some() {
+    if client.replaceable() {
         use std::process::Stdio;
         let mut start = std::process::Command::new(crate::update::lasting_exe()?);
         start

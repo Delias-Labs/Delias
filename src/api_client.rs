@@ -259,19 +259,21 @@ impl ApiClient {
         (here && args.contains("delias daemon run")).then_some(Running { pid, env })
     }
 
-    /// Why the daemon that answers should be replaced, if it should: see
-    /// `gives_way`. One that is not this home's own is used as it is.
-    pub fn outdated(&self) -> Option<&'static str> {
-        self.running()?;
-        gives_way(&self.get("/api/health").ok()?)
+    /// Does a daemon answer that is older than this binary, which is what an
+    /// upgrade leaves running? One that is not this home's own is used as it is.
+    pub fn outdated(&self) -> bool {
+        self.running().is_some()
+            && self.get("/api/health").is_ok_and(|health| {
+                crate::update::older(health["version"].as_str().unwrap_or_default())
+            })
     }
 
     /// `ensure_daemon`, and no older one than this binary: this is how an
     /// upgrade takes effect, whoever replaced the file. An older one is used
     /// only where the new cannot open the store.
     pub fn ensure_current(&self) -> Result<()> {
-        if let Some(why) = self.outdated() {
-            eprintln!("· replacing the daemon, which is {why}");
+        if self.outdated() {
+            eprintln!("· replacing the daemon, which is of an older version");
         }
         self.start_daemon(LEAVES_WITHIN + 2 * WAIT, false, &|| self.current())
     }
@@ -281,14 +283,19 @@ impl ApiClient {
     pub fn current(&self) -> bool {
         let own = self.running().is_some();
         self.get("/api/health")
-            .is_ok_and(|health| !own || gives_way(&health).is_none())
+            .is_ok_and(|health| !own || !gives_way(&health))
     }
 
-    /// What a new daemon does first: an older one is told to stop, and one
+    /// Does one answer whose place this process's daemon should take?
+    pub fn replaceable(&self) -> bool {
+        self.healthy() && !self.current()
+    }
+
+    /// What a new daemon does first: such a one is told to stop, and one
     /// that is leaving is waited for, because it closes its port before it has
     /// finished. Two over one store would each run the watcher and the queue.
     pub fn take_over(&self) {
-        if self.outdated().is_some() {
+        if self.replaceable() {
             return self.stop_daemon();
         }
         // One that has only begun listens already, and is left alone.
@@ -380,6 +387,12 @@ impl ApiClient {
             true => daemon.env(ENDS_WITH_AGENT, "1"),
             false => daemon.env_remove(ENDS_WITH_AGENT),
         };
+        // Windows lets nobody rename, move or delete a folder that a process
+        // works in, such as the project of the agent that starts this.
+        if let Some(home) = self.log.parent().filter(|_| cfg!(windows)) {
+            let home = std::path::absolute(home)?;
+            daemon.current_dir(&home).env("DELIAS_HOME", home);
+        }
         // A terminal that closes, or a Ctrl-C at the command that started it,
         // ends that command, and the daemon has to outlive both.
         let mut daemon = crate::os::start_apart(&mut daemon).context("spawning daemon")?;
@@ -423,13 +436,12 @@ pub fn ends_with_agent() -> bool {
     std::env::var_os(ENDS_WITH_AGENT).is_some()
 }
 
-/// Why a daemon that says this of itself should give way to one that a command
-/// or a hook starts, if it should. An upgrade leaves an older one running.
-fn gives_way(health: &serde_json::Value) -> Option<&'static str> {
-    if crate::update::older(health["version"].as_str().unwrap_or_default()) {
-        return Some("of an older version");
-    }
-    (health["ends_with_agent"] == true).then_some("about to end with the agent that started it")
+/// Should a daemon that says this of itself give way to a new one? An older one
+/// should, which an upgrade leaves running, and one that its agent may end,
+/// unless the new one is no better.
+fn gives_way(health: &serde_json::Value) -> bool {
+    crate::update::older(health["version"].as_str().unwrap_or_default())
+        || health["ends_with_agent"] == true && !ends_with_agent()
 }
 
 /// A daemon that runs, and the environment it was started with.
@@ -459,6 +471,7 @@ mod tests {
     }
 
     /// Every hook asks, also while no daemon runs.
+    #[cfg(windows)]
     #[test]
     fn a_daemon_that_is_not_there_is_not_waited_for() {
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

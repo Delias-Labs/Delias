@@ -81,7 +81,8 @@ already stored stays as it is.
 **It also removes some things that are not secrets.** Code assigned to such a name goes when it
 contains a digit, so `token = tokens[0]` becomes `token = [redacted secret]`. So does a public
 value that looks generated under a `_KEY` name. Placeholders such as `$DB_PASSWORD`, URLs, and
-paths that start with `/`, `.`, `~`, or a drive such as `C:\` stay.
+paths that start with `/`, `.`, or `~` stay. A Windows path goes when it contains a digit, as in
+`TOKEN=C:\keys\db2.txt`.
 
 ## Encryption
 
@@ -131,3 +132,5 @@ Claude Code session the command refuses unless you add `--here`.
 includes hidden memories. It does not include stored conversations. It works
 with the daemon stopped and needs only the store's key. The file is not encrypted, and only your
 user can read it, on Windows as far as its folder is closed to others. `delias import` reads it back.
+Import only a file you trust. Agents are shown what it says, and Delias looks for the folders it
+names, on Windows also on another computer.

@@ -60,6 +60,7 @@ fn what_is_stored_under_a_moved_folder_comes_along() {
     let ask = |p: &str| format!("{}{p}", crate::watcher::AGENT_ASK);
     s.meta_set(&ask(&old), "the stretch").unwrap();
     s.meta_set(&ask(&deep), "another").unwrap();
+    s.meta_set(&ask("session:s1"), "a session's").unwrap();
 
     // Every row with every column but its project, and where it is.
     let rows = |s: &Store| -> Vec<(String, Option<String>)> {
@@ -119,6 +120,7 @@ fn what_is_stored_under_a_moved_folder_comes_along() {
     );
     assert_eq!(s.meta_get(&ask(&old)).unwrap(), None);
     assert_eq!(s.meta_get(&ask(&deep)).unwrap(), None);
+    assert!(s.meta_get(&ask("session:s1")).unwrap().is_some());
     assert_eq!(hits(&s, "wording").len(), 1, "the index holds what it did");
 
     // Again is nothing more, and what still names the old place is filed

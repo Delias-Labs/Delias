@@ -22,11 +22,12 @@
 //! and so is a generated-looking value under an upper-case name ending in
 //! `_KEY` that is public, such as `PUBLIC_KEY=AAAAC3Nz…`. Under such a name,
 //! or one with `private` in it, a value that does not look generated or that
-//! reads as a path (a `/` in it, or a leading `.`, `~` or `C:\`) is kept, so a
+//! reads as a path (a `/` in it, or a leading `.` or `~`) is kept, so a
 //! short key there, or a base64 one with a `/`, is not caught. An unquoted
 //! value runs to a space, a quote, a backtick, `;` or `,`, so the rest of a query string
 //! after `?token=…` goes with it. Under a name that says password, secret,
-//! token or access, code with a digit in it goes too (`token = tokens[0]`).
+//! token or access, code with a digit in it goes too (`token = tokens[0]`), and
+//! so does a path of Windows (`TOKEN=C:\keys\db2.txt`).
 
 use regex::Regex;
 use std::borrow::Cow;
@@ -373,22 +374,17 @@ fn assigned_secret(value: &str, name: &str) -> bool {
     }
     let long_mixed = inner.chars().count() >= 8 && letters_and_digits(inner);
     if always_a_secret(name) {
-        return !(is_a_path(inner) || inner.contains("://")) && long_mixed;
+        let path = inner.starts_with(['/', '.', '~']) || inner.contains("://");
+        return !path && long_mixed;
     }
     if not_always_a_secret(name) {
-        let path = is_a_path(inner) || inner.contains('/');
+        let path = inner.contains('/') || inner.starts_with(['.', '~']);
         return !path && looks_random(inner) && switches(inner) >= 3;
     }
     if quoted {
         return long_mixed;
     }
     looks_random(value) && switches(value) >= 3
-}
-
-/// Known limit: a path to another computer, `\\server\share`, is not known.
-fn is_a_path(value: &str) -> bool {
-    let drive = |b: &[u8]| matches!(b, [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic());
-    value.starts_with(['/', '.', '~']) || drive(value.as_bytes())
 }
 
 /// A name that holds a credential whatever is assigned to it.
@@ -614,7 +610,6 @@ mod tests {
         // Paths whose file name alone would read as generated.
         kept("privateKey: \"certs/k3y9x2b7q4m1.pem\", PRIVATE_KEY=~/k3y9x2b7q4m1");
         kept("PRIVATE_KEY='.k3y9x2b7q4m1'");
-        kept(r"PRIVATE_KEY=C:\k3y9x2b7q4m1");
         // A shell reading the value from somewhere else.
         kept("export DEPLOY_API_KEY=\"$(grep -E '^DEPLOY_API_KEY=' .env | cut -d= -f2-)\"");
         kept("K=$(grep -E '^DEPLOY_API_KEY=' .env2 | cut -d= -f2 | tr -d 'x1 y2 z3')");
@@ -950,10 +945,9 @@ mod tests {
         kept("password = getpass() and secret = os.environ[\"S\"] and token = getToken()");
         kept("DB_PASSWORD=settings.db_password, `password: Option<String>`");
         kept("TOKEN_URL=https://auth.example.com/oauth2/token and SECRET_FILE=/run/secrets/db2");
-        kept(r"TOKEN_FILE=C:\Users\me\token1.txt and SECRET_FILE: 'd:/keys/db2.txt'");
-        kept(r#"{"secret_file": "C:\\Users\\me\\token1.txt"}"#);
         for (text, want) in [
             ("let token = tokens[0];", "let token = [redacted secret];"),
+            (r"TOKEN=C:\keys\db2.txt", "TOKEN=[redacted secret]"),
             ("token = base64.b64encode(raw)", "token = [redacted secret]"),
             (
                 "password = hash_password_v2(raw)",
