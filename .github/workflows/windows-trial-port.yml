@@ -13,17 +13,24 @@ jobs:
       - shell: pwsh
         run: |
           auditpol /set /subcategory:"{0CCE9226-69AE-11D9-BED3-505054503030}" /success:enable /failure:enable
+          $own = Get-NetIPAddress -AddressFamily IPv4; $own | ForEach-Object { "$($_.IPAddress) $($_.InterfaceAlias)" }
+          $to = ($own | Where-Object IPAddress -notlike '127.*' | Select-Object -First 1).InterfaceIndex
+          40..45 | ForEach-Object { New-NetIPAddress -InterfaceIndex $to -IPAddress "10.77.0.$_" -PrefixLength 32 -SkipAsSource $true | Out-Null }
+          Start-Sleep 4
           @'
           import os, subprocess, time
           Q = "*[System[(EventID=5156)] and EventData[Data[@Name='DestPort']='445']]"
           def came():
               ran = subprocess.run(["wevtutil", "qe", "Security", "/q:" + Q, "/f:xml"], capture_output=True, text=True, errors="replace")
               return ran.stdout, ran.stderr
+          def tried(look, p):
+              try: return look(p)
+              except OSError as e: return e.winerror
           for n, look in enumerate((lambda p: os.path.isdir(p), lambda p: None, os.path.exists, os.path.realpath), 40):
               t = time.time(); before = came()[0].count("<Event "); took = time.time() - t
-              said = look(rf"\\127.0.0.{n}\nosuch\app"); time.sleep(0.7)
+              said = tried(look, rf"\\10.77.0.{n}\nosuch\app"); time.sleep(0.7)
               out, err = came()
-              print(n, "said", said, "events", out.count("<Event ") - before, "of this address", out.count(f"127.0.0.{n}<"), f"asking took {took:.2f} s", err[:100], flush=True)
+              print(n, "said", said, "events", out.count("<Event ") - before, "of this address", out.count(f"10.77.0.{n}<"), f"asking took {took:.2f} s", err[:100], flush=True)
           print(out[-900:])
           '@ | Set-Content look.py
           python -I look.py
