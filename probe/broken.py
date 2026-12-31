@@ -62,6 +62,7 @@ else:
         ("a network address, behind a link", "src/os.rs", "match may_look(path) {", "match true {", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
         ("a network address, in full", "src/os.rs", "false if path.is_absolute() => std::path::absolute(path).ok(),", "", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
         ("a folder of another system", "src/os.rs", "false if path.is_absolute() =>", "false =>", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
+        ("a folder renamed in its capitals alone", "src/project.rs", "(from.len(), dir.starts_with(from.as_str()))", "from.len()", UNIT, "an_old_name_that_still_leads_there_is_the_new_one"),
         ("a folder typed in other capitals", "src/project.rs", "cfg!(windows) && start.eq_ignore_ascii_case(folder)", "false", UNIT, "a_folder_that_is_gone_has_one_name_too"),
         ("a network address, asked if it is there", "src/project.rs", "crate::os::may_look(Path::new(path)) && ", "", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),
         ("a network address, with slashes", "src/os.rs", "[b'/', b'/', ..] => name.replace('/', \"\\\\\"),", "", UNIT, "a_network_address_is_a_name_and_no_question_to_its_server"),

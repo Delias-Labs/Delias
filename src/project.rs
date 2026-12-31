@@ -211,12 +211,12 @@ impl Moves {
 
     /// The folder Delias saw that `dir` is or is inside, and where it is now.
     /// Where one is known to be, that is not the old place of another: of two
-    /// as long, the last is taken.
+    /// as long, the one written so is taken, and then the last.
     fn nearest(&self, dir: &str) -> Option<(&str, &str)> {
         let known = self.known.values().map(|at| (at, at));
         (self.moved.iter().chain(known))
             .filter(|(from, _)| below(from, dir).is_some())
-            .max_by_key(|(from, _)| from.len())
+            .max_by_key(|(from, _)| (from.len(), dir.starts_with(from.as_str())))
             .map(|(from, to)| (from.as_str(), to.as_str()))
     }
 

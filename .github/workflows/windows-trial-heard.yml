@@ -22,43 +22,25 @@ jobs:
         with:
           ref: ${{ matrix.code }}
           path: code
-      # First, as the slow part is of no use without it. Windows lets its own go
-      # one after another, and only then is the port free.
-      - shell: pwsh
-        run: |
-          pip install -q impacket 2>&1 | Select-Object -Last 2
-          mkdir empty | Out-Null
-          $py = "from impacket import smbserver as s; import logging; logging.basicConfig(level=logging.INFO); x=s.SimpleSMBServer('0.0.0.0',445); x.addShare('OTHER','empty'); x.setSMB2Support(True); x.start()"
-          Set-Content server.py $py
-          Stop-Service LanmanServer -Force
-          foreach ($try in 1..30) {
-            foreach ($d in 'srv2', 'srvnet') { sc.exe stop $d | Out-Null }
-            if (-not (Get-NetTCPConnection -LocalPort 445 -State Listen -ErrorAction SilentlyContinue)) { break }
-            Start-Sleep 2
-          }
-          "the port was free at look $try"
-          $p = Start-Process python server.py -PassThru -NoNewWindow -RedirectStandardError server.txt -RedirectStandardOutput server-out.txt
-          Start-Sleep 5
-          if ($p.HasExited) { Get-Content server.txt | Select-Object -Last 3; exit 1 }
-          Stop-Process $p
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.92.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: windows-trial
-          save-if: false
+          shared-key: windows-trial-heard-${{ matrix.code == github.sha }}
+          save-if: true
           workspaces: code
+          cache-on-failure: true
       - run: cargo build
         working-directory: code
+      # Windows writes down every connection, and has addresses enough for each
+      # question to name its own.
       - shell: pwsh
         run: |
-          $p = Start-Process python server.py -PassThru -NoNewWindow -RedirectStandardError server.txt -RedirectStandardOutput server-out.txt
+          auditpol /set /subcategory:"{0CCE9226-69AE-11D9-BED3-505054503030}" /success:enable
+          wevtutil sl Security /ms:1073741824
+          $to = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object IPAddress -notlike '127.*' | Select-Object -First 1).InterfaceIndex
+          2..250 | ForEach-Object { New-NetIPAddress -InterfaceIndex $to -IPAddress "10.77.0.$_" -PrefixLength 32 -SkipAsSource $true | Out-Null }
           Start-Sleep 5
-          "server runs: $(-not $p.HasExited)"
-          if ($p.HasExited) { Get-Content server.txt | Select-Object -Last 3; exit 1 }
-          python -I -u -X utf8 probe/heard.py code/target/debug/delias.exe "$env:RUNNER_TEMP\heard" server.txt
-          $code = $LASTEXITCODE
-          Get-Content server.txt | Where-Object { $_ -notmatch '::' } | Select-Object -Last 8
-          Stop-Process $p
-          exit $code
+          python -I -u -X utf8 probe/heard.py code/target/debug/delias.exe "$env:RUNNER_TEMP\heard"
+          exit $LASTEXITCODE

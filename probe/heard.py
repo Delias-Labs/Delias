@@ -1,20 +1,20 @@
-"""Does Delias ask a server that somebody else named? Run beside a file server of
-our own on port 445, whose log says who came.
+"""Does Delias ask a server that somebody else named? Run where Windows records
+every connection (event 5156) and has the addresses 10.77.0.2 to 10.77.0.250.
 
-    python heard.py <delias.exe> <empty folder> <the server's log>
+    python heard.py <delias.exe> <empty folder>
 
-Every question names an address of its own, so that Windows has to connect anew.
-Prints a line for each; the exit code is the number of those the server heard,
-and of controls it did not hear.
+Every question names addresses of its own, so the record says which one led there.
+Prints a line for each; the exit code is the number of those that did, and of
+controls that did not.
 """
-import itertools, json, os, pathlib, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import itertools, json, os, pathlib, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
-exe, work, log = sys.argv[1], pathlib.Path(sys.argv[2]).resolve(), pathlib.Path(sys.argv[3])
+exe, work = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
 home, app, tree = work / "home", work / "app", work / "tree"
 sessions, codex = home / ".claude" / "projects" / "c--x", home / ".codex" / "sessions" / "2026" / "12" / "31"
 for d in (app, tree, sessions, codex):
     d.mkdir(parents=True)
-PORT, wrong, number = 5794, [], itertools.count(2)
+PORT, asked, number = 5794, [], itertools.count(2)
 env = {k: v for k, v in os.environ.items() if not k.startswith(("DELIAS_", "CLAUDE", "CODEX"))}
 env |= {"HOME": str(home), "USERPROFILE": str(home), "CODEX_HOME": str(home / ".codex"), "DELIAS_HOME": str(home / ".delias"), "DELIAS_PORT": str(PORT),
         "DELIAS_KEY_FILE": str(work / "key"), "DELIAS_MODEL_URL": "", "DELIAS_UPDATE_URL": "", "DELIAS_LOCAL_URL": "", "DELIAS_CLAUDE": ""}
@@ -22,23 +22,25 @@ if os.name == "nt":
     env |= {"HOMEDRIVE": home.drive, "HOMEPATH": str(home)[2:]}
 
 
-def came():
-    return log.read_text(errors="replace").count("Incoming connection")
-
-
 def ask(name, question, heard=False):
     """`question` is given a function that names a new address at every call."""
-    before = came()
+    named = []
+
+    def at(form=r"\\{}"):
+        named.append(next(number))
+        return form.format(f"10.77.0.{named[-1]}")
     try:
-        said = question(lambda form=r"\\{}": form.format(f"127.0.0.{next(number)}"))
+        said = question(at)
     except Exception as e:
         said = f"{type(e).__name__}: {e}"
-    time.sleep(0.7)
-    n = came() - before
-    ok = (n > 0) == heard
-    print(("ok    " if ok else "FAIL  ") + f"{name}: heard {n}" + (", as it must" if heard else "") + f"   [{str(said).strip()[:110]!r}]", flush=True)
-    if not ok:
-        wrong.append(name)
+    asked.append((name, named, heard, str(said).strip()[:110]))
+
+
+def connected():
+    """The addresses that this machine connected to, to look at a folder there."""
+    query = "*[System[(EventID=5156)] and EventData[Data[@Name='DestPort']='445']]"
+    record = subprocess.run(["wevtutil", "qe", "Security", "/q:" + query, "/f:xml"], capture_output=True, text=True, errors="replace", check=True).stdout
+    return {int(n) for n in re.findall(r"'DestAddress'>10\.77\.0\.(\d+)<", record)}
 
 
 def http(method, path, body=None, headers={}):
@@ -139,8 +141,15 @@ def imported(at):
 ask("an imported memory and its evidence", imported)
 
 ask("doctor, status and a restart, with all of that stored", lambda at: [delias(*c)[:30] for c in (("doctor",), ("status",), ("daemon", "stop"), ("daemon", "start"), ("list",))])
-time.sleep(5)
-ask("what the daemon does by itself after it", lambda at: time.sleep(20))
+time.sleep(20)  # What the daemon does by itself.
 ask("control: the user says a folder moved there", lambda at: http("POST", "/api/projects/relocate", {"from": str(work / "gone"), "to": at(FORMS[0])}), heard=True)
-print(delias("daemon", "stop"), "wrong:", wrong)
-sys.exit(len(wrong))
+print(delias("daemon", "stop"))
+time.sleep(5)
+led, wrong = connected(), 0
+for name, named, heard, said in asked:
+    to = [n for n in named if n in led]
+    ok = bool(to) == heard
+    wrong += not ok
+    print(("ok    " if ok else "FAIL  ") + f"{name}: {len(to)} of {len(named)} addresses connected to" + (", as it must" if heard else "") + f"   [{said!r}]")
+print("addresses named:", next(number) - 2, "wrong:", wrong)
+sys.exit(wrong)
