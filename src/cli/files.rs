@@ -18,7 +18,7 @@ pub(super) fn write_text_atomic(path: &std::path::Path, text: &str) -> Result<()
     }
     let tmp = path.with_extension("delias-tmp");
     std::io::Write::write_all(&mut crate::os::private_file(&tmp)?, text.as_bytes())?;
-    std::fs::rename(&tmp, path)?;
+    crate::os::replace(&tmp, path)?;
     Ok(())
 }
 

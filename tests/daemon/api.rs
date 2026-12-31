@@ -816,6 +816,29 @@ fn a_daemon_of_another_home_is_not_taken_for_ours() {
     assert!(ok, "{said}");
 }
 
+/// Its folder is moved to another disk while it runs, and a link left in its
+/// place. It is this home's all the same, and the next one opens what is there.
+#[test]
+#[cfg(unix)]
+fn a_daemon_whose_folder_was_moved_makes_way_for_the_next() {
+    let d = Daemon::start();
+    let (said, ok) = d.cli(&["remember", "the heron waits by the weir"]);
+    assert!(ok, "{said}");
+    let moved = scratch("delias-moved").join("home");
+    std::fs::rename(&d.home, &moved).unwrap();
+    link(&moved, &d.home).unwrap();
+    let was = d.child.id().to_string();
+    let (said, ok) = d.cli(&["remember", "the otter sleeps under the bridge"]);
+    assert!(ok, "{said}");
+    let now = std::fs::read_to_string(moved.join("deliasd.pid")).unwrap();
+    assert_ne!(now.trim(), was);
+    let (said, ok) = d.cli(&["list"]);
+    assert!(
+        ok && said.contains("heron") && said.contains("otter"),
+        "{said}"
+    );
+}
+
 /// A daemon up to 0.1.3 answers whoever asks and does not say whose it is: only
 /// the home whose file names it takes it for its own.
 #[test]

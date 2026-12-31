@@ -36,13 +36,30 @@ pub fn read_text(path: &std::path::Path) -> std::io::Result<String> {
 /// A file to read. One that another program holds for the moment, as a scanner
 /// or a backup does on Windows, is waited for, up to half a second.
 pub fn open(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    waiting(is_held, || std::fs::File::open(path))
+}
+
+/// Put the file `new` in the place of `path`, waiting as `open` does, or take
+/// `new` away. Windows says of one that is held that it may not be replaced.
+pub fn replace(new: &std::path::Path, path: &std::path::Path) -> std::io::Result<()> {
+    let denied = |e: &std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
+    let held = |e: &std::io::Error| is_held(e) || cfg!(windows) && denied(e);
+    waiting(held, || std::fs::rename(new, path)).inspect_err(|_| {
+        std::fs::remove_file(new).ok();
+    })
+}
+
+fn waiting<T>(
+    held: impl Fn(&std::io::Error) -> bool,
+    mut once: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
     for _ in 0..10 {
-        match std::fs::File::open(path) {
-            Err(e) if is_held(&e) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            file => return file,
+        match once() {
+            Err(e) if held(&e) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            done => return done,
         }
     }
-    std::fs::File::open(path)
+    once()
 }
 
 /// `read_text`, of what was read already.

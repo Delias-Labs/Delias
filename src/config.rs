@@ -227,7 +227,7 @@ impl Config {
         let tmp = path.with_extension("tmp");
         let text = serde_json::to_string_pretty(&root)?;
         std::io::Write::write_all(&mut crate::os::private_file(&tmp)?, text.as_bytes())?;
-        std::fs::rename(&tmp, &path)
+        crate::os::replace(&tmp, &path)
     }
 
     /// Whether the user took Delias's row out of Claude Code

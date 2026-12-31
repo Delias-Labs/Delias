@@ -263,8 +263,8 @@ mod tests {
         let read = |env: &[(&str, &str)]| ps(me, env).and_then(|l| ps_line(&l)).map(|l| l.started);
         let plain = read(&[]).unwrap();
         for env in [
-            &[("LC_TIME", "ru_RU.UTF-8"), ("TZ", "Asia/Tokyo")][..],
-            &[("LC_ALL", "ru_RU.UTF-8"), ("TZ", "America/New_York")],
+            &[("LC_TIME", "ja_JP.UTF-8"), ("TZ", "Asia/Tokyo")][..],
+            &[("LC_ALL", "ja_JP.UTF-8"), ("TZ", "America/New_York")],
             &[("LANG", "de_DE.UTF-8"), ("TZ", "UTC")],
         ] {
             assert_eq!(read(env).as_deref(), Some(plain.as_str()), "{env:?}");

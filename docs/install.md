@@ -76,11 +76,13 @@ In PowerShell write `npx.cmd` and `npm.cmd`: by default it refuses to run them b
 
 The package runs the script above for its own version, so the binary is in `~/.local/bin` too, and
 an older one there is replaced. After `npm install -g @delias-labs/delias` the command is `delias` in any
-terminal. In PowerShell the first one is `delias.cmd install`; from then on `delias` works there too.
+terminal. In PowerShell the first one is `delias.cmd install`; after it, `delias` works in every new
+terminal.
 
 Known limits on Windows: run the command in a terminal, not inside an app from the Microsoft Store,
 which can keep the change to your `PATH` to itself. The Claude desktop app is not found if your
-company keeps the `AppData` folder on a server.
+company keeps the `AppData` folder on a server. Delias takes a proxy from `HTTPS_PROXY`, as it does
+on a Mac, and not from the settings of Windows.
 
 If two people use one computer, or you run Delias both on Windows and in WSL, give each its own
 [port](cli.md#environment-variables). Delias says so when it meets the other one.
@@ -170,7 +172,8 @@ tells you so once.
 Choose **Review hooks** or **Trust all and continue**.
 
 **The Claude desktop app** gains `recall` and `remember` in its chat after you quit and reopen
-it. The chat searches every project, and what it saves belongs to no project. Delias does not
+it. The chat searches every project, and what it saves belongs to no project. If you run several
+Delias, it uses the one whose `delias install` you ran last. Delias does not
 capture the chat itself, because the app keeps those conversations on its servers. The Code
 tab of the app is Claude Code and works as above.
 

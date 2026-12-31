@@ -1,5 +1,5 @@
 """Undo each fix by itself and see its test fail. Run in a checkout, on Windows:
-broken.py <part> <of how many> [first case]. From "settings" on they show on a Mac too."""
+broken.py <part> <of how many> [first case [how many from it]]. From "settings" on they show on a Mac too."""
 import glob, pathlib, re, subprocess, sys
 
 UNIT, DAEMON = ("--lib",), ("--test", "daemon")
@@ -38,7 +38,7 @@ CASES = [
     ("Codex's footer", "src/mcp.rs", "    crate::os::read_text(&Config::codex_home()", "    std::fs::read_to_string(Config::codex_home()", DAEMON, "codex_s_footer_shows_delias_unless_declined"),
     ("a mark that is no text", "src/os.rs", "Ok(text.trim_start_matches('\\u{feff}').into())", "Ok(text)", UNIT, "a_text_is_read_whatever_program_saved_it"),
     ("a proxy for this machine", "src/net.rs", "true => client.proxy(None),", "true => client,", DAEMON, "a_proxy_is_not_asked_for_the_daemon"),
-    ("another's daemon", "src/daemon.rs", ".layer(axum::middleware::from_fn_with_state(home, check_home))", "", DAEMON, "install_writes_the_mode_commands_and_doctor_repairs_them"),
+    ("another's daemon", "src/daemon.rs", "if theirs.as_bytes() != home.as_bytes() => {", "if theirs.is_empty() => {", DAEMON, "install_writes_the_mode_commands_and_doctor_repairs_them"),
     ("a file that is no object", "src/config.rs", "root @ serde_json::Value::Object(_) => Ok(root),", "root if true => Ok(root),", DAEMON, "a_choice_that_cannot_be_saved_is_an_error"),
     ("a held file of a process", "src/watcher.rs", "Err(e) => e.kind() == std::io::ErrorKind::NotFound,\n        Ok(raw)", "Err(_) => true,\n        Ok(raw)", UNIT, "a_transcript_that_is_held_is_read_later"),
     ("a neighbour no one can read", "src/watcher.rs", "Err(e) if crate::os::is_held(&e) => unread", "Err(e) if e.kind() != std::io::ErrorKind::NotFound => unread", UNIT, "a_neighbour_that_cannot_be_read_stops_nobody"),
@@ -52,7 +52,6 @@ CASES = [
     ("the option after an option", "src/secrets.rs", "[^\\s\"'`;,-][^\\s\"'`;,]*)", "[^\\s\"'`;,]+)", UNIT, "a_password_with_symbols_goes_whole"),
     ("a value in escaped quotes", "src/secrets.rs", "|\\\\+\"[^\"\\n]*\"|\\\\+'[^'\\n]*'|[^\\s\"'`;,()|", "|[^\\s\"'`;,()|", UNIT, "a_password_with_symbols_goes_whole"),
     ("an escaped line break", "src/secrets.rs", "r\"\\\\+(?-i:[nrt])\"", "r\"\\\\+(?-i:[r])\"", UNIT, "a_password_with_symbols_goes_whole"),
-    ("the name of a share", "src/steer.rs", "!h.contains(['.', ':'])", "h.is_empty()", UNIT, "a_place_is_the_same_however_it_is_written"),
     ("the user's own spelling", "src/steer.rs", " || set(a).is_some_and(|s| s.is_match(said_by_user))", "", UNIT, "a_check_turned_off_is_noticed"),
     ("a name as typed", "src/daemon.rs", "            from = given.to_string();", "            let _ = given;", DAEMON, "a_project_from_another_system_is_moved_by_its_name"),
     ("a path of another system", "src/daemon.rs", "crate::project::is_full(project)", "std::path::Path::new(project).is_absolute()", DAEMON, "a_project_from_another_system_is_moved_by_its_name"),
@@ -78,7 +77,6 @@ CASES = [
     ("why no daemon answers", "src/api_client.rs", "s if s.is_success() || s == OF_ANOTHER_HOME => Err(ANOTHER_HOME.into()),", "s if s.is_success() => Err(ANOTHER_HOME.into()),", DAEMON, "a_daemon_of_another_home_is_not_taken_for_ours"),
     ("an older daemon of another", "src/api_client.rs", "answer.headers().contains_key(crate::mode::HOME_HEADER) || self.running().is_some()", "answer.headers().contains_key(crate::mode::HOME_HEADER) || true", DAEMON, "an_older_daemon_of_another_home_is_not_taken_for_ours"),
     ("an older daemon asked for its state", "src/api_client.rs", "if status.is_success() && !self.is_ours(&resp) {", "if false {", DAEMON, "an_older_daemon_of_another_home_is_not_taken_for_ours"),
-    ("where the chat's Delias is", "src/cli/claude.rs", "root[\"mcpServers\"][\"delias\"][\"env\"] = env;", "drop(env);", UNIT, "desktop"),
     ("a hook line for its shell", "src/cli/claude.rs", "Start::PowerShell => called(exe),\n        // A line", "Start::PowerShell => quoted(exe),\n        // A line", UNIT, "a_hook_line_is_written_for_the_shell_that_reads_it"),
     ("a hook line for Git Bash", "src/cli/claude.rs", "Start::Directly => quoted(&exe.replace('\\\\', \"/\")),", "Start::Directly => exe.to_string(),", UNIT, "a_hook_line_is_written_for_the_shell_that_reads_it"),
     ("a home with a space", "src/cli/claude.rs", "Start::Line => quoted(exe),", "Start::Line => exe.to_string(),", UNIT, "a_hook_line_is_written_for_the_shell_that_reads_it"),
@@ -95,7 +93,6 @@ CASES = [
     ("a share with slashes", "src/steer.rs", "for share in SHARES.iter()", "for share in SHARES[..2].iter()", UNIT, "a_destination_without_a_scheme_still_names_somewhere"),
     ("a share by its server", "src/steer.rs", "(?:@\\w+)*", "", UNIT, "a_destination_without_a_scheme_still_names_somewhere"),
     ("a check off, spaced", "src/steer.rs", "-(?:ep|ex(?:e(?:c[a-z]*)?)?)", "-(?:xp)", UNIT, "a_check_turned_off_is_noticed"),
-    ("a check off, by its command", "src/steer.rs", " | \\bset-executionpolicy )", " )", UNIT, "a_check_turned_off_is_noticed"),
     ("a disk unplugged", "src/project.rs", "if !is_dir(known) && !is_root(known) =>", "if !is_dir(known) =>", UNIT, "a_moved_folder_is_followed_to_where_it_is"),
     ("a move from a root", "src/project.rs", ".filter_map(|(old, at)| moved(at, old, &place))", ".filter_map(|(old, at)| Some(format!(\"{old}{}\", place.strip_prefix(at.as_str())?)))", UNIT, "a_moved_folder_is_followed_to_where_it_is"),
     ('a share after an option', 'src/steer.rs', '        (r"|\\w\\w:", r"\\\\\\\\", r"\\\\", r"[\\w.-]{2,}"),', '        ("", r"\\\\\\\\", r"\\\\", r"[\\w.-]{2,}"),', UNIT, 'a_destination_without_a_scheme_still_names_somewhere'),
@@ -106,19 +103,32 @@ CASES = [
     ('a dot after two slashes', 'src/steer.rs', 'r"[\\w-]+\\.[\\w.-]+"', 'r"[\\w.-]{2,}"', UNIT, 'a_destination_without_a_scheme_still_names_somewhere'),
     ('a share by its long name', 'src/steer.rs', '(?:\\?{parts}(?i:unc){parts})?', '(?:\\?{parts}(?i:none){parts})?', UNIT, 'a_destination_without_a_scheme_still_names_somewhere'),
     ('a share with a port', 'src/steer.rs', '(?::\\d+)?', '', UNIT, 'a_destination_without_a_scheme_still_names_somewhere'),
-    ('a token from a dash', 'src/secrets.rs', '(?P<s>-[a-z0-9_][a-z0-9_-]+)', '(?P<s>-\\d{40})', UNIT, 'secrets::'),
     ('a password piped', 'src/secrets.rs', '[ \\t]*\\|[ \\t]*ConvertTo-SecureString\\b', '[ \\t]*\\|\\|\\|ConvertTo-SecureString\\b', UNIT, 'secrets::'),
     ('a password after a colon', 'src/secrets.rs', '(?:String|AsPlainText|Force))*[ \\t:]+', '(?:String|AsPlainText|Force))*[ \\t]+', UNIT, 'secrets::'),
     ('a proxy and a login', 'src/net.rs', "    let host = host.rsplit('@').next().unwrap_or_default();\n", '', UNIT, 'only_this_machine_is_asked_without_a_proxy'),
-    ('the chat of another Delias', 'src/cli/claude.rs', 'entry["env"][name] != *v', 'entry["env"][name] == "no" && !v.is_null()', UNIT, 'the_desktop_chat_entry_leaves_the_rest_of_its_file_alone'),
     ('a folder in full', 'src/cli/codex.rs', '"DELIAS_PORT" | "DELIAS_KEY_FILE" =>', '"DELIAS_PORT" | "DELIAS_KEY_FILE" | "XDG_CONFIG_HOME" =>', DAEMON, 'install_reaches_the_chat_of_the_desktop_app'),
+    ('whoever typed install', 'src/cli/claude.rs', 'if typed || !old.is_object() {', 'if !old.is_object() {', UNIT, 'the_desktop_chat_is_where_the_last_install_was_typed'),
+    ('whoever only updates', 'src/cli/claude.rs', 'if typed || !old.is_object() {', 'if true {', UNIT, 'the_desktop_chat_is_where_the_last_install_was_typed'),
+    ('a port no longer set', 'src/cli/claude.rs', 'env.retain(|_, value| !value.is_null());', '', UNIT, 'the_desktop_chat_is_where_the_last_install_was_typed'),
+    ('an entry with nothing to say', 'src/cli/claude.rs', 'match env.is_empty() {', 'match env.len() == 99 {', UNIT, 'the_desktop_chat_is_where_the_last_install_was_typed'),
+    ('a check off, by its command', 'src/steer.rs', '\\bset-executionpolicy{policy}', '\\bset-nothing{policy}', UNIT, 'a_check_turned_off_is_noticed'),
+    ('a check off for good', 'src/steer.rs', '"set-executionpolicy bypass",', '"-executionpolicy bypass",', UNIT, 'a_check_turned_off_is_noticed'),
+    ('the name of a share', 'src/steer.rs', "!host.contains(['.', ':'])", 'host.is_empty()', UNIT, 'a_place_is_the_same_however_it_is_written'),
+    ('an option that is no share', 'src/steer.rs', 'a.strip_prefix(r"\\\\").and_then(|a| a.split_once(\'\\\\\'))', "a.trim_start_matches('\\\\').split_once('\\\\')", UNIT, 'a_place_is_the_same_however_it_is_written'),
+    ('a share in bold', 'src/steer.rs', '[^\\w\\\\/:]{also}', '[\\s(=]{also}', UNIT, 'a_destination_without_a_scheme_still_names_somewhere'),
+    ('a share the user wrote in bold', 'src/steer.rs', "|c: char| !c.is_alphanumeric() && c != '$'", "['.', ':', '\\\\']", UNIT, 'a_destination_without_a_scheme_still_names_somewhere'),
+    ('a hidden share', 'src/steer.rs', "!c.is_alphanumeric() && c != '$'", '!c.is_alphanumeric()', UNIT, 'a_destination_without_a_scheme_still_names_somewhere'),
+    ('a path nobody can look up', 'src/extract/conversation.rs', 'crate::os::real(std::path::Path::new(path)).map_err(unread)?', 'crate::watcher::canonical(std::path::Path::new(path))', UNIT, 'a_stretch_that_cannot_be_read_now_vouches_for_nothing'),
 ]
 if sys.platform == "win32":
     CASES += [
         ("a private file while it is made", "src/os/windows.rs", ".truncate(true).share_mode(0)", ".truncate(true)", UNIT, "a_private_file_outside_the_users_folder_is_the_owners"),
+    ('settings held for a moment', 'src/os.rs', 'waiting(held, || std::fs::rename(new, path))', 'std::fs::rename(new, path)', UNIT, 'a_file_that_another_program_holds_is_replaced_when_it_is_free'),
+    ('what was to be put there', 'src/os.rs', '        std::fs::remove_file(new).ok();\n', '', UNIT, 'a_file_that_another_program_holds_is_replaced_when_it_is_free'),
     ]
 else:
     CASES += [
+        ('a folder that was moved', 'src/daemon.rs', '&& config.home_id() != *home => {', '&& home.is_empty() => {', DAEMON, 'a_daemon_whose_folder_was_moved_makes_way_for_the_next'),
         ("this process's folder", "src/project.rs", "!anc.as_os_str().is_empty()", "true | anc.is_dir()", UNIT, "a_moved_folder_is_followed_to_where_it_is"),
         ("nothing but a separator", "src/project.rs", "bare.is_empty() || Path::new(path)", "Path::new(path)", UNIT, "what_moves_from_a_root_or_to_one_is_named_in_full"),
         ("a path brought from Windows", "src/project.rs", "(true, false) => rest.replace('\\\\', \"/\"),", "(true, false) => rest.to_string(),", UNIT, "what_moves_from_a_root_or_to_one_is_named_in_full"),
@@ -130,7 +140,7 @@ part, of, *first = sys.argv[1:]
 part, of = int(part), int(of)
 if first:
     names = [c[0] for c in CASES]
-    CASES = CASES[names.index(first[0]) :]
+    CASES = CASES[names.index(first[0]) :][: int(first[1]) if first[1:] else None]
 for name, file, there, instead, what, test in CASES[part - 1 :: of]:
     path = pathlib.Path(file)
     whole = path.read_text(encoding="utf-8")

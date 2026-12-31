@@ -3,9 +3,9 @@
 use ureq::config::ConfigBuilder;
 use ureq::typestate::AgentScope;
 
-/// The settings of a client for `url`. A proxy, from the environment or from
-/// Windows' own settings, is for other machines: the daemon and a model on this
-/// one are asked directly, or the proxy would be asked for itself.
+/// The settings of a client for `url`. A proxy, which the environment names, is
+/// for other machines: the daemon and a model on this one are asked directly, or
+/// the proxy would be asked for itself.
 pub fn asking(url: &str) -> ConfigBuilder<AgentScope> {
     let client = ureq::Agent::config_builder();
     // A company that reads its own traffic signs it with a certificate that

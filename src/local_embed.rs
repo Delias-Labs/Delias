@@ -412,7 +412,7 @@ fn download(dir: &Path, base: &str, stop: &AtomicBool) -> Result<()> {
         } else {
             dir.join(name)
         };
-        std::fs::rename(&tmp, &target)?;
+        crate::os::replace(&tmp, &target)?;
     }
 
     let exe = worker_exe()?;
@@ -443,7 +443,7 @@ pub fn halve(dir: &Path) -> Result<()> {
     // restart must not share a file with the download that restart begins.
     let tmp = dir.join("model.f16.part");
     candle_core::safetensors::save(&halved, &tmp)?;
-    std::fs::rename(&tmp, dir.join("model.safetensors"))?;
+    crate::os::replace(&tmp, &dir.join("model.safetensors"))?;
     std::fs::remove_file(&f32_path)?;
     // And the tokenizer's compact form, for the same reason as the f16 weights:
     // what is loaded every day should be the small thing.

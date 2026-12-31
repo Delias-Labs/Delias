@@ -72,10 +72,11 @@ or sent, and again before a row is written. It recognizes:
 [`src/secrets.rs`](../src/secrets.rs) has the full list.
 
 **It misses** a key of any other shape, a short password made of words, and, under another `…_KEY`
-name, a short value or one that contains `/`. A password with a quote in it can stay in part or
-whole. So can one whose closing quote is missing, and one deep in a long `.env` file pasted as a
-single line. Wrap those in `<private>`. When a new version learns another shape, what is already
-stored stays as it is.
+name, a short value or one that contains `/`. It misses a password written away from its name, as
+on the next line of a YAML list or in `-Name DB_PASSWORD -Value …`, and one that starts with `-`
+after an option. A password with a quote in it can stay in part or whole. So can one whose closing
+quote is missing, and one deep in a long `.env` file pasted as a single line. Wrap those in
+`<private>`. When a new version learns another shape, what is already stored stays as it is.
 
 **It also removes some things that are not secrets.** Code assigned to such a name goes when it
 contains a digit, so `token = tokens[0]` becomes `token = [redacted secret]`. So does a public

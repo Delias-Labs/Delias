@@ -217,19 +217,19 @@ fn read_on(
 
     // The same confinement as the ingest endpoint: a stored path is data, and
     // data decides which file gets read.
-    let resolved = std::path::Path::new(path);
-    let resolved = crate::watcher::canonical(resolved);
-    if !crate::watcher::is_followed(&resolved) {
-        anyhow::bail!("that transcript is outside the transcript directory");
-    }
-
-    let mut file = crate::os::open(&resolved).map_err(|e| {
+    let unread = |e: std::io::Error| {
         let why = match e.kind() {
             std::io::ErrorKind::NotFound => "the transcript is gone",
             _ => "the transcript cannot be read now",
         };
-        anyhow::Error::new(e).context(format!("{why}: {}", resolved.display()))
-    })?;
+        anyhow::Error::new(e).context(format!("{why}: {path}"))
+    };
+    let resolved = crate::os::real(std::path::Path::new(path)).map_err(unread)?;
+    if !crate::watcher::is_followed(&resolved) {
+        anyhow::bail!("that transcript is outside the transcript directory");
+    }
+
+    let mut file = crate::os::open(&resolved).map_err(unread)?;
 
     // Read on until there is enough to show, rather than once and hope: the
     // turns a memory came from can sit a long way past the byte it names,

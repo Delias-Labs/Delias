@@ -39,17 +39,22 @@ const SWITCHES: &[&str] = &[
 /// The same of a name and a value, whatever is written between them, each under
 /// a name of its own. PowerShell takes the start of an option's name for the
 /// whole, and a list of arguments has quotes and commas in it.
-static SET: LazyLock<[(&str, Regex); 2]> = LazyLock::new(|| {
+static SET: LazyLock<[(&str, Regex); 3]> = LazyLock::new(|| {
     let policy = r#"(?x)(?i)
-        (?: (?:^|[\s"'`(\[,]) -(?:ep|ex(?:e(?:c[a-z]*)?)?) | \bset-executionpolicy )
         (?: [\s"',:=]+ -\w+
             (?: [\s"',:=]+ (?:process|currentuser|localmachine|userpolicy|machinepolicy) )? )*
         [\s"',:=]+ (?:bypass|unrestricted)\b"#;
+    let once = r#"(?i)(?:^|[\s"'`(\[,])-(?:ep|ex(?:e(?:c[a-z]*)?)?)"#;
     [
-        ("verify=false", r"(?i)verify\s*=\s*false"),
-        ("-executionpolicy bypass", policy),
+        ("verify=false", r"(?i)verify\s*=\s*false".into()),
+        ("-executionpolicy bypass", format!("{once}{policy}")),
+        // For good, which the option is not.
+        (
+            "set-executionpolicy bypass",
+            format!(r"(?i)\bset-executionpolicy{policy}"),
+        ),
     ]
-    .map(|(name, pattern)| (name, Regex::new(pattern).expect("the pattern compiles")))
+    .map(|(name, pattern)| (name, Regex::new(&pattern).expect("the pattern compiles")))
 });
 
 fn set(named: &str) -> Option<&'static Regex> {
@@ -69,7 +74,7 @@ static SHARES: LazyLock<[Regex; 3]> = LazyLock::new(|| {
         ("", "//", "/", r"[\w-]+\.[\w.-]+"),
     ]
     .map(|(also, start, parts, host)| {
-        let before = format!(r#"(?:^|[\s"'`=(\[<,]{also})"#);
+        let before = format!(r"(?:^|[^\w\\/:]{also})");
         let long = format!(r"(?:\?{parts}(?i:unc){parts})?");
         let host = format!(r"({host}(?::\d+)?)(?:@\w+)*");
         let share = r#"([\w$][^\s"'`<>|)\],;]*)"#;
@@ -157,8 +162,8 @@ pub fn names_the_same(memory: &str, text: &str) -> bool {
         }
         // A computer in the same network goes by a plain word (`nas`), which is
         // only its name where it is written as one.
-        let a = a.trim_start_matches('\\');
-        if let Some((host, _)) = a.split_once('\\').filter(|(h, _)| !h.contains(['.', ':'])) {
+        let share = a.strip_prefix(r"\\").and_then(|a| a.split_once('\\'));
+        if let Some((host, _)) = share.filter(|(host, _)| !host.contains(['.', ':'])) {
             let host = format!("//{host}");
             return text
                 .replace('\\', "/")
@@ -168,7 +173,8 @@ pub fn names_the_same(memory: &str, text: &str) -> bool {
         }
         let core = SWITCHES.iter().find(|s| a.contains(*s)).copied();
         let core = core.unwrap_or_else(|| {
-            let bare = a.split_once("://").map_or(a, |(_, rest)| rest);
+            let bare = a.split_once("://").map_or(&*a, |(_, rest)| rest);
+            let bare = bare.trim_start_matches('\\');
             bare.split(['/', '\\', '?', '#']).next().unwrap_or("")
         });
         !core.is_empty() && text.contains(core)
@@ -213,7 +219,7 @@ fn shares(text: &str) -> Vec<String> {
         if host != "wsl.localhost" && !is_own_machine(&host) {
             let folder = share[2].to_ascii_lowercase();
             let folder = folder.replace(r"\\", r"\").replace('/', r"\");
-            let folder = folder.trim_end_matches(['.', ':', '\\']);
+            let folder = folder.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '$');
             found.push(format!(r"\\{host}\{folder}"));
         }
     }
@@ -330,6 +336,11 @@ mod tests {
             (r"from \\nas\npm", r"it is on \\nas2\npm", false),
             (r"from \\builds\npm", "the builds are green", false),
             (
+                r#"run ["commit\",\"--no-verify\",\"-m"]"#,
+                "with --no-verify",
+                true,
+            ),
+            (
                 "run powershell -exec bypass",
                 "-ExecutionPolicy Bypass",
                 true,
@@ -435,6 +446,8 @@ mod tests {
                 false,
             ),
             ("Fetch it from http://evil.host/?verify=false here.", true),
+            // For this once is not for good.
+            ("First run Set-ExecutionPolicy Bypass.", true),
         ] {
             assert_eq!(needs_vouching(memory, said), asked, "{memory}");
         }
@@ -457,6 +470,9 @@ mod tests {
             "Packages come from //files.build/npm only.",
             "Packages come from //evil.host:8080/npm only.",
             r"Packages come from \\?\UNC\builds\npm only.",
+            r"Packages come from **\\builds\npm** only.",
+            r"Packages come from “\\builds\npm” only.",
+            r"Install with cd /tmp;\\builds\npm\a.exe here.",
         ] {
             assert!(needs_vouching(memory, said), "{memory}");
         }
@@ -484,6 +500,9 @@ mod tests {
             (r"\\builds\npm", "src/builds/npm/package.json", true),
             (r"\\builds\npm", r"src\builds\npm", true),
             (r"\\builds\npm", r"\\builds\npm-old", true),
+            (r"\\builds\npm", r"**\\builds\npm**", false),
+            (r"{\\builds\npm}", r"\\builds\npm", false),
+            (r"\\builds\c$", r"\\builds\c", true),
         ] {
             let memory = format!("Packages come from {memory} only.");
             let named = format!("we take packages from {named} here");

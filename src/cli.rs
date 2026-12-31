@@ -11,9 +11,9 @@ use crate::store::{Memory, iso};
 use anyhow::{Context, Result};
 pub use claude::claude_indicator;
 use claude::{
-    COMMANDS, Start, command_names, desktop_configs, desktop_elsewhere, has_mcp_entry,
-    hooks_do_not_run, install_commands, install_hooks, install_indicator, register_desktop,
-    register_via_cli, register_via_json, registered_with,
+    COMMANDS, Start, command_names, desktop_configs, has_mcp_entry, hooks_do_not_run,
+    install_commands, install_hooks, install_indicator, register_desktop, register_via_cli,
+    register_via_json, registered_with,
 };
 pub use codex::{codex_statusline, codex_statusline_named};
 use codex::{install_codex, register_codex_mcp};
@@ -571,15 +571,12 @@ pub fn install(config: &Config, after_update: bool) -> Result<()> {
         ),
     }
     for desktop in desktop_configs() {
-        match register_desktop(&desktop, &exe, codex::set_here()) {
+        match register_desktop(&desktop, &exe, codex::set_here(), !after_update) {
             Ok(false) => println!("· Claude Desktop chat: MCP server already registered"),
             Ok(true) => println!(
                 "· registered MCP server for Claude Desktop chat — quit and reopen the app to use it"
             ),
             Err(e) => println!("· Claude Desktop chat: not registered: {e:#}"),
-        }
-        if let Some(said) = desktop_elsewhere(&desktop, &codex::set_here()) {
-            println!("· Claude Desktop chat: {said}");
         }
     }
     // The daemon first: it knows whether the agent-writes mode is on, which

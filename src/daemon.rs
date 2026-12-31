@@ -377,7 +377,10 @@ async fn serve(
         .route("/api/sessions/latest", get(latest_session))
         .route("/api/sessions/own", get(own_session))
         .route("/api/indicator", get(indicator))
-        .layer(axum::middleware::from_fn_with_state(home, check_home))
+        .layer(axum::middleware::from_fn_with_state(
+            (home, config.clone(), state.shutdown.clone()),
+            check_home,
+        ))
         .layer(axum::middleware::from_fn(check_host))
         .with_state(state.clone());
 
@@ -497,13 +500,20 @@ fn is_local(host: &str) -> bool {
 /// this machine, or Delias in WSL and on Windows, which share the port. Each
 /// would otherwise read and fill the other's store.
 async fn check_home(
-    State(home): State<Arc<str>>,
+    State((home, config, stop)): State<(Arc<str>, Config, tokio::sync::mpsc::Sender<()>)>,
     headers: HeaderMap,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     match headers.get(crate::mode::HOME_HEADER) {
+        // Its own folder was moved, and what it has open may be there no more:
+        // it leaves, and the next one opens what is there.
+        Some(theirs) if theirs.as_bytes() != home.as_bytes() && config.home_id() != *home => {
+            stop.try_send(()).ok();
+            let why = "the folder of this Delias was moved, so it is starting anew";
+            err(StatusCode::SERVICE_UNAVAILABLE, why).into_response()
+        }
         Some(theirs) if theirs.as_bytes() != home.as_bytes() => {
             let status = StatusCode::from_u16(crate::api_client::OF_ANOTHER_HOME);
             let why = crate::api_client::ANOTHER_HOME;

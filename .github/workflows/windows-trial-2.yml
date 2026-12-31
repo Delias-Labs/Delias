@@ -38,9 +38,10 @@ jobs:
               "e2e": {},
               **{f"broken{n}": {"shard": f"{n} 8"} for n in range(1, 9)},
               **{f"new{n}": {"shard": f"{n} 4 'a share after an option'"} for n in range(1, 5)},
+              "held": {"shard": "1 1 'settings held for a moment' 2"},
           }
           only = re.search(r"\[only ([^\]]+)\]", os.environ["MESSAGE"])
-          names = only[1].split() if only else [n for n in parts if "new" not in n]
+          names = only[1].split() if only else [n for n in parts if "new" not in n and n != "held"]
           print("parts=" + json.dumps([{"name": n, **parts[n]} for n in names]))
           PY
   test:

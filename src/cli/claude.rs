@@ -498,59 +498,42 @@ pub(super) fn desktop_configs() -> Vec<std::path::PathBuf> {
 /// project. Everything else in the file is left as it was. Returns whether
 /// anything changed.
 ///
-/// The app does not see what a terminal sets, so a new entry says where this
-/// Delias is (`env`). One that is there may be another profile's.
+/// The app does not see what a terminal sets, so the entry says where this
+/// Delias is: `here` has each of our variables, or null for one not set. Of an
+/// entry that is there it is changed only for whoever typed `install`: another
+/// Delias on this computer, updating itself, does not take the chat over.
 pub(super) fn register_desktop(
     path: &std::path::Path,
     exe: &str,
-    env: serde_json::Value,
+    here: serde_json::Value,
+    typed: bool,
 ) -> Result<bool> {
     let mut root = read_object(path)?;
-    let args = json!(["mcp", "--no-project"]);
     match root.get("mcpServers") {
         None | Some(serde_json::Value::Null) => root["mcpServers"] = json!({}),
         Some(v) if v.is_object() => {}
         Some(_) => anyhow::bail!("mcpServers in {} is not an object", path.display()),
     }
-    match root["mcpServers"].get_mut("delias") {
-        // Only the command and its arguments are ours: an `env` the user
-        // added, or any other key, stays.
-        Some(entry) if entry.is_object() => {
-            if entry["command"] == exe && entry["args"] == args {
-                return Ok(false);
-            }
-            entry["command"] = json!(exe);
-            entry["args"] = args;
-        }
-        _ => {
-            root["mcpServers"]["delias"] = json!({ "command": exe, "args": args });
-            if env.as_object().is_some_and(|env| !env.is_empty()) {
-                root["mcpServers"]["delias"]["env"] = env;
-            }
-        }
+    let old = root["mcpServers"]["delias"].take();
+    let mut entry = old.as_object().cloned().unwrap_or_default();
+    entry.insert("command".into(), json!(exe));
+    entry.insert("args".into(), json!(["mcp", "--no-project"]));
+    if typed || !old.is_object() {
+        let mut env = old["env"].as_object().cloned().unwrap_or_default();
+        env.extend(here.as_object().cloned().unwrap_or_default());
+        env.retain(|_, value| !value.is_null());
+        match env.is_empty() {
+            true => entry.remove("env"),
+            false => entry.insert("env".into(), json!(env)),
+        };
     }
+    let entry = json!(entry);
+    if entry == old {
+        return Ok(false);
+    }
+    root["mcpServers"]["delias"] = entry;
     write_atomic(path, &root)?;
     Ok(true)
-}
-
-/// What to say of the chat's entry when it is not for the Delias of this
-/// terminal: it is left alone, because it may be another profile's.
-pub(super) fn desktop_elsewhere(
-    path: &std::path::Path,
-    here: &serde_json::Value,
-) -> Option<String> {
-    let entry = read_json(path).ok()?["mcpServers"]["delias"].take();
-    let other = |name: &str| here.get(name).is_some_and(|v| entry["env"][name] != *v);
-    ["DELIAS_PORT", "DELIAS_HOME"]
-        .into_iter()
-        .any(other)
-        .then(|| {
-            format!(
-                "it uses another Delias, not the one on the port and in the folder \
-             set here. To make it use this one, take `delias` out of {} and run `delias install`",
-                path.display()
-            )
-        })
 }
 
 pub(super) fn registered_with(path: &std::path::Path, exe: &str) -> Result<bool> {

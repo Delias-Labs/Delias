@@ -605,6 +605,30 @@ mod tests {
         assert_eq!(read.unwrap(), "x");
     }
 
+    /// Nor does one that holds a file of settings stop a change of it, and what
+    /// was to be put there is not left behind.
+    #[test]
+    fn a_file_that_another_program_holds_is_replaced_when_it_is_free() {
+        let dir = crate::store::scratch("delias-replaced");
+        let (new, path) = (dir.join("new"), dir.join("settings"));
+        for (long, done) in [(100, true), (2_000, false)] {
+            std::fs::write(&new, "new").unwrap();
+            std::fs::write(&path, "old").unwrap();
+            // As one that reads it lets others read it too, and no more.
+            let mut it = std::fs::OpenOptions::new();
+            let held = it.read(true).share_mode(1).open(&path).unwrap();
+            let holder = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(long));
+                drop(held);
+            });
+            assert_eq!(crate::os::replace(&new, &path).is_ok(), done);
+            holder.join().unwrap();
+            let kept = if done { "new" } else { "old" };
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), kept);
+            assert!(!new.exists());
+        }
+    }
+
     /// A scanner or a backup may hold a transcript for itself for a moment.
     #[test]
     fn a_file_that_another_program_holds_keeps_its_number() {

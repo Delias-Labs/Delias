@@ -495,31 +495,57 @@ fn read_json_tolerates_empty_and_missing_but_not_garbage() {
 #[test]
 fn the_desktop_chat_entry_leaves_the_rest_of_its_file_alone() {
     let path = tmp_config(r#"{"preferences":{"x":1},"mcpServers":{"other":{"command":"o"}}}"#);
-    assert!(register_desktop(&path, "/bin/delias", json!({})).unwrap());
+    let none = || json!({ "DELIAS_PORT": null });
+    assert!(register_desktop(&path, "/bin/delias", none(), true).unwrap());
     let root = read_json(&path).unwrap();
     assert_eq!(root["preferences"]["x"], 1);
     assert_eq!(root["mcpServers"]["other"]["command"], "o");
     assert_eq!(root["mcpServers"]["delias"]["args"][1], "--no-project");
     assert!(
-        !register_desktop(&path, "/bin/delias", json!({})).unwrap(),
+        !register_desktop(&path, "/bin/delias", none(), true).unwrap(),
         "rewrote an entry in step"
     );
     assert!(
-        register_desktop(&path, "/elsewhere/delias", json!({})).unwrap(),
+        register_desktop(&path, "/elsewhere/delias", none(), false).unwrap(),
         "kept a stale path"
     );
-    assert!(register_desktop(&tmp_config(r#"{"mcpServers":[1]}"#), "/n", json!({})).is_err());
+    for broken in [r#"{"mcpServers":[1]}"#, "[]"] {
+        assert!(register_desktop(&tmp_config(broken), "/n", none(), true).is_err());
+    }
+}
 
-    // A new entry says where this Delias is; one that is there may be another's.
-    let here = || json!({"DELIAS_PORT": "5758"});
-    assert!(!register_desktop(&path, "/elsewhere/delias", here()).unwrap());
-    assert!(desktop_elsewhere(&path, &here()).is_some());
-    assert!(desktop_elsewhere(&path, &json!({ "CODEX_HOME": "/c" })).is_none());
-    let path = tmp_config("{}");
-    assert!(register_desktop(&path, "/n", here()).unwrap());
-    assert!(desktop_elsewhere(&path, &here()).is_none());
-    let entry = &read_json(&path).unwrap()["mcpServers"]["delias"];
-    assert_eq!(entry["env"], here());
+/// It is for the Delias of whoever typed `install` last. A doctor, or a Delias
+/// that updates itself, leaves it where it is, and says it only in a new entry.
+#[test]
+fn the_desktop_chat_is_where_the_last_install_was_typed() {
+    let plain = r#"{"mcpServers":{"delias":{"command":"/n","args":["mcp","--no-project"]}}}"#;
+    let there = r#"{"mcpServers":{"delias":{"command":"/n","args":["mcp","--no-project"],
+        "env":{"DELIAS_PORT":"5759","HTTPS_PROXY":"p"}}}}"#;
+    for (before, here, typed, after) in [
+        ("{}", json!("5758"), false, json!({"DELIAS_PORT": "5758"})),
+        (plain, json!("5758"), true, json!({"DELIAS_PORT": "5758"})),
+        (plain, json!(null), true, json!(null)),
+        (
+            there,
+            json!("5758"),
+            true,
+            json!({"DELIAS_PORT": "5758", "HTTPS_PROXY": "p"}),
+        ),
+        (there, json!(null), true, json!({"HTTPS_PROXY": "p"})),
+        (
+            there,
+            json!("5758"),
+            false,
+            json!({"DELIAS_PORT": "5759", "HTTPS_PROXY": "p"}),
+        ),
+    ] {
+        let path = tmp_config(before);
+        let changed = register_desktop(&path, "/n", json!({ "DELIAS_PORT": here }), typed);
+        let entry = &read_json(&path).unwrap()["mcpServers"]["delias"];
+        let was = &serde_json::from_str::<serde_json::Value>(before).unwrap()["mcpServers"];
+        assert_eq!(changed.unwrap(), was["delias"] != *entry, "{here} {typed}");
+        assert_eq!(entry["env"], after, "{here} {typed}");
+    }
 }
 
 #[test]
@@ -804,12 +830,12 @@ fn the_desktop_chat_entry_keeps_its_env() {
     let path = tmp_config(
         r#"{"mcpServers":{"delias":{"command":"/old/delias","args":["mcp"],"env":{"DELIAS_PORT":"5758"}}}}"#,
     );
-    assert!(register_desktop(&path, "/bin/delias", json!({})).unwrap());
+    assert!(register_desktop(&path, "/bin/delias", json!({}), true).unwrap());
     assert_eq!(
         read_json(&path).unwrap()["mcpServers"]["delias"],
         json!({"command":"/bin/delias","args":["mcp","--no-project"],"env":{"DELIAS_PORT":"5758"}})
     );
-    assert!(!register_desktop(&path, "/bin/delias", json!({})).unwrap());
+    assert!(!register_desktop(&path, "/bin/delias", json!({}), true).unwrap());
 }
 
 /// Registering over a table of ours written by hand: what is ours is

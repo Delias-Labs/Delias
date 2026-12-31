@@ -107,7 +107,7 @@ fn a_shim_claude_code_did_not_start_goes_by_its_process_in_any_locale() {
         "session-start",
         serde_json::json!({"session_id": thread, "cwd": "/work/a",
             "hook_event_name": "SessionStart", "source": "startup"}),
-        &[("LC_ALL", "ru_RU.UTF-8"), ("TZ", "Asia/Tokyo")],
+        &[("LC_ALL", "ja_JP.UTF-8"), ("TZ", "Asia/Tokyo")],
     );
     assert!(ok);
     let mut shim = Shim::start_as(

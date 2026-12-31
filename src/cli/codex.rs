@@ -172,9 +172,9 @@ const CODEX_FORWARDS: [&str; 7] = [
     "XDG_CONFIG_HOME",
 ];
 
-/// Those of them that are set here, for an app that forwards none: not the
-/// mode, which is one session's. A folder in full, because the app starts the
-/// server in another.
+/// What they are here, for an app that forwards none, and null for one that is
+/// not set: not the mode, which is one session's. A folder in full, because the
+/// app starts the server in another.
 pub(super) fn set_here() -> serde_json::Value {
     let set = |name: &str| {
         let value = std::env::var(name).ok().filter(|v| !v.is_empty())?;
@@ -186,7 +186,7 @@ pub(super) fn set_here() -> serde_json::Value {
     CODEX_FORWARDS
         .iter()
         .filter(|name| **name != "DELIAS_MODE")
-        .filter_map(|name| Some((name.to_string(), json!(set(name)?))))
+        .map(|name| (name.to_string(), json!(set(name))))
         .collect()
 }
 

@@ -14,7 +14,10 @@
 //!
 //! Known limit: a secret with no shape is not caught — `password = hunter2`
 //! (too short to look generated), a passphrase of words, a key pasted with no
-//! name in front of it and no provider prefix. `<private>` is for those.
+//! name in front of it and no provider prefix. Nor is one written away from its
+//! name (on the next line of a YAML list, `-Name DB_PASSWORD -Value …`,
+//! `ConvertTo-SecureString -Key $k …`), or one after an option that starts with
+//! `-` itself: neither was in 1,428 real conversations. `<private>` is for those.
 //! And a value with letters and digits under a name ending in `Token`, such as
 //! a protocol's `progressToken`, is redacted although it is not a credential,
 //! and so is a generated-looking value under an upper-case name ending in
@@ -197,12 +200,6 @@ const RULES: &[Rule] = &[
             let none = name.to_ascii_lowercase().starts_with("no-");
             !option && !none && assigned_secret(v, name)
         },
-    },
-    // Generated, and by chance with a `-` in front.
-    Rule {
-        kind: "secret",
-        pattern: r#"(?i)(?:^|[\s"'`(\[{=]|{BREAK})--?{NAME}[ \t]+(?P<s>-[a-z0-9_][a-z0-9_-]+)"#,
-        accept: |v, _| looks_random(v),
     },
     Rule {
         kind: "secret",
@@ -1061,10 +1058,6 @@ mod tests {
                 "[redacted secret] | ConvertTo-SecureString -AsPlainText -Force",
             ),
             (
-                "deploy --token -kX9mP2vL7qR4tZ --now",
-                "deploy --token [redacted secret] --now",
-            ),
-            (
                 "deploy -Password -Token kX9mP2vL7qR4 -Force",
                 "deploy -Password -Token [redacted secret] -Force",
             ),
@@ -1122,6 +1115,7 @@ mod tests {
         kept("ConvertTo-SecureString $plain -AsPlainText -Force");
         kept("'$plain' | ConvertTo-SecureString -AsPlainText -Force");
         kept("tool --token -verbose --password --force-with-lease");
+        kept("mysql --no-password -hreplica-db-12");
         kept(r"SECRET_FILE=keys\db2.txt");
         // Code without a digit under the same names stays; code with one goes
         // too, because its shape cannot tell it from a password.

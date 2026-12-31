@@ -159,7 +159,7 @@ impl Place {
         match self {
             Self::File(path) => {
                 let tmp = write_private(path, key)?;
-                std::fs::rename(&tmp, path)
+                crate::os::replace(&tmp, path)
                     .with_context(|| format!("writing {}", path.display()))?;
                 flush_dir(dir_of(path));
             }
